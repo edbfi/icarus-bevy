@@ -17,7 +17,7 @@ session and input hashes before launch. The session JSON requires these fields.
 | `scope_sha256` | Lowercase SHA-256 of that case's scope file |
 | `start_utc`, `end_utc` | Timezone-aware timestamps covering the entire attempt |
 | `image` | Exact pinned image string shown below |
-| `reference_root` | Absolute repo-root `icarus-orig` or `icarus-server-<digits>` directory, or the approved intake below |
+| `reference_root` | Absolute install of the [kept build](#kept-build-intake) the session selects, or a legacy repo-root `icarus-orig` / `icarus-server-<digits>` directory |
 | `reference_executable` | Absolute `Icarus/Binaries/Win64/IcarusServer-Win64-Shipping.exe` below that root |
 | `reference_sha256` | Lowercase SHA-256 of that executable |
 | `observation_seconds` | 15–780, matching `--seconds` |
@@ -68,21 +68,65 @@ session allows `initialise` beside `join` and binds `initialise_player_id`
 `initialise_chr_slot` (0 to 99). A saved character's id is private and stays
 in the case.
 
-## M-1404 intake
+## Kept-build intake
 
-For a new offline case under F-1175, use `--reference-input M-1404`.
-Set the session’s `reference_input` fields:
+For a new offline case under F-1175, choose the reference install by the
+evidence record of a kept build's complete sha256 manifest:
+`--reference-input M-<digits>`. Under the install
+retention decision (F-1297) complete installs are kept only for the pinned
+build and the two builds below it, each at `work/<case>/official`. On
+2026-11-28 these are:
 
-- `evidence` = `M-1404`, `build_id` = `26613688`, `release` = `3.0.36.159996-rel-DangerousHorizons`
-- `manifest` (absolute path) and `manifest_sha256` from M-1404
+| Build | Selection | Manifest record |
+| --- | --- | --- |
+| 26860960 (pin) | `--reference-input M-1654` | M-1654 |
+| 26635895 | `--reference-input M-1606` | M-1606 |
+| 26613688 | `--reference-input M-1404` | M-1404 |
+
+Older installs, including the repository-root `icarus-server-<buildid>`
+directories, are to be reduced to executable and PDB under that rule and can
+then no longer be launched; the launcher refuses a reduced or otherwise
+incomplete install before hashing. `icarus-orig` and repository-root
+`icarus-server-<digits>` bindings still work for now and hash only the
+executable.
+
+The launcher accepts the selection only when all of these hold:
+
+- the record is active in `origin/main`'s journal (accepted) and in this
+  checkout's, with the same path and sha256, and its file lies in a case
+  under `work/`;
+- the manifest's bytes match the record's sha256, and every line is a
+  `sha256sum` line naming a repository-relative file in one install,
+  `work/<case>/official`; a manifest that lists anything outside that
+  install, or that lies inside it, is refused;
+- the manifest lists the server executable and
+  `steamapps/appmanifest_2089300.acf`; that app manifest matches its listed
+  digest, states app 2089300, `StateFlags` 4 and one `buildid` (the build
+  the session must bind), and the other listed files total exactly its
+  `SizeOnDisk`;
+- before launch the whole tree is hashed: every file a regular file with one
+  link, listed and matching its digest, nothing listed missing and nothing
+  unlisted present, except an install-root `fixity.sha256` (the partial
+  in-tree fixity some intakes keep) that is itself the file of an active
+  accepted evidence record and whose every line repeats a manifest line.
+
+Set the session's `reference_input` fields:
+
+- `evidence` = the record ID, `build_id` = the install's build (an integer)
+- `manifest` (absolute path) and `manifest_sha256` from the record
 - `authorization_source` for the current run
+- optionally `release`, which must then be the version string of the
+  accepted release record for that build
 
-Repeat these fields, `status: granted`, `reference_root`, `reference_executable`
-and `reference_sha256` as list entries under `## reference_input` in `scope.md`.
-Use the fixed sibling `official/` install. Keep it quiescent during verification
-and execution. Allow five minutes for hashing. Unset Docker host/context overrides
-and use the local root daemon at `/run/docker.sock`. The mapped image user
-needs read access to the install and write access to the private 0700 run home.
+Repeat these fields, `status: granted`, `reference_root` (the absolute
+`work/<case>/official`), `reference_executable` and `reference_sha256` (the
+manifest's digest of the executable) as list entries under
+`## reference_input` in `scope.md`. The runtime case must be separate from the
+cases holding the install and its manifest. Keep the install quiescent during
+verification and execution. Allow five minutes for hashing. Unset Docker
+host/context overrides and use the local root daemon at `/run/docker.sock`.
+The mapped image user needs read access to the install and write access to
+the private 0700 run home.
 
 ## Save-load mode
 

@@ -1,20 +1,27 @@
 """Connected launcher binding and launch-shape regressions; never invokes Docker."""
 
+from collections.abc import Sequence
 import configparser
 import datetime
 import json
 import os
 from pathlib import Path
 import stat
+import subprocess
 import tempfile
+import time
+from typing import final, override
 import unittest
 
 from unittest.mock import patch
 
+from tools import reference_intake
 from tools.run_reference_connected import (CAPTURE_FILTER, DIRECT_ENGINE_INI, ENGINE_INI, GAME_PORT, QUERY_PORT,
-    ApprovedRun, Arguments, capture_launch, prepare_launch, returned_to_lobby, server_settings, validate_session)
+    ApprovedRun, Arguments, capture_launch, observe, prepare_launch, returned_to_lobby, server_settings, validate_session)
 from tools.run_reference_offline import IMAGE, REFERENCE_EXE, digest
-from tools.runtime_types import JsonObject, json_object, parse_json
+from tools.runtime_types import JsonObject, json_object, parse_json, string_field
+from tools.tests.kept_install_fixtures import FakeRecords, KeptInstall
+from tools.tests.test_reference_offline import NAME, TOKEN, DockerFixture, disk_space
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -59,7 +66,128 @@ class Fixture:
         return validate_session(self.root, self.args, self.now)
 
 
+@final
+class KeptFixture(Fixture):
+    """A connected session selecting a kept install by its record, as ``--reference-input`` does."""
+
+    def __init__(self, directory: str) -> None:
+        super().__init__(directory)
+        self.kept: KeptInstall = KeptInstall(self.root)
+        self.records: FakeRecords = self.kept.records
+        self.args.reference_input = self.kept.identifier
+        self.scope_base: str = self.scope.read_text()
+        self.session.update(reference_root=str(self.kept.install), reference_executable=str(self.kept.reference),
+                            reference_sha256=digest(self.kept.reference))
+        self.binding: JsonObject = self.kept.binding(string_field(self.session, "authorization_source"))
+        self.write_binding()
+
+    def write_binding(self) -> None:
+        fields = {**self.binding, "status": "granted",
+                  **{key: self.session[key] for key in ("reference_root", "reference_executable", "reference_sha256")}}
+        _ = self.scope.write_text(self.scope_base + "## reference_input\n"
+                                  + "".join(f"- {name}: {value}\n" for name, value in fields.items()))
+        self.session.update(reference_input=self.binding, scope_sha256=digest(self.scope))
+        self.write()
+
+    @override
+    def approve(self) -> ApprovedRun:
+        return validate_session(self.root, self.args, self.now, self.records)
+
+
 class ConnectedTests(unittest.TestCase):
+    def test_session_selects_a_kept_install_by_its_record(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = KeptFixture(directory)
+            approved = fixture.approve()
+            self.assertEqual(approved.reference, fixture.kept.install)
+            self.assertIsNotNone(approved.intake)
+            fixture.args.reference_input = None
+            with self.assertRaisesRegex(ValueError, "requires explicit --reference-input"):
+                _ = fixture.approve()
+            fixture.args.reference_input = fixture.kept.identifier
+            updates: list[JsonObject] = [{"reference_input": {**fixture.binding, "manifest_sha256": "0" * 64}},
+                                         {"reference_input": {**fixture.binding, "build_id": fixture.kept.build_id + 1}},
+                                         {"reference_sha256": "0" * 64}, {"save_input_sha256": "0" * 64}]
+            for update in updates:
+                with self.subTest(update=update):
+                    fixture.write(update)
+                    with self.assertRaises(ValueError):
+                        _ = fixture.approve()
+            session = dict(fixture.session)
+            del session["reference_input"]
+            _ = fixture.path.write_text(json.dumps(session))
+            with self.assertRaisesRegex(ValueError, "does not approve the selected reference input"):
+                _ = fixture.approve()
+            fixture.write()
+            _ = fixture.scope.write_text(fixture.scope.read_text().replace("mode: connected", "mode: offline"))
+            fixture.write({"scope_sha256": digest(fixture.scope)})
+            with self.assertRaisesRegex(ValueError, "network_profile"):
+                _ = fixture.approve()
+            fixture.write_binding()
+            fixture.kept.data.unlink()
+            with self.assertRaisesRegex(ValueError, "reduced install cannot be launched"):
+                _ = fixture.approve()
+
+    def test_kept_install_launch_rechecks_the_tree_in_the_container(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = KeptFixture(directory)
+            approved = fixture.approve()
+            if approved.intake is None:
+                raise AssertionError("expected intake approval")
+            tree = reference_intake.verify_install(approved.intake, time.monotonic() + 10)
+            steam = fixture.root / "steamcmd"
+            for bits in ("32", "64"):
+                (steam / f"linux{bits}").mkdir(parents=True)
+                _ = (steam / f"linux{bits}/steamclient.so").write_bytes(b"authored")
+            run = fixture.case / "run"
+            run.mkdir()
+            with patch("tools.run_reference_connected.STEAMCLIENT_ROOT", new=steam):
+                with self.assertRaisesRegex(ValueError, "verified install identity"):
+                    _ = prepare_launch(ROOT, approved, run, NAME, TOKEN, "abcd1234")
+                argv = prepare_launch(ROOT, approved, run, NAME, TOKEN, "abcd1234", tree)
+            home = run / "home"
+            self.assertEqual(stat.S_IMODE(home.stat().st_mode), 0o700)
+            self.assertIn(f"type=bind,src={fixture.kept.install},dst=/reference,readonly,bind-recursive=disabled", argv)
+            self.assertIn(f"type=bind,src={home},dst=/home/container,bind-recursive=disabled", argv)
+            self.assertEqual(argv[argv.index("--network") + 1], "bridge")
+            published = [argv[i + 1] for i, value in enumerate(argv) if value == "--publish"]
+            self.assertEqual(published, [f"{GAME_PORT}:{GAME_PORT}/udp", f"{QUERY_PORT}:{QUERY_PORT}/udp"])
+            self.assertIn("--no-healthcheck", argv)
+            self.assertEqual(argv[-3:-1], ["/bin/bash", "-c"])
+            self.assertTrue(argv[-1].startswith(reference_intake.guard_launch(tree, home, None, TOKEN) + "exec /bin/bash -lc "))
+            record = json_object(parse_json((run / "invocation.json").read_text()))
+            self.assertEqual(record["reference_binding"], f"{fixture.kept.identifier}_full_tree")
+            recorded = record["argv"]
+            if not isinstance(recorded, list):
+                raise AssertionError("expected recorded argv")
+            self.assertEqual(recorded[:3], ["docker", "--host", f"unix://{reference_intake.DOCKER_SOCKET}"])
+
+    def test_kept_install_run_needs_the_local_daemon_and_the_mount_receipt(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = KeptFixture(directory)
+            approved = fixture.approve()
+            run = fixture.case / "run"
+            (run / "home").mkdir(parents=True)
+            docker = DockerFixture()
+            with (patch.dict(os.environ, {"DOCKER_HOST": "unverified"}),
+                  patch("tools.run_reference_offline.command", new=docker),
+                  self.assertRaisesRegex(ValueError, "host/context")):
+                _ = observe(approved, run, NAME, TOKEN, ["docker", "run"])
+            self.assertEqual(docker.calls, [])
+
+            def on_socket(args: Sequence[str], timeout: float = 30, check: bool = True) -> subprocess.CompletedProcess[str]:
+                self.assertEqual(list(args[:3]), ["docker", "--host", f"unix://{reference_intake.DOCKER_SOCKET}"])
+                return docker([args[0], *args[3:]], timeout, check)
+
+            with (patch.object(reference_intake, "verify_local_dockerd"),
+                  patch("tools.run_reference_offline.command", new=on_socket),
+                  patch("tools.run_reference_connected.available_memory", return_value=4 * 1024**3),
+                  patch("tools.run_reference_connected.shutil.disk_usage", new=disk_space),
+                  self.assertRaisesRegex(RuntimeError, "did not verify its reference mount")):
+                _ = observe(approved, run, NAME, TOKEN, ["docker", "run"])
+            self.assertIn(["docker", "rm", "--force", "a" * 64], docker.calls)
+
+
     def test_session_binds_a_fetched_install_and_connected_scope(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             fixture = Fixture(directory)

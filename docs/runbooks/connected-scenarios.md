@@ -5,10 +5,22 @@ Synthetic: time only (F-895).
 
 ## B: server here
 
-1. Fetch beside `icarus-orig/`:
-   `steamcmd +@sSteamCmdForcePlatformType windows +force_install_dir $PWD/icarus-server-live +login anonymous +app_update 2089300 validate +quit`.
-   Rename: `icarus-server-<buildid>`; `tools/reference_inventory.py`;
-   `tools/release_watch.py pin`. Client/server: Steam current public build.
+1. Install: a kept build, selected by its manifest record with
+   `--reference-input M-<digits>` (pin 26860960: M-1654; 26635895: M-1606;
+   26613688: M-1404 on 2026-11-28). Session and `scope.md` bind it and the
+   launcher verifies the whole tree as the
+   [offline intake](original-server-launcher.md#kept-build-intake) does, then
+   rechecks it in the container. Complete installs are kept only for the pin
+   and the two builds below it (F-1297); older ones, repository-root
+   `icarus-server-<buildid>` included, are to be reduced and cannot be
+   launched. A legacy repository-root `icarus-server-<buildid>` binding (no
+   `--reference-input`, executable hash only) still works until then.
+   New release: fetch into a new case's `work/<case>/official`
+   (`steamcmd +@sSteamCmdForcePlatformType windows +force_install_dir $PWD/work/<case>/official +login anonymous +app_update 2089300 validate +quit`),
+   write its complete manifest from the repository root
+   (`mkdir -p work/<case>/intake`, then `find work/<case>/official -type f -print0 | sort -z | xargs -0 sha256sum > work/<case>/intake/official-fixity.sha256`),
+   record it (`memory evidence add`), then `tools/release_watch.py pin`.
+   Client/server: Steam current public build.
    After the pin move merges, `tools/install_retention.py status` and the
    [retention steps](../../.agents/rules/storage.md#server-installs).
 2. `tools/run_reference_connected.py`: case `network_profile.mode: connected`;
