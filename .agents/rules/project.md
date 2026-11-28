@@ -61,8 +61,11 @@ be demonstrated rather than assumed.
   decompiler (M-975), so check that the chosen install has one for this host.
 - When a direct Ghidra fallback is needed, run it headlessly with the Ghidra and
   JDK that `rea.sh` selects (the `current` link, else Homebrew's).
-- Keep original server files under the ignored `icarus-orig/` directory and
-  generated analysis artifacts under the ignored `work/` directory. Keep
+- Keep original server files under the ignored `icarus-orig/` directory,
+  fetched official server installs as ignored `icarus-server-<build>/` or
+  `work/<case>/official/` directories retained as the
+  [storage rules](storage.md#server-installs) say (F-1297), and generated
+  analysis artifacts under the ignored `work/` directory. Keep
   reusable source code and documentation outside those ignored directories.
 - Preserve private supplied save archives and their inventories under ignored
   `reference-data/`; use disposable copies under `work/` for experiments.

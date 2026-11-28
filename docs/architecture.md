@@ -89,6 +89,11 @@ A complete profile carries protocol values; its build id selects none.
   unless a wire structure or reviewed revision changes. Release metadata is
   only provenance to the player store ([persistence](#persistence)). Claims name
   their qualified build; the server answers only the pinned Hello version.
+- Every pin move ends with server-install retention
+  ([storage](../.agents/rules/storage.md#server-installs), F-1297):
+  `tools/install_retention.py` keeps the pinned build and the two below it
+  complete and reduces the build that leaves that set to its executable, PDB,
+  app manifest and version file, once its evidence is released.
 
 ## Persistence
 
@@ -193,13 +198,15 @@ target stable 3.15.2 under the basedpyright gate.
 | Location | Contents |
 | --- | --- |
 | `icarus-orig/`, `icarus-client-orig/` | Ignored original server files and installations; user-owned client binaries and manifests |
+| `icarus-server-<build>/`, `work/<case>/official/` | Ignored official server installs, complete or reduced by the [retention rule](../.agents/rules/storage.md#server-installs) |
 | `reference-data/` | Ignored user-supplied save archives and private inventories; preserved inputs, not backed up by Git |
 | `work/` | Ignored scratch: cases, captures, dumps, private saves, analysis, benchmarks |
 | `src/`, `tests/`, `benches/`, `tools/` | Reusable implementation, authored tests and research tools |
 | `docs/` | Plan, gates, architecture, runbooks and frozen history |
 | `memory/journal/` | Project records (findings, unknowns, bugs, evidence, references), written only by `python3 -m tools.memory` ([memory rules](../.agents/rules/memory.md)) |
 
-Keep reference installations immutable during experiments; put runtime data and
+Keep reference installations immutable during experiments (only the retention
+rule reduces them, between experiments); put runtime data and
 disposable copies in a case directory. Commit only authored or reviewed,
 redistributable fixtures; keep raw saves, player identifiers, names and member
 paths out of fixtures, public reports, CI artifacts and uploads.

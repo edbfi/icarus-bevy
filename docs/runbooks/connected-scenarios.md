@@ -9,6 +9,8 @@ Synthetic: time only (F-895).
    `steamcmd +@sSteamCmdForcePlatformType windows +force_install_dir $PWD/icarus-server-live +login anonymous +app_update 2089300 validate +quit`.
    Rename: `icarus-server-<buildid>`; `tools/reference_inventory.py`;
    `tools/release_watch.py pin`. Client/server: Steam current public build.
+   After the pin move merges, `tools/install_retention.py status` and the
+   [retention steps](../../.agents/rules/storage.md#server-installs).
 2. `tools/run_reference_connected.py`: case `network_profile.mode: connected`;
    session scope `reference-connected`, install/executable/hash, case-local
    `<prospect>.json` copy/hash, `scenario_id`, `shutdown_if_not_joined_seconds`,
