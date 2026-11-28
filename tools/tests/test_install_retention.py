@@ -283,8 +283,18 @@ class ApplyTests(Fixture):
             raise ProtectedPathsError("invented: journal unreadable")
 
         outcomes = self.apply(manifest, 106, retention.Guards(pin=lambda _root: 106, protected=unknown, live=no_processes))
-        self.assertTrue(all(outcome.result == "skipped" for outcome in outcomes))
+        self.assertTrue(all(outcome.result.startswith("skipped: rule fail: protected paths unknown") for outcome in outcomes))
         self.assertTrue((self.root / "icarus-server-101/Engine").exists())
+
+    def test_an_unreadable_app_manifest_skips_rows_and_the_run_continues(self) -> None:
+        manifest = self.ready()
+        broken = self.root / "work/a-20261107/official" / retention.ACF
+        _ = broken.write_text("no build here\n")
+        os.utime(broken, (OLD, OLD))
+        outcomes = self.apply(manifest, 106)
+        self.assertTrue(outcomes)
+        self.assertTrue(all(outcome.result.startswith("skipped: rule fail:") for outcome in outcomes))
+        self.assertTrue((self.root / "icarus-server-101/Engine").exists(), "discovery fails closed for every row")
 
     def test_a_live_process_skips_its_install(self) -> None:
         manifest = self.ready()

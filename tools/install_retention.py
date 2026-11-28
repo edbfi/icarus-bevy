@@ -595,24 +595,24 @@ def apply(root: Path, manifest: Path, authorization: str, *, guards: Guards | No
     protected = work_gc.PathIndex(())
     pin = 0
     for row in rows:
-        installs, _notices = discover(root)
-        owner = next((item.path for item in installs if work_gc.is_within(row.path, item.path)), row.path)
-        problem = ""
-        if owner != loaded_for:
-            # The protected set takes seconds to read: it is refreshed for each install, not each row.
-            try:
-                protected = work_gc.PathIndex(guards.protected(root))
+        try:
+            installs, _notices = discover(root)
+            owner = next((item.path for item in installs if work_gc.is_within(row.path, item.path)), row.path)
+            if owner != loaded_for:
+                # The protected set takes seconds to read: it is refreshed for each install, not each row.
+                loaded_for = None
+                try:
+                    protected = work_gc.PathIndex(guards.protected(root))
+                except paths.ProtectedPathsError as error:
+                    raise RetentionError(f"protected paths unknown: {error}") from error
                 pin = guards.pin(root)
                 loaded_for = owner
-            except (paths.ProtectedPathsError, RetentionError) as error:
-                problem = f"protected paths or pin unknown: {error}"
-                loaded_for = None
-        if problem:
-            checks, result = {"protected-paths": f"fail: {problem}"}, "skipped"
-        else:
             checks, _install = recheck(root, row, guards, protected, pin, frozenset(touched))
-            failed = next((f"{name} {value}" for name, value in checks.items() if value.startswith("fail")), None)
-            result = f"skipped: {failed}" if failed else "removed"
+        except RetentionError as error:
+            # An unreadable pin, protected set or app manifest holds the row; the others are still tried.
+            checks = {"rule": f"fail: {error}"}
+        failed = next((f"{name} {value}" for name, value in checks.items() if value.startswith("fail")), None)
+        result = f"skipped: {failed}" if failed else "removed"
         date = datetime.fromtimestamp(guards.now(), UTC).isoformat(timespec="seconds")
         if result == "removed":
             durable_line(receipt, {"date": date, "path": str(row.path), "row": row.tsv(), "result": "attempt", "checks": checks})
