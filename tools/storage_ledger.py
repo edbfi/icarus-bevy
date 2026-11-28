@@ -67,7 +67,7 @@ from typing import TypeIs, cast
 GIB = 1 << 30
 
 # ---------------------------------------------------------------------------
-# Policy constants, approved by the owner on 2026-11-28 (M-1655). Changing them is a reviewed decision.
+# Policy constants, approved by the owner on 2026-11-28 (F-1295, M-1655). Changing them is a reviewed decision.
 # ---------------------------------------------------------------------------
 
 OK_FREE = 55 * GIB

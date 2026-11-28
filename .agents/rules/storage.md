@@ -20,6 +20,20 @@ growth across active cases, copied binaries, official installations and all
 worktree targets. Existing per-case limits and the 30 GiB floor still apply;
 reporting does not reserve space or authorize an experiment.
 
+A daily storage ledger (`tools/storage_ledger.py`, installed per the
+[storage runbook](../../docs/runbooks/storage.md#daily-storage-ledger)) grades
+the host; `python3 -m tools.memory status` prints its latest line. Thresholds
+(F-1295): at least 55 GiB free is `ok`; 45 to 55 GiB free, used space more than
+20 GiB above the newest entry at least seven days old, or a checkout Git no
+longer lists is a `warning`; below 45 GiB free is an `alert`; missing or stale
+system-root data is `incomplete`. An agent starting work on a `warning` plans
+its growth against the free space and names the warning in its report; on an
+`alert`, it runs the storage report and raises it with the owner before
+downloads, builds or experiments; on `incomplete`, or a line marked `STALE`, it
+does not treat the space as known and runs the storage report. The ledger
+deletes nothing; an unregistered checkout is reported to the owner, never
+removed.
+
 At session close, record which outputs must remain, which are reproducible
 scratch, their owner and reproduction inputs. Run the report; reconcile stale
 case states with their owners rather than closing them by age. At milestones,
