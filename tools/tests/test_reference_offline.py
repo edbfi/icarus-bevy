@@ -600,6 +600,13 @@ class KeptInstallTests(unittest.TestCase):
             fixture.binding = fixture.kept.binding(string_field(fixture.session, "authorization_source"), release=False)
             fixture.write_binding()
             self.assertEqual(fixture.approve().intake, intake)
+            # A scope may not state a release the session leaves unbound: nothing would check it.
+            unbound_scope = fixture.scope.read_text()
+            _ = fixture.scope.write_text(unbound_scope + "- release: 9.9.9-unchecked\n")
+            fixture.session.update(scope_sha256=digest(fixture.scope))
+            fixture.write()
+            with self.assertRaisesRegex(ValueError, "scope states reference_input.release"):
+                _ = fixture.approve()
             fixture.binding = fixture.kept.binding(string_field(fixture.session, "authorization_source"))
             fixture.write_binding()
             del fixture.records.releases[fixture.kept.build_id]
@@ -628,6 +635,17 @@ class KeptInstallTests(unittest.TestCase):
                         fixture.kept.identifier, path, digest(fixture.manifest))
                     with self.assertRaisesRegex(ValueError, "intake manifest"):
                         _ = fixture.approve()
+
+    def test_a_file_in_place_of_a_listed_directory_reads_as_a_missing_file(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = IntakeFixture(directory)
+            parent = fixture.reference.parent
+            self.assertNotEqual(parent, fixture.install)
+            fixture.reference.unlink()
+            parent.rmdir()
+            _ = parent.write_bytes(b"in the way")
+            with self.assertRaisesRegex(ValueError, "incomplete: 1 of 3 listed files are missing; a reduced install"):
+                _ = fixture.approve()
 
     def test_a_reduced_or_incomplete_install_is_refused_before_hashing(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

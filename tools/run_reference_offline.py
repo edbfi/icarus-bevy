@@ -102,8 +102,12 @@ def validate_offline_scope(scope: Path) -> None:
     validate_scope_text(scope.read_text())
 
 
-def validate_scope_text(scope: str, intake: dict[str, str] | None = None, mode: str = "offline") -> None:
-    """Check the project runtime contract in the case's Markdown scope file."""
+def validate_scope_text(scope: str, intake: dict[str, str] | None = None, mode: str = "offline",
+                        unbound: tuple[str, ...] = ()) -> None:
+    """Check the project runtime contract in the case's Markdown scope file.
+
+    ``unbound`` names ``reference_input`` fields the session does not bind; the scope may not state them either.
+    """
     required = {("auth", "status"): "granted",
                 ("network_profile", "mode"): mode,
                 ("signoff", "ready_for_act"): "true"}
@@ -116,6 +120,8 @@ def validate_scope_text(scope: str, intake: dict[str, str] | None = None, mode: 
             section = line[3:].strip().lower()
         elif match := re.fullmatch(r"\s*-\s+([a-z_][a-z0-9_]*):\s*(.*?)\s*", line):
             key = (section, match[1])
+            if section == "reference_input" and match[1] in unbound:
+                raise ValueError(f"scope states reference_input.{match[1]}, which the session does not bind")
             if key in required:
                 if key in fields:
                     raise ValueError(f"duplicate scope field: {section}.{match[1]}")
@@ -156,7 +162,8 @@ def approved_intake(intake: reference_intake.Intake, scope: str, session: JsonOb
     reference = {key: string_field(session, key)
                  for key in ("reference_root", "reference_executable", "reference_sha256")}
     validate_scope_text(scope, {**expected, **reference, "status": "granted", "authorization_source": source,
-                                "build_id": str(intake.build_id)}, mode)
+                                "build_id": str(intake.build_id)}, mode,
+                        unbound=() if "release" in expected else ("release",))
     if (reference["reference_root"] != str(intake.root)
             or reference["reference_executable"] != str(intake.root / REFERENCE_EXE)
             or reference["reference_sha256"] != intake.files[REFERENCE_EXE]):

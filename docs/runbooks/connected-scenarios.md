@@ -18,7 +18,7 @@ Synthetic: time only (F-895).
    New release: fetch into a new case's `work/<case>/official`
    (`steamcmd +@sSteamCmdForcePlatformType windows +force_install_dir $PWD/work/<case>/official +login anonymous +app_update 2089300 validate +quit`),
    write its complete manifest from the repository root
-   (`find work/<case>/official -type f -print0 | sort -z | xargs -0 sha256sum > work/<case>/intake/official-fixity.sha256`),
+   (`mkdir -p work/<case>/intake`, then `find work/<case>/official -type f -print0 | sort -z | xargs -0 sha256sum > work/<case>/intake/official-fixity.sha256`),
    record it (`memory evidence add`), then `tools/release_watch.py pin`.
    Client/server: Steam current public build.
 2. `tools/run_reference_connected.py`: case `network_profile.mode: connected`;

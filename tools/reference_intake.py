@@ -259,7 +259,8 @@ def read_intake(repo: Path, executable: Path, identifier: str, records: Records)
     for relative in files:
         try:
             info = os.lstat(root / relative)
-        except FileNotFoundError:
+        except (FileNotFoundError, NotADirectoryError):
+            # A file where a listed directory should be is the same finding: the listed file is not there.
             missing += 1
             continue
         if not stat.S_ISREG(info.st_mode):
