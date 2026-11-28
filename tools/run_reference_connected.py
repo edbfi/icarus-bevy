@@ -14,6 +14,13 @@ sidecar then shares only the server container's network namespace, records
 the game and query UDP ports with tcpdump as an unprivileged user, and is
 stopped before the server; a capture reaching its cap is stopped early.
 
+`--reference-input M-<digits>` selects a kept install by the evidence record of
+its complete sha256 manifest, as the offline launcher does: the whole tree is
+hashed on the host, mounted without recursive binds, and rechecked inside the
+container before the server runs, through the pinned local Docker socket.
+Without it, the session names a repository-root `icarus-server-<buildid>`
+install and only its executable is hashed.
+
 `connection_method: "direct"` writes an Engine.ini turning off
 `bUseSteamNetworking` and `bAllowP2PPacketRelay` and selects `IpNetDriver`.
 The switches advertise `CONMETHOD=Direct`; the driver selection opens the
@@ -43,10 +50,11 @@ import uuid
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from tools import reference_intake
 from tools.run_reference_offline import (IMAGE, PLAYER_DATA, PROSPECT_FILE, PROSPECTS, REFERENCE_EXE,
-    SERVER_SETTINGS, Budget, available_memory, cleanup_container, digest, owned_container, regular_path,
-    unredirected)
-from tools.runtime_types import JsonObject, integer_field, json_object, parse_container_state, parse_json, string_field
+    SERVER_SETTINGS, Budget, approved_intake, available_memory, cleanup_container, digest, guarded_command,
+    owned_container, regular_path, scope_bytes, selected_intake, unredirected, validate_scope_text, verified_tree)
+from tools.runtime_types import JsonObject, JsonValue, integer_field, json_object, parse_container_state, parse_json, string_field
 
 GAME_PORT = 17777
 QUERY_PORT = 27015
@@ -87,25 +95,11 @@ class Arguments(argparse.Namespace):
     case_root: str = ""
     session: str = ""
     run_name: str = ""
+    reference_input: str | None = None
 
 
 def validate_connected_scope(scope: Path) -> None:
-    required = {("auth", "status"): "granted", ("network_profile", "mode"): "connected",
-                ("signoff", "ready_for_act"): "true"}
-    fields: dict[tuple[str, str], str] = {}
-    section = ""
-    for line in scope.read_text().splitlines():
-        if line.startswith("## "):
-            section = line[3:].strip().lower()
-        elif match := re.fullmatch(r"\s*-\s+([a-z_]+):\s*(.*?)\s*", line):
-            key = (section, match[1])
-            if key in required:
-                if key in fields:
-                    raise ValueError(f"duplicate scope field: {section}.{match[1]}")
-                fields[key] = match[2].lower()
-    for key, expected in required.items():
-        if fields.get(key) != expected:
-            raise ValueError(f"scope {'.'.join(key)} must be {expected}")
+    validate_scope_text(scope.read_text(), mode="connected")
 
 
 @dataclass(frozen=True)
@@ -125,12 +119,18 @@ class ApprovedRun:
     capture_image: str | None = None
     capture_max_bytes: int = 0
     direct: bool = False
+    intake: reference_intake.Intake | None = None
 
 
-def validate_session(root: Path, args: Arguments, now: datetime.datetime) -> ApprovedRun:
+def validate_session(root: Path, args: Arguments, now: datetime.datetime,
+                     records: reference_intake.Records | None = None) -> ApprovedRun:
     case = unredirected(Path(args.case_root))
     if not case.is_dir() or not case.is_relative_to(root / "work") or case == root / "work":
         raise ValueError("case must be an existing directory below work")
+    intake = None
+    if args.reference_input is not None:
+        records = records if records is not None else reference_intake.JournalRecords(root)
+        intake = selected_intake(root, case, args.reference_input, records)
     session_path = regular_path(Path(args.session))
     scope = regular_path(case / "scope.md")
     if not session_path.is_relative_to(case):
@@ -139,27 +139,40 @@ def validate_session(root: Path, args: Arguments, now: datetime.datetime) -> App
         raw = stream.read(65537)
     if len(raw) > 65536:
         raise ValueError("session exceeds 64 KiB")
-    session = json_object(parse_json(raw))
+    session = json_object(parse_json(raw, unique_keys=args.reference_input is not None))
     if string_field(session, "scope") != "reference-connected":
         raise ValueError("session does not authorize reference-connected")
     if not string_field(session, "authorization_source").strip():
         raise ValueError("authorization_source must identify the current instruction")
     if string_field(session, "case_root") != str(case) or string_field(session, "image") != IMAGE:
         raise ValueError("session case/image binding mismatch")
-    reference = unredirected(Path(string_field(session, "reference_root")))
-    if reference.parent != root or re.fullmatch(r"icarus-server-[0-9]+", reference.name) is None:
-        raise ValueError("reference_root must be a fetched icarus-server-<buildid> install")
-    executable = regular_path(reference / REFERENCE_EXE)
-    if string_field(session, "reference_executable") != str(executable):
-        raise ValueError("session reference binding mismatch")
+    checks: list[tuple[str, Path]] = []
+    if intake is None:
+        if "reference_input" in session:
+            raise ValueError("reference intake binding requires explicit --reference-input")
+        reference = unredirected(Path(string_field(session, "reference_root")))
+        if reference.parent != root or re.fullmatch(r"icarus-server-[0-9]+", reference.name) is None:
+            raise ValueError("reference_root must be a fetched icarus-server-<buildid> install")
+        executable = regular_path(reference / REFERENCE_EXE)
+        if string_field(session, "reference_executable") != str(executable):
+            raise ValueError("session reference binding mismatch")
+        checks.extend((("scope_sha256", scope), ("reference_sha256", executable)))
+    elif "reference_input" not in session:
+        raise ValueError("session does not approve the selected reference input")
+    else:
+        reference = intake.root
     save_input = regular_path(Path(string_field(session, "save_input")))
     if not save_input.is_relative_to(case) or PROSPECT_FILE.fullmatch(save_input.name) is None:
         raise ValueError("save input must be a case-local <prospect>.json file")
-    for field, path in (("scope_sha256", scope), ("reference_sha256", executable), ("save_input_sha256", save_input)):
+    checks.append(("save_input_sha256", save_input))
+    for field, path in checks:
         expected = string_field(session, field)
         if re.fullmatch(r"[0-9a-f]{64}", expected) is None or expected != digest(path):
             raise ValueError(f"{field} mismatch")
-    validate_connected_scope(scope)
+    if intake is None or records is None:
+        validate_connected_scope(scope)
+    else:
+        approved_intake(intake, scope_bytes(scope, session), session, records, mode="connected")
     scenario = string_field(session, "scenario_id")
     if SCENARIO_ID.fullmatch(scenario) is None:
         raise ValueError("scenario_id must be short lowercase alphanumeric/hyphens")
@@ -202,7 +215,7 @@ def validate_session(root: Path, args: Arguments, now: datetime.datetime) -> App
         raise ValueError("session is future, expired or has insufficient approved time")
     return ApprovedRun(case, session, hashlib.sha256(raw).hexdigest(), reference, save_input, scenario,
                        not_joined, empty, players, observation, lifetime, max_runs, capture_image,
-                       capture_max_bytes, direct)
+                       capture_max_bytes, direct, intake)
 
 
 @contextmanager
@@ -234,8 +247,12 @@ def server_settings(approved: ApprovedRun, password: str) -> str:
 
 
 def prepare_launch(root: Path, approved: ApprovedRun, run: Path, name: str, token: str,
-                   password: str) -> list[str]:
+                   password: str, tree: reference_intake.TreeIdentity | None = None) -> list[str]:
+    if (tree is None) != (approved.intake is None):
+        raise ValueError("intake launch requires a verified install identity")
     home = run / "home"
+    if tree is not None:
+        home.mkdir(mode=0o700)
     relative = PROSPECTS / approved.save_input.name
     (home / relative).parent.mkdir(parents=True)
     _ = shutil.copyfile(approved.save_input, home / relative)
@@ -263,6 +280,11 @@ def prepare_launch(root: Path, approved: ApprovedRun, run: Path, name: str, toke
               '-UserDir="Z:/home/container/Icarus" -Log '
               f'-SteamServerName="{server_name}" -PORT={GAME_PORT} -QueryPort={QUERY_PORT} '
               f'-LoadProspect={approved.save_input.stem}')
+    reference_mount = f"type=bind,src={approved.reference},dst=/reference,readonly"
+    home_mount = f"type=bind,src={home},dst=/home/container"
+    if tree is not None:
+        reference_mount += ",bind-recursive=disabled"
+        home_mount += ",bind-recursive=disabled"
     argv = ["docker", "run", "--detach", "--pull", "never", "--name", name,
             "--label", "icarus.research.run=" + name,
             "--label", "icarus.research.owner=" + token, "--cidfile", str(run / "container.cid"),
@@ -272,15 +294,21 @@ def prepare_launch(root: Path, approved: ApprovedRun, run: Path, name: str, toke
             "--security-opt", "no-new-privileges", "--memory", "6g", "--cpus", "2",
             "--pids-limit", "512", "--shm-size", "256m",
             "--tmpfs", "/tmp:rw,exec,nosuid,size=1g", "--tmpfs", "/run:rw,nosuid,size=16m",
-            "--mount", f"type=bind,src={approved.reference},dst=/reference,readonly",
-            "--mount", f"type=bind,src={home},dst=/home/container", "--workdir", "/reference",
+            "--mount", reference_mount, "--mount", home_mount, "--workdir", "/reference",
             "--env", "SteamAppId=1149460", "--env", "SteamGameId=1149460",
             "--env", "STEAM_COMPAT_DATA_PATH=/home/container/proton-prefix",
-            "--env", "STEAM_COMPAT_CLIENT_INSTALL_PATH=/home/container",
-            IMAGE, "/bin/bash", "-lc", launch]
+            "--env", "STEAM_COMPAT_CLIENT_INSTALL_PATH=/home/container"]
     helpers = [Path(__file__), root / "tools/run_reference_offline.py", root / "tools/runtime_types.py"]
+    binding = "executable_only_not_full_tree"
+    if tree is None or approved.intake is None:
+        argv += [IMAGE, "/bin/bash", "-lc", launch]
+    else:
+        argv += guarded_command(tree, home, None, token, launch)
+        helpers += [root / "tools/reference_intake.py", root / "tools/sha256_manifest.py"]
+        binding = f"{approved.intake.evidence}_full_tree"
+    record_argv: list[JsonValue] = list(reference_intake.local_docker_argv(argv) if tree is not None else argv)
     record: JsonObject = {
-        "time": datetime.datetime.now(datetime.UTC).isoformat(), "argv": list(argv),
+        "time": datetime.datetime.now(datetime.UTC).isoformat(), "argv": record_argv, "reference_binding": binding,
         "server_name": server_name, "join_password_sha256": hashlib.sha256(password.encode()).hexdigest(),
         "timeout_seconds": approved.lifetime_seconds, "observation_seconds": approved.observation_seconds,
         "approval": approved.session, "session_sha256": approved.session_sha256,
@@ -330,14 +358,19 @@ def returned_to_lobby(log: str) -> bool:
 
 
 def observe(approved: ApprovedRun, run: Path, name: str, token: str, argv: list[str]) -> JsonObject:
+    bound = approved.intake is not None
+    if bound:
+        reference_intake.verify_local_dockerd()
+        if available_memory() < 3 * 1024**3 or shutil.disk_usage(approved.case).free < 30 * 1024**3:
+            raise RuntimeError("resource floor reached before container launch")
     start = time.monotonic()
     now = datetime.datetime.now(datetime.UTC)
     end = datetime.datetime.fromisoformat(string_field(approved.session, "end_utc"))
     remaining = (end - now).total_seconds()
     if remaining <= approved.observation_seconds + CLEANUP_SECONDS:
         raise ValueError("session has insufficient approved time at launch")
-    budget = Budget(start + min(approved.lifetime_seconds, remaining))
-    observation = Budget(start + approved.observation_seconds)
+    budget = Budget(start + min(approved.lifetime_seconds, remaining), local_docker=bound)
+    observation = Budget(start + approved.observation_seconds, local_docker=bound)
 
     def interrupted(_signum: int, _frame: FrameType | None) -> None:
         raise KeyboardInterrupt("connected observation interrupted")
@@ -373,12 +406,16 @@ def observe(approved: ApprovedRun, run: Path, name: str, token: str, argv: list[
                     raise RuntimeError("capture sidecar did not start writing its capture")
                 time.sleep(1)
         log = run / "home" / SERVER_LOG
+        verified = not bound
+        receipt = run / "home" / reference_intake.MOUNT_RECEIPT
         with (run / "resource-samples.jsonl").open("x") as samples:
             while time.monotonic() < observation.deadline:
                 if available_memory() < 3 * 1024**3 or shutil.disk_usage(approved.case).free < 30 * 1024**3:
                     raise RuntimeError("resource floor reached during observation")
                 inspected = observation.run(["docker", "inspect", container])
                 _ = owned_container(inspected.stdout, name, token, container)
+                if not verified:
+                    verified = reference_intake.mount_verified(receipt, token)
                 # A server exit can take the shared namespace and the sidecar
                 # with it; record the exit before judging the sidecar.
                 if not parse_container_state(inspected.stdout).running:
@@ -400,6 +437,8 @@ def observe(approved: ApprovedRun, run: Path, name: str, token: str, argv: list[
                                                    "{{json .}}", container]).stdout)
                 samples.flush()
                 time.sleep(min(5, max(0, observation.deadline - time.monotonic())))
+        if not verified and not reference_intake.mount_verified(receipt, token):
+            raise RuntimeError("container did not verify its reference mount before execution")
         _ = (run / "observed.json").write_text(json.dumps({"seconds": time.monotonic() - start, "ended": ended}) + "\n")
     finally:
         try:
@@ -441,6 +480,8 @@ def main() -> None:
     _ = parser.add_argument("--case-root", required=True)
     _ = parser.add_argument("--session", required=True)
     _ = parser.add_argument("--run-name", required=True)
+    _ = parser.add_argument("--reference-input", metavar="M-<digits>",
+                            help="evidence record of a kept install's complete sha256 manifest")
     args = parser.parse_args(namespace=Arguments())
     root = Path(__file__).resolve().parents[1]
     approved = validate_session(root, args, datetime.datetime.now(datetime.UTC))
@@ -450,7 +491,10 @@ def main() -> None:
         token = uuid.uuid4().hex
         name = "icarus-connected-" + token
         password = secrets.token_hex(4)
-        argv = prepare_launch(root, approved, run, name, token, password)
+        tree = None
+        if approved.intake is not None:
+            tree = verified_tree(approved.session, approved.intake, approved.lifetime_seconds)
+        argv = prepare_launch(root, approved, run, name, token, password, tree)
         if validate_session(root, args, datetime.datetime.now(datetime.UTC)) != approved:
             raise RuntimeError("session changed during preparation")
         print(json.dumps({"run": str(run), "server_name": "icarus-research-" + approved.scenario,

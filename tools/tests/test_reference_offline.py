@@ -16,13 +16,14 @@ import tempfile
 import time
 import unittest
 from unittest.mock import Mock, patch
-from typing import final
+from typing import final, override
 
 from tools import reference_intake
 from tools.run_reference_offline import (IMAGE, REFERENCE_EXE, ApprovedRun, Arguments, Budget,
     cleanup_container, digest, observe, observe_and_record, owned_container, prepare_launch,
     record_save_outputs, reserve_run, revalidate, validate_session)
-from tools.runtime_types import JsonObject, json_object, parse_json
+from tools.runtime_types import JsonObject, json_object, parse_json, string_field
+from tools.tests.kept_install_fixtures import FakeRecords, KeptInstall, app_manifest
 
 CONTAINER = "a" * 64
 NAME = "icarus-offline-authored"
@@ -255,36 +256,24 @@ class SessionTests(unittest.TestCase):
 class IntakeFixture(Fixture):
     def __init__(self, directory: str) -> None:
         super().__init__(directory)
-        intake_case = self.root / "work/issue284-release-20261113"
-        self.manifest: Path = intake_case / "intake/official-fixity.sha256"
-        self.manifest.parent.mkdir(parents=True)
-        self.install: Path = intake_case / "official"
-        self.reference = self.install / REFERENCE_EXE
-        self.reference.parent.mkdir(parents=True)
-        _ = self.reference.write_bytes(b"authored server fixture")
-        self.data: Path = self.install / "authored data.test"
-        _ = self.data.write_bytes(b"authored package fixture")
-        self.downloading: Path = self.install / "steamapps/downloading"
-        self.downloading.mkdir(parents=True)
-        self.steam_temp: Path = self.install / "steamapps/temp"
-        self.steam_temp.mkdir()
-        app_manifest = self.install / "steamapps/appmanifest_2089300.acf"
-        _ = app_manifest.write_bytes(b"authored Steam app manifest fixture")
-        self.manifest_body: str = "".join(f"{digest(path)}  {path.relative_to(self.root)}\n"
-                                         for path in (self.reference, self.data, app_manifest))
+        self.kept: KeptInstall = KeptInstall(self.root)
+        self.records: FakeRecords = self.kept.records
+        self.manifest: Path = self.kept.manifest
+        self.install: Path = self.kept.install
+        self.reference = self.kept.reference
+        self.data: Path = self.kept.data
+        self.downloading: Path = self.kept.downloading
+        self.steam_temp: Path = self.kept.steam_temp
+        self.manifest_body: str = self.kept.manifest_body
         self.scope_base: str = self.scope.read_text()
-        self.args.reference_input = reference_intake.EVIDENCE
+        self.args.reference_input = self.kept.identifier
         self.session.update(reference_root=str(self.install), reference_executable=str(self.reference),
                             reference_sha256=digest(self.reference))
-        self.binding: JsonObject = {
-            "evidence": reference_intake.EVIDENCE, "build_id": reference_intake.BUILD_ID,
-            "release": reference_intake.RELEASE, "manifest": str(self.manifest),
-            "authorization_source": self.session["authorization_source"],
-        }
-        self.write_manifest(self.manifest_body)
+        self.binding: JsonObject = self.kept.binding(string_field(self.session, "authorization_source"))
+        self.write_binding()
 
     def write_manifest(self, body: str) -> None:
-        _ = self.manifest.write_text(body)
+        self.kept.write_manifest(body)
         self.binding["manifest_sha256"] = digest(self.manifest)
         self.write_binding()
 
@@ -301,9 +290,12 @@ class IntakeFixture(Fixture):
         self.session.update(allowed_modes=["startup", "handshake"], probe=str(self.probe), probe_sha256=digest(self.probe))
         self.write_binding()
 
+    @override
+    def approve(self) -> ApprovedRun:
+        return validate_session(self.root, self.args, self.now, self.records)
+
     def get_intake(self) -> reference_intake.Intake:
-        with patch.object(reference_intake, "MANIFEST_SHA256", self.binding["manifest_sha256"]):
-            intake = self.approve().intake
+        intake = self.approve().intake
         if intake is None:
             raise AssertionError("expected intake approval")
         return intake
@@ -313,70 +305,67 @@ class IntakeTests(unittest.TestCase):
     def test_intake_requires_opt_in_and_current_scope_and_session(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             fixture = IntakeFixture(directory)
-            checksum = fixture.binding["manifest_sha256"]
-            with patch.object(reference_intake, "MANIFEST_SHA256", checksum):
-                self.assertEqual(fixture.approve().reference, fixture.install)
-                for selector in (None, str(fixture.install), "M-0000"):
-                    fixture.args.reference_input = selector
-                    with self.assertRaisesRegex(ValueError, "reference input|reference intake"):
-                        _ = fixture.approve()
-                fixture.args.reference_input = reference_intake.EVIDENCE
-                replacements: list[JsonObject] = [
-                    {"manifest": str(fixture.case / fixture.manifest.name)}, {"manifest_sha256": "0" * 64},
-                    {"release": "other"}, {"build_id": "26613688"}, {"build_id": 26613689},
-                    {"authorization_source": " "}, {"authorization_source": "other scope source"},
-                ]
-                for replacement in replacements:
-                    with self.subTest(replacement=replacement):
-                        fixture.write({"reference_input": {**fixture.binding, **replacement}})
-                        with self.assertRaisesRegex(ValueError, "intake|build_id|authorization_source"):
-                            _ = fixture.approve()
-                incomplete_binding = dict(fixture.binding)
-                del incomplete_binding["authorization_source"]
-                fixture.write({"reference_input": incomplete_binding})
-                with self.assertRaisesRegex(ValueError, "authorization_source"):
+            self.assertEqual(fixture.approve().reference, fixture.install)
+            for selector in (None, str(fixture.install), "M-0000"):
+                fixture.args.reference_input = selector
+                with self.assertRaisesRegex(ValueError, "reference input|reference intake"):
                     _ = fixture.approve()
-                fixture.write()
-                valid = fixture.scope.read_text()
-                for body in (fixture.scope_base, valid.replace("granted", "pending"),
-                             valid + "- manifest_sha256: alternate\n"):
-                    _ = fixture.scope.write_text(body)
-                    fixture.write({"scope_sha256": digest(fixture.scope)})
-                    with self.assertRaisesRegex(ValueError, "scope"):
+            fixture.args.reference_input = fixture.kept.identifier
+            replacements: list[JsonObject] = [
+                {"manifest": str(fixture.case / fixture.manifest.name)}, {"manifest_sha256": "0" * 64},
+                {"release": "other"}, {"build_id": str(fixture.kept.build_id)}, {"build_id": fixture.kept.build_id + 1},
+                {"authorization_source": " "}, {"authorization_source": "other scope source"},
+            ]
+            for replacement in replacements:
+                with self.subTest(replacement=replacement):
+                    fixture.write({"reference_input": {**fixture.binding, **replacement}})
+                    with self.assertRaisesRegex(ValueError, "intake|build_id|authorization_source"):
                         _ = fixture.approve()
-                fixture.write_binding()
-                _ = fixture.path.write_text(fixture.path.read_text().replace('"evidence":', '"evidence": "other", "evidence":'))
-                with self.assertRaisesRegex(ValueError, "duplicate JSON key"):
+            incomplete_binding = dict(fixture.binding)
+            del incomplete_binding["authorization_source"]
+            fixture.write({"reference_input": incomplete_binding})
+            with self.assertRaisesRegex(ValueError, "authorization_source"):
+                _ = fixture.approve()
+            fixture.write()
+            valid = fixture.scope.read_text()
+            for body in (fixture.scope_base, valid.replace("granted", "pending"),
+                         valid + "- manifest_sha256: alternate\n"):
+                _ = fixture.scope.write_text(body)
+                fixture.write({"scope_sha256": digest(fixture.scope)})
+                with self.assertRaisesRegex(ValueError, "scope"):
                     _ = fixture.approve()
-                for field, value in (("reference_root", str(fixture.case)),
-                                     ("reference_root", str(fixture.install) + "/"),
-                                     ("reference_executable", str(fixture.data)), ("reference_sha256", "0" * 64)):
-                    previous = fixture.session[field]
-                    fixture.session[field] = value
-                    fixture.write_binding()
-                    with self.assertRaisesRegex(ValueError, "executable/root"):
-                        _ = fixture.approve()
-                    fixture.session[field] = previous
+            fixture.write_binding()
+            _ = fixture.path.write_text(fixture.path.read_text().replace('"evidence":', '"evidence": "other", "evidence":'))
+            with self.assertRaisesRegex(ValueError, "duplicate JSON key"):
+                _ = fixture.approve()
+            for field, value in (("reference_root", str(fixture.case)),
+                                 ("reference_root", str(fixture.install) + "/"),
+                                 ("reference_executable", str(fixture.data)), ("reference_sha256", "0" * 64)):
+                previous = fixture.session[field]
+                fixture.session[field] = value
                 fixture.write_binding()
-                for case in (fixture.install.parent, fixture.manifest.parent, fixture.install, fixture.downloading):
-                    with self.subTest(case=case):
-                        fixture.args.case_root = str(case)
-                        with self.assertRaisesRegex(ValueError, "runtime case must be separate"):
-                            _ = fixture.approve()
+                with self.assertRaisesRegex(ValueError, "executable/root"):
+                    _ = fixture.approve()
+                fixture.session[field] = previous
+            fixture.write_binding()
+            for case in (fixture.install.parent, fixture.manifest.parent, fixture.install, fixture.downloading):
+                with self.subTest(case=case):
+                    fixture.args.case_root = str(case)
+                    with self.assertRaisesRegex(ValueError, "runtime case must be separate"):
+                        _ = fixture.approve()
 
     def test_manifest_requires_pinned_repository_relative_install_entries(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             fixture = IntakeFixture(directory)
             self.assertEqual(fixture.get_intake().root, fixture.install)
-            with patch.object(reference_intake, "MANIFEST_SHA256", fixture.binding["manifest_sha256"]):
-                _ = fixture.manifest.write_text(fixture.manifest_body + "\n")
-                with self.assertRaisesRegex(ValueError, "digest mismatch"):
-                    _ = fixture.approve()
-                other = fixture.manifest.rename(fixture.manifest.with_suffix(".other"))
-                fixture.manifest.symlink_to(other)
-                with self.assertRaisesRegex(ValueError, "redirected intake manifest"):
-                    _ = fixture.approve()
-                fixture.manifest.unlink()
+            _ = fixture.manifest.write_text(fixture.manifest_body + "\n")
+            with self.assertRaisesRegex(ValueError, "digest mismatch"):
+                _ = fixture.approve()
+            other = fixture.manifest.rename(fixture.manifest.with_suffix(".other"))
+            fixture.manifest.symlink_to(other)
+            with self.assertRaisesRegex(ValueError, "redirected intake manifest"):
+                _ = fixture.approve()
+            fixture.manifest.unlink()
             checksum = "a" * 64
             install = fixture.install.relative_to(fixture.root)
             for line in (fixture.manifest_body.splitlines()[0], f"{checksum}  {install}",
@@ -445,8 +434,7 @@ class IntakeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             fixture = IntakeFixture(directory)
             fixture.enable_handshake()
-            with patch.object(reference_intake, "MANIFEST_SHA256", fixture.binding["manifest_sha256"]):
-                approved = fixture.approve()
+            approved = fixture.approve()
             run = fixture.case / "run"
             run.mkdir()
             tree = reference_intake.verify_install(fixture.get_intake(), time.monotonic() + 10)
@@ -502,8 +490,7 @@ class IntakeTests(unittest.TestCase):
     def test_unverified_daemon_fails_before_any_docker_command(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             fixture = IntakeFixture(directory)
-            with patch.object(reference_intake, "MANIFEST_SHA256", fixture.binding["manifest_sha256"]):
-                approved = fixture.approve()
+            approved = fixture.approve()
             for key in ("DOCKER_CONTEXT", "DOCKER_HOST"):
                 docker = DockerFixture()
                 with (patch.dict(os.environ, {key: "unverified"}),
@@ -515,8 +502,7 @@ class IntakeTests(unittest.TestCase):
     def test_resource_floor_rechecked_before_starting_verified_intake(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             fixture = IntakeFixture(directory)
-            with patch.object(reference_intake, "MANIFEST_SHA256", fixture.binding["manifest_sha256"]):
-                approved = fixture.approve()
+            approved = fixture.approve()
             docker = DockerFixture()
             with (patch.object(reference_intake, "verify_local_dockerd"),
                   patch("tools.run_reference_offline.available_memory", return_value=0),
@@ -556,8 +542,7 @@ class IntakeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             fixture = IntakeFixture(directory)
             fixture.enable_handshake()
-            with patch.object(reference_intake, "MANIFEST_SHA256", fixture.binding["manifest_sha256"]):
-                approved = fixture.approve()
+            approved = fixture.approve()
             for receipt_at in (None, 0, approved.probe_delay_seconds + 5):
                 run = fixture.case / f"run-{receipt_at}"
                 home = run / "home"
@@ -591,6 +576,160 @@ class IntakeTests(unittest.TestCase):
                 probe_calls = [call for call in docker.calls if call[1] == "exec"]
                 self.assertEqual(len(probe_calls), 0 if receipt_at is None else 1)
                 self.assertIn(["docker", "rm", "--force", CONTAINER], docker.calls)
+
+
+class KeptInstallTests(unittest.TestCase):
+    """The general path: any kept install whose complete manifest an active accepted record names."""
+
+    def test_a_complete_kept_install_is_selected_by_its_record(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = IntakeFixture(directory)
+            approved = fixture.approve()
+            intake = approved.intake
+            if intake is None:
+                raise AssertionError("expected intake approval")
+            self.assertEqual((intake.evidence, intake.build_id, intake.root), (fixture.kept.identifier, fixture.kept.build_id, fixture.install))
+            self.assertEqual(intake.extras, {})
+            tree = reference_intake.verify_install(intake, time.monotonic() + 10)
+            run = fixture.case / "run"
+            run.mkdir()
+            _ = prepare_launch(ROOT, fixture.args, approved, run, NAME, TOKEN, tree)
+            record = json_object(parse_json((run / "invocation.json").read_text()))
+            self.assertEqual(record["reference_binding"], f"{fixture.kept.identifier}_full_tree")
+            # A binding need not name a release; one that does must be the build's accepted release record.
+            fixture.binding = fixture.kept.binding(string_field(fixture.session, "authorization_source"), release=False)
+            fixture.write_binding()
+            self.assertEqual(fixture.approve().intake, intake)
+            fixture.binding = fixture.kept.binding(string_field(fixture.session, "authorization_source"))
+            fixture.write_binding()
+            del fixture.records.releases[fixture.kept.build_id]
+            with self.assertRaisesRegex(ValueError, "no accepted release record"):
+                _ = fixture.approve()
+
+    def test_unknown_or_inactive_records_and_wrong_manifest_digests_are_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = IntakeFixture(directory)
+            for selector in ("M-9", "m-9001", "M-9001 ", "9001", "work/kept-case/official"):
+                with self.subTest(selector=selector):
+                    fixture.args.reference_input = selector
+                    with self.assertRaisesRegex(ValueError, "reference input"):
+                        _ = fixture.approve()
+            fixture.args.reference_input = fixture.kept.identifier
+            del fixture.records.records[fixture.kept.identifier]  # retired, superseded or never accepted
+            with self.assertRaisesRegex(ValueError, "not an active accepted evidence record"):
+                _ = fixture.approve()
+            fixture.records.records[fixture.kept.identifier] = reference_intake.EvidenceRecord(
+                fixture.kept.identifier, fixture.manifest.relative_to(fixture.root).as_posix(), "0" * 64)
+            with self.assertRaisesRegex(ValueError, "intake manifest digest mismatch"):
+                _ = fixture.approve()
+            for path in ("icarus-orig/manifest.sha256", "work/../work/kept-case/intake/official-fixity.sha256", "work"):
+                with self.subTest(path=path):
+                    fixture.records.records[fixture.kept.identifier] = reference_intake.EvidenceRecord(
+                        fixture.kept.identifier, path, digest(fixture.manifest))
+                    with self.assertRaisesRegex(ValueError, "intake manifest"):
+                        _ = fixture.approve()
+
+    def test_a_reduced_or_incomplete_install_is_refused_before_hashing(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = IntakeFixture(directory)
+            fixture.data.unlink()
+            with (patch.object(reference_intake, "verify_install") as hashing,
+                  self.assertRaisesRegex(ValueError, "incomplete: 1 of 3 listed files are missing; a reduced install")):
+                _ = fixture.approve()
+            hashing.assert_not_called()
+            # A manifest of the reduced tree alone still falls short of the app manifest's size on disk.
+            fixture.write_manifest(fixture.kept.body(fixture.reference, fixture.kept.app_manifest))
+            with self.assertRaisesRegex(ValueError, "incomplete: its listed files total"):
+                _ = fixture.approve()
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = IntakeFixture(directory)
+            fixture.data.unlink()
+            fixture.data.symlink_to(fixture.reference)
+            with self.assertRaisesRegex(ValueError, "symbolic links"):
+                _ = fixture.approve()
+
+    def test_the_build_comes_from_one_fully_installed_app_manifest(self) -> None:
+        size = len(b"authored server fixture") + len(b"authored package fixture")
+        for data, expected in [
+            (app_manifest(90000002, size), None),
+            (app_manifest(90000001, size, app_id="2089301"), "fully installed app"),
+            (app_manifest(90000001, size, state="6"), "fully installed app"),
+            (app_manifest(90000001, size, extra='\t"buildid"\t\t"90000003"\n'), "buildid exactly once"),
+            (app_manifest(90000001, size).replace(b'"SizeOnDisk"', b'"Size"'), "SizeOnDisk exactly once"),
+            (app_manifest(90000001, size).replace(b'"90000001"', b'"9x"'), "decimal"),
+            (app_manifest(90000001, size + 1), "incomplete"),
+        ]:
+            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as directory:
+                fixture = IntakeFixture(directory)
+                fixture.kept.write_app_manifest(data)
+                with self.assertRaisesRegex(ValueError, "app manifest digest mismatch"):
+                    _ = fixture.approve()
+                fixture.manifest_body = fixture.kept.body(fixture.reference, fixture.data, fixture.kept.app_manifest)
+                fixture.write_manifest(fixture.manifest_body)
+                if expected is None:
+                    with self.assertRaisesRegex(ValueError, "does not bind the selected reference intake"):
+                        _ = fixture.approve()
+                    fixture.kept.build_id = 90000002
+                    fixture.records.releases[90000002] = "9.0.2.1-test"
+                    fixture.binding.update(build_id=90000002, release="9.0.2.1-test")
+                    fixture.write_binding()
+                    self.assertEqual(fixture.get_intake().build_id, 90000002)
+                else:
+                    with self.assertRaisesRegex(ValueError, expected):
+                        _ = fixture.approve()
+
+    def test_manifests_listing_files_outside_one_install_are_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = IntakeFixture(directory)
+            notes = fixture.kept.case / "notes.txt"
+            _ = notes.write_text("authored notes")
+            other = fixture.root / "work/other-case/official/other.test"
+            other.parent.mkdir(parents=True)
+            _ = other.write_text("authored")
+            for body in (fixture.kept.body(notes) + fixture.manifest_body, fixture.manifest_body + fixture.kept.body(notes),
+                         fixture.manifest_body + fixture.kept.body(other), fixture.kept.body(other) + fixture.manifest_body):
+                with self.subTest(body=body):
+                    fixture.write_manifest(body)
+                    with self.assertRaisesRegex(ValueError, "outside the install"):
+                        _ = fixture.approve()
+
+    def test_an_in_tree_fixity_must_be_pinned_and_repeat_the_manifest(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = IntakeFixture(directory)
+            kept = fixture.kept
+            path = kept.add_in_tree_fixity(kept.in_tree_line(fixture.reference) + kept.in_tree_line(fixture.data))
+            intake = fixture.get_intake()
+            self.assertEqual(intake.extras, {Path("fixity.sha256"): digest(path)})
+            _ = reference_intake.verify_install(intake, time.monotonic() + 10)
+            # Changed after approval: the tree verification refuses it like any listed file.
+            _ = path.write_text(kept.in_tree_line(fixture.reference))
+            with self.assertRaisesRegex(ValueError, "digest mismatch"):
+                _ = reference_intake.verify_install(intake, time.monotonic() + 10)
+            for body, pinned, expected in [
+                (kept.in_tree_line(fixture.reference), False, "not pinned by an active evidence record"),
+                ("0" * 64 + "  authored data.test\n", True, "disagrees"),
+                (kept.in_tree_line(fixture.reference) + "0" * 64 + "  unlisted.test\n", True, "disagrees"),
+                ("./" + kept.in_tree_line(fixture.reference), True, "disagrees|noncanonical"),
+            ]:
+                with self.subTest(body=body):
+                    _ = fixture.records.records.pop("M-9002", None)
+                    _ = kept.add_in_tree_fixity(body, pinned=pinned)
+                    with self.assertRaisesRegex(ValueError, expected):
+                        _ = fixture.approve()
+            del fixture.records.records["M-9002"]
+            (fixture.install / "fixity.sha256").unlink()
+            (fixture.install / "Icarus" / "fixity.sha256").touch()
+            intake = fixture.get_intake()
+            with self.assertRaisesRegex(ValueError, "unlisted file"):
+                _ = reference_intake.verify_install(intake, time.monotonic() + 10)
+
+    def test_no_kept_build_or_record_is_special_cased_in_code(self) -> None:
+        for name in ("reference_intake.py", "run_reference_offline.py", "run_reference_connected.py"):
+            source = (ROOT / "tools" / name).read_text()
+            for token in ("M-1404", "M-1606", "M-1654", "26613688", "26635895", "26860960",
+                          "issue284-release", "release-26635895", "release-26860960", "DangerousHorizons"):
+                with self.subTest(name=name, token=token):
+                    self.assertNotIn(token, source)
 
 
 class CleanupTests(unittest.TestCase):

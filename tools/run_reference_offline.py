@@ -2,7 +2,8 @@
 """Bounded offline reference observation under an explicit current case/session.
 
 No downloads, external network, identity override, extraction or reference writes.
-Legacy bindings identify the executable; the opt-in intake binds the full tree.
+Legacy bindings identify the executable; the opt-in intake (`--reference-input M-<digits>`, a kept
+install's complete-manifest evidence record) binds the full tree.
 Docker operations share an observation deadline and reserved cleanup lifetime;
 this cannot guarantee daemon termination when the daemon or host is unavailable.
 """
@@ -101,10 +102,10 @@ def validate_offline_scope(scope: Path) -> None:
     validate_scope_text(scope.read_text())
 
 
-def validate_scope_text(scope: str, intake: dict[str, str] | None = None) -> None:
+def validate_scope_text(scope: str, intake: dict[str, str] | None = None, mode: str = "offline") -> None:
     """Check the project runtime contract in the case's Markdown scope file."""
     required = {("auth", "status"): "granted",
-                ("network_profile", "mode"): "offline",
+                ("network_profile", "mode"): mode,
                 ("signoff", "ready_for_act"): "true"}
     if intake is not None:
         required.update({("reference_input", key): value for key, value in intake.items()})
@@ -124,23 +125,38 @@ def validate_scope_text(scope: str, intake: dict[str, str] | None = None) -> Non
             raise ValueError(f"scope {'.'.join(key)} must be {expected}")
 
 
-def approved_intake(root: Path, scope: str, session: JsonObject) -> reference_intake.Intake:
+def selected_intake(root: Path, case: Path, selector: str, records: reference_intake.Records) -> reference_intake.Intake:
+    """The kept install the evidence record ``selector`` names, kept apart from the runtime case."""
+    intake = reference_intake.read_intake(root, REFERENCE_EXE, selector, records)
+    for preserved in intake.preserved_cases(root):
+        if case.is_relative_to(preserved) or preserved.is_relative_to(case):
+            raise ValueError("runtime case must be separate from the preserved intake")
+    return intake
+
+
+def approved_intake(intake: reference_intake.Intake, scope: str, session: JsonObject,
+                    records: reference_intake.Records, mode: str = "offline") -> None:
+    """The session and scope bind exactly the selected record, its manifest, build and executable."""
     binding = json_object(session["reference_input"])
-    expected = {
-        "evidence": reference_intake.EVIDENCE, "release": reference_intake.RELEASE,
-        "manifest": str(root / reference_intake.MANIFEST), "manifest_sha256": reference_intake.MANIFEST_SHA256,
-    }
+    expected = {"evidence": intake.evidence, "manifest": str(intake.manifest), "manifest_sha256": intake.manifest_sha256}
     if (any(binding.get(key) != value for key, value in expected.items())
-            or integer_field(binding, "build_id") != reference_intake.BUILD_ID):
-        raise ValueError("session does not bind the pinned reference intake")
+            or integer_field(binding, "build_id") != intake.build_id):
+        raise ValueError("session does not bind the selected reference intake")
+    if "release" in binding:
+        # Optional: when bound, it must be the accepted release record of the install's build.
+        release = records.release(intake.build_id)
+        if release is None:
+            raise ValueError(f"session binds a release, but no accepted release record names build {intake.build_id}")
+        if binding["release"] != release:
+            raise ValueError("session does not bind the selected reference intake's release")
+        expected["release"] = release
     source = binding.get("authorization_source")
     if not isinstance(source, str) or not source.strip():
         raise ValueError("reference intake authorization_source must identify the current authorization")
     reference = {key: string_field(session, key)
                  for key in ("reference_root", "reference_executable", "reference_sha256")}
     validate_scope_text(scope, {**expected, **reference, "status": "granted", "authorization_source": source,
-                                "build_id": str(reference_intake.BUILD_ID)})
-    intake = reference_intake.read_intake(root, REFERENCE_EXE)
+                                "build_id": str(intake.build_id)}, mode)
     if (reference["reference_root"] != str(intake.root)
             or reference["reference_executable"] != str(intake.root / REFERENCE_EXE)
             or reference["reference_sha256"] != intake.files[REFERENCE_EXE]):
@@ -148,7 +164,23 @@ def approved_intake(root: Path, scope: str, session: JsonObject) -> reference_in
     if unredirected(intake.root) != intake.root or not intake.root.is_dir():
         raise ValueError("intake reference root must be a canonical directory")
     _ = regular_path(intake.root / REFERENCE_EXE)
-    return intake
+
+
+def scope_bytes(scope: Path, session: JsonObject) -> str:
+    """The scope text an intake binding is checked against, read once and matched to ``scope_sha256``."""
+    with scope.open("rb") as stream:
+        raw_scope = stream.read(65537)
+    if len(raw_scope) > 65536 or hashlib.sha256(raw_scope).hexdigest() != string_field(session, "scope_sha256"):
+        raise ValueError("scope_sha256 mismatch or scope exceeds intake byte limit")
+    return raw_scope.decode("utf-8")
+
+
+def verified_tree(session: JsonObject, intake: reference_intake.Intake, lifetime: int) -> reference_intake.TreeIdentity:
+    """Hash the install within the verification window, leaving the session's lifetime for the run."""
+    start = time.monotonic()
+    end = datetime.datetime.fromisoformat(string_field(session, "end_utc"))
+    slack = (end - datetime.datetime.now(datetime.UTC)).total_seconds() - lifetime
+    return reference_intake.verify_install(intake, start + min(reference_intake.MAX_VERIFY_SECONDS, slack))
 
 
 def selected_modes(args: Arguments) -> frozenset[str]:
@@ -201,14 +233,15 @@ class ApprovedRun:
     intake: reference_intake.Intake | None = None
 
 
-def validate_session(root: Path, args: Arguments, now: datetime.datetime) -> ApprovedRun:
+def validate_session(root: Path, args: Arguments, now: datetime.datetime,
+                     records: reference_intake.Records | None = None) -> ApprovedRun:
     case = unredirected(Path(args.case_root))
     if not case.is_dir() or not case.is_relative_to(root / "work") or case == root / "work":
         raise ValueError("case must be an existing directory below work")
+    intake = None
     if args.reference_input is not None:
-        intake_dir = root / reference_intake.INTAKE_CASE
-        if case.is_relative_to(intake_dir) or intake_dir.is_relative_to(case):
-            raise ValueError("runtime case must be separate from the preserved intake")
+        records = records if records is not None else reference_intake.JournalRecords(root)
+        intake = selected_intake(root, case, args.reference_input, records)
     session_path = regular_path(Path(args.session))
     scope = regular_path(case / "scope.md")
     if not session_path.is_relative_to(case):
@@ -236,7 +269,7 @@ def validate_session(root: Path, args: Arguments, now: datetime.datetime) -> App
         if string_field(session, "reference_executable") != str(executable):
             raise ValueError("session reference binding mismatch")
         checks.extend((("scope_sha256", scope), ("reference_sha256", executable)))
-    elif args.reference_input != reference_intake.EVIDENCE or "reference_input" not in session:
+    elif "reference_input" not in session:
         raise ValueError("session does not approve the selected reference input")
     requested_modes = selected_modes(args)
     allowed = session.get("allowed_modes")
@@ -329,13 +362,8 @@ def validate_session(root: Path, args: Arguments, now: datetime.datetime) -> App
         raise ValueError("max_runs must be 1..12")
     if not start <= now < end or now + datetime.timedelta(seconds=lifetime) >= end:
         raise ValueError("session is future, expired or has insufficient approved time")
-    intake = None
-    if args.reference_input is not None:
-        with scope.open("rb") as stream:
-            raw_scope = stream.read(65537)
-        if len(raw_scope) > 65536 or hashlib.sha256(raw_scope).hexdigest() != string_field(session, "scope_sha256"):
-            raise ValueError("scope_sha256 mismatch or scope exceeds intake byte limit")
-        intake = approved_intake(root, raw_scope.decode("utf-8"), session)
+    if intake is not None and records is not None:
+        approved_intake(intake, scope_bytes(scope, session), session, records)
         reference = intake.root
     return ApprovedRun(case, session_path, session, hashlib.sha256(raw_session).hexdigest(),
                        reference, probe, save_input, shutdown, hello_version, join_seconds, initialise,
@@ -439,6 +467,14 @@ def cleanup_container(run: Path, name: str, token: str, expected_id: str | None,
     return cleanup
 
 
+def guarded_command(tree: reference_intake.TreeIdentity, home: Path, probe: Path | None, token: str,
+                    launch: str) -> list[str]:
+    """The image and command that verify the mounted tree in the container before executing ``launch``."""
+    guard = reference_intake.guard_launch(tree, home, probe, token)
+    return ["--no-healthcheck", "--env", "BASH_ENV=", IMAGE, "/bin/bash", "-c",
+            guard + "exec /bin/bash -lc " + shlex.quote(launch)]
+
+
 def prepare_launch(root: Path, args: Arguments, approved: ApprovedRun,
                    run: Path, name: str, token: str,
                    tree: reference_intake.TreeIdentity | None = None) -> list[str]:
@@ -509,14 +545,12 @@ def prepare_launch(root: Path, args: Arguments, approved: ApprovedRun,
         argv += ["--mount", f"type=bind,src={approved.probe},dst=/probes/handshake_probe,readonly"]
     helpers = [Path(__file__), root / "tools/run_reference_offline.sh", root / "tools/runtime_types.py"]
     binding = "executable_only_not_full_tree"
-    if tree is None:
+    if tree is None or approved.intake is None:
         argv += [IMAGE, "/bin/bash", "-lc", launch]
     else:
-        guard = reference_intake.guard_launch(tree, home, approved.probe if args.handshake_probe else None, token)
-        argv += ["--no-healthcheck", "--env", "BASH_ENV=", IMAGE, "/bin/bash", "-c",
-                 guard + "exec /bin/bash -lc " + shlex.quote(launch)]
+        argv += guarded_command(tree, home, approved.probe if args.handshake_probe else None, token, launch)
         helpers += [root / "tools/reference_intake.py", root / "tools/sha256_manifest.py"]
-        binding = "M-1404_full_tree"
+        binding = f"{approved.intake.evidence}_full_tree"
     record_argv: list[JsonValue] = list(reference_intake.local_docker_argv(argv) if tree is not None else argv)
     record: JsonObject = {
         "time": datetime.datetime.now(datetime.UTC).isoformat(),
@@ -672,7 +706,8 @@ def main() -> None:
     _ = parser.add_argument("--hello-probe", action="store_true")
     _ = parser.add_argument("--join-probe", action="store_true")
     _ = parser.add_argument("--initialise-probe", action="store_true")
-    _ = parser.add_argument("--reference-input", choices=[reference_intake.EVIDENCE])
+    _ = parser.add_argument("--reference-input", metavar="M-<digits>",
+                            help="evidence record of a kept install's complete sha256 manifest")
     args = parser.parse_args(namespace=Arguments())
     root = Path(__file__).resolve().parents[1]
     approved = validate_session(root, args, datetime.datetime.now(datetime.UTC))
@@ -683,10 +718,7 @@ def main() -> None:
         name = "icarus-offline-" + token
         tree = None
         if approved.intake is not None:
-            start = time.monotonic()
-            end = datetime.datetime.fromisoformat(string_field(approved.session, "end_utc"))
-            slack = (end - datetime.datetime.now(datetime.UTC)).total_seconds() - approved.lifetime_seconds
-            tree = reference_intake.verify_install(approved.intake, start + min(reference_intake.MAX_VERIFY_SECONDS, slack))
+            tree = verified_tree(approved.session, approved.intake, approved.lifetime_seconds)
         argv = prepare_launch(root, args, approved, run, name, token, tree)
         revalidate(root, args, approved)
         cleanup = observe_and_record(args, approved, run, name, token, argv)

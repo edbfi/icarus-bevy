@@ -1,7 +1,20 @@
-"""Fixity and Linux bind-mount verification for the offline M-1404 intake."""
+"""Fixity and Linux bind-mount verification for a kept official install named by its evidence record.
+
+A launcher's ``--reference-input M-<digits>`` names an evidence record whose file is a complete sha256
+manifest of one install at ``work/<case>/official``. The record must be active in ``origin/main``'s
+journal (accepted) and in this checkout's, with the same path and digest. The manifest must match the
+record's digest; every line must be a ``sha256sum`` line naming a repository-relative file inside that
+one install (a manifest that lists anything else is refused). The install's own
+``steamapps/appmanifest_2089300.acf``, itself listed, gives the build id, and the listed files other
+than it must total exactly its ``SizeOnDisk``: a reduced install (executable and PDB only) is refused
+as incomplete before any hashing. ``verify_install`` then hashes the whole tree: every file a regular
+file with one link and listed with its digest, nothing missing, nothing unlisted except one install-root
+``fixity.sha256`` that is itself pinned by an active accepted evidence record and whose every line
+repeats a manifest line (the partial in-tree fixity some intakes keep).
+"""
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import hashlib
 import os
 from pathlib import Path
@@ -11,16 +24,26 @@ import socket
 import stat
 import sys
 import time
+from typing import Protocol
 
+from tools.memory.gitio import GitError
+from tools.memory.journal import JournalError, read_git, read_tree
+from tools.memory.state import State, replay
 from tools.sha256_manifest import DIGEST_LINE
 
-EVIDENCE = "M-1404"
-INTAKE_CASE = Path("work/issue284-release-20261113")
-MANIFEST = INTAKE_CASE / "intake/official-fixity.sha256"
-INSTALL = INTAKE_CASE / "official"
-MANIFEST_SHA256 = "6c2c8ab0246918bd2eb47195cdc74e06d1c8e124d27227f9313c20b65a9bc35e"
-BUILD_ID = 26613688
-RELEASE = "3.0.36.159996-rel-DangerousHorizons"
+APP_ID = "2089300"
+APP_MANIFEST = Path(f"steamapps/appmanifest_{APP_ID}.acf")
+INSTALL_NAME = "official"
+IN_TREE_FIXITY = Path("fixity.sha256")
+EVIDENCE_ID = re.compile(r"M-[0-9]+")
+SHA256_HEX = re.compile(r"[0-9a-f]{64}")
+ACCEPTANCE_REF = "origin/main"
+MAX_MANIFEST_BYTES = 1024**2
+MAX_APP_MANIFEST_BYTES = 64 * 1024
+# A Steam app manifest value line: "key"<whitespace>"value".
+ACF_VALUE = re.compile(r'\s*"([A-Za-z]+)"\s+"([^"]*)"\s*')
+# Steam's fully-installed state flag.
+ACF_INSTALLED = "4"
 DOCKER_SOCKET = Path("/run/docker.sock")
 MOUNT_RECEIPT = ".reference-mount-verified"
 FIND_FORMAT = r"%y %D %i %s %n %T@ %C@ %P\0"
@@ -30,42 +53,231 @@ EMPTY_STEAM_DIRS = frozenset({Path("steamapps/downloading"), Path("steamapps/tem
 
 
 @dataclass(frozen=True)
+class EvidenceRecord:
+    """An active, accepted evidence record: its ID, repository-relative path and file digest."""
+
+    identifier: str
+    path: str
+    sha256: str
+
+
+class Records(Protocol):
+    """The evidence and release records a reference selection is checked against."""
+
+    def evidence(self, identifier: str) -> EvidenceRecord:
+        """The active accepted evidence record ``identifier``; raises ``ValueError`` otherwise."""
+        ...
+
+    def evidence_at(self, path: str) -> tuple[EvidenceRecord, ...]:
+        """Every active accepted evidence record whose path is the repository-relative ``path``."""
+        ...
+
+    def release(self, build_id: int) -> str | None:
+        """The accepted release record's version string for ``build_id``, if one exists."""
+        ...
+
+
+class JournalRecords:
+    """``Records`` read from ``origin/main``'s journal (accepted) and this checkout's journal, once."""
+
+    def __init__(self, root: Path) -> None:
+        self.root: Path = root
+        self._states: tuple[State, State] | None = None
+
+    def states(self) -> tuple[State, State]:
+        if self._states is None:
+            try:
+                accepted = read_git(self.root, f"{ACCEPTANCE_REF}^{{commit}}")
+                local = read_tree(self.root)
+            except (GitError, JournalError) as error:
+                raise ValueError(f"cannot read the evidence records: {error}") from error
+            union = {segment.name: segment for segment in (*accepted, *local)}
+            self._states = (replay(accepted), replay(union.values()))
+        return self._states
+
+    def evidence(self, identifier: str) -> EvidenceRecord:
+        found: list[EvidenceRecord] = []
+        for state, where in zip(self.states(), (ACCEPTANCE_REF, "this checkout"), strict=True):
+            entry = state.entries.get(identifier)
+            if entry is None or entry.record.type != "evidence":
+                raise ValueError(f"reference input {identifier} is not an evidence record in {where}")
+            if entry.conflict:
+                raise ValueError(f"reference input {identifier} has conflicting revisions in {where}")
+            status = state.status(identifier)
+            if status != "active":
+                raise ValueError(f"reference input {identifier} is {status} in {where}, not active")
+            path, sha256 = entry.record.text("path"), entry.record.text("sha256")
+            if not path or sha256 is None or SHA256_HEX.fullmatch(sha256) is None:
+                raise ValueError(f"reference input {identifier} records no path and sha256")
+            found.append(EvidenceRecord(identifier, path, sha256))
+        if found[0] != found[1]:
+            raise ValueError(f"reference input {identifier} differs between {ACCEPTANCE_REF} and this checkout")
+        return found[0]
+
+    def evidence_at(self, path: str) -> tuple[EvidenceRecord, ...]:
+        accepted, _ = self.states()
+        named: list[EvidenceRecord] = []
+        for identifier, entry in accepted.entries.items():
+            if entry.record.type == "evidence" and entry.record.text("path") == path:
+                try:
+                    named.append(self.evidence(identifier))
+                except ValueError:
+                    continue
+        return tuple(named)
+
+    def release(self, build_id: int) -> str | None:
+        accepted, _ = self.states()
+        record = accepted.release(str(build_id))
+        if record is None or accepted.status(record.id) in ("superseded", "retired"):
+            return None
+        return record.text("version_string")
+
+
+@dataclass(frozen=True)
 class Intake:
+    """A kept install checked against its record: ``files`` from the manifest, ``extras`` pinned by others."""
+
     root: Path
     files: dict[Path, str]
+    evidence: str
+    manifest: Path
+    manifest_sha256: str
+    build_id: int
+    extras: dict[Path, str] = field(default_factory=dict[Path, str])
+
+    def preserved_cases(self, repo: Path) -> tuple[Path, Path]:
+        """The case holding the install and the case holding its manifest."""
+        return self.root.parent, repo.joinpath(*self.manifest.relative_to(repo).parts[:2])
 
 
-def read_intake(repo: Path, executable: Path) -> Intake:
-    """Read the pinned manifest's repository-relative install file digests."""
-    manifest = repo / MANIFEST
-    if manifest.resolve(strict=True) != manifest:
-        raise ValueError("redirected intake manifest")
-    fd = os.open(manifest, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+def canonical_parts(text: str, what: str) -> tuple[str, ...]:
+    parts = tuple(text.split("/"))
+    if any(part in {"", ".", ".."} or "\0" in part for part in parts):
+        raise ValueError(f"noncanonical {what}")
+    return parts
+
+
+def read_bounded(path: Path, limit: int, what: str) -> bytes:
+    """A regular, unredirected file's bytes, at most ``limit``."""
+    if path.resolve(strict=True) != path:
+        raise ValueError(f"redirected {what}")
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as stream:
-        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-            raise ValueError("intake manifest must be a regular file")
-        raw = stream.read(1024**2 + 1)
-    if len(raw) > 1024**2 or hashlib.sha256(raw).hexdigest() != MANIFEST_SHA256:
-        raise ValueError("intake manifest digest mismatch")
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError(f"{what} must be a regular file with one link")
+        raw = stream.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError(f"{what} exceeds {limit} bytes")
+    return raw
 
+
+def parse_manifest(raw: bytes) -> tuple[Path, dict[Path, str]]:
+    """The install a complete manifest covers and its install-relative file digests."""
+    install: Path | None = None
     files: dict[Path, str] = {}
     for line in raw.decode("utf-8").splitlines():
         entry = DIGEST_LINE.fullmatch(line)
         if entry is None:
             raise ValueError("invalid intake digest line")
-        parts = entry[2].split("/")
-        if any(part in {"", ".", ".."} or "\0" in part for part in parts):
-            raise ValueError("noncanonical intake manifest entry")
+        parts = canonical_parts(entry[2], "intake manifest entry")
+        if install is None:
+            if len(parts) < 4 or parts[0] != "work" or parts[2] != INSTALL_NAME:
+                raise ValueError(f"manifest entry is outside the install: not under work/<case>/{INSTALL_NAME}")
+            install = Path(*parts[:3])
         path = Path(*parts)
-        if not path.is_relative_to(INSTALL) or path == INSTALL:
+        if not path.is_relative_to(install) or path == install:
             raise ValueError("manifest entry is outside the install")
-        relative = path.relative_to(INSTALL)
+        relative = path.relative_to(install)
         if relative in files:
             raise ValueError("duplicate intake digest entry")
         files[relative] = entry[1].lower()
-    if executable not in files:
-        raise ValueError("intake manifest does not name the reference executable")
-    return Intake(repo / INSTALL, files)
+    if install is None:
+        raise ValueError("intake manifest lists no files")
+    return install, files
+
+
+def app_manifest_values(raw: bytes) -> dict[str, str]:
+    """The install-identity values of a Steam app manifest, each required exactly once."""
+    wanted = ("appid", "buildid", "StateFlags", "SizeOnDisk")
+    found: dict[str, list[str]] = {key: [] for key in wanted}
+    for line in raw.decode("utf-8").splitlines():
+        if (match := ACF_VALUE.fullmatch(line)) is not None and match[1] in found:
+            found[match[1]].append(match[2])
+    values: dict[str, str] = {}
+    for key in wanted:
+        if len(found[key]) != 1:
+            raise ValueError(f"app manifest must state {key} exactly once")
+        values[key] = found[key][0]
+    if values["appid"] != APP_ID or values["StateFlags"] != ACF_INSTALLED:
+        raise ValueError(f"app manifest is not a fully installed app {APP_ID}")
+    if not (values["buildid"].isdecimal() and values["SizeOnDisk"].isdecimal()):
+        raise ValueError("app manifest buildid and SizeOnDisk must be decimal")
+    return values
+
+
+def in_tree_fixity(repo: Path, install: Path, files: dict[Path, str], records: Records) -> dict[Path, str]:
+    """The unlisted install-root fixity file, when present: pinned by a record and repeating manifest lines."""
+    path = repo / install / IN_TREE_FIXITY
+    if IN_TREE_FIXITY in files or (not path.exists() and not path.is_symlink()):
+        return {}
+    raw = read_bounded(path, MAX_MANIFEST_BYTES, "in-tree fixity file")
+    checksum = hashlib.sha256(raw).hexdigest()
+    pinned = records.evidence_at((install / IN_TREE_FIXITY).as_posix())
+    if not any(record.sha256 == checksum for record in pinned):
+        raise ValueError(f"unlisted file in reference install: {IN_TREE_FIXITY} is not pinned by an active evidence record")
+    for line in raw.decode("utf-8").splitlines():
+        entry = DIGEST_LINE.fullmatch(line)
+        if entry is None or files.get(Path(*canonical_parts(entry[2], "in-tree fixity entry"))) != entry[1].lower():
+            raise ValueError(f"in-tree {IN_TREE_FIXITY} disagrees with the intake manifest")
+    return {IN_TREE_FIXITY: checksum}
+
+
+def read_intake(repo: Path, executable: Path, identifier: str, records: Records) -> Intake:
+    """Check a kept install named by its evidence record, without hashing the tree (``verify_install`` does)."""
+    if EVIDENCE_ID.fullmatch(identifier) is None:
+        raise ValueError("reference input must be an evidence record ID (M-<digits>)")
+    record = records.evidence(identifier)
+    manifest_parts = canonical_parts(record.path, "intake manifest path")
+    if len(manifest_parts) < 3 or manifest_parts[0] != "work":
+        raise ValueError("intake manifest must lie in a case under work/")
+    manifest = repo.joinpath(*manifest_parts)
+    raw = read_bounded(manifest, MAX_MANIFEST_BYTES, "intake manifest")
+    if hashlib.sha256(raw).hexdigest() != record.sha256:
+        raise ValueError("intake manifest digest mismatch")
+    install, files = parse_manifest(raw)
+    if Path(*manifest_parts).is_relative_to(install):
+        raise ValueError("intake manifest must lie outside the install it covers")
+    for required in (executable, APP_MANIFEST):
+        if required not in files:
+            raise ValueError(f"intake manifest does not name the reference executable or app manifest: {required}")
+    root = repo / install
+    if not root.is_dir() or root.resolve(strict=True) != root:
+        raise ValueError(f"redirected or missing reference install: {install}")
+    missing = 0
+    listed_bytes = 0
+    for relative in files:
+        try:
+            info = os.lstat(root / relative)
+        except FileNotFoundError:
+            missing += 1
+            continue
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError(f"reference entry must be a regular file, without symbolic links: {relative}")
+        if relative != APP_MANIFEST:
+            listed_bytes += info.st_size
+    if missing:
+        raise ValueError(f"{identifier} install {install} is incomplete: {missing} of {len(files)} listed files "
+                         + "are missing; a reduced install cannot be launched")
+    acf = read_bounded(root / APP_MANIFEST, MAX_APP_MANIFEST_BYTES, "app manifest")
+    if hashlib.sha256(acf).hexdigest() != files[APP_MANIFEST]:
+        raise ValueError("app manifest digest mismatch")
+    values = app_manifest_values(acf)
+    if listed_bytes != int(values["SizeOnDisk"]):
+        raise ValueError(f"{identifier} install {install} is incomplete: its listed files total {listed_bytes} bytes, "
+                         + f"its app manifest records {values['SizeOnDisk']}")
+    extras = in_tree_fixity(repo, install, files, records)
+    return Intake(root, files, identifier, manifest, record.sha256, int(values["buildid"]), extras)
 
 
 @dataclass(frozen=True)
@@ -106,7 +318,8 @@ def verify_install(intake: Intake, deadline: float) -> TreeIdentity:
     if intake.root.resolve(strict=True) != intake.root:
         raise ValueError("redirected reference install")
     check_install_mounts(intake.root)
-    pending_files = set(intake.files)
+    expected = {**intake.files, **intake.extras}
+    pending_files = set(expected)
     pending_dirs = {parent for path in pending_files for parent in path.parents}
     allowed_dirs = pending_dirs | EMPTY_STEAM_DIRS
     records: list[bytes] = []
@@ -156,7 +369,7 @@ def verify_install(intake: Intake, deadline: float) -> TreeIdentity:
                     unread -= len(chunk)
                 if stream.read(1) or identity_record(os.fstat(stream.fileno()), path, "f") != record:
                     raise ValueError("reference entry changed during hashing")
-                if checksum.hexdigest() != intake.files[path]:
+                if checksum.hexdigest() != expected[path]:
                     raise ValueError(f"reference file digest mismatch: {path}")
                 remaining_bytes -= info.st_size
                 records.append(record)
