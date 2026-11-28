@@ -11,7 +11,7 @@ Synthetic: time only (F-895).
    launcher verifies the whole tree as the
    [offline intake](original-server-launcher.md#kept-build-intake) does, then
    rechecks it in the container. Complete installs are kept only for the pin
-   and the two builds below it (M-1653); older ones, repository-root
+   and the two builds below it (F-1297); older ones, repository-root
    `icarus-server-<buildid>` included, are to be reduced and cannot be
    launched. A legacy repository-root `icarus-server-<buildid>` binding (no
    `--reference-input`, executable hash only) still works until then.
@@ -21,6 +21,8 @@ Synthetic: time only (F-895).
    (`mkdir -p work/<case>/intake`, then `find work/<case>/official -type f -print0 | sort -z | xargs -0 sha256sum > work/<case>/intake/official-fixity.sha256`),
    record it (`memory evidence add`), then `tools/release_watch.py pin`.
    Client/server: Steam current public build.
+   After the pin move merges, `tools/install_retention.py status` and the
+   [retention steps](../../.agents/rules/storage.md#server-installs).
 2. `tools/run_reference_connected.py`: case `network_profile.mode: connected`;
    session scope `reference-connected`, install/executable/hash, case-local
    `<prospect>.json` copy/hash, `scenario_id`, `shutdown_if_not_joined_seconds`,

@@ -88,8 +88,9 @@ backup, restore and outages.
 ## Validate and deliver
 
 Storage: follow [storage rules](.agents/rules/storage.md) and the
-[reporting runbook](docs/runbooks/storage.md). Keep full client/server inputs
-local; the owner's development allowance (M-1360) permits bounded growth, never
+[reporting runbook](docs/runbooks/storage.md). Keep the full client local and
+official server installs as the [retention rule](.agents/rules/storage.md#server-installs)
+says (F-1297); the owner's development allowance (M-1360) permits bounded growth, never
 skipped cleanup; report cleanup candidates for approval before removing research data.
 
 ```bash

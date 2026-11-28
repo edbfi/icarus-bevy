@@ -73,7 +73,7 @@ in the case.
 For a new offline case under F-1175, choose the reference install by the
 evidence record of a kept build's complete sha256 manifest:
 `--reference-input M-<digits>`. Under the install
-retention decision (M-1653) complete installs are kept only for the pinned
+retention decision (F-1297) complete installs are kept only for the pinned
 build and the two builds below it, each at `work/<case>/official`. On
 2026-11-28 these are:
 
