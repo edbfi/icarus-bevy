@@ -142,6 +142,9 @@ be demonstrated rather than assumed.
   explicitly sets `ICARUS_CARGO_GUARD_POLICY=ci`; `CI=true` grants no exception.
   The provisional own-target cap is 16 GiB (owner storage allowance,
   [storage](storage.md)); retain the local 30 GiB disk floor and two jobs.
+  Local builds are refused while all Cargo targets on the host, unregistered
+  checkouts included, sum to more than 24 GiB (F-1298); retire only your own
+  target and report every other one to the owner for exact-path approval.
   Preserve profile/debug/incremental settings.
 - Shared Cargo targets can reuse another checkout's executable despite a fresh
   event naming the current manifest (M-1069). Force the library and selected

@@ -22,6 +22,16 @@ modules to retain warm reuse.
 Own cap: 16 GiB (provisional; owner storage allowance M-1360); growth reserve:
 min(8 GiB, remaining cap), minimum 2 GiB headroom. Local disk floor: 30 GiB. CI explicitly sets
 `ICARUS_CARGO_GUARD_POLICY=ci` for a 4 GiB floor; `CI=true` changes nothing.
+
+Host target budget: 24 GiB over all Cargo targets on the host (F-1298): this
+checkout's, every registered worktree's and every unregistered checkout's (the
+storage ledger's rule). A local build is refused, with nothing built or
+cleaned, while the sum is above it or cannot be measured. The refusal lists
+each non-empty target largest first with branch, size and newest write. Retire
+your own target with the command it prints; report every other target to the
+owner for exact-path approval and never clean it yourself. `--inventory` prints
+the sum and the budget. Retirement, adoption, `--hold-target` and the CI policy
+are not subject to it. Disk refusals state the free bytes and the requirement.
 Cleanup never removes a path `python3 -m tools.memory protected-paths` lists
 (the evidence pins of every worktree's journal); unreadable pins hold the
 target. Contracts: [guard contracts](../../tools/cargo_guard.py).
