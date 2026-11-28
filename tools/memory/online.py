@@ -1567,9 +1567,21 @@ def status_anywhere(root: Path, bank: Callable[[], Bank]) -> Output:
     """``status`` from the service, or, when it cannot be reached, the offline summary of the journal (exit 0):
     startup reading must work on a fresh clone, in CI and with the unit down."""
     try:
-        return status(bank(), root)
+        output = status(bank(), root)
     except (ServiceError, Unavailable) as error:
-        return summarize(gather(root), root, None, str(error))
+        output = summarize(gather(root), root, None, str(error))
+    output.lines.append(storage_ledger_line())
+    return output
+
+
+def storage_ledger_line() -> str:
+    """The latest line of the daily storage ledger (``tools/storage_ledger.py``); read-only and never failing."""
+    try:
+        from tools import storage_ledger
+
+        return storage_ledger.status_line()
+    except Exception:  # Startup reading must not depend on the ledger: any failure is reported, never raised.
+        return "storage ledger: unavailable"
 
 
 def summarize(universe: Universe, root: Path, applied: Applied | None, unavailable: str | None) -> Output:
