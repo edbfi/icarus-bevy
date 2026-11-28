@@ -366,6 +366,18 @@ class Recorded(unittest.TestCase):
         self.assertEqual(({"index": 5}, {"index": 404}), (kept[0], kept[-1]))
         self.assertEqual(0o700, stat.S_IMODE(os.stat(self.host.ledger.parent).st_mode))
 
+    def test_a_ledger_with_undecodable_bytes_does_not_stop_later_runs(self) -> None:
+        self.host.ledger.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        _ = self.host.ledger.write_bytes(b"\xff\xfe not text\n")
+        code, message = ledger.record(self.host, NOW)
+        self.assertEqual(0, code, message)
+        self.assertEqual(1, len(self.lines()))
+
+    def test_a_failed_write_leaves_no_temporary_file(self) -> None:
+        with patch("os.fsync", side_effect=OSError(28, "No space left on device")), self.assertRaises(OSError):
+            ledger.append(self.host.ledger, {"index": 1})
+        self.assertEqual([], sorted(path.name for path in self.host.ledger.parent.glob("*.tmp")))
+
     def test_a_repository_that_cannot_be_found_is_incomplete(self) -> None:
         stray = self.top / "not-a-repository"
         stray.mkdir()

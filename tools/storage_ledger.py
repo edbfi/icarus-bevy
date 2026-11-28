@@ -563,7 +563,8 @@ def parse_line(line: str) -> dict[str, object] | None:
 
 def read_lines(path: Path) -> list[str]:
     try:
-        return path.read_text(encoding="utf-8").splitlines()
+        # Undecodable bytes become a line ``parse_line`` drops; a damaged ledger must not stop every later run.
+        return path.read_text(encoding="utf-8", errors="replace").splitlines()
     except FileNotFoundError:
         return []
 
@@ -578,11 +579,16 @@ def append(path: Path, entry: Mapping[str, object], keep: int = KEEP_LINES) -> N
         temporary = path.parent / f".{path.name}.{os.getpid()}.tmp"
         handle = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         try:
-            _ = os.write(handle, ("\n".join(lines) + "\n").encode())
-            os.fsync(handle)
-        finally:
-            os.close(handle)
-        os.replace(temporary, path)
+            try:
+                _ = os.write(handle, ("\n".join(lines) + "\n").encode())
+                os.fsync(handle)
+            finally:
+                os.close(handle)
+            os.replace(temporary, path)
+        except OSError:
+            # A full disk is when this runs out of room; never leave the temporary copy behind.
+            temporary.unlink(missing_ok=True)
+            raise
     finally:
         os.close(lock)
 

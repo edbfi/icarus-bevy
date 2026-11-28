@@ -30,7 +30,8 @@ system-root data is `incomplete`. An agent starting work on a `warning` plans
 its growth against the free space and names the warning in its report; on an
 `alert`, it runs the storage report and raises it with the owner before
 downloads, builds or experiments; on `incomplete`, or a line marked `STALE`, it
-does not treat the space as known and runs the storage report. The ledger
+does not treat the space as known and runs the storage report, and a free
+figure below 45 GiB in such a line still counts as an `alert`. The ledger
 deletes nothing; an unregistered checkout is reported to the owner, never
 removed.
 
