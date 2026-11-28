@@ -266,6 +266,26 @@ class ApplyTests(Fixture):
         again = self.apply(manifest, 106)
         self.assertEqual({outcome.result.split(" ")[1] for outcome in again}, {"exists"})
 
+    def test_a_build_beyond_the_reduced_cap_is_removed_whole(self) -> None:
+        for build in range(1, 10):
+            _ = self.install(f"icarus-server-{build}", build, extra=("IcarusServer.exe",) if build < 7 else EXTRA)
+        manifest = self.propose(9)
+        self.age()
+        rows = retention.read_rows(manifest)
+        whole = [row for row in rows if row.action == retention.REMOVE]
+        self.assertEqual([row.path for row in whole], [self.root / "icarus-server-1"])
+        outcomes = self.apply(manifest, 9)
+        self.assertEqual({outcome.result for outcome in outcomes}, {"removed"})
+        self.assertFalse((self.root / "icarus-server-1").exists())
+        log = [load(line) for line in (self.root / "work/.gc/log.jsonl").read_text().splitlines()]
+        self.assertIn(str(self.root / "icarus-server-1"), [entry["path"] for entry in log])
+        self.assertFalse(self.plan(9).exceeded())
+        # A forged whole-install row for a build the rule keeps is not proposed, so it is skipped.
+        forged = self.root / "work/review-20261128/forged-remove.tsv"
+        _ = forged.write_text(manifest.read_text().splitlines()[0] + f"\nremove\trm-rf\t4096\t{self.root / 'icarus-server-9'}\n")
+        self.assertTrue(self.apply(forged, 9)[0].result.startswith("skipped: still-proposed"))
+        self.assertTrue((self.root / "icarus-server-9/Engine").is_dir())
+
     def test_a_protected_path_is_skipped(self) -> None:
         manifest = self.ready()
         self.protected.update({self.root / "icarus-server-101/Engine/Binaries/Win64/engine.dll", self.root / "icarus-server-102"})

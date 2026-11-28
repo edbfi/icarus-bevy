@@ -24,8 +24,8 @@ nothing else.
 
 ``apply --manifest TSV --authorization TEXT`` rechecks each row immediately before removing it and skips a
 row whose recheck fails: the path exists, is no symlink and has no symlinked parent; it lies outside the
-excluded roots, inside a discovered install, on the install's file system, and is neither a kept file nor a
-parent of one; its allocated size is within ``SIZE_TOLERANCE`` of the row; it does not equal, contain or lie
+excluded roots, inside a discovered install, on the install's file system, and, for a reduction, is neither a
+kept file nor a parent of one; its allocated size is within ``SIZE_TOLERANCE`` of the row; it does not equal, contain or lie
 inside a path ``memory protected-paths`` protects (``tools/work_gc.py`` ``protected_paths``, which adds the
 manifest pins the scratch guards honour); no visible process has its working directory, executable, an open
 file or a command-line argument under the install (``tools/work_gc.py`` ``live_paths``); nothing under the
@@ -532,7 +532,10 @@ def recheck(root: Path, row: Row, guards: Guards, protected: work_gc.PathIndex, 
     install = next((item for item in installs if work_gc.is_within(path, item.path)), None)
     if not done("inside-install", install is not None) or install is None:
         return checks, None
-    kept = [rel for rel, kept_path in zip(KEPT, kept_paths(install), strict=True) if work_gc.is_within(kept_path, path)]
+    # A whole-install removal contains the kept files by definition; ``still-proposed`` below pins such a row
+    # to the root of a build the rule removes.
+    kept = [] if row.action == REMOVE else [rel for rel, kept_path in zip(KEPT, kept_paths(install), strict=True)
+                                            if work_gc.is_within(kept_path, path)]
     if not done("not-kept", not kept, ", ".join(kept)):
         return checks, None
     rule = targets((item.build for item in installs), pin)
@@ -559,8 +562,7 @@ def recheck(root: Path, row: Row, guards: Guards, protected: work_gc.PathIndex, 
         return checks, install
     if row.action == REDUCE:
         missing = [rel for rel, kept_path in zip(KEPT, kept_paths(install), strict=True) if kept_path.is_symlink() or not kept_path.is_file()]
-        if not done("kept-files-present", not missing, ", ".join(missing)):
-            return checks, install
+        _ = done("kept-files-present", not missing, ", ".join(missing))
     return checks, install
 
 
