@@ -5,6 +5,8 @@ repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cd -- "$repo_root"
 printf 'Storage snapshot (UTC): '
 date -u +%FT%TZ
+# Latest daily ledger line (tools/storage_ledger.py); reads the ledger, never measures, always exits 0.
+python3 -B tools/storage_ledger.py status
 df -B1 --output=source,size,used,avail,pcent,target -- .
 printf '\nAllocated bytes (hardlinks counted once across listed roots):\n'
 paths=(work target .git)
