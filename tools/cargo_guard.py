@@ -1070,15 +1070,16 @@ def execute(info: Identity, args: Sequence[str], env: Mapping[str, str], *, buil
         if requested is not None and requested not in {pinned, f"{pinned}-{host}"}:
             raise GuardError("RUSTUP_TOOLCHAIN must match the active pinned toolchain/host")
         current = generation(info, config, toolchain + rustc)
+        # Before any owed cleanup of the own target: a budget refusal leaves every target as it was.
+        hosts = report_caches(info)
+        print(host_summary(hosts, policy), file=sys.stderr)
+        check_host_budget(info, hosts, policy)
         if state is not None and (state.get("needs_clean") or state.get("generation") != current):
             clean(info, owned_env, pass_fds=descriptors, policy=policy)
         # PREPARED identifies partial artifacts too. Validation is a separate field.
         write_state(info, current)
         before, _ = target_inventory(info.target)
         check_space(info.root, admission_reserve(before), policy=policy)
-        hosts = report_caches(info)
-        print(host_summary(hosts, policy), file=sys.stderr)
-        check_host_budget(info, hosts, policy)
         fcntl.flock(lease, fcntl.LOCK_SH)
         try:
             _ = run_owned(["cargo", *args], info, owned_env, pass_fds=descriptors, policy=policy)

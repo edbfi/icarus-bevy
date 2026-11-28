@@ -995,6 +995,18 @@ with g.build_lock(i) as b:
                     veto.assert_not_called()
                     self.assertTrue((self.info.target / "artifact").exists())
 
+    def test_a_budget_refusal_comes_before_an_owed_clean_of_the_own_target(self) -> None:
+        self.own({"old": "generation"})
+        _ = self.write("target/artifact", "authored fixture from an older generation")
+        _ = self.host({"own": 4 * guard.GIB, "other": 12 * guard.GIB, "orphan": 8 * guard.GIB + 1})
+        with patch.object(guard, "run_owned", side_effect=self.recorded_cargo), patch.object(guard, "check_space"), patch.object(guard, "cleanup_veto") as veto:
+            with self.assertRaisesRegex(guard.GuardError, "host target budget exceeded.*nothing built, nothing cleaned"):
+                self.execute()
+            self.assertNotIn(["cargo", "clean", "--locked"], self.commands)
+            veto.assert_not_called()
+        self.assertTrue((self.info.target / "artifact").exists())
+        self.assertEqual(self.state()["generation"], {"old": "generation"})
+
     def test_unregistered_checkout_target_is_counted(self) -> None:
         self.own()
         _, orphan = self.host({"own": 0, "other": 0, "orphan": guard.HOST_TARGET_BUDGET + 1})
