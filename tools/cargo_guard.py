@@ -61,6 +61,22 @@ Contracts and limitations:
   snapshot before/after only. Free-space deltas do not identify this cache's
   writes. This is no kernel quota: bursts and cap overshoot remain possible.
   Budgets need cold/warm calibration; no measured savings claim is made.
+* Host target budget 24 GiB (F-1298), local build admission only. Where the
+  reserve is checked, every target on the host is walked once and summed: the
+  own target, each registered worktree's and each unregistered checkout's (a
+  directory directly under a parent of a registered worktree whose .git file
+  points into <common dir>/worktrees/ but which git worktree list omits). That
+  rule is imported from tools/storage_ledger.py, so ledger and guard cannot
+  disagree; the guard runs its own tree's tools, so the ledger is always there.
+  A sum above the budget refuses: nothing built, nothing cleaned. The message
+  lists non-empty targets largest first with branch, size and newest write; only
+  the own target gets the retire command, every other target "report to the
+  owner for exact-path approval". Others stay report-only for cleanup: the guard
+  never cleans, or tells a session to clean, another checkout's target. Unknowns
+  fail closed, as unknown evidence does: a walk past 30 seconds, an unreadable
+  target entry or an unsearchable parent directory refuses the build. Retire,
+  adopt, hold and the CI policy skip the budget; --inventory prints sum and
+  budget. Hardlinks shared across targets count once per target (overstates).
 * Two jobs, >=3 GiB available RAM, <=10 GiB owned group resident RAM (shared
   pages conservatively summed); command deadline 30 minutes, lock wait the same.
   Cleanup/version probes bypass disk admission with deadlines 5 min/30 sec.
@@ -77,11 +93,13 @@ import argparse
 from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime
 import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import signal
 import stat
@@ -94,7 +112,7 @@ from typing import TypeIs, cast
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from tools import sha256_manifest, work_gc
+from tools import sha256_manifest, storage_ledger, work_gc
 from tools.memory import paths
 from tools.memory.model import as_mapping, load_json
 
@@ -105,6 +123,8 @@ DISK_FLOOR = 30 * GIB
 RESERVE = 8 * GIB
 MIN_HEADROOM = 2 * GIB
 TARGET_BUDGET = 16 * GIB
+# All targets on the host (own, registered and unregistered checkouts), local build admission only (F-1298).
+HOST_TARGET_BUDGET = 24 * GIB
 TIMEOUT = 1800.0
 POLL = 0.25
 SCHEMA = 2
@@ -121,10 +141,12 @@ class Policy:
     disk_floor: int = DISK_FLOOR
     # A worktree with no journal and no legacy evidence index is a refusal, not an empty protected set.
     requires_evidence_source: bool = True
+    # None: build admission does not sum the host's targets.
+    host_target_budget: int | None = HOST_TARGET_BUDGET
 
 
 LOCAL = Policy()
-CI = Policy(disk_floor=4 * GIB, requires_evidence_source=False)
+CI = Policy(disk_floor=4 * GIB, requires_evidence_source=False, host_target_budget=None)
 
 
 class GuardError(RuntimeError):
@@ -407,16 +429,38 @@ def generation(info: Identity, config: str, toolchain: str) -> dict[str, str]:
     }
 
 
+@dataclass(frozen=True)
+class Census:
+    """One walk of a target: deduplicated allocated bytes, entries and the newest entry mtime (0.0 if none)."""
+
+    allocated: int
+    entries: int
+    newest: float
+
+
 def target_inventory(target: Path, *, strict: bool = False) -> tuple[int, int]:
     """Deduplicated allocated bytes. Strict checks are for quiescent cleanup only."""
+    census = walk_target(target, strict=strict, complete=strict)
+    return census.allocated, census.entries
+
+
+def target_census(target: Path) -> Census:
+    """A complete non-strict walk for the host budget: an unreadable directory raises instead of being skipped."""
+    return walk_target(target, strict=False, complete=True)
+
+
+def walk_target(target: Path, *, strict: bool, complete: bool) -> Census:
     inodes: set[tuple[int, int]] = set()
     regular_links: dict[tuple[int, int], tuple[int, int]] = {}
     total = count = 0
     if not target.exists():
-        return total, count
-    device = target.stat().st_dev
+        return Census(0, 0, 0.0)
+    top = target.stat()
+    device = top.st_dev
+    newest = top.st_mtime
     deadline = time.monotonic() + 30
-    for parent, dirs, files in os.walk(target, followlinks=False, onerror=raise_walk_error if strict else None):
+    onerror = raise_walk_error if strict else raise_unless_vanished if complete else None
+    for parent, dirs, files in os.walk(target, followlinks=False, onerror=onerror):
         for name in (*dirs, *files):
             if time.monotonic() > deadline:
                 raise GuardError("target metadata inventory exceeded 30 seconds")
@@ -435,14 +479,21 @@ def target_inventory(target: Path, *, strict: bool = False) -> tuple[int, int]:
             if strict and stat.S_ISREG(entry.st_mode):
                 seen, _ = regular_links.get(key, (0, entry.st_nlink))
                 regular_links[key] = (seen + 1, entry.st_nlink)
+            newest = max(newest, entry.st_mtime)
             count += 1
     if strict and any(seen != links for seen, links in regular_links.values()):
         raise GuardError("cleanup target has hardlinks outside its inventory; review required")
-    return total, count
+    return Census(total, count, newest)
 
 
 def raise_walk_error(error: OSError) -> None:
     raise error
+
+
+def raise_unless_vanished(error: OSError) -> None:
+    # A directory removed between listing and reading held nothing more to count.
+    if not isinstance(error, FileNotFoundError):
+        raise error
 
 
 def checkout_roots(info: Identity) -> list[Path]:
@@ -458,18 +509,138 @@ def checkout_roots(info: Identity) -> list[Path]:
     return sorted(roots)
 
 
-def report_caches(info: Identity) -> None:
+@dataclass(frozen=True)
+class HostTarget:
+    path: Path
+    checkout: Path
+    census: Census
+    own: bool
+    registered: bool
+
+
+@dataclass(frozen=True)
+class HostCensus:
+    """Every Cargo target on the host; ``unknown`` names what could not be measured or searched."""
+
+    targets: tuple[HostTarget, ...]
+    unknown: tuple[str, ...]
+
+    @property
+    def allocated(self) -> int:
+        return sum(item.census.allocated for item in self.targets)
+
+
+def unregistered_roots(info: Identity, roots: Sequence[Path]) -> tuple[list[Path], list[str]]:
+    """Checkouts ``git worktree list`` omits, by the storage ledger's rule (``storage_ledger.unregistered_checkouts``).
+
+    The ledger skips a parent directory it cannot list; for the budget that is an unknown, not an absence."""
+    unknown: list[str] = []
+    for parent in sorted({root.parent for root in roots}):
+        try:
+            with os.scandir(parent):
+                pass
+        except OSError as error:
+            unknown.append(f"{parent}: cannot search for unregistered checkouts: {error}")
+    return storage_ledger.unregistered_checkouts(info.common, roots), unknown
+
+
+def checkout_head(checkout: Path) -> str:
+    """The branch or detached commit in the checkout's HEAD file, read without running Git (an unregistered
+    checkout's administrative directory may be gone)."""
+    dotgit = checkout / ".git"
+    gitdir = dotgit if dotgit.is_dir() else storage_ledger.gitdir_target(checkout)
+    if gitdir is None:
+        return "HEAD unknown"
+    try:
+        head = (gitdir / "HEAD").read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return "HEAD unknown"
+    if head.startswith("ref: "):
+        return "branch " + head.removeprefix("ref: ").removeprefix("refs/heads/")
+    return f"detached {head[:12]}"
+
+
+def report_caches(info: Identity) -> HostCensus:
+    """Measure and report every target once: this checkout's, every registered worktree's and every
+    unregistered checkout's. Other targets are only reported; nothing here cleans anything."""
+    roots = checkout_roots(info)
+    unregistered, unknown = unregistered_roots(info, roots)
     seen: set[Path] = set()
-    for root in checkout_roots(info):
+    targets: list[HostTarget] = []
+    for root in [*roots, *unregistered]:
+        registered = root in roots
+        note = "report only" if registered else "unregistered checkout, report only"
         try:
             target = (root / "target").resolve()
             if target in seen:
                 continue
             seen.add(target)
-            size, _ = target_inventory(target)
-            print(f"cargo_guard: cache={target} allocated_bytes={size} (report only)", file=sys.stderr)
+            census = target_census(target)
+            targets.append(HostTarget(target, root, census, root == info.root, registered))
+            print(f"cargo_guard: cache={target} allocated_bytes={census.allocated} ({note})", file=sys.stderr)
         except (OSError, RuntimeError) as error:
-            print(f"cargo_guard: cache report unavailable: {root / 'target'}: {error}", file=sys.stderr)
+            unknown.append(f"{root / 'target'}: {error}")
+            print(f"cargo_guard: cache report unavailable ({note}): {root / 'target'}: {error}", file=sys.stderr)
+    return HostCensus(tuple(targets), tuple(unknown))
+
+
+def size_text(allocated: int) -> str:
+    return f"{allocated / GIB:.2f} GiB ({allocated} bytes)"
+
+
+def age_text(seconds: float) -> str:
+    seconds = max(seconds, 0.0)
+    if seconds >= 86400:
+        return f"{seconds / 86400:.1f} days ago"
+    if seconds >= 3600:
+        return f"{seconds / 3600:.1f} hours ago"
+    return f"{seconds / 60:.0f} minutes ago"
+
+
+def retire_command(info: Identity) -> str:
+    return f"cd {shlex.quote(str(info.root))} && python3 tools/cargo_guard.py --retire-target"
+
+
+def budget_refusal(info: Identity, census: HostCensus, budget: int, now: float) -> str:
+    lines = [f"host target budget exceeded: all Cargo targets on this host sum to {size_text(census.allocated)}, "
+             + f"above the {budget / GIB:g} GiB budget (F-1298); nothing built, nothing cleaned. Non-empty targets, largest first:"]
+    for item in sorted(census.targets, key=lambda entry: (-entry.census.allocated, str(entry.path))):
+        if item.census.allocated == 0:
+            continue
+        written = datetime.fromtimestamp(item.census.newest, UTC).strftime("%Y-%m-%d %H:%M UTC")
+        kind = "this checkout" if item.own else "registered worktree" if item.registered else "unregistered checkout"
+        action = f"retire it: {retire_command(info)}" if item.own else "report to the owner for exact-path approval"
+        lines.append(f"  {size_text(item.census.allocated)}  {item.path}  [{kind}; {checkout_head(item.checkout)}; "
+                     + f"newest write {written}, {age_text(now - item.census.newest)}]  {action}")
+    return "\n".join(lines)
+
+
+def check_host_budget(info: Identity, census: HostCensus, policy: Policy, now: float | None = None) -> None:
+    """Refuse local build admission while all targets sum to more than the budget, or cannot be summed."""
+    budget = policy.host_target_budget
+    if budget is None:
+        return
+    if census.unknown:
+        raise GuardError(f"host target budget unknown (F-1298): {'; '.join(census.unknown)}; "
+                         + "nothing built, nothing cleaned; report to the owner")
+    if census.allocated > budget:
+        raise GuardError(budget_refusal(info, census, budget, time.time() if now is None else now))
+
+
+def host_summary(census: HostCensus, policy: Policy) -> str:
+    occupied = sum(1 for item in census.targets if item.census.allocated)
+    total = (f"cargo_guard: host targets allocated_bytes={census.allocated} ({census.allocated / GIB:.2f} GiB, "
+             + f"{occupied} non-empty of {len(census.targets)} measured)")
+    budget = policy.host_target_budget
+    if budget is None:
+        return f"{total}; budget not applied under this policy"
+    if census.unknown:
+        state = f"INCOMPLETE ({len(census.unknown)} unmeasured); a build would be refused"
+    elif census.allocated > budget:
+        state = f"OVER budget by {census.allocated - budget} bytes; a build would be refused"
+    else:
+        state = f"within budget, {budget - census.allocated} bytes left"
+    return f"{total}; budget={budget} ({budget / GIB:g} GiB, local build admission): {state}"
 
 
 def paths_overlap(left: Path | str, right: Path | str) -> bool:
@@ -694,10 +865,14 @@ def admission_reserve(allocated: int) -> int:
 
 
 def check_space(root: Path, reserve: int = 0, *, policy: Policy = LOCAL) -> None:
-    if available_ram() < RAM_FLOOR:
-        raise GuardError("below 3 GiB available RAM")
-    if shutil.disk_usage(root).free < policy.disk_floor + reserve:
-        raise GuardError(f"need {policy.disk_floor / GIB:g} GiB disk floor plus {reserve / GIB:g} GiB reserved growth")
+    ram = available_ram()
+    if ram < RAM_FLOOR:
+        raise GuardError(f"available RAM is {size_text(ram)}, below the {RAM_FLOOR / GIB:g} GiB floor")
+    free = shutil.disk_usage(root).free
+    required = policy.disk_floor + reserve
+    if free < required:
+        raise GuardError(f"free disk is {size_text(free)}; need {size_text(required)}: "
+                         + f"{policy.disk_floor / GIB:g} GiB disk floor plus {reserve / GIB:g} GiB reserved growth")
 
 
 @contextmanager
@@ -859,7 +1034,7 @@ def execute(info: Identity, args: Sequence[str], env: Mapping[str, str], *, buil
             policy: Policy = LOCAL) -> None:
     config = check_configuration(info, env)
     if inventory:
-        report_caches(info)
+        print(host_summary(report_caches(info), policy), file=sys.stderr)
         return
     if adopt is None and not retire:
         check_arguments(args, package_name(info.root))
@@ -901,7 +1076,9 @@ def execute(info: Identity, args: Sequence[str], env: Mapping[str, str], *, buil
         write_state(info, current)
         before, _ = target_inventory(info.target)
         check_space(info.root, admission_reserve(before), policy=policy)
-        report_caches(info)
+        hosts = report_caches(info)
+        print(host_summary(hosts, policy), file=sys.stderr)
+        check_host_budget(info, hosts, policy)
         fcntl.flock(lease, fcntl.LOCK_SH)
         try:
             _ = run_owned(["cargo", *args], info, owned_env, pass_fds=descriptors, policy=policy)

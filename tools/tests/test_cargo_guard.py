@@ -28,11 +28,13 @@ from tools.memory.journal import Revision, write_change_set
 from tools.memory.model import Record
 from tools.tests.memory_fixtures import CREATED, evidence
 
+NEWEST = 1_700_000_000.0  # 2023-11-14 22:13:20 UTC
 
 class CargoGuardTests(unittest.TestCase):
     root: Path = Path()
     info: guard.Identity = guard.Identity(Path(), Path())
     env: dict[str, str] = {}
+    commands: list[list[str]] = []
 
     @override
     def setUp(self) -> None:
@@ -50,6 +52,7 @@ class CargoGuardTests(unittest.TestCase):
         home = Path(directory.name) / "cargo-home"
         home.mkdir()
         self.env = {"CARGO_HOME": str(home)}
+        self.commands = []
         _ = self.write("Cargo.toml", '[package]\nname="fixture"\nversion="0.1.0"\n')
         _ = self.write("Cargo.lock", "version = 4\n")
         _ = self.write("rust-toolchain.toml", '[toolchain]\nchannel="fixture"\n')
@@ -294,9 +297,9 @@ with g.build_lock(i) as b:
         records = f"worktree {self.root}\0worktree {other}\0worktree {alias}\0worktree {self.root.parent / 'missing'}\0prunable stale\0"
         with patch.object(guard, "git_text", return_value=records):
             self.assertEqual(len(guard.checkout_roots(self.info)), 2)
-            with patch.object(guard, "target_inventory", wraps=guard.target_inventory) as inventory:
-                guard.report_caches(self.info)
-                self.assertEqual(inventory.call_count, 1)
+            with patch.object(guard, "target_census", wraps=guard.target_census) as census:
+                _ = guard.report_caches(self.info)
+                self.assertEqual(census.call_count, 1)
             guard.evidence_veto(self.info)
         self.assertTrue((other / "target").is_symlink())
 
@@ -861,6 +864,8 @@ with g.build_lock(i) as b:
     def test_cold_warm_reserve_math_and_absolute_floor(self) -> None:
         self.assertEqual(guard.TARGET_BUDGET, 16 * guard.GIB)
         self.assertEqual((guard.RESERVE, guard.MIN_HEADROOM, guard.DISK_FLOOR), (8 * guard.GIB, 2 * guard.GIB, 30 * guard.GIB))
+        self.assertEqual(guard.HOST_TARGET_BUDGET, 24 * guard.GIB)
+        self.assertEqual((guard.LOCAL.host_target_budget, guard.CI.host_target_budget), (guard.HOST_TARGET_BUDGET, None))
         self.assertEqual(guard.admission_reserve(0), 8 * guard.GIB)
         self.assertEqual(guard.admission_reserve(4 * guard.GIB), 8 * guard.GIB)
         self.assertEqual(guard.admission_reserve(8 * guard.GIB), 8 * guard.GIB)
@@ -924,6 +929,10 @@ with g.build_lock(i) as b:
         self.assertIn(f"Provisional own cap {cap};", guard.__doc__ or "")
         self.assertIn(f"Own cap: {cap} (provisional", (repository / "docs/runbooks/cargo-builds.md").read_text())
         self.assertIn(f"own-target cap is {cap} ", " ".join((repository / ".agents/rules/project.md").read_text().split()))
+        host = f"{guard.HOST_TARGET_BUDGET // guard.GIB} GiB"
+        self.assertIn(f"Host target budget {host} (F-1298), local build admission only.", guard.__doc__ or "")
+        self.assertIn(f"Host target budget: {host} over all Cargo targets on the host (F-1298)", (repository / "docs/runbooks/cargo-builds.md").read_text())
+        self.assertIn(f"sum to more than {host} (F-1298)", " ".join((repository / ".agents/rules/project.md").read_text().split()))
 
     def test_ci_env_is_explicit_and_no_generated_config(self) -> None:
         self.assertEqual(guard.selected_policy({"CI": "true"}, None), guard.LOCAL)
@@ -934,14 +943,190 @@ with g.build_lock(i) as b:
     def test_other_cache_size_does_not_consume_own_cap(self) -> None:
         other = self.root.parent / "other"
         (other / "target").mkdir(parents=True)
-        def inventory(path: Path, *, strict: bool = False) -> tuple[int, int]:
-            _ = strict
-            return (20 * guard.GIB, 1) if path == other / "target" else (0, 0)
+        def census(path: Path) -> guard.Census:
+            return guard.Census(20 * guard.GIB if path == other / "target" else 0, 1, 0.0)
         records = f"worktree {self.root}\0worktree {other}\0"
-        with patch.object(guard, "git_text", return_value=records), patch.object(guard, "target_inventory", side_effect=inventory), patch.object(guard, "check_space"), patch.object(guard, "run_owned", side_effect=self.fake_cargo):
+        with patch.object(guard, "git_text", return_value=records), patch.object(guard, "target_census", side_effect=census), patch.object(guard, "check_space"), patch.object(guard, "run_owned", side_effect=self.fake_cargo):
             self.execute()
         self.assertIs(self.state()["validated"], True)
         self.assertFalse(guard.Identity(other, self.info.common).state.exists())
+
+    def host(self, sizes: dict[str, int], newest: float = NEWEST) -> tuple[Path, Path]:
+        """Own primary checkout, a registered worktree on a branch and an unregistered checkout whose
+        administrative directory is gone; ``sizes`` (own/other/orphan) is read at each census call."""
+        common = self.info.common
+        other, orphan = self.root.parent / "other", self.root.parent / "orphan"
+        _ = (common / "HEAD").write_text("ref: refs/heads/feat/own\n")
+        (common / "worktrees/other").mkdir(parents=True)
+        _ = (common / "worktrees/other/HEAD").write_text("ref: refs/heads/feat/other\n")
+        for checkout in (other, orphan):
+            checkout.mkdir()
+            _ = (checkout / ".git").write_text(f"gitdir: {common / 'worktrees' / checkout.name}\n")
+        names = {self.info.target: "own", other / "target": "other", orphan / "target": "orphan"}
+        def census(path: Path) -> guard.Census:
+            return guard.Census(sizes[names[path]], 1, newest)
+        _ = self.enterContext(patch.object(guard, "git_text", return_value=f"worktree {self.root}\0worktree {other}\0"))
+        _ = self.enterContext(patch.object(guard, "target_census", side_effect=census))
+        return other, orphan
+
+    def recorded_cargo(self, command: Sequence[str], info: guard.Identity, env: dict[str, str], **kwargs: object) -> str:
+        self.commands.append(list(command))
+        return self.fake_cargo(command, info, env, **kwargs)
+
+    def built(self) -> bool:
+        built = any(command[:2] == ["cargo", "build"] for command in self.commands)
+        self.commands.clear()
+        return built
+
+    def test_host_budget_admits_below_and_at_and_refuses_above_without_building_or_cleaning(self) -> None:
+        self.own()
+        sizes = {"own": 4 * guard.GIB, "other": 12 * guard.GIB, "orphan": 0}
+        _ = self.host(sizes)
+        for extra, admitted in ((-1, True), (0, True), (1, False)):
+            sizes["orphan"] = 8 * guard.GIB + extra
+            with self.subTest(extra=extra), patch.object(guard, "run_owned", side_effect=self.recorded_cargo), patch.object(guard, "check_space"), patch.object(guard, "cleanup_veto") as veto:
+                if admitted:
+                    self.execute()
+                    self.assertTrue(self.built())
+                else:
+                    with self.assertRaisesRegex(guard.GuardError, "host target budget exceeded.*nothing built, nothing cleaned"):
+                        self.execute()
+                    self.assertFalse(self.built())
+                    veto.assert_not_called()
+                    self.assertTrue((self.info.target / "artifact").exists())
+
+    def test_unregistered_checkout_target_is_counted(self) -> None:
+        self.own()
+        _, orphan = self.host({"own": 0, "other": 0, "orphan": guard.HOST_TARGET_BUDGET + 1})
+        census = guard.report_caches(self.info)
+        self.assertEqual([(item.checkout, item.registered) for item in census.targets if not item.registered], [(orphan, False)])
+        self.assertEqual(census.allocated, guard.HOST_TARGET_BUDGET + 1)
+        with patch.object(guard, "run_owned", side_effect=self.recorded_cargo), patch.object(guard, "check_space"):
+            with self.assertRaisesRegex(guard.GuardError, f"{orphan / 'target'}.*unregistered checkout"):
+                self.execute()
+        self.assertFalse(self.built())
+
+    def test_budget_refusal_lists_targets_largest_first_and_only_the_own_target_gets_a_command(self) -> None:
+        other, orphan = self.host({"own": 10 * guard.GIB, "other": 6 * guard.GIB, "orphan": 9 * guard.GIB})
+        census = guard.report_caches(self.info)
+        with self.assertRaises(guard.GuardError) as raised:
+            guard.check_host_budget(self.info, census, guard.LOCAL, now=NEWEST + 2 * 86400)
+        lines = str(raised.exception).splitlines()
+        self.assertIn("sum to 25.00 GiB (26843545600 bytes), above the 24 GiB budget (F-1298)", lines[0])
+        self.assertEqual(len(lines), 4)
+        own, unregistered, registered = lines[1:]
+        written = "newest write 2023-11-14 22:13 UTC, 2.0 days ago"
+        self.assertIn(f"10.00 GiB ({10 * guard.GIB} bytes)  {self.info.target}  [this checkout; branch feat/own; {written}]", own)
+        self.assertTrue(own.endswith(f"retire it: cd {self.root} && python3 tools/cargo_guard.py --retire-target"))
+        self.assertIn(f"{orphan / 'target'}  [unregistered checkout; HEAD unknown; {written}]", unregistered)
+        self.assertIn(f"{other / 'target'}  [registered worktree; branch feat/other; {written}]", registered)
+        for line in (unregistered, registered):
+            self.assertTrue(line.endswith("report to the owner for exact-path approval"))
+            self.assertNotIn("--retire-target", line)
+        self.assertNotIn("report to the owner", own)
+
+    def test_budget_refusal_omits_empty_targets_and_names_a_detached_commit(self) -> None:
+        other, _ = self.host({"own": 0, "other": 25 * guard.GIB, "orphan": 0})
+        _ = (self.info.common / "worktrees/other/HEAD").write_text("0123456789abcdef0123456789abcdef01234567\n")
+        with self.assertRaises(guard.GuardError) as raised:
+            guard.check_host_budget(self.info, guard.report_caches(self.info), guard.LOCAL, now=NEWEST)
+        lines = str(raised.exception).splitlines()
+        self.assertEqual(len(lines), 2)
+        self.assertIn(f"{other / 'target'}  [registered worktree; detached 0123456789ab;", lines[1])
+        self.assertNotIn("--retire-target", str(raised.exception))
+
+    def test_ci_policy_and_maintenance_modes_ignore_the_host_budget(self) -> None:
+        self.own()
+        _ = self.host({"own": 10 * guard.GIB, "other": 10 * guard.GIB, "orphan": 10 * guard.GIB})
+        with patch.object(guard, "run_owned", side_effect=self.recorded_cargo), patch.object(guard, "check_space"), patch.object(guard, "cleanup_veto"):
+            with guard.build_lock(self.info, 0) as fd:
+                guard.execute(self.info, ("build", "--locked"), self.env, build_fd=fd, policy=guard.CI)
+            self.assertTrue(self.built())
+            self.execute(retire=True)
+            self.execute(adopt=str(self.info.target))
+            report = io.StringIO()
+            with patch.object(sys, "stderr", report), guard.build_lock(self.info, 0) as fd:
+                guard.execute(self.info, (), self.env, build_fd=fd, inventory=True)
+                guard.execute(self.info, (), self.env, build_fd=fd, inventory=True, policy=guard.CI)
+        self.assertIn(f"host targets allocated_bytes={30 * guard.GIB} (30.00 GiB, 3 non-empty of 3 measured); budget={guard.HOST_TARGET_BUDGET} (24 GiB, local build admission): OVER budget by {6 * guard.GIB} bytes", report.getvalue())
+        self.assertIn("budget not applied under this policy", report.getvalue())
+        old_handlers = {sig: signal.getsignal(sig) for sig in guard.TERMINATION}
+        try:
+            with patch.object(guard, "identity", return_value=self.info), patch.object(guard, "check_configuration"), patch.object(guard, "run_owned", return_value=""), patch.object(guard, "report_caches", side_effect=AssertionError("hold measured the host")):
+                self.assertEqual(guard.main(["--hold-target", "--", sys.executable, "-c", "pass"]), 0)
+        finally:
+            for sig, handler in old_handlers.items():
+                _ = signal.signal(sig, handler)
+
+    def test_inventory_within_budget_states_what_is_left(self) -> None:
+        self.own()
+        _ = self.host({"own": 1 * guard.GIB, "other": 2 * guard.GIB, "orphan": 3 * guard.GIB})
+        report = io.StringIO()
+        with patch.object(sys, "stderr", report), guard.build_lock(self.info, 0) as fd:
+            guard.execute(self.info, (), self.env, build_fd=fd, inventory=True)
+        self.assertIn(f"within budget, {18 * guard.GIB} bytes left", report.getvalue())
+
+    def test_incomplete_host_measurement_refuses_the_build(self) -> None:
+        self.own()
+        other, _ = self.host({"own": 0, "other": 0, "orphan": 0})
+        timed_out = guard.GuardError("target metadata inventory exceeded 30 seconds")
+        def census(path: Path) -> guard.Census:
+            if path == other / "target":
+                raise timed_out
+            return guard.Census(0, 0, 0.0)
+        with patch.object(guard, "target_census", side_effect=census), patch.object(guard, "run_owned", side_effect=self.recorded_cargo), patch.object(guard, "check_space"):
+            with self.assertRaisesRegex(guard.GuardError, "host target budget unknown.*exceeded 30 seconds.*nothing built, nothing cleaned"):
+                self.execute()
+            self.assertFalse(self.built())
+            report = io.StringIO()
+            with patch.object(sys, "stderr", report), guard.build_lock(self.info, 0) as fd:
+                guard.execute(self.info, (), self.env, build_fd=fd, inventory=True)
+            self.assertIn("INCOMPLETE (1 unmeasured); a build would be refused", report.getvalue())
+            with guard.build_lock(self.info, 0) as fd:
+                guard.execute(self.info, ("build", "--locked"), self.env, build_fd=fd, policy=guard.CI)
+        self.assertTrue(self.built())
+
+    def test_unreadable_target_directory_fails_the_census_but_not_the_report_walk(self) -> None:
+        if os.geteuid() == 0:
+            self.skipTest("root reads every directory")
+        locked = self.root.parent / "other/target/locked"
+        locked.mkdir(parents=True)
+        locked.chmod(0)
+        self.addCleanup(locked.chmod, 0o700)
+        with self.assertRaises(PermissionError):
+            _ = guard.target_census(locked.parent)
+        _ = guard.target_inventory(locked.parent)
+        records = f"worktree {self.root}\0worktree {self.root.parent / 'other'}\0"
+        with patch.object(guard, "git_text", return_value=records):
+            census = guard.report_caches(self.info)
+        self.assertEqual(len(census.unknown), 1)
+        with self.assertRaisesRegex(guard.GuardError, "host target budget unknown"):
+            guard.check_host_budget(self.info, census, guard.LOCAL)
+
+    def test_census_records_the_newest_write(self) -> None:
+        artifact = self.write("target/debug/artifact")
+        os.utime(artifact, (NEWEST, NEWEST + 60))
+        os.utime(artifact.parent, (NEWEST, NEWEST))
+        os.utime(self.info.target, (NEWEST, NEWEST))
+        census = guard.target_census(self.info.target)
+        self.assertEqual((census.entries, census.newest), (2, NEWEST + 60))
+        self.assertEqual(guard.target_census(self.root / "absent"), guard.Census(0, 0, 0.0))
+
+    def test_unsearchable_parent_is_an_unknown_not_an_absence(self) -> None:
+        found, unknown = guard.unregistered_roots(self.info, [self.root, self.root.parent / "missing-parent/checkout"])
+        self.assertEqual(found, [])
+        self.assertEqual(len(unknown), 1)
+        self.assertIn("cannot search for unregistered checkouts", unknown[0])
+
+    def test_disk_refusal_states_free_bytes_and_requirement(self) -> None:
+        free = 37 * guard.GIB
+        with patch.object(guard, "available_ram", return_value=4 * guard.GIB), patch.object(shutil, "disk_usage", return_value=disk_usage(free)):
+            with self.assertRaises(guard.GuardError) as raised:
+                guard.check_space(self.root, guard.RESERVE)
+        self.assertEqual(str(raised.exception), f"free disk is 37.00 GiB ({free} bytes); need 38.00 GiB ({38 * guard.GIB} bytes): "
+                         + "30 GiB disk floor plus 8 GiB reserved growth")
+        with patch.object(guard, "available_ram", return_value=guard.RAM_FLOOR - 1), self.assertRaisesRegex(guard.GuardError, f"available RAM is 3.00 GiB \\({guard.RAM_FLOOR - 1} bytes\\), below the 3 GiB floor"):
+            guard.check_space(self.root)
 
     def test_live_monitor_never_inventories_cache_or_attributes_free_space_delta(self) -> None:
         with patch.object(guard, "target_inventory", side_effect=AssertionError("live census")), patch.object(guard, "report_caches", side_effect=AssertionError("live report")), patch.object(guard, "check_space") as space:
