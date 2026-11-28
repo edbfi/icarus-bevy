@@ -2,6 +2,9 @@
 
 See [procedure](../../.agents/rules/storage.md#reporting-procedure).
 
+Official server installs: [retention rule and steps](../../.agents/rules/storage.md#server-installs),
+`tools/install_retention.py`.
+
 ## Daily storage ledger
 
 `tools/storage_ledger.py` (F-1295) measures the host once a day and appends one

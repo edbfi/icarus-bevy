@@ -219,7 +219,10 @@ thresholds and verified artifacts match the claim's scope. A loopback run never
 validates stock-client interoperability.
 
 Pin move: propose the REL record with the `config/release.toml` change;
-re-scope nothing; `check --pin` lists what to re-verify.
+re-scope nothing; `check --pin` lists what to re-verify. Once it is merged,
+run `python3 tools/install_retention.py status` and take the server-install
+steps of the [storage rules](storage.md#server-installs) (F-1297) for the
+build that left the complete set.
 
 Milestone: `verify --all`, `check --bank --pin`, a restore drill, then the
 work-rules milestone routine.
