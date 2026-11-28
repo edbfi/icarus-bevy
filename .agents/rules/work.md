@@ -36,9 +36,13 @@ until their case is deliberately retired.
 1. Session close: set the case's `case.json` state to `closed`, record what
    records will cite as evidence (`memory.md`, Session close), stop the case's
    processes and run `python3 tools/work_gc.py` to see what it left behind.
-2. Milestone: run `python3 tools/work_gc.py --prune`, then
-   `python3 tools/work_gc.py --check`, which fails while eligible scratch
-   remains. Review the reported signals:
+2. Milestone: save `python3 -B tools/work_gc.py --json` inside an owned case
+   and submit its eligible paths to the owner as an exact-path proposal
+   ([storage rules](storage.md)). Run `python3 tools/work_gc.py --prune` only
+   when the owner's approval covers every path a fresh scan lists as eligible;
+   otherwise remove only the approved paths, each by exact path (F-1293).
+   `python3 tools/work_gc.py --check` fails while eligible scratch remains.
+   Review the reported signals:
    - scratch held by an evidence record naming a whole directory: write the
      directory's manifest with `python3 tools/work_gc.py --fixity <dir>`,
      record it with `python3 -m tools.memory evidence add <dir>/fixity.sha256
