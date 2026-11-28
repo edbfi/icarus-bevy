@@ -1,17 +1,10 @@
-# The official release this repository targets, as one complete release
-# profile. ICARUS ships weekly. Every section the server needs is written out
-# and the build id is only a label: nothing is inherited from another
-# release, and an absent optional section turns its feature off. A bump is a
-# qualified edit of this file (docs/architecture.md, "Release tracking").
-# `python3 tools/release_watch.py pin --install <fetched install>` rewrites
-# only the release table and records the build the remaining sections were
-# last qualified for as `sections_qualified_for_build_id`; the server refuses
-# the file until they are qualified and that key is removed. The checksum is
-# derived and checked.
-
-# Build and checksum qualified in F-1289.
-# The release profile is derived from the public 26860960 install recorded in
-# M-1646 and M-1650.
+# Frozen release profile: ICARUS 3.0.38, public dedicated server 26860960.
+# Tags, selected class metadata and the ordered row registry are qualified for
+# this build (F-1287, F-1288, F-1289). Static qualification does not establish
+# stock-client compatibility.
+# Tests and examples load it by name: `ReleaseProfile::fixture("3.0.38")`.
+# Frozen: never edit its values. Fixtures are examples kept for tests that
+# need this layout; a new release does not get one by default.
 [release]
 app_id = 2089300
 build_id = 26860960
