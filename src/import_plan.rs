@@ -1155,19 +1155,15 @@ fn base_fields(
     issues: &mut IssueCollector,
     recorder_index: usize,
 ) {
-    let mut check = |name: &str, expected: fn(&TypedProperty) -> bool, count: &mut usize| {
+    let mut check = |name: &str,
+                     field: &'static str,
+                     expected: fn(&TypedProperty) -> bool,
+                     count: &mut usize| {
         if let Some(property) = tree.get(name) {
             if expected(property) {
                 *count += 1;
             } else {
                 plan.unexpected_types += 1;
-                let field: &'static str = match name {
-                    OWNER_POLICY => "base.owner_policy",
-                    ACTOR_CLASS => "base.actor_class",
-                    ACTOR_PATH => "base.actor_path",
-                    MOVED_TO_SUBLEVEL => "base.sublevel_flag",
-                    _ => "base.field",
-                };
                 issues.push(
                     Some(recorder_index),
                     field,
@@ -1182,6 +1178,7 @@ fn base_fields(
     let mut sublevel = 0;
     check(
         OWNER_POLICY,
+        "base.owner_policy",
         // Staging accepts the enum name or, as a ByteProperty, the raw value.
         |p| {
             matches!(
@@ -1193,16 +1190,19 @@ fn base_fields(
     );
     check(
         ACTOR_CLASS,
+        "base.actor_class",
         |p| matches!(p.value, Value::Scalar(Scalar::Name(_))),
         &mut class,
     );
     check(
         ACTOR_PATH,
+        "base.actor_path",
         |p| matches!(p.value, Value::Scalar(Scalar::Str(_))),
         &mut path,
     );
     check(
         MOVED_TO_SUBLEVEL,
+        "base.sublevel_flag",
         |p| matches!(p.value, Value::Scalar(Scalar::Bool(_))),
         &mut sublevel,
     );

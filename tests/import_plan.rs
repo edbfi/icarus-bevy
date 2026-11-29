@@ -3187,6 +3187,13 @@ fn recorder_rows_import_cli_checks_pak_or_authored_membership_without_writing() 
             );
         }
         assert_eq!(report["blockers"], json!(blockers));
+        if conflicts != 0 {
+            let issues = report["issues"]["issues"].as_array().unwrap();
+            assert!(issues.iter().any(|issue| {
+                issue["category"] == "conflicting_recorder_row_table"
+                    && issue["field"] == "row.faction_missions"
+            }));
+        }
         for stream in [&output.stdout, &output.stderr] {
             let text = String::from_utf8_lossy(stream).to_ascii_lowercase();
             assert!(!text.contains(lower.as_str()));
@@ -3261,6 +3268,15 @@ fn recorder_rows_import_cli_reports_wrong_wire_kinds_without_disclosure() {
             report["blockers"],
             json!([{"blocker": "unexpected_recorder_row_field_types", "fields": 2}])
         );
+        let issues = report["issues"]["issues"].as_array().unwrap();
+        assert!(issues.iter().any(|issue| {
+            issue["category"] == "unexpected_recorder_row_field_type"
+                && issue["field"] == "row.quests"
+        }));
+        assert!(issues.iter().any(|issue| {
+            issue["category"] == "unexpected_recorder_row_field_type"
+                && issue["field"] == "row.faction_missions"
+        }));
         for stream in [&output.stdout, &output.stderr] {
             let text = String::from_utf8_lossy(stream).to_ascii_lowercase();
             for private in [PATH, kind, "QuestName", "FactionMissionName", "123456789"] {
@@ -3343,6 +3359,7 @@ fn field_issue_report_caps_repeated_failures_and_keeps_aggregate_counts() {
         })
         .unwrap();
     assert!(references > MAX_IMPORT_ISSUES);
+    assert_eq!(plan.issues.issues.len() + plan.issues.omitted, references);
 }
 
 #[test]
