@@ -72,6 +72,54 @@ fn controller_leave_opt_in_defaults_off_and_requires_player_preparation() {
 }
 
 #[test]
+fn pinned_3_0_38_controller_leave_refuses_before_network_or_state_side_effects() {
+    let (directory, mut config) = inputs();
+    config.release_profile = Some(ReleaseProfile::fixture_path("3.0.38"));
+    config.authored_controller_leave = true;
+    assert!(
+        ReleaseProfile::fixture("3.0.38")
+            .controller_leave_plan()
+            .unwrap()
+            .is_none()
+    );
+    let error = network::prepare_run(&config, network::peer_lab_config(&config))
+        .err()
+        .expect("the pinned profile must fail closed without a qualified codec");
+    assert!(
+        format!("{error:#}").contains("requires qualified controller codecs"),
+        "{error:#}"
+    );
+    let state = directory.path().join("state");
+    let config_path = directory.path().join("server.toml");
+    fs::write(
+        &config_path,
+        toml::to_string(&ServerConfig {
+            data_dir: state.clone(),
+            network: config,
+            ..Default::default()
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_icarus-server"))
+        .args(["run", "--max-ticks", "1", "--config"])
+        .arg(config_path)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let logs = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        logs.contains("requires qualified controller codecs"),
+        "{logs}"
+    );
+    assert!(!logs.contains("\"event\":\"started\""), "{logs}");
+    assert!(
+        !state.exists(),
+        "preflight must not create a player state directory"
+    );
+}
+
+#[test]
 fn controller_leave_offline_reopen_validates_binding_without_installing_a_session() {
     let (_directory, mut config) = inputs();
     config.release_profile = Some(ReleaseProfile::fixture_path("3.0.36"));
