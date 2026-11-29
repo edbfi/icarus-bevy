@@ -328,6 +328,7 @@ fn historical_capability_declarations_are_explicit_and_bound() {
         ("3.0.34", false, true, true),
         ("3.0.35", false, true, false),
         ("3.0.36", false, false, false),
+        ("3.0.38", false, false, false),
     ] {
         let profile = ReleaseProfile::fixture(name);
         let q = profile.qualifications.as_ref();
@@ -415,6 +416,24 @@ fn historical_capability_declarations_are_explicit_and_bound() {
             });
         }
     }
+}
+
+#[test]
+fn current_3_0_38_manager_metadata_does_not_enable_unqualified_quest_opens() {
+    let profile = ReleaseProfile::fixture("3.0.38");
+    assert!(
+        profile
+            .qualifications
+            .as_ref()
+            .and_then(|qualifications| qualifications.quest_catalog)
+            .is_none()
+    );
+    assert!(
+        profile
+            .quest_open_base_plan("/Game/Maps/Test/Test")
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]
