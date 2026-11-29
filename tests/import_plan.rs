@@ -9,8 +9,9 @@ use icarus_bevy::experimental::prospect_info::saved_container_manager;
 use icarus_bevy::experimental::recorders::{lookup_recorder_ctor_defaults, recorder_class_label};
 use icarus_bevy::import_candidate::{CandidateLimits, DecodedImportCandidate};
 use icarus_bevy::import_plan::{
-    ContainerLinkPlan, ContentCatalog, ContentRole, ImportBlocker, RoleCount, plan_decoded_import,
-    plan_import, planned_actors, planned_actors_from_candidate,
+    ContainerLinkPlan, ContentCatalog, ContentRole, ImportBlocker, ImportIssueCategory,
+    MAX_IMPORT_ISSUES, RoleCount, plan_decoded_import, plan_import, planned_actors,
+    planned_actors_from_candidate,
 };
 use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
@@ -3186,6 +3187,13 @@ fn recorder_rows_import_cli_checks_pak_or_authored_membership_without_writing() 
             );
         }
         assert_eq!(report["blockers"], json!(blockers));
+        if conflicts != 0 {
+            let issues = report["issues"]["issues"].as_array().unwrap();
+            assert!(issues.iter().any(|issue| {
+                issue["category"] == "conflicting_recorder_row_table"
+                    && issue["field"] == "row.faction_missions"
+            }));
+        }
         for stream in [&output.stdout, &output.stderr] {
             let text = String::from_utf8_lossy(stream).to_ascii_lowercase();
             assert!(!text.contains(lower.as_str()));
@@ -3260,6 +3268,15 @@ fn recorder_rows_import_cli_reports_wrong_wire_kinds_without_disclosure() {
             report["blockers"],
             json!([{"blocker": "unexpected_recorder_row_field_types", "fields": 2}])
         );
+        let issues = report["issues"]["issues"].as_array().unwrap();
+        assert!(issues.iter().any(|issue| {
+            issue["category"] == "unexpected_recorder_row_field_type"
+                && issue["field"] == "row.quests"
+        }));
+        assert!(issues.iter().any(|issue| {
+            issue["category"] == "unexpected_recorder_row_field_type"
+                && issue["field"] == "row.faction_missions"
+        }));
         for stream in [&output.stdout, &output.stderr] {
             let text = String::from_utf8_lossy(stream).to_ascii_lowercase();
             for private in [PATH, kind, "QuestName", "FactionMissionName", "123456789"] {
@@ -3272,6 +3289,77 @@ fn recorder_rows_import_cli_reports_wrong_wire_kinds_without_disclosure() {
         assert_eq!(fs::read(&source).unwrap(), bytes);
         assert!(!destination.exists());
     }
+}
+
+#[test]
+fn field_issue_report_is_redacted_and_preserves_source_and_destination() {
+    let root = TempDir::new().unwrap();
+    let source = root.path().join("source.json");
+    let destination = root.path().join("world");
+    let bytes = envelope(
+        2,
+        &[recorder(
+            ACTOR,
+            &Body {
+                translation: [f32::NAN, 2.0, 3.0],
+                gap: true,
+                owner_byte: false,
+                class_as_int: true,
+                read_fields: false,
+            },
+        )],
+    );
+    fs::write(&source, &bytes).unwrap();
+    let before = fs::read(&source).unwrap();
+    let plan = plan_import(bytes.as_slice(), &ContentCatalog::empty()).unwrap();
+    let categories: Vec<_> = plan
+        .issues
+        .issues
+        .iter()
+        .map(|issue| issue.category)
+        .collect();
+    assert!(categories.contains(&ImportIssueCategory::UnmappedContent));
+    assert!(categories.contains(&ImportIssueCategory::UnexpectedBaseFieldType));
+    assert!(categories.contains(&ImportIssueCategory::UninterpretedValues));
+    assert!(categories.contains(&ImportIssueCategory::NonFiniteTransform));
+    let report = serde_json::to_value(&plan).unwrap();
+    let text = report.to_string().to_ascii_lowercase();
+    for private in ["secret", "actorclassname", "secret plain text"] {
+        assert!(!text.contains(private), "{text}");
+    }
+    assert!(!destination.exists());
+    assert_eq!(fs::read(&source).unwrap(), before);
+}
+
+#[test]
+fn field_issue_report_caps_repeated_failures_and_keeps_aggregate_counts() {
+    let recorders: Vec<_> = (0..=MAX_IMPORT_ISSUES)
+        .map(|_| {
+            recorder(
+                ACTOR,
+                &Body {
+                    translation: [0.0, 0.0, 0.0],
+                    gap: false,
+                    owner_byte: false,
+                    class_as_int: false,
+                    read_fields: false,
+                },
+            )
+        })
+        .collect();
+    let plan = plan_import(envelope(2, &recorders).as_slice(), &ContentCatalog::empty()).unwrap();
+    assert_eq!(plan.issues.issues.len(), MAX_IMPORT_ISSUES);
+    assert!(plan.issues.omitted > 0);
+    let references = plan
+        .blockers
+        .iter()
+        .find_map(|blocker| match blocker {
+            ImportBlocker::UnmappedContent { references, .. } => Some(*references),
+            _ => None,
+        })
+        .unwrap();
+    assert!(references > MAX_IMPORT_ISSUES);
+    assert_eq!(plan.issues.issues.len() + plan.issues.omitted, references);
 }
 
 #[test]
