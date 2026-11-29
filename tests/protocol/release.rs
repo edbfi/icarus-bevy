@@ -425,6 +425,7 @@ fn controller_leave_capability_requires_an_explicit_complete_binding() {
         "3.0.32",
         "3.0.34",
         "3.0.35",
+        "3.0.38",
     ] {
         assert!(
             ReleaseProfile::fixture(name)
