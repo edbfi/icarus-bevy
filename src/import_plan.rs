@@ -463,6 +463,73 @@ pub enum ImportBlocker {
     InvalidContainerPositions { recorders: usize },
 }
 
+/// Fixed categories for redacted field-level diagnostics. Values and source
+/// names never cross this boundary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImportIssueCategory {
+    MissingWorldMap,
+    UnresolvedProspectInfoEnums,
+    DroppedRecorder,
+    UntypedRecorder,
+    UninterpretedValues,
+    UnmappedContent,
+    ConflictingRecorderRowTable,
+    UnexpectedRecorderRowFieldType,
+    UnexpectedBaseFieldType,
+    NonFiniteTransform,
+    MalformedTransform,
+    InvalidContainerPosition,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ImportIssue {
+    pub recorder_index: Option<usize>,
+    pub field: &'static str,
+    pub category: ImportIssueCategory,
+}
+
+/// The planner is bounded even when a supplied save contains many repeated
+/// failures. Aggregate blockers retain the complete counts after this report
+/// reaches its cap.
+pub const MAX_IMPORT_ISSUES: usize = 4096;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct ImportIssueReport {
+    pub issues: Vec<ImportIssue>,
+    pub omitted: usize,
+}
+
+impl ImportIssueReport {
+    fn is_empty(&self) -> bool {
+        self.issues.is_empty() && self.omitted == 0
+    }
+}
+
+#[derive(Default)]
+struct IssueCollector {
+    report: ImportIssueReport,
+}
+
+impl IssueCollector {
+    fn push(
+        &mut self,
+        recorder_index: Option<usize>,
+        field: &'static str,
+        category: ImportIssueCategory,
+    ) {
+        if self.report.issues.len() < MAX_IMPORT_ISSUES {
+            self.report.issues.push(ImportIssue {
+                recorder_index,
+                field,
+                category,
+            });
+        } else {
+            self.report.omitted = self.report.omitted.saturating_add(1);
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct RecorderPlan {
     pub parsed: usize,
@@ -551,6 +618,20 @@ impl ContentRole {
     /// (and so can block import); instance names are not.
     fn resolves_against_catalog(self) -> bool {
         self != Self::InstanceName
+    }
+
+    fn diagnostic_field(self) -> &'static str {
+        match self {
+            Self::WorldMap => "content.world_map",
+            Self::ActorClass => "content.actor_class",
+            Self::ActorPath => "content.actor_path",
+            Self::DataRow => "content.data_row",
+            Self::AssetPath => "content.asset_path",
+            Self::WorldTile => "content.world_tile",
+            Self::InstanceName => "content.instance_name",
+            Self::ClassVariable => "content.class_variable",
+            Self::Unclassified => "content.unclassified",
+        }
     }
 
     /// The role of a reference under `property`, at a recorder's top level
@@ -648,6 +729,9 @@ pub struct ImportPlan {
     /// Per class pseudonym.
     pub classes: BTreeMap<String, ClassPlan>,
     pub blockers: Vec<ImportBlocker>,
+    /// Redacted field-level reasons for the blockers and dropped records.
+    #[serde(skip_serializing_if = "ImportIssueReport::is_empty")]
+    pub issues: ImportIssueReport,
     /// This planning pass has no blockers. This is not semantic preparation
     /// or authorization to publish native world records; no writer exists.
     pub importable: bool,
@@ -687,20 +771,28 @@ pub fn plan_decoded_import(
         content: ContentPlan::default(),
         classes: BTreeMap::new(),
         blockers: Vec::new(),
+        issues: ImportIssueReport::default(),
         importable: false,
         world_imported: false,
     };
     let mut distinct: BTreeMap<Vec<u16>, bool> = BTreeMap::new();
     let mut role_distinct: BTreeMap<(ContentRole, Vec<u16>), bool> = BTreeMap::new();
+    let mut issues = IssueCollector::default();
     let mut conflicting_recorder_rows = 0;
     let mut unexpected_recorder_row_types = 0;
     let map = staged_import.prospect_map_name.clone();
     if catalog.world.is_some() && map.is_empty() {
         plan.blockers.push(ImportBlocker::MissingWorldMap);
+        issues.push(None, "root.map", ImportIssueCategory::MissingWorldMap);
     }
     if candidate.root_values().resolved_prospect_info().is_none() {
         plan.blockers
             .push(ImportBlocker::UnresolvedProspectInfoEnums);
+        issues.push(
+            None,
+            "root.prospect_info_enum",
+            ImportIssueCategory::UnresolvedProspectInfoEnums,
+        );
     }
     // Root content stays outside recorder name/class counts. Only the
     // prospect key has a qualified table identity (F-911); the other row
@@ -712,6 +804,7 @@ pub fn plan_decoded_import(
             ContentRole::DataRow,
             staged_import.prospect_dt_key.clone(),
             true,
+            "root.prospect_dt_key",
         ),
         (
             if catalog.world.is_some() {
@@ -721,11 +814,13 @@ pub fn plan_decoded_import(
             },
             map.clone(),
             false,
+            "root.map",
         ),
         (
             ContentRole::DataRow,
             staged_import.faction_mission_dt_key.clone(),
             false,
+            "root.faction_mission_dt_key",
         ),
     ];
     root_references.extend(
@@ -733,9 +828,9 @@ pub fn plan_decoded_import(
             .setting_row_names
             .iter()
             .cloned()
-            .map(|name| (ContentRole::DataRow, name, false)),
+            .map(|name| (ContentRole::DataRow, name, false, "root.custom_settings")),
     );
-    for (role, reference, prospect) in root_references {
+    for (role, reference, prospect, field) in root_references {
         if reference.is_empty() {
             continue;
         }
@@ -755,6 +850,7 @@ pub fn plan_decoded_import(
             .or_insert(mapped);
         if !mapped {
             plan.content.unmapped_references += 1;
+            issues.push(None, field, ImportIssueCategory::UnmappedContent);
         }
     }
     let mut container_positions = ContainerPositionPlan::default();
@@ -762,7 +858,7 @@ pub fn plan_decoded_import(
     let mut valid_container_recorders = 0;
     let mut invalid_container_recorders = 0;
     let mut container_topology = None;
-    for recorder in candidate.recorders() {
+    for (recorder_index, recorder) in candidate.recorders().iter().enumerate() {
         let decision = recorder.decision();
         // A version-0 save drops every recorder unevaluated; its exact class
         // identity remains in the candidate even when it is unregistered.
@@ -773,6 +869,11 @@ pub fn plan_decoded_import(
         if !decision.retained {
             plan.recorders.dropped_by_validate += 1;
             class_plan.dropped += 1;
+            issues.push(
+                Some(recorder_index),
+                "recorder",
+                ImportIssueCategory::DroppedRecorder,
+            );
             continue;
         }
         let defaults = recorder
@@ -794,12 +895,24 @@ pub fn plan_decoded_import(
         let Some((typed, summary)) = recorder.typing().lossless() else {
             plan.recorders.untyped += 1;
             class_plan.untyped += 1;
+            issues.push(
+                Some(recorder_index),
+                "recorder.component",
+                ImportIssueCategory::UntypedRecorder,
+            );
             continue;
         };
         plan.recorders.typed += 1;
         plan.recorders.properties += summary.properties;
         plan.recorders.uninterpreted_leaves += summary.uninterpreted;
         class_plan.uninterpreted_leaves += summary.uninterpreted;
+        if summary.uninterpreted > 0 {
+            issues.push(
+                Some(recorder_index),
+                "recorder.value",
+                ImportIssueCategory::UninterpretedValues,
+            );
+        }
 
         if is_container_manager {
             if let Some(topology) = ContainerTopology::from_tree(&typed.tree) {
@@ -813,9 +926,19 @@ pub fn plan_decoded_import(
                 }
             } else {
                 invalid_container_recorders += 1;
+                issues.push(
+                    Some(recorder_index),
+                    "container.positions",
+                    ImportIssueCategory::InvalidContainerPosition,
+                );
             }
         }
-        base_fields(&typed.tree, &mut plan.base_fields);
+        base_fields(
+            &typed.tree,
+            &mut plan.base_fields,
+            &mut issues,
+            recorder_index,
+        );
         if defaults.is_actor_recorder {
             plan.actors.actor_recorders += 1;
             if defaults.b_record_actor_transform == Some(true) {
@@ -824,12 +947,24 @@ pub fn plan_decoded_import(
             match actor_transform(&typed.tree) {
                 None if typed.tree.get(ACTOR_TRANSFORM).is_some() => {
                     plan.actors.malformed_transforms += 1;
+                    issues.push(
+                        Some(recorder_index),
+                        "actor.transform",
+                        ImportIssueCategory::MalformedTransform,
+                    );
                 }
                 None => plan.actors.missing_transforms += 1,
                 Some(parts) if parts.iter().all(|part| part.is_finite()) => {
                     plan.actors.recorded_transforms += 1;
                 }
-                Some(_) => plan.actors.non_finite_transforms += 1,
+                Some(_) => {
+                    plan.actors.non_finite_transforms += 1;
+                    issues.push(
+                        Some(recorder_index),
+                        "actor.transform",
+                        ImportIssueCategory::NonFiniteTransform,
+                    );
+                }
             }
         }
 
@@ -839,6 +974,13 @@ pub fn plan_decoded_import(
         };
         references.tree(&typed.tree, None);
         unexpected_recorder_row_types += references.unexpected_row_types;
+        for field in &references.unexpected_row_fields {
+            issues.push(
+                Some(recorder_index),
+                field,
+                ImportIssueCategory::UnexpectedRecorderRowFieldType,
+            );
+        }
         let owner_class = typed
             .tree
             .get(ACTOR_CLASS)
@@ -848,7 +990,7 @@ pub fn plan_decoded_import(
             });
         plan.content.name_references += references.names;
         plan.content.path_references += references.paths;
-        for (role, row_table, reference) in references.values {
+        for (role, row_table, field, reference) in references.values {
             plan.content.roles.entry(role).or_default().references += 1;
             let mapped = match row_table {
                 Some(table) => match catalog.recorder_rows.contains(table, &reference) {
@@ -856,6 +998,11 @@ pub fn plan_decoded_import(
                     Err(ScopedTableIssue::Unusable) => false,
                     Err(ScopedTableIssue::Conflicting) => {
                         conflicting_recorder_rows += 1;
+                        issues.push(
+                            Some(recorder_index),
+                            field,
+                            ImportIssueCategory::ConflictingRecorderRowTable,
+                        );
                         false
                     }
                 },
@@ -876,6 +1023,11 @@ pub fn plan_decoded_import(
             if !mapped {
                 plan.content.unmapped_references += 1;
                 class_plan.unmapped_references += 1;
+                issues.push(
+                    Some(recorder_index),
+                    field,
+                    ImportIssueCategory::UnmappedContent,
+                );
             }
         }
     }
@@ -951,6 +1103,7 @@ pub fn plan_decoded_import(
             .as_ref()
             .filter(|_| container_recorders == 1),
     );
+    plan.issues = issues.report;
     plan.importable = plan.blockers.is_empty();
     Ok(plan)
 }
@@ -996,13 +1149,30 @@ fn owner_resolution(decision: &StagedRecorderDecision) -> &'static str {
     }
 }
 
-fn base_fields(tree: &TypedTree, plan: &mut BaseFieldPlan) {
+fn base_fields(
+    tree: &TypedTree,
+    plan: &mut BaseFieldPlan,
+    issues: &mut IssueCollector,
+    recorder_index: usize,
+) {
     let mut check = |name: &str, expected: fn(&TypedProperty) -> bool, count: &mut usize| {
         if let Some(property) = tree.get(name) {
             if expected(property) {
                 *count += 1;
             } else {
                 plan.unexpected_types += 1;
+                let field: &'static str = match name {
+                    OWNER_POLICY => "base.owner_policy",
+                    ACTOR_CLASS => "base.actor_class",
+                    ACTOR_PATH => "base.actor_path",
+                    MOVED_TO_SUBLEVEL => "base.sublevel_flag",
+                    _ => "base.field",
+                };
+                issues.push(
+                    Some(recorder_index),
+                    field,
+                    ImportIssueCategory::UnexpectedBaseFieldType,
+                );
             }
         }
     };
@@ -1080,9 +1250,15 @@ pub fn actor_transform(tree: &TypedTree) -> Option<[f32; 10]> {
 struct References {
     row_table: Option<RecorderRowTable>,
     unexpected_row_types: usize,
+    unexpected_row_fields: Vec<&'static str>,
     names: usize,
     paths: usize,
-    values: Vec<(ContentRole, Option<RecorderRowTable>, Vec<u16>)>,
+    values: Vec<(
+        ContentRole,
+        Option<RecorderRowTable>,
+        &'static str,
+        Vec<u16>,
+    )>,
 }
 
 impl References {
@@ -1098,22 +1274,33 @@ impl References {
             if let Some(table) = row_table {
                 match &property.value {
                     Value::Scalar(name @ Scalar::Name(_)) => {
-                        self.scalar(ContentRole::DataRow, Some(table), name);
+                        self.scalar(
+                            ContentRole::DataRow,
+                            Some(table),
+                            table.diagnostic_field(),
+                            name,
+                        );
                     }
-                    _ => self.unexpected_row_types += 1,
+                    _ => {
+                        self.unexpected_row_types += 1;
+                        self.unexpected_row_fields.push(table.diagnostic_field());
+                    }
                 }
             } else {
-                self.value(ContentRole::of(&property.name, within), &property.value);
+                let role = ContentRole::of(&property.name, within);
+                self.value(role, role.diagnostic_field(), &property.value);
             }
         }
     }
 
-    fn value(&mut self, role: ContentRole, value: &Value) {
+    fn value(&mut self, role: ContentRole, field: &'static str, value: &Value) {
         match value {
-            Value::Scalar(scalar) => self.scalar(role, None, scalar),
+            Value::Scalar(scalar) => self.scalar(role, None, field, scalar),
             Value::ScalarArray { inner, items } => {
                 if matches!(inner, TagKind::Name | TagKind::String) {
-                    items.iter().for_each(|item| self.scalar(role, None, item));
+                    items
+                        .iter()
+                        .for_each(|item| self.scalar(role, None, field, item));
                 }
             }
             Value::TaggedStruct { type_name, tree } => self.tree(tree, Some(type_name)),
@@ -1123,17 +1310,17 @@ impl References {
                 ..
             } => elements.iter().for_each(|e| self.tree(e, Some(type_name))),
             Value::Map { removed, entries } => {
-                removed.iter().for_each(|item| self.item(role, item));
+                removed.iter().for_each(|item| self.item(role, field, item));
                 for (key, value) in entries {
-                    self.item(role, key);
-                    self.item(role, value);
+                    self.item(role, field, key);
+                    self.item(role, field, value);
                 }
             }
             Value::Set { removed, elements } => {
                 removed
                     .iter()
                     .chain(elements)
-                    .for_each(|item| self.item(role, item));
+                    .for_each(|item| self.item(role, field, item));
             }
             Value::Text(_)
             | Value::FixedStruct { .. }
@@ -1142,19 +1329,25 @@ impl References {
         }
     }
 
-    fn item(&mut self, role: ContentRole, item: &Item) {
+    fn item(&mut self, role: ContentRole, field: &'static str, item: &Item) {
         match item {
-            Item::Scalar(scalar) => self.scalar(role, None, scalar),
+            Item::Scalar(scalar) => self.scalar(role, None, field, scalar),
             Item::Struct(tree) => self.tree(tree, Some(&[])),
             Item::UnnamedStruct(_) => {}
         }
     }
 
-    fn scalar(&mut self, role: ContentRole, row_table: Option<RecorderRowTable>, scalar: &Scalar) {
+    fn scalar(
+        &mut self,
+        role: ContentRole,
+        row_table: Option<RecorderRowTable>,
+        field: &'static str,
+        scalar: &Scalar,
+    ) {
         match scalar {
             Scalar::Name(units) if !units.is_empty() && !is_none(units) => {
                 self.names += 1;
-                self.values.push((role, row_table, units.clone()));
+                self.values.push((role, row_table, field, units.clone()));
             }
             Scalar::Str(units) if !units.is_empty() && !is_none(units) => {
                 let package_path = is_package_path(units);
@@ -1162,7 +1355,7 @@ impl References {
                     self.paths += 1;
                 }
                 if package_path || role != ContentRole::Unclassified {
-                    self.values.push((role, None, units.clone()));
+                    self.values.push((role, None, field, units.clone()));
                 }
             }
             _ => {}

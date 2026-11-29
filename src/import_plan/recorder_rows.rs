@@ -42,6 +42,13 @@ impl RecorderRowTable {
         }
     }
 
+    pub(super) fn diagnostic_field(self) -> &'static str {
+        match self {
+            Self::Quests => "row.quests",
+            Self::FactionMissions => "row.faction_missions",
+        }
+    }
+
     pub(super) fn for_pak_member(path: &str) -> Option<Self> {
         let name = path.rsplit('/').next()?.strip_suffix(".json")?;
         match name {
