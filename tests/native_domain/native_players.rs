@@ -3,7 +3,7 @@ use icarus_bevy::{
     config::ServerConfig,
     experimental::{
         pawn_open::CharacterVitals,
-        release::{ReleasePin, network_checksum},
+        release::{ReleasePin, ReleaseProfile, network_checksum},
     },
     native_player_runtime::{CheckpointWriter, LeavePhase, LeaveStatus, PlayerRegistry, install},
     native_players::{
@@ -17,6 +17,7 @@ use icarus_bevy::{
         capture,
     },
 };
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 fn inputs(byte: u8) -> PlayerInputs {
@@ -680,6 +681,42 @@ fn stored_provenance_never_makes_a_store_unreadable() {
     let projection = snapshot.projection(key).unwrap();
     assert_eq!(projection.checkpoint, edited);
     assert_eq!(projection, players.snapshot().projection(key).unwrap());
+}
+
+#[test]
+fn active_release_reopens_prior_fixture_provenance_without_changing_checkpoint_bytes() {
+    let prior = ReleaseProfile::fixture("3.0.36").pin;
+    let active_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
+    let active = ReleaseProfile::load(&active_path).unwrap().pin;
+    assert_ne!(prior, active);
+    let key = PlayerKey::new(1, 0).unwrap();
+    let mut players = PlayerRegistry::new(
+        PlayerSnapshot::fresh(context(), &prior).unwrap(),
+        &context(),
+        64,
+    )
+    .unwrap();
+    players.reserve(key, 1, checkpoint()).unwrap();
+    players.activate(1).unwrap();
+    let serialized = serde_json::to_vec(&players.snapshot()).unwrap();
+    let before: serde_json::Value = serde_json::from_slice(&serialized).unwrap();
+    let before_state = serde_json::to_vec(&serde_json::json!({
+        "high_water": before["high_water"],
+        "records": before["records"],
+    }))
+    .unwrap();
+
+    let mut reopened = serde_json::from_slice::<PlayerSnapshot>(&serialized).unwrap();
+    let previous = reopened.open(&context(), &active).unwrap().unwrap();
+    assert_eq!(previous, prior);
+    assert_eq!(reopened.written_under(), Some(&active));
+    let after = serde_json::to_value(&reopened).unwrap();
+    let after_state = serde_json::to_vec(&serde_json::json!({
+        "high_water": after["high_water"],
+        "records": after["records"],
+    }))
+    .unwrap();
+    assert_eq!(after_state, before_state);
 }
 
 #[test]
