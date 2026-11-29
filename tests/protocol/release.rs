@@ -242,6 +242,7 @@ fn release_profile_files_are_complete() {
         ("3.0.34", 26_313_077, true),
         ("3.0.35", 26_425_113, true),
         ("3.0.36", 26_613_688, false),
+        ("3.0.38", 26_860_960, false),
     ] {
         let profile = ReleaseProfile::fixture(name);
         assert_eq!(profile.pin.build_id, build_id, "{name}");
