@@ -69,6 +69,24 @@ impl NormalizedGameplayBudget {
 
 type TableObjects = Vec<serde_json::Map<String, serde_json::Value>>;
 
+/// A runtime catalog is a row-identity input, so every name must identify one
+/// position unambiguously. Empty or repeated names would make a row handle
+/// depend on the first-match traversal used by consumers (F-830, F-993).
+fn validate_catalog_rows(table: &str, rows: &[String]) -> Result<()> {
+    let mut names = std::collections::BTreeSet::new();
+    for row in rows {
+        ensure!(
+            !row.is_empty(),
+            "catalog table {table} has an empty row name"
+        );
+        ensure!(
+            names.insert(row),
+            "catalog table {table} has duplicate row names"
+        );
+    }
+    Ok(())
+}
+
 /// Gameplay definitions authored separately from the official identity catalog.
 /// Schema 1 supplies every catalog row in order. Schema 2 supplies overrides
 /// by exact row name; unlisted catalog rows have only their name, so native
@@ -611,6 +629,7 @@ impl DataTables {
                 "authored gameplay row limit"
             );
             let rows = tables.rows(&name)?;
+            validate_catalog_rows(&name, rows)?;
             let objects = if profile.schema_version == 1 {
                 ensure!(
                     rows.len() == objects.len()

@@ -309,6 +309,32 @@ fn sparse_gameplay_refuses_invalid_or_ambiguous_row_names() {
 }
 
 #[test]
+fn complete_gameplay_rejects_ambiguous_catalog_row_names() {
+    let root = TempDir::new().unwrap();
+    let authored = root.path().join("gameplay.json");
+    for (names, reason) in [
+        (&["A", "A"][..], "duplicate row names"),
+        (&["A", ""][..], "empty row name"),
+    ] {
+        let path = pak_file(
+            &root,
+            &write_pak(&[("D_Test.json", &table_json(names), false)]),
+        );
+        fs::write(
+            &authored,
+            serde_json::to_vec(&serde_json::json!({
+                "schema_version": 1,
+                "tables": {"D_Test": names.iter().map(|name| serde_json::json!({"Name": name})).collect::<Vec<_>>()},
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let error = DataTables::runtime(&path, &authored).unwrap_err();
+        assert!(format!("{error:#}").contains(reason), "{error:#}");
+    }
+}
+
+#[test]
 fn runtime_requires_both_identity_catalog_and_authored_gameplay() {
     for (pak, gameplay) in [(true, false), (false, true)] {
         let config = icarus_bevy::config::NetworkConfig {
