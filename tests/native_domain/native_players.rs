@@ -688,6 +688,7 @@ fn active_release_reopens_prior_fixture_provenance_without_changing_checkpoint_b
     let prior = ReleaseProfile::fixture("3.0.36").pin;
     let active_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
     let active = ReleaseProfile::load(&active_path).unwrap().pin;
+    assert_ne!(prior, active);
     let key = PlayerKey::new(1, 0).unwrap();
     let mut players = PlayerRegistry::new(
         PlayerSnapshot::fresh(context(), &prior).unwrap(),
