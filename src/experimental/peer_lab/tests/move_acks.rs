@@ -297,7 +297,15 @@ pub(super) fn moving_lab(acks: bool) -> PeerLab {
 /// One joined player through its record's ACK and the frozen-movement
 /// release, every server packet ACKed: the pawn channel is open and settled.
 pub(super) fn moving_peer(lab: &mut PeerLab) -> (UdpSocket, SocketAddrV4, PacketSequencer) {
-    let (socket, address, mut client) = record_peer(lab, 1, "AuthoredMover");
+    moving_peer_for(lab, 1)
+}
+
+pub(super) fn moving_peer_for(
+    lab: &mut PeerLab,
+    connection: u32,
+) -> (UdpSocket, SocketAddrV4, PacketSequencer) {
+    let releases_before = lab.stats.frozen_movement_releases_sent;
+    let (socket, address, mut client) = record_peer(lab, connection, "AuthoredMover");
     complete_record_player(lab, address);
     lab.controller_call(address, ControllerCall::FriendsList);
     lab.finalise_connected_players();
@@ -305,7 +313,7 @@ pub(super) fn moving_peer(lab: &mut PeerLab) -> (UdpSocket, SocketAddrV4, Packet
     deliver_bunches(lab, &socket, &mut client, |_| true);
     lab.retry_frozen_movement_release();
     deliver_bunches(lab, &socket, &mut client, |_| true);
-    assert_eq!(lab.stats.frozen_movement_releases_sent, 1);
+    assert_eq!(lab.stats.frozen_movement_releases_sent, releases_before + 1);
     (socket, address, client)
 }
 
@@ -878,6 +886,80 @@ fn teardown_clears_authoritative_movement_entities() {
             .count(),
         0
     );
+}
+
+/// The cleanup release gate's 1,000-cycle authored control. Each peer reaches
+/// the pawn and movement bridge before its session is removed. The next cycle
+/// must start with no retained peer, connected-player record, GUID incarnation,
+/// or session movement entity.
+#[test]
+fn one_thousand_join_leave_cycles_release_peers_and_movement_entities() {
+    let mut lab = moving_lab(true);
+    lab.enable_authoritative_movement().unwrap();
+    let mut world = bevy::prelude::World::new();
+
+    for connection in 1..=1_000 {
+        let (socket, address, mut client) = moving_peer_for(&mut lab, connection);
+        assert_eq!(
+            lab.stats.frozen_movement_releases_sent,
+            u64::from(connection)
+        );
+
+        {
+            let entry = lab.peers.get_mut(&address).unwrap();
+            entry.checkpoint_epoch = Some(u64::from(connection));
+            entry.checkpoint_active = true;
+            entry.auth_request = Some(1);
+            entry.auth_accepted = true;
+            entry.admission.state = ClientLoginState::Joined;
+            entry.character_slot = entry.profiles.character_slot;
+        }
+        let now = Instant::now();
+        assert_eq!(
+            move_at(
+                &mut lab,
+                &socket,
+                &mut client,
+                Some(authored_move(
+                    connection as f32,
+                    [connection as f32, 200.0, 300.0],
+                    Some(1),
+                )),
+                now,
+            ),
+            vec![connection as f32]
+        );
+        lab.bridge_authoritative_movement(&mut world);
+        assert_eq!(
+            world
+                .query::<&crate::simulation::PlayerEpoch>()
+                .iter(&world)
+                .count(),
+            1
+        );
+
+        assert!(lab.remove_peer(address).is_some());
+        lab.bridge_authoritative_movement(&mut world);
+        assert!(lab.peers.is_empty(), "cycle {connection} retained a peer");
+        assert_eq!(
+            lab.stats.connected_player_records_removed,
+            u64::from(connection),
+            "cycle {connection} retained a connected-player record"
+        );
+        assert_eq!(
+            lab.guid_cache.incarnation_count(),
+            0,
+            "cycle {connection} retained a GUID incarnation"
+        );
+        assert_eq!(
+            world
+                .query::<&crate::simulation::PlayerEpoch>()
+                .iter(&world)
+                .count(),
+            0,
+            "cycle {connection} retained movement state"
+        );
+    }
 }
 
 pub(super) fn release_toml_config(pawn_move_acks: bool) -> crate::config::NetworkConfig {
