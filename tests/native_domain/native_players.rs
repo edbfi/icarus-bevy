@@ -248,6 +248,34 @@ fn same_account_slots_keep_distinct_checkpoints_after_leave_and_reverse_reselect
 }
 
 #[test]
+fn pending_leave_rejects_checkpoint_edit_without_mutating_authoritative_snapshot() {
+    let key = PlayerKey::new(1, 0).unwrap();
+    let mut players = registry();
+    let initial = players.reserve(key, 1, checkpoint()).unwrap();
+    players.activate(1).unwrap();
+    let pending = players
+        .request_leave(
+            key,
+            1,
+            initial.revision,
+            Instant::now(),
+            Duration::from_secs(30),
+        )
+        .unwrap();
+    assert_eq!(pending.phase, LeavePhase::Pending);
+
+    let before = players.snapshot();
+    let mut changed = checkpoint();
+    changed.location_cm = [700.0, 800.0, 900.0];
+    assert_eq!(
+        players.edit(key, initial.revision, changed),
+        Err(PlayerError::Conflict)
+    );
+    assert_eq!(players.snapshot(), before);
+    assert_eq!(players.leave_status(key, 1), Some(pending));
+}
+
+#[test]
 fn atomic_revisions_reservations_and_epoch_conflicts_preserve_records() {
     let key = PlayerKey::new(1, 0).unwrap();
     let mut players = registry();
