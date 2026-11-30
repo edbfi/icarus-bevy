@@ -81,6 +81,13 @@ pub struct DomainId(pub u64);
 #[derive(Component, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Position(pub [f32; 3]);
 
+/// The server-owned identity of a live player motion entity.
+///
+/// This component is separate from [`DomainId`]. Live player motion is
+/// session state and is not part of the persisted authored world.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlayerEpoch(pub u64);
+
 /// Authored foundation records, NOT the recovered ICARUS save format.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

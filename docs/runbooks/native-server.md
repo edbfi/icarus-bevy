@@ -77,6 +77,10 @@ Optional `pawn_move_acks` defaults off (F-1127/F-1128; no observed walking
 benefit, F-1150), requires the pawn. Probe flags mirror these names with
 hyphens. `[network.spawn]` uses operator points; omission keeps the origin
 ([placement](network-readiness.md#spawn-placement), F-1139/F-1140).
+Optional `authoritative_movement` defaults off and requires `pawn_move_acks`.
+Accepted locations become live Bevy entities keyed by the checkpoint epoch and
+are removed when that session leaves. They are session state, excluded from
+native snapshot capture, and unqualified with a stock client.
 Optional `pause_when_empty` defaults off and requires `enabled`: while no
 session is joined no simulation tick completes, a join resumes in the same
 update, and `run` refuses `--max-ticks` (so `--compressed`) with it; stop such a
