@@ -880,6 +880,72 @@ fn teardown_clears_authoritative_movement_entities() {
     );
 }
 
+/// The cleanup release gate's 1,000-cycle authored control. Each peer reaches
+/// the pawn and movement bridge before its session is removed. The next cycle
+/// must start with no retained peer or session movement entity.
+#[test]
+fn one_thousand_join_leave_cycles_release_session_and_movement_state() {
+    let mut lab = moving_lab(true);
+    lab.enable_authoritative_movement().unwrap();
+    let mut world = bevy::prelude::World::new();
+
+    for connection in 1..=1_000 {
+        let (socket, address, mut client) = record_peer(&mut lab, connection, "AuthoredMover");
+        complete_record_player(&mut lab, address);
+        lab.controller_call(address, ControllerCall::FriendsList);
+        lab.finalise_connected_players();
+        lab.retry_connected_player_records();
+        deliver_bunches(&mut lab, &socket, &mut client, |_| true);
+        lab.retry_frozen_movement_release();
+        deliver_bunches(&mut lab, &socket, &mut client, |_| true);
+
+        {
+            let entry = lab.peers.get_mut(&address).unwrap();
+            entry.checkpoint_epoch = Some(u64::from(connection));
+            entry.checkpoint_active = true;
+            entry.auth_request = Some(1);
+            entry.auth_accepted = true;
+            entry.admission.state = ClientLoginState::Joined;
+            entry.character_slot = entry.profiles.character_slot;
+        }
+        let now = Instant::now();
+        assert_eq!(
+            move_at(
+                &mut lab,
+                &socket,
+                &mut client,
+                Some(authored_move(
+                    connection as f32,
+                    [connection as f32, 200.0, 300.0],
+                    Some(1),
+                )),
+                now,
+            ),
+            vec![connection as f32]
+        );
+        lab.bridge_authoritative_movement(&mut world);
+        assert_eq!(
+            world
+                .query::<&crate::simulation::PlayerEpoch>()
+                .iter(&world)
+                .count(),
+            1
+        );
+
+        assert!(lab.remove_peer(address).is_some());
+        lab.bridge_authoritative_movement(&mut world);
+        assert!(lab.peers.is_empty(), "cycle {connection} retained a peer");
+        assert_eq!(
+            world
+                .query::<&crate::simulation::PlayerEpoch>()
+                .iter(&world)
+                .count(),
+            0,
+            "cycle {connection} retained movement state"
+        );
+    }
+}
+
 pub(super) fn release_toml_config(pawn_move_acks: bool) -> crate::config::NetworkConfig {
     crate::config::NetworkConfig {
         enabled: true,
