@@ -17,8 +17,11 @@ use icarus_bevy::{
         capture,
     },
 };
-use std::path::Path;
-use std::time::{Duration, Instant};
+use std::{
+    fs,
+    path::Path,
+    time::{Duration, Instant},
+};
 
 fn inputs(byte: u8) -> PlayerInputs {
     PlayerInputs {
@@ -745,6 +748,58 @@ fn active_release_reopens_prior_fixture_provenance_without_changing_checkpoint_b
     }))
     .unwrap();
     assert_eq!(after_state, before_state);
+}
+
+#[test]
+fn current_release_player_snapshot_recovers_previous_generation_without_fallback() {
+    let release_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
+    let release = ReleaseProfile::load(&release_path).unwrap().pin;
+    let context = context();
+    let key = PlayerKey::new(1, 0).unwrap();
+    let mut players = PlayerRegistry::new(
+        PlayerSnapshot::fresh(context.clone(), &release).unwrap(),
+        &context,
+        64,
+    )
+    .unwrap();
+    players.reserve(key, 1, checkpoint()).unwrap();
+    players.activate(1).unwrap();
+
+    let snapshot = |players: PlayerSnapshot| WorldSnapshot {
+        schema_version: SNAPSHOT_SCHEMA_PLAYERS,
+        native_players: Some(players),
+        entities: vec![EntityRecord {
+            id: DomainId(42),
+            position: Position([1., 2., 3.]),
+        }],
+        ..Default::default()
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = SnapshotStore::open(directory.path()).unwrap();
+    let first = snapshot(players.snapshot());
+    store.save(&first).unwrap();
+    let mut changed = checkpoint();
+    changed.vitals.health = 37;
+    players.edit(key, 1, changed).unwrap();
+    let second = snapshot(players.snapshot());
+    store.save(&second).unwrap();
+
+    fs::write(directory.path().join("snapshot-2.json"), b"partial").unwrap();
+    let loaded = store.load().unwrap().unwrap();
+    assert!(loaded.recovered_previous);
+    assert_eq!(loaded.snapshot, first);
+    assert_eq!(
+        loaded
+            .snapshot
+            .native_players
+            .as_ref()
+            .and_then(PlayerSnapshot::written_under),
+        Some(&release)
+    );
+    assert_eq!(
+        fs::read(directory.path().join("snapshot-2.json")).unwrap(),
+        b"partial"
+    );
 }
 
 #[test]
