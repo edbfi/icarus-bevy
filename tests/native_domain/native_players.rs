@@ -81,6 +81,25 @@ fn registry() -> PlayerRegistry {
     PlayerRegistry::new(PlayerSnapshot::empty(context()), &context(), 64).unwrap()
 }
 
+fn reopen_after_worker_drop(path: &Path) -> SnapshotStore {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match SnapshotStore::open_existing(path) {
+            Ok(store) => break store,
+            Err(error) => {
+                let contention = error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|error| error.kind() == std::io::ErrorKind::WouldBlock);
+                assert!(
+                    contention && Instant::now() < deadline,
+                    "reopen failed: {error:#}"
+                );
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }
+}
+
 #[test]
 fn checkpoint_survives_capture_teardown_independence_and_same_generation_reload() {
     let key = PlayerKey::new(123456789, 3).unwrap();
@@ -213,22 +232,7 @@ fn same_account_slots_keep_distinct_checkpoints_after_leave_and_reverse_reselect
     drop(app);
 
     // The worker releases the store lock asynchronously after its sender drops.
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let store = loop {
-        match SnapshotStore::open_existing(directory.path()) {
-            Ok(store) => break store,
-            Err(error) => {
-                let contention = error
-                    .downcast_ref::<std::io::Error>()
-                    .is_some_and(|error| error.kind() == std::io::ErrorKind::WouldBlock);
-                assert!(
-                    contention && Instant::now() < deadline,
-                    "reopen failed: {error:#}"
-                );
-                std::thread::sleep(Duration::from_millis(1));
-            }
-        }
-    };
+    let store = reopen_after_worker_drop(directory.path());
     let loaded = store.load().unwrap().unwrap();
     assert_eq!(loaded.selected_generation, receipt.generation);
     assert!(!loaded.recovered_previous);
@@ -456,6 +460,54 @@ fn worker_receipt_does_not_ack_later_in_memory_revision() {
             .revision,
         2
     );
+}
+
+#[test]
+fn current_release_player_checkpoint_reopens_after_worker_drop() {
+    let release_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
+    let release = ReleaseProfile::load(&release_path).unwrap();
+    let context = context();
+    let key = PlayerKey::new(987654321, 2).unwrap();
+    let mut players = PlayerRegistry::new(
+        PlayerSnapshot::fresh(context.clone(), &release.pin).unwrap(),
+        &context,
+        64,
+    )
+    .unwrap();
+    players.reserve(key, 1, checkpoint()).unwrap();
+    players.activate(1).unwrap();
+    let mut changed = checkpoint();
+    changed.location_cm = [-700., 800., 900.];
+    changed.vitals.health = 41;
+    players.edit(key, 1, changed).unwrap();
+    let expected_players = players.snapshot();
+    let expected_bytes = serde_json::to_vec(&expected_players).unwrap();
+
+    let mut state = snapshot();
+    state.native_players = Some(expected_players);
+    let directory = tempfile::tempdir().unwrap();
+    let mut worker = SaveWorker::spawn(SnapshotStore::open(directory.path()).unwrap()).unwrap();
+    worker.submit(state).unwrap();
+    let receipt = worker
+        .finish_before(Instant::now() + Duration::from_secs(5))
+        .unwrap()
+        .unwrap();
+    assert_eq!(receipt.generation, 1);
+    // The checkpoint is usable immediately after its durable receipt. A later
+    // clean save is not required after the worker drops.
+    drop(worker);
+
+    let store = reopen_after_worker_drop(directory.path());
+    let loaded = store.load().unwrap().unwrap();
+    assert_eq!(loaded.selected_generation, receipt.generation);
+    assert!(!loaded.recovered_previous);
+    let mut restored = loaded.snapshot.native_players.unwrap();
+    assert_eq!(serde_json::to_vec(&restored).unwrap(), expected_bytes);
+    assert_eq!(
+        restored.open(&context, &release.pin).unwrap(),
+        Some(release.pin)
+    );
+    assert_eq!(restored.projection(key).unwrap().checkpoint, changed);
 }
 
 #[test]
