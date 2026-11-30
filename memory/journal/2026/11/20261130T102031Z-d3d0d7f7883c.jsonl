@@ -1,0 +1,2 @@
+{"created":"2026-11-30T10:20:31Z","format":"icarus-memory-journal","revisions":1,"version":1}
+{"prev":[],"record":{"class":"local-private","date":"2026-11-30","id":"M-1687","kind":"receipt","label":"Closed native player SIGKILL recovery case","path":"work/native-player-kill-recovery-20261130/case.json","sha256":"730526a6b66f7d60a11ae8a678ef36d73818664aec3fdee096be8c8dfb82131b","size":437,"status":"active","type":"evidence"},"rev":"2ecd0f4f9863eb3bbec47115f795514279536392448ed74a4a5d0c6ef80f41a5","sha256":"7d2dd58c25a8de55da44e2827dd5327ee817a4ae3e6e058c559fd651dc91a812"}
