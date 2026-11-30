@@ -194,23 +194,29 @@ enum Offer {
 /// The save one session offers: an authenticated, joined, activated session
 /// with an accepted location, withheld unless its pawn's position descends
 /// from the stored location (never while a relocation is pending).
+fn eligible_location(entry: &PeerEntry) -> Option<(u64, [f64; 3], i32)> {
+    if !(entry.auth_accepted
+        && entry.auth_request.is_some()
+        && entry.admission.state == ClientLoginState::Joined
+        && entry.checkpoint_active)
+    {
+        return None;
+    }
+    let (location_cm, _) = entry.pawn_moves.location?;
+    let slot = entry.profiles.character_slot?;
+    if entry.character_slot != Some(slot) {
+        return None;
+    }
+    Some((entry.checkpoint_epoch?, location_cm, slot))
+}
+
 fn location_save(entry: &PeerEntry) -> Offer {
     let save = (|| {
-        if !(entry.auth_accepted
-            && entry.auth_request.is_some()
-            && entry.admission.state == ClientLoginState::Joined
-            && entry.checkpoint_active)
-        {
-            return None;
-        }
-        let (location_cm, _) = entry.pawn_moves.location?;
-        let slot = entry.profiles.character_slot?;
-        if entry.character_slot != Some(slot) {
-            return None;
-        }
+        let (epoch, location_cm, slot) = eligible_location(entry)?;
+        let identity = entry.auth_identity?;
         Some(LocationSave {
-            key: PlayerKey::new(entry.auth_identity?, slot).ok()?,
-            epoch: entry.checkpoint_epoch?,
+            key: PlayerKey::new(identity, slot).ok()?,
+            epoch,
             location_cm,
         })
     })();
@@ -226,7 +232,7 @@ fn location_save(entry: &PeerEntry) -> Offer {
 impl PeerLab {
     /// Apply accepted session locations to live server-owned Bevy entities.
     ///
-    /// Epochs are allocated by the player registry and are never reused while
+    /// Epochs are allocated by this lab and are never reused while
     /// an attachment is live. Entities carry no `DomainId`, so this session
     /// state is excluded from native snapshot capture. A failed or detached
     /// session removes its entity on the next poll.
@@ -236,12 +242,7 @@ impl PeerLab {
         }
         let mut live = std::collections::BTreeMap::new();
         for entry in self.peers.values() {
-            let (Some(epoch), Some((location, _))) =
-                (entry.checkpoint_epoch, entry.pawn_moves.location)
-            else {
-                continue;
-            };
-            if entry.checkpoint_active {
+            if let Some((epoch, location, _)) = eligible_location(entry) {
                 live.insert(epoch, location.map(|component| component as f32));
             }
         }

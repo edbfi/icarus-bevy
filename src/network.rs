@@ -3025,6 +3025,13 @@ pub fn stop_admission(world: &mut World) {
 /// Stop admission, notify and remove every session and drop the socket.
 /// Idempotent: a repeated call returns the same final counts.
 pub fn teardown(world: &mut World) -> Option<SessionCounts> {
+    let entities: Vec<_> = {
+        let mut query = world.query::<(bevy::prelude::Entity, &crate::simulation::PlayerEpoch)>();
+        query.iter(world).map(|(entity, _)| entity).collect()
+    };
+    for entity in entities {
+        world.despawn(entity);
+    }
     if let Some(mut lab) = world.remove_resource::<PeerLab>() {
         // Saved locations (default off): each session's latest, before it closes.
         lab.flush_saved_locations(world);

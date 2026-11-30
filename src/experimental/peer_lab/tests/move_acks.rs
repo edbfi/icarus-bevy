@@ -786,7 +786,10 @@ fn authoritative_movement_bridges_accepted_locations_and_removes_stale_epochs() 
         let entry = lab.peers.get_mut(&address).unwrap();
         entry.checkpoint_epoch = Some(77);
         entry.checkpoint_active = true;
+        entry.auth_request = Some(1);
         entry.auth_accepted = true;
+        entry.admission.state = ClientLoginState::Joined;
+        entry.character_slot = entry.profiles.character_slot;
     }
     let now = Instant::now();
     assert_eq!(
@@ -818,9 +821,56 @@ fn authoritative_movement_bridges_accepted_locations_and_removes_stale_epochs() 
         .unwrap();
     assert_eq!(entity.1.0, 77);
     assert_eq!(entity.2.0, [100.0, 200.0, 300.0]);
+    let entity_id = entity.0;
+
+    assert_eq!(
+        move_at(
+            &mut lab,
+            &socket,
+            &mut client,
+            Some(authored_move(2.0, [150.0, 200.0, 300.0], Some(1))),
+            now + Duration::from_secs(1),
+        ),
+        vec![2.0]
+    );
+    lab.bridge_authoritative_movement(&mut world);
+    let updated = world
+        .query::<(
+            bevy::prelude::Entity,
+            &crate::simulation::PlayerEpoch,
+            &crate::simulation::Position,
+        )>()
+        .single(&world)
+        .unwrap();
+    assert_eq!(updated.0, entity_id);
+    assert_eq!(updated.2.0, [150.0, 200.0, 300.0]);
 
     lab.remove_peer(address).unwrap();
     lab.bridge_authoritative_movement(&mut world);
+    assert_eq!(
+        world
+            .query::<&crate::simulation::PlayerEpoch>()
+            .iter(&world)
+            .count(),
+        0
+    );
+}
+
+#[test]
+fn teardown_clears_authoritative_movement_entities() {
+    let mut world = bevy::prelude::World::new();
+    world.spawn((
+        crate::simulation::PlayerEpoch(77),
+        crate::simulation::Position([100.0, 200.0, 300.0]),
+    ));
+    assert_eq!(
+        world
+            .query::<&crate::simulation::PlayerEpoch>()
+            .iter(&world)
+            .count(),
+        1
+    );
+    crate::network::teardown(&mut world);
     assert_eq!(
         world
             .query::<&crate::simulation::PlayerEpoch>()
