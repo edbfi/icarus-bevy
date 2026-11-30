@@ -619,7 +619,7 @@ fn abrupt_process_death_preserves_current_release_player_checkpoint() {
         ..Default::default()
     };
     let mut store = SnapshotStore::open(directory.path()).unwrap();
-    store.save(&state).unwrap();
+    let seed_receipt = store.save(&state).unwrap();
     drop(store);
 
     let mut server = RunningServer::start_with_config(&config);
@@ -630,6 +630,8 @@ fn abrupt_process_death_preserves_current_release_player_checkpoint() {
     let store = SnapshotStore::open_existing(directory.path()).unwrap();
     let loaded = store.load().unwrap().unwrap();
     assert!(!loaded.recovered_previous);
+    assert!(loaded.selected_generation > seed_receipt.generation);
+    assert!(loaded.snapshot.tick > 0);
     let restored = loaded.snapshot.native_players.unwrap();
     assert_eq!(restored.written_under(), Some(&prepared.release));
     assert_eq!(restored.projection(key), Some(expected));
