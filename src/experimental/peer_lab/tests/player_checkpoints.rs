@@ -1503,6 +1503,76 @@ fn stock_lab(early: bool) -> PeerLab {
     lab
 }
 
+/// The authored checkpoint harness bound to the pinned release profile.
+/// The older `stock_lab` remains a fixture for historical protocol tests.
+fn current_stock_lab(early: bool) -> PeerLab {
+    use crate::experimental::{game_state_open::GAME_STATE_CHANNEL_INDEX, release::ReleaseProfile};
+
+    let profile = ReleaseProfile::load(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml"),
+    )
+    .unwrap();
+    assert_eq!(
+        (profile.pin.build_id, profile.pin.network_checksum),
+        (26_860_960, 3_837_876_518),
+        "this qualification is scoped to REL-3.0.38"
+    );
+    let map = PeerLabAdmission::default().map_url;
+    let mut lab = PeerLab::prepare(PeerLabConfig {
+        local_network_version: Some(profile.pin.network_checksum),
+        admission: Some(PeerLabAdmission::default()),
+        ..Default::default()
+    })
+    .unwrap();
+    lab.enable_player_controller_open(
+        profile
+            .player_controller_open_plan(map, [0.0; 3])
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap();
+    lab.enable_game_state_open(
+        profile.game_state_open_plan(map).unwrap().unwrap(),
+        GameStateOpenState {
+            key: ActorKey::Session(0),
+            managers: Default::default(),
+            values: BTreeMap::from([(
+                crate::experimental::game_state_open::handle::SEED,
+                RepValue::Int(7),
+            )]),
+            weather: Vec::new(),
+        },
+        GAME_STATE_CHANNEL_INDEX,
+    )
+    .unwrap();
+    lab.enable_player_state_open(profile.player_state_open_plan(map).unwrap().unwrap())
+        .unwrap();
+    lab.enable_pawn_open(
+        profile.pawn_open_plan(map).unwrap().unwrap(),
+        PAWN_CHANNEL_INDEX,
+        PawnContent::default(),
+    )
+    .unwrap();
+    lab.enable_connected_player_records(profile.connected_players_plan().unwrap().unwrap())
+        .unwrap();
+    lab.enable_spawn_points(&spawn_points()).unwrap();
+    lab.enable_player_checkpoints(vitals()).unwrap();
+    production_content(&mut lab);
+    lab.enable_controller_possession_properties().unwrap();
+    lab.enable_frozen_movement_release(Duration::ZERO).unwrap();
+    lab.enable_controller_startup(&profile, vec![ControllerStartupAction::RestartPawn])
+        .unwrap();
+    if early {
+        lab.enable_checkpoint_early_pawn().unwrap();
+    }
+    lab.enable_pawn_move_acks().unwrap();
+    lab.enable_checkpoint_saved_locations().unwrap();
+    lab.enable_checkpoint_location_correction().unwrap();
+    lab.attach_listener(SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, 0), None)
+        .unwrap();
+    lab
+}
+
 fn little() -> RepLayoutCodec {
     RepLayoutCodec {
         actor: actor_codec(17, ByteOrder::Little),
@@ -3186,6 +3256,160 @@ fn rejoin_is_corrected_once_in_answer_to_the_first_move_then_applied() {
     );
     let counts = lab.session_counts().checkpoint_relocation.unwrap();
     assert_eq!((counts.pending, counts.releases_held), (0, 0));
+}
+
+/// The pinned REL-3.0.38 profile carries the authored checkpoint location
+/// through a reconnect. An unapplied returning location remains authoritative
+/// until the client reports the correction target, and only then can a later
+/// accepted move replace it.
+#[test]
+fn pinned_release_saved_location_restores_and_withholds_until_correction() {
+    use super::move_acks::authored_move;
+
+    let mut lab = current_stock_lab(true);
+    let mut world = registry_world(registry());
+    let mut first = stock_join(&mut lab, &mut world.resource_mut::<PlayerRegistry>(), 1, 32);
+    let left_at = walk(
+        &mut lab,
+        &first._socket,
+        &mut first._client,
+        Instant::now(),
+        [100.0, 200.0, 300.0],
+        2,
+    );
+    assert_eq!(left_at, [8_100.0, 200.0, 300.0]);
+    lab.bridge_saved_locations(&mut world);
+    lab.remove_peer(first.address);
+    lab.bridge_player_checkpoints(&mut world.resource_mut::<PlayerRegistry>());
+
+    let key = PlayerKey::new(ACCOUNT, 3).unwrap();
+    let stored = world
+        .resource::<PlayerRegistry>()
+        .snapshot()
+        .projection(key)
+        .unwrap();
+    assert_eq!(stored.checkpoint.location_cm, left_at.map(f64::from));
+    let mut checkpoint = stored.checkpoint;
+    checkpoint.location_cm = [5_000.0, 5_000.0, 600.0];
+    world
+        .resource_mut::<PlayerRegistry>()
+        .edit(key, stored.revision, checkpoint)
+        .unwrap();
+
+    let mut second = stock_join(&mut lab, &mut world.resource_mut::<PlayerRegistry>(), 2, 32);
+    let target = [5_000.0, 5_000.0, 650.0];
+    assert_eq!(
+        lab.peers[&second.address]
+            .pawn_moves
+            .relocation
+            .map(|r| r.target),
+        Some(target)
+    );
+    assert_eq!(
+        lab.session_counts().checkpoint_relocation.unwrap().started,
+        1
+    );
+
+    let start = Instant::now();
+    let before = world
+        .resource::<PlayerRegistry>()
+        .snapshot()
+        .projection(key)
+        .unwrap()
+        .checkpoint;
+    lab.flush_saved_locations(&mut world);
+    assert_eq!(
+        world
+            .resource::<PlayerRegistry>()
+            .snapshot()
+            .projection(key)
+            .unwrap()
+            .checkpoint,
+        before,
+        "the unapplied returning location is withheld"
+    );
+    let first_move = move_now(
+        &mut lab,
+        &second._socket,
+        &mut second._client,
+        Some(authored_move(2.5, [400.0, 500.0, 600.0], Some(1))),
+        start,
+    );
+    let responses = move_responses(&lab, &first_move);
+    let [MoveResponse::Correction(correction)] = responses.as_slice() else {
+        panic!("the first move receives one location correction");
+    };
+    assert_eq!(correction.location, target);
+    lab.flush_saved_locations(&mut world);
+    assert_eq!(
+        world
+            .resource::<PlayerRegistry>()
+            .snapshot()
+            .projection(key)
+            .unwrap()
+            .checkpoint,
+        before,
+        "a pre-correction move cannot overwrite the stored location"
+    );
+
+    let held = move_now(
+        &mut lab,
+        &second._socket,
+        &mut second._client,
+        Some(authored_move(2.6, [401.0, 500.0, 600.0], Some(1))),
+        start + Duration::from_millis(150),
+    );
+    assert!(move_responses(&lab, &held).is_empty());
+    lab.flush_saved_locations(&mut world);
+    assert_eq!(
+        world
+            .resource::<PlayerRegistry>()
+            .snapshot()
+            .projection(key)
+            .unwrap()
+            .checkpoint,
+        before,
+        "a held pre-correction move cannot overwrite the stored location"
+    );
+
+    let applied = move_now(
+        &mut lab,
+        &second._socket,
+        &mut second._client,
+        Some(authored_move(2.7, target, Some(3))),
+        start + Duration::from_millis(300),
+    );
+    assert_eq!(move_responses(&lab, &applied), [MoveResponse::Ack(2.7)]);
+    assert_eq!(lab.peers[&second.address].pawn_moves.relocation, None);
+    let later = [5_100.0, 5_000.0, 650.0];
+    let later_move = move_now(
+        &mut lab,
+        &second._socket,
+        &mut second._client,
+        Some(authored_move(2.8, later, Some(3))),
+        start + Duration::from_millis(450),
+    );
+    assert_eq!(move_responses(&lab, &later_move), [MoveResponse::Ack(2.8)]);
+    assert_eq!(
+        lab.peers[&second.address]
+            .pawn_moves
+            .location
+            .map(|(at, _)| at),
+        Some(later.map(f64::from))
+    );
+    lab.flush_saved_locations(&mut world);
+    assert_eq!(
+        world
+            .resource::<PlayerRegistry>()
+            .snapshot()
+            .projection(key)
+            .unwrap()
+            .checkpoint
+            .location_cm,
+        later.map(f64::from)
+    );
+    let counts = lab.session_counts().checkpoint_relocation.unwrap();
+    assert_eq!((counts.started, counts.applied, counts.failed), (1, 1, 0));
 }
 
 /// A returning player at `stored` on a correction lab: the first join
