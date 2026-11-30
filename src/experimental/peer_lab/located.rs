@@ -191,9 +191,8 @@ enum Offer {
     Save(LocationSave),
 }
 
-/// The save one session offers: an authenticated, joined, activated session
-/// with an accepted location, withheld unless its pawn's position descends
-/// from the stored location (never while a relocation is pending).
+/// The common live-location eligibility for an authenticated, joined session
+/// with an active checkpoint, accepted location, and matching character slot.
 fn eligible_location(entry: &PeerEntry) -> Option<(u64, [f64; 3], i32)> {
     if !(entry.auth_accepted
         && entry.auth_request.is_some()
@@ -210,6 +209,8 @@ fn eligible_location(entry: &PeerEntry) -> Option<(u64, [f64; 3], i32)> {
     Some((entry.checkpoint_epoch?, location_cm, slot))
 }
 
+/// The save one session offers, withheld unless its pawn's position descends
+/// from the stored location, never while a relocation is pending.
 fn location_save(entry: &PeerEntry) -> Offer {
     let save = (|| {
         let (epoch, location_cm, slot) = eligible_location(entry)?;
