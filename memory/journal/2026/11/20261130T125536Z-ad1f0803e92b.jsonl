@@ -1,0 +1,2 @@
+{"created":"2026-11-30T12:55:36Z","format":"icarus-memory-journal","revisions":1,"version":1}
+{"prev":[],"record":{"class":"local-private","date":"2026-11-30","id":"M-1703","kind":"receipt","label":"Closed network qualification case manifest","path":"work/native-network-qualification-20261130/case.json","sha256":"17db1b1a1efd4b17020572c16225e9bbbfcb3bf3d9d25ad038e3482feb6ad402","size":238,"status":"active","type":"evidence"},"rev":"c7393d116d07404abd7ece208e65b7420a3e96f06dbf7feddad3f97207c282e4","sha256":"983a8864553eb4824885c51278bd8c8f80371bc8f7cec4ce93648acf81134870"}

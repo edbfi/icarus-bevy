@@ -1,0 +1,2 @@
+{"created":"2026-11-30T12:36:19Z","format":"icarus-memory-journal","revisions":1,"version":1}
+{"prev":[],"record":{"class":"local-private","date":"2026-11-30","id":"M-1697","kind":"receipt","label":"Closed recovery campaign case manifest","path":"work/native-recovery-campaign-20261130/case.json","sha256":"e3dd5be5204c390ed1b9c079ba2c90487f6ece038b2f775327169250ebc5de11","size":287,"status":"active","type":"evidence"},"rev":"11e39a67c5e2614308ebb191d815ee0b50035f02f277e2627c2a18491e9caa2e","sha256":"3a20c8ad0edaa378d649f25cedfdc1e0badd473ccd3e83a8a694d30f5f4aa5c8"}
