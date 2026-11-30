@@ -1503,7 +1503,7 @@ fn stock_lab(early: bool) -> PeerLab {
     lab
 }
 
-/// The same authored checkpoint harness bound to the pinned release profile.
+/// The authored checkpoint harness bound to the pinned release profile.
 /// The older `stock_lab` remains a fixture for historical protocol tests.
 fn current_stock_lab(early: bool) -> PeerLab {
     use crate::experimental::{game_state_open::GAME_STATE_CHANNEL_INDEX, release::ReleaseProfile};
@@ -1512,6 +1512,11 @@ fn current_stock_lab(early: bool) -> PeerLab {
         &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml"),
     )
     .unwrap();
+    assert_eq!(
+        (profile.pin.build_id, profile.pin.network_checksum),
+        (26_860_960, 3_837_876_518),
+        "this qualification is scoped to REL-3.0.38"
+    );
     let map = PeerLabAdmission::default().map_url;
     let mut lab = PeerLab::prepare(PeerLabConfig {
         local_network_version: Some(profile.pin.network_checksum),
@@ -1531,7 +1536,10 @@ fn current_stock_lab(early: bool) -> PeerLab {
         GameStateOpenState {
             key: ActorKey::Session(0),
             managers: Default::default(),
-            values: BTreeMap::new(),
+            values: BTreeMap::from([(
+                crate::experimental::game_state_open::handle::SEED,
+                RepValue::Int(7),
+            )]),
             weather: Vec::new(),
         },
         GAME_STATE_CHANNEL_INDEX,
@@ -1549,6 +1557,8 @@ fn current_stock_lab(early: bool) -> PeerLab {
         .unwrap();
     lab.enable_spawn_points(&spawn_points()).unwrap();
     lab.enable_player_checkpoints(vitals()).unwrap();
+    production_content(&mut lab);
+    lab.enable_controller_possession_properties().unwrap();
     lab.enable_frozen_movement_release(Duration::ZERO).unwrap();
     lab.enable_controller_startup(&profile, vec![ControllerStartupAction::RestartPawn])
         .unwrap();
@@ -3330,6 +3340,37 @@ fn pinned_release_saved_location_restores_and_withholds_until_correction() {
         panic!("the first move receives one location correction");
     };
     assert_eq!(correction.location, target);
+    lab.flush_saved_locations(&mut world);
+    assert_eq!(
+        world
+            .resource::<PlayerRegistry>()
+            .snapshot()
+            .projection(key)
+            .unwrap()
+            .checkpoint,
+        before,
+        "a pre-correction move cannot overwrite the stored location"
+    );
+
+    let held = move_now(
+        &mut lab,
+        &second._socket,
+        &mut second._client,
+        Some(authored_move(2.6, [401.0, 500.0, 600.0], Some(1))),
+        start + Duration::from_millis(150),
+    );
+    assert!(move_responses(&lab, &held).is_empty());
+    lab.flush_saved_locations(&mut world);
+    assert_eq!(
+        world
+            .resource::<PlayerRegistry>()
+            .snapshot()
+            .projection(key)
+            .unwrap()
+            .checkpoint,
+        before,
+        "a held pre-correction move cannot overwrite the stored location"
+    );
 
     let applied = move_now(
         &mut lab,
@@ -3340,6 +3381,22 @@ fn pinned_release_saved_location_restores_and_withholds_until_correction() {
     );
     assert_eq!(move_responses(&lab, &applied), [MoveResponse::Ack(2.7)]);
     assert_eq!(lab.peers[&second.address].pawn_moves.relocation, None);
+    let later = [5_100.0, 5_000.0, 650.0];
+    let later_move = move_now(
+        &mut lab,
+        &second._socket,
+        &mut second._client,
+        Some(authored_move(2.8, later, Some(3))),
+        start + Duration::from_millis(450),
+    );
+    assert_eq!(move_responses(&lab, &later_move), [MoveResponse::Ack(2.8)]);
+    assert_eq!(
+        lab.peers[&second.address]
+            .pawn_moves
+            .location
+            .map(|(at, _)| at),
+        Some(later.map(f64::from))
+    );
     lab.flush_saved_locations(&mut world);
     assert_eq!(
         world
@@ -3349,7 +3406,7 @@ fn pinned_release_saved_location_restores_and_withholds_until_correction() {
             .unwrap()
             .checkpoint
             .location_cm,
-        target.map(f64::from)
+        later.map(f64::from)
     );
     let counts = lab.session_counts().checkpoint_relocation.unwrap();
     assert_eq!((counts.started, counts.applied, counts.failed), (1, 1, 0));
