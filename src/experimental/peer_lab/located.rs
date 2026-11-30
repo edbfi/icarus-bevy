@@ -224,6 +224,61 @@ fn location_save(entry: &PeerEntry) -> Offer {
 }
 
 impl PeerLab {
+    /// Apply accepted session locations to live server-owned Bevy entities.
+    ///
+    /// Epochs are allocated by the player registry and are never reused while
+    /// an attachment is live. Entities carry no `DomainId`, so this session
+    /// state is excluded from native snapshot capture. A failed or detached
+    /// session removes its entity on the next poll.
+    pub(super) fn bridge_authoritative_movement(&mut self, world: &mut bevy::prelude::World) {
+        if !self.authoritative_movement {
+            return;
+        }
+        let mut live = std::collections::BTreeMap::new();
+        for entry in self.peers.values() {
+            let (Some(epoch), Some((location, _))) =
+                (entry.checkpoint_epoch, entry.pawn_moves.location)
+            else {
+                continue;
+            };
+            if entry.checkpoint_active {
+                live.insert(epoch, location.map(|component| component as f32));
+            }
+        }
+
+        let mut entities = std::collections::BTreeMap::new();
+        {
+            let mut query = world.query::<(
+                bevy::prelude::Entity,
+                &crate::simulation::PlayerEpoch,
+                &crate::simulation::Position,
+            )>();
+            for (entity, epoch, position) in query.iter(world) {
+                entities.insert(epoch.0, (entity, position.0));
+            }
+        }
+
+        for (epoch, location) in &live {
+            if let Some((entity, current)) = entities.get(epoch) {
+                if current != location {
+                    world
+                        .entity_mut(*entity)
+                        .insert(crate::simulation::Position(*location));
+                }
+            } else {
+                world.spawn((
+                    crate::simulation::PlayerEpoch(*epoch),
+                    crate::simulation::Position(*location),
+                ));
+            }
+        }
+        for (epoch, (entity, _)) in entities {
+            if !live.contains_key(&epoch) {
+                world.despawn(entity);
+            }
+        }
+    }
+
     /// EXPERIMENTAL, default off (`network.checkpoint_saved_locations`). Save
     /// each activated player's last accepted move location (F-1128) as their
     /// checkpoint's location: before a staged authored leave's cut-off,

@@ -773,6 +773,63 @@ fn move_acknowledgements_need_the_pawn_and_are_configured_before_admission() {
     assert!(lab.has_pawn_move_acks());
 }
 
+/// Accepted movement reaches the live Bevy world only when the explicit
+/// authoritative bridge is enabled. The entities use checkpoint epochs and
+/// therefore do not enter the persisted DomainId snapshot path.
+#[test]
+fn authoritative_movement_bridges_accepted_locations_and_removes_stale_epochs() {
+    let mut lab = moving_lab(true);
+    lab.enable_authoritative_movement().unwrap();
+    assert!(lab.has_authoritative_movement());
+    let (socket, address, mut client) = moving_peer(&mut lab);
+    {
+        let entry = lab.peers.get_mut(&address).unwrap();
+        entry.checkpoint_epoch = Some(77);
+        entry.checkpoint_active = true;
+        entry.auth_accepted = true;
+    }
+    let now = Instant::now();
+    assert_eq!(
+        move_at(
+            &mut lab,
+            &socket,
+            &mut client,
+            Some(authored_move(1.0, [100.0, 200.0, 300.0], Some(1))),
+            now,
+        ),
+        vec![1.0]
+    );
+    assert_eq!(
+        lab.peers[&address]
+            .pawn_moves
+            .location
+            .map(|(location, _)| location),
+        Some([100.0, 200.0, 300.0])
+    );
+    let mut world = bevy::prelude::World::new();
+    lab.bridge_authoritative_movement(&mut world);
+    let entity = world
+        .query::<(
+            bevy::prelude::Entity,
+            &crate::simulation::PlayerEpoch,
+            &crate::simulation::Position,
+        )>()
+        .single(&world)
+        .unwrap();
+    assert_eq!(entity.1.0, 77);
+    assert_eq!(entity.2.0, [100.0, 200.0, 300.0]);
+
+    lab.remove_peer(address).unwrap();
+    lab.bridge_authoritative_movement(&mut world);
+    assert_eq!(
+        world
+            .query::<&crate::simulation::PlayerEpoch>()
+            .iter(&world)
+            .count(),
+        0
+    );
+}
+
 pub(super) fn release_toml_config(pawn_move_acks: bool) -> crate::config::NetworkConfig {
     crate::config::NetworkConfig {
         enabled: true,

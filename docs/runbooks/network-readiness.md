@@ -188,6 +188,10 @@ explain the close.
 `pawn_move_positions_{accepted,rejected,skipped}`. `unreliable_actor_bunches` (probe
 opt-in): client unreliable bunches since bind, all connections: per channel kind `bunches`,
 `last_payload_bits`; `controller_fields` (16 max) `index`/`count`; no payloads.
+`authoritative_movement` (default off) applies accepted locations to live
+Bevy entities keyed by checkpoint epoch. The entities are session state and
+are excluded from snapshot capture. It is an authored movement bridge only and
+does not establish stock-client compatibility.
 `network.begin_timeout_seconds` (F-1209) closes joined sessions awaiting
 Begin, frees slots and counts `closed_awaiting_begin`. Unset or 0 disables it.
 Use 5–3600 s with `release_profile`. Choose generously given unknown client

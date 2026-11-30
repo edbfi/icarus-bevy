@@ -2747,6 +2747,13 @@ fn prepare_session_inputs(
         if network.pawn_move_acks && has_pawn {
             lab.enable_pawn_move_acks()?;
         }
+        if network.authoritative_movement {
+            anyhow::ensure!(
+                has_pawn,
+                "network.authoritative_movement requires a configured pawn open"
+            );
+            lab.enable_authoritative_movement()?;
+        }
         // Operator spawn points (F-1139); none keeps SPAWN_LOCATION.
         lab.enable_spawn_points(&network.spawn)?;
         // Level visibility actors are gated and never enabled here:
