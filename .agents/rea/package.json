@@ -3,6 +3,6 @@
   "private": true,
   "description": "Project-local REA runtime for Codex and Claude Code",
   "dependencies": {
-    "rea-agents": "6.10.1"
+    "rea-agents": "7.0.0"
   }
 }
