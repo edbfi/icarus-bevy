@@ -456,6 +456,69 @@ fn worker_receipt_does_not_ack_later_in_memory_revision() {
 }
 
 #[test]
+fn current_release_player_checkpoint_reopens_after_worker_termination_boundary() {
+    let release_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
+    let release = ReleaseProfile::load(&release_path).unwrap();
+    let context = context();
+    let key = PlayerKey::new(987654321, 2).unwrap();
+    let mut players = PlayerRegistry::new(
+        PlayerSnapshot::fresh(context.clone(), &release.pin).unwrap(),
+        &context,
+        64,
+    )
+    .unwrap();
+    players.reserve(key, 1, checkpoint()).unwrap();
+    players.activate(1).unwrap();
+    let mut changed = checkpoint();
+    changed.location_cm = [-700., 800., 900.];
+    changed.vitals.health = 41;
+    players.edit(key, 1, changed).unwrap();
+    let expected_players = players.snapshot();
+    let expected_bytes = serde_json::to_vec(&expected_players).unwrap();
+
+    let mut state = snapshot();
+    state.native_players = Some(expected_players);
+    let directory = tempfile::tempdir().unwrap();
+    let mut worker = SaveWorker::spawn(SnapshotStore::open(directory.path()).unwrap()).unwrap();
+    worker.submit(state).unwrap();
+    let receipt = worker
+        .finish_before(Instant::now() + Duration::from_secs(5))
+        .unwrap()
+        .unwrap();
+    assert_eq!(receipt.generation, 1);
+    // A process may terminate immediately after this durable receipt. The
+    // worker must not require a later clean save to make the checkpoint usable.
+    drop(worker);
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let store = loop {
+        match SnapshotStore::open_existing(directory.path()) {
+            Ok(store) => break store,
+            Err(error) => {
+                let contention = error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|error| error.kind() == std::io::ErrorKind::WouldBlock);
+                assert!(
+                    contention && Instant::now() < deadline,
+                    "reopen failed: {error:#}"
+                );
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    };
+    let loaded = store.load().unwrap().unwrap();
+    assert_eq!(loaded.selected_generation, receipt.generation);
+    assert!(!loaded.recovered_previous);
+    let mut restored = loaded.snapshot.native_players.unwrap();
+    assert_eq!(serde_json::to_vec(&restored).unwrap(), expected_bytes);
+    assert_eq!(
+        restored.open(&context, &release.pin).unwrap(),
+        Some(release.pin)
+    );
+    assert_eq!(restored.projection(key).unwrap().checkpoint, changed);
+}
+
+#[test]
 fn total_bound_and_id_revision_exhaustion_are_atomic() {
     let key = PlayerKey::new(1, 0).unwrap();
     let mut players = registry();
