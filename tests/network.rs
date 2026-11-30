@@ -9553,6 +9553,90 @@ fn controller_receive_production_retains_metadata_after_disconnect_and_shutdown(
 }
 
 #[test]
+fn current_release_pawn_receive_records_authored_field_metadata_after_disconnect() {
+    use icarus_bevy::experimental::{
+        actor_channel::{ActorChannelCodec, ActorChannelLimits},
+        archive::ByteOrder,
+        packet::{BitWriter, Payload},
+        pawn_open::PAWN_CHANNEL_INDEX,
+        rep_rpc::{BP_ICARUS_PLAYER_CHARACTER_SURVIVAL_FIELD_INDEX_BOUND, FieldHeader},
+    };
+
+    let directory = tempfile::tempdir().unwrap();
+    let config = pinned_server_config(directory.path(), &release_toml());
+    let mut server = spawn_run(&config, &directory.path().join("state"));
+    let (address, _) = listening_address(&mut server);
+    let profile = ReleaseProfile::load(&release_toml()).unwrap();
+    let (mut client, _) = join_pinned_open(address, profile.pin.network_checksum, 32);
+
+    let mut payload = BitWriter::new();
+    payload.write_bit(true);
+    let (_, packet_id) = client
+        .send_actor_rpc(
+            PAWN_CHANNEL_INDEX,
+            &FieldHeader {
+                index: 78,
+                payload: Payload::from_writer(payload),
+            },
+            BP_ICARUS_PLAYER_CHARACTER_SURVIVAL_FIELD_INDEX_BOUND,
+            &ActorChannelCodec {
+                engine_net_version: profile.engine_network_version,
+                exports_enabled: false,
+                has_level: true,
+                order: ByteOrder::Little,
+                limits: ActorChannelLimits::default(),
+            },
+        )
+        .unwrap();
+    let replies = client.collect(Duration::from_secs(3), 32).unwrap();
+    assert!(
+        replies.acked.contains(&packet_id),
+        "pawn field acknowledged"
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let observed = loop {
+        let event = server.event("status");
+        let entries = event["pawn_receive"]["fields"]["entries"].as_array();
+        if entries.is_some_and(|entries| {
+            entries.iter().any(|entry| {
+                entry["target"] == "Actor"
+                    && entry["index"] == 78
+                    && entry["reliable"] == true
+                    && entry["disposition"] == "Ignored"
+                    && entry["count"] == 1
+                    && entry["min_payload_bits"] == 1
+                    && entry["max_payload_bits"] == 1
+            })
+        }) {
+            break event;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "pawn field diagnostics never appeared"
+        );
+    };
+    assert_eq!(observed["pawn_receive"]["fields"]["overflow"], 0);
+    assert_eq!(observed["pawn_receive"]["fields"]["malformed_bunches"], 0);
+
+    client.close().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let departed = loop {
+        let event = server.event("status");
+        if event["sessions"]["closed_by_client"] == 1 {
+            break event;
+        }
+        assert!(Instant::now() < deadline, "client departure never appeared");
+    };
+    assert_eq!(departed["pawn_receive"], observed["pawn_receive"]);
+
+    sigterm(&server);
+    assert!(server.wait_exit().success());
+    let stopped = server.event("stopped");
+    assert_eq!(stopped["pawn_receive"], departed["pawn_receive"]);
+}
+
+#[test]
 fn authored_world_config_is_explicit_strict_and_validated_before_bind() {
     use icarus_bevy::authored_world_bootstrap::AuthoredWorldBootstrap;
     assert!(NetworkConfig::default().authored_world.is_none());
