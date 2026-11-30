@@ -1,0 +1,2 @@
+{"created":"2026-11-30T11:44:21Z","format":"icarus-memory-journal","revisions":1,"version":1}
+{"prev":[],"record":{"class":"local-private","date":"2026-11-30","id":"M-1689","kind":"receipt","label":"Closed synthetic soak case manifest","path":"work/native-synthetic-soak-20261130/case.json","sha256":"5b69f4cad66b9ebcf125cbd66efd11a0683b79968f6e3a4c2542c1591762abdf","size":319,"status":"active","type":"evidence"},"rev":"40eaa2e152d499874872c442b09b55ca83287ee989be0916825d61acfc099343","sha256":"f7848aed457c0a5a0b911c47968ea4a3b814375125575395c0988af48ded9feb"}
