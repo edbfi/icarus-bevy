@@ -10539,4 +10539,63 @@ mod authored_progression {
         assert_eq!(actual.vitals.water, (initial.vitals.water - 4).max(0));
         assert_eq!(actual.vitals.food, (initial.vitals.food - 1).max(0));
     }
+
+    #[test]
+    fn current_release_consumption_off_control_and_food_debit() {
+        let (_directory, mut network) = inputs();
+        network.release_profile = Some(release_toml());
+        network.authored_world.as_mut().unwrap().clock = Some(AuthoredClockConfig {
+            initial_minute: 480,
+            seconds_per_day: 3600,
+            tick_hz: 7,
+        });
+        let key = PlayerKey::new(76_561_197_960_265_770, 3).unwrap();
+
+        let run = |network: NetworkConfig| {
+            let prepared = prepare(&network, 7);
+            let snapshot = network::fresh_player_snapshot(Some(&prepared));
+            let config = ServerConfig {
+                tick_hz: 7,
+                network,
+                ..Default::default()
+            };
+            let mut app = build_app(&config, &snapshot).unwrap();
+            {
+                let mut registry = app.world_mut().resource_mut::<PlayerRegistry>();
+                registry
+                    .reserve(
+                        key,
+                        1,
+                        PlayerCheckpoint {
+                            location_cm: [10.0, 20.0, 30.0],
+                            vitals: prepared.initial_vitals,
+                        },
+                    )
+                    .unwrap();
+                registry.activate(1).unwrap();
+            }
+            for _ in 0..7 {
+                app.world_mut().run_schedule(FixedUpdate);
+            }
+            let snapshot = capture(app.world_mut()).unwrap();
+            snapshot
+                .native_players
+                .unwrap()
+                .projection(key)
+                .unwrap()
+                .checkpoint
+                .vitals
+        };
+
+        let control = run(network.clone());
+        assert_eq!(control.food, control.max_food);
+
+        network.player_consumption = Some(ConsumptionConfig {
+            oxygen: 0,
+            water: 0,
+            food: 1,
+        });
+        let food = run(network);
+        assert_eq!(food.food, food.max_food - 1);
+    }
 }
