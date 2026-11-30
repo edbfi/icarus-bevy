@@ -782,6 +782,7 @@ fn current_release_player_snapshot_recovers_previous_generation_without_fallback
     changed.vitals.health = 37;
     players.edit(key, 1, changed).unwrap();
     let second = snapshot(players.snapshot());
+    assert_ne!(first, second);
     store.save(&second).unwrap();
 
     fs::write(directory.path().join("snapshot-2.json"), b"partial").unwrap();
