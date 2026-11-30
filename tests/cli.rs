@@ -1,11 +1,15 @@
 use std::{
     fs,
     io::{BufRead, BufReader},
+    path::Path,
     process::{Child, Command, Stdio},
     sync::mpsc::{self, Receiver},
     thread,
     time::{Duration, Instant},
 };
+
+#[path = "pak_writer/mod.rs"]
+mod pak_writer;
 
 fn cli() -> Command {
     Command::new(env!("CARGO_BIN_EXE_icarus-server"))
@@ -208,6 +212,12 @@ impl RunningServer {
                 "--data-dir",
             ])
             .arg(directory);
+        Self::spawn(command)
+    }
+
+    fn start_with_config(config: &std::path::Path) -> Self {
+        let mut command = cli();
+        command.args(["run", "--config"]).arg(config);
         Self::spawn(command)
     }
 
@@ -514,6 +524,115 @@ fn abrupt_process_death_preserves_acknowledged_autosave() {
     let loaded = store.load().unwrap().unwrap();
     assert!(!loaded.recovered_previous);
     assert!(loaded.snapshot.tick > 0);
+}
+
+#[test]
+fn abrupt_process_death_preserves_current_release_player_checkpoint() {
+    use icarus_bevy::{
+        authored_world_bootstrap::AuthoredWorldBootstrap,
+        config::{NetworkConfig, PlayerPersistenceConfig, ServerConfig},
+        data_pak::DataPak,
+        experimental::pawn_open::CharacterVitals,
+        gameplay_profile::{FreshPlayerValues, fresh_player_profile},
+        native_player_runtime::PlayerRegistry,
+        native_players::{PlayerCheckpoint, PlayerKey, PlayerSnapshot},
+        network,
+        persistence::SnapshotStore,
+        simulation::{SNAPSHOT_SCHEMA_PLAYERS, WorldSnapshot},
+    };
+
+    let directory = tempfile::tempdir().unwrap();
+    let release_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
+    let pak = directory.path().join("authored.pak");
+    fs::write(&pak, pak_writer::fresh_join_pak()).unwrap();
+    let gameplay = directory.path().join("authored.json");
+    let profile = fresh_player_profile(
+        &mut DataPak::open(&pak).unwrap(),
+        &FreshPlayerValues::default(),
+    )
+    .unwrap();
+    fs::write(&gameplay, serde_json::to_vec(&profile).unwrap()).unwrap();
+    let network_config = NetworkConfig {
+        enabled: false,
+        player_persistence: Some(PlayerPersistenceConfig {
+            prospect_id: "authored-prospect".into(),
+            map_url: "/Authored/Checkpoint".into(),
+            prospect_row: "AuthoredWorkshop".into(),
+            difficulty: 2,
+        }),
+        release_profile: Some(release_path.clone()),
+        data_pak: Some(pak),
+        authored_gameplay: Some(gameplay),
+        authored_world: Some(AuthoredWorldBootstrap {
+            seed: 42,
+            seed_initialised: true,
+            flod_tile_count: 0,
+            clock: None,
+        }),
+        ..Default::default()
+    };
+    let server_config = ServerConfig {
+        data_dir: directory.path().to_path_buf(),
+        autosave_seconds: 1,
+        network: network_config,
+        ..Default::default()
+    };
+    let config = directory.path().join("server.toml");
+    fs::write(&config, toml::to_string(&server_config).unwrap()).unwrap();
+    let (_, prepared) = network::prepare_run_with_tick_hz(
+        &server_config.network,
+        network::peer_lab_config(&server_config.network),
+        server_config.tick_hz,
+    )
+    .unwrap();
+    let prepared = prepared.unwrap();
+    let mut players = PlayerRegistry::new(
+        PlayerSnapshot::fresh(prepared.context.clone(), &prepared.release).unwrap(),
+        &prepared.context,
+        64,
+    )
+    .unwrap();
+    let key = PlayerKey::new(987654321, 2).unwrap();
+    let checkpoint = PlayerCheckpoint {
+        location_cm: [-700., 800., 900.],
+        vitals: CharacterVitals {
+            health: 41,
+            max_health: 100,
+            stamina: 100,
+            max_stamina: 100,
+            oxygen: 100,
+            max_oxygen: 100,
+            water: 100,
+            max_water: 100,
+            food: 100,
+            max_food: 100,
+            biome_row: 0,
+            growth_row: 0,
+        },
+    };
+    players.reserve(key, 1, checkpoint).unwrap();
+    players.activate(1).unwrap();
+    let expected = players.snapshot().projection(key).unwrap();
+    let state = WorldSnapshot {
+        schema_version: SNAPSHOT_SCHEMA_PLAYERS,
+        native_players: Some(players.snapshot()),
+        ..Default::default()
+    };
+    let mut store = SnapshotStore::open(directory.path()).unwrap();
+    store.save(&state).unwrap();
+    drop(store);
+
+    let mut server = RunningServer::start_with_config(&config);
+    server.wait_event("save_committed");
+    server.signal("-KILL");
+    assert!(!server.wait_exit().success());
+
+    let store = SnapshotStore::open_existing(directory.path()).unwrap();
+    let loaded = store.load().unwrap().unwrap();
+    assert!(!loaded.recovered_previous);
+    let restored = loaded.snapshot.native_players.unwrap();
+    assert_eq!(restored.written_under(), Some(&prepared.release));
+    assert_eq!(restored.projection(key), Some(expected));
 }
 
 #[test]
