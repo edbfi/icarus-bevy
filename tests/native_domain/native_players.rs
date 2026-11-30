@@ -78,6 +78,25 @@ fn registry() -> PlayerRegistry {
     PlayerRegistry::new(PlayerSnapshot::empty(context()), &context(), 64).unwrap()
 }
 
+fn reopen_after_worker_drop(path: &Path) -> SnapshotStore {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match SnapshotStore::open_existing(path) {
+            Ok(store) => break store,
+            Err(error) => {
+                let contention = error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|error| error.kind() == std::io::ErrorKind::WouldBlock);
+                assert!(
+                    contention && Instant::now() < deadline,
+                    "reopen failed: {error:#}"
+                );
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }
+}
+
 #[test]
 fn checkpoint_survives_capture_teardown_independence_and_same_generation_reload() {
     let key = PlayerKey::new(123456789, 3).unwrap();
@@ -210,22 +229,7 @@ fn same_account_slots_keep_distinct_checkpoints_after_leave_and_reverse_reselect
     drop(app);
 
     // The worker releases the store lock asynchronously after its sender drops.
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let store = loop {
-        match SnapshotStore::open_existing(directory.path()) {
-            Ok(store) => break store,
-            Err(error) => {
-                let contention = error
-                    .downcast_ref::<std::io::Error>()
-                    .is_some_and(|error| error.kind() == std::io::ErrorKind::WouldBlock);
-                assert!(
-                    contention && Instant::now() < deadline,
-                    "reopen failed: {error:#}"
-                );
-                std::thread::sleep(Duration::from_millis(1));
-            }
-        }
-    };
+    let store = reopen_after_worker_drop(directory.path());
     let loaded = store.load().unwrap().unwrap();
     assert_eq!(loaded.selected_generation, receipt.generation);
     assert!(!loaded.recovered_previous);
@@ -456,7 +460,7 @@ fn worker_receipt_does_not_ack_later_in_memory_revision() {
 }
 
 #[test]
-fn current_release_player_checkpoint_reopens_after_worker_termination_boundary() {
+fn current_release_player_checkpoint_reopens_after_worker_drop() {
     let release_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
     let release = ReleaseProfile::load(&release_path).unwrap();
     let context = context();
@@ -486,26 +490,11 @@ fn current_release_player_checkpoint_reopens_after_worker_termination_boundary()
         .unwrap()
         .unwrap();
     assert_eq!(receipt.generation, 1);
-    // A process may terminate immediately after this durable receipt. The
-    // worker must not require a later clean save to make the checkpoint usable.
+    // The checkpoint is usable immediately after its durable receipt. A later
+    // clean save is not required after the worker drops.
     drop(worker);
 
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let store = loop {
-        match SnapshotStore::open_existing(directory.path()) {
-            Ok(store) => break store,
-            Err(error) => {
-                let contention = error
-                    .downcast_ref::<std::io::Error>()
-                    .is_some_and(|error| error.kind() == std::io::ErrorKind::WouldBlock);
-                assert!(
-                    contention && Instant::now() < deadline,
-                    "reopen failed: {error:#}"
-                );
-                std::thread::sleep(Duration::from_millis(1));
-            }
-        }
-    };
+    let store = reopen_after_worker_drop(directory.path());
     let loaded = store.load().unwrap().unwrap();
     assert_eq!(loaded.selected_generation, receipt.generation);
     assert!(!loaded.recovered_previous);
