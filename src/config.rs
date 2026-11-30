@@ -231,6 +231,12 @@ pub struct NetworkConfig {
     /// run sends only the pawn unfreeze (`docs/gates.md`); unqualified with a
     /// stock client. Needs the pawn open and is otherwise left off.
     pub pawn_move_acks: bool,
+    /// EXPERIMENTAL, default false; requires `pawn_move_acks`. Accepted pawn
+    /// locations are applied to server-owned Bevy entities keyed by the live
+    /// checkpoint epoch. The entities are session state and are never written
+    /// into the native world snapshot. Unqualified with a stock client.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub authoritative_movement: bool,
     /// RESERVED, must stay `false`: level visibility actors (dispatching a
     /// client's field-82 level visibility reports, F-1052, and opening each
     /// newly visible level's actors) are a visibility effect that
@@ -286,6 +292,7 @@ impl Default for NetworkConfig {
             server_frozen_movement_release: true,
             server_frozen_movement_release_delay_ms: 0,
             pawn_move_acks: false,
+            authoritative_movement: false,
             level_visibility_actors: false,
             spawn: crate::spawn_placement::SpawnConfig::default(),
         }
@@ -359,6 +366,10 @@ impl NetworkConfig {
         ensure!(
             !self.pause_when_empty || self.enabled,
             "network.pause_when_empty requires network.enabled"
+        );
+        ensure!(
+            !self.authoritative_movement || self.pawn_move_acks,
+            "network.authoritative_movement requires network.pawn_move_acks"
         );
         if let Some(damage) = self.player_depletion_damage {
             damage.validate()?;
@@ -1033,5 +1044,30 @@ mod checkpoint_location_config_tests {
             "network.checkpoint_pawn_before_identity requires player persistence"
         );
         assert!(NetworkConfig::default().validate().is_ok());
+    }
+}
+
+#[cfg(test)]
+mod authoritative_movement_config_tests {
+    use super::*;
+
+    #[test]
+    fn authoritative_movement_is_default_off_and_requires_move_decoding() {
+        let parsed: ServerConfig = toml::from_str("").unwrap();
+        assert!(!parsed.network.authoritative_movement);
+
+        let mut network = NetworkConfig {
+            authoritative_movement: true,
+            ..NetworkConfig::default()
+        };
+        assert_eq!(
+            network.validate().unwrap_err().to_string(),
+            "network.authoritative_movement requires network.pawn_move_acks"
+        );
+        network.pawn_move_acks = true;
+        assert!(network.validate().is_ok());
+        let written = toml::to_string(&network).unwrap();
+        assert!(written.contains("authoritative_movement = true"));
+        assert_eq!(toml::from_str::<NetworkConfig>(&written).unwrap(), network);
     }
 }

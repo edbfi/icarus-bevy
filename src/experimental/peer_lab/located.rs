@@ -191,26 +191,33 @@ enum Offer {
     Save(LocationSave),
 }
 
-/// The save one session offers: an authenticated, joined, activated session
-/// with an accepted location, withheld unless its pawn's position descends
-/// from the stored location (never while a relocation is pending).
+/// The common live-location eligibility for an authenticated, joined session
+/// with an active checkpoint, accepted location, and matching character slot.
+fn eligible_location(entry: &PeerEntry) -> Option<(u64, [f64; 3], i32)> {
+    if !(entry.auth_accepted
+        && entry.auth_request.is_some()
+        && entry.admission.state == ClientLoginState::Joined
+        && entry.checkpoint_active)
+    {
+        return None;
+    }
+    let (location_cm, _) = entry.pawn_moves.location?;
+    let slot = entry.profiles.character_slot?;
+    if entry.character_slot != Some(slot) {
+        return None;
+    }
+    Some((entry.checkpoint_epoch?, location_cm, slot))
+}
+
+/// The save one session offers, withheld unless its pawn's position descends
+/// from the stored location, never while a relocation is pending.
 fn location_save(entry: &PeerEntry) -> Offer {
     let save = (|| {
-        if !(entry.auth_accepted
-            && entry.auth_request.is_some()
-            && entry.admission.state == ClientLoginState::Joined
-            && entry.checkpoint_active)
-        {
-            return None;
-        }
-        let (location_cm, _) = entry.pawn_moves.location?;
-        let slot = entry.profiles.character_slot?;
-        if entry.character_slot != Some(slot) {
-            return None;
-        }
+        let (epoch, location_cm, slot) = eligible_location(entry)?;
+        let identity = entry.auth_identity?;
         Some(LocationSave {
-            key: PlayerKey::new(entry.auth_identity?, slot).ok()?,
-            epoch: entry.checkpoint_epoch?,
+            key: PlayerKey::new(identity, slot).ok()?,
+            epoch,
             location_cm,
         })
     })();
@@ -224,6 +231,56 @@ fn location_save(entry: &PeerEntry) -> Offer {
 }
 
 impl PeerLab {
+    /// Apply accepted session locations to live server-owned Bevy entities.
+    ///
+    /// Epochs are allocated by this lab and are never reused while
+    /// an attachment is live. Entities carry no `DomainId`, so this session
+    /// state is excluded from native snapshot capture. A failed or detached
+    /// session removes its entity on the next poll.
+    pub(super) fn bridge_authoritative_movement(&mut self, world: &mut bevy::prelude::World) {
+        if !self.authoritative_movement {
+            return;
+        }
+        let mut live = std::collections::BTreeMap::new();
+        for entry in self.peers.values() {
+            if let Some((epoch, location, _)) = eligible_location(entry) {
+                live.insert(epoch, location.map(|component| component as f32));
+            }
+        }
+
+        let mut entities = std::collections::BTreeMap::new();
+        {
+            let mut query = world.query::<(
+                bevy::prelude::Entity,
+                &crate::simulation::PlayerEpoch,
+                &crate::simulation::Position,
+            )>();
+            for (entity, epoch, position) in query.iter(world) {
+                entities.insert(epoch.0, (entity, position.0));
+            }
+        }
+
+        for (epoch, location) in &live {
+            if let Some((entity, current)) = entities.get(epoch) {
+                if current != location {
+                    world
+                        .entity_mut(*entity)
+                        .insert(crate::simulation::Position(*location));
+                }
+            } else {
+                world.spawn((
+                    crate::simulation::PlayerEpoch(*epoch),
+                    crate::simulation::Position(*location),
+                ));
+            }
+        }
+        for (epoch, (entity, _)) in entities {
+            if !live.contains_key(&epoch) {
+                world.despawn(entity);
+            }
+        }
+    }
+
     /// EXPERIMENTAL, default off (`network.checkpoint_saved_locations`). Save
     /// each activated player's last accepted move location (F-1128) as their
     /// checkpoint's location: before a staged authored leave's cut-off,

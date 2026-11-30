@@ -3759,6 +3759,8 @@ pub struct PeerLab {
     frozen_movement_release: Option<Duration>,
     /// Opt-in pawn move acknowledgements ([`PeerLab::enable_pawn_move_acks`]).
     pawn_move_acks: bool,
+    /// Opt-in bridge from accepted pawn moves to live Bevy player entities.
+    authoritative_movement: bool,
     /// Per-connection placement ([`PeerLab::enable_spawn_points`]); without
     /// points every connection keeps the controller plan's location.
     spawn: SpawnResolver,
@@ -4781,6 +4783,7 @@ impl PeerLab {
             possession_abandoned: false,
             frozen_movement_release: None,
             pawn_move_acks: false,
+            authoritative_movement: false,
             spawn: SpawnResolver::default(),
             level_visibility: None,
             level_actor_holders: BTreeMap::new(),
@@ -7745,6 +7748,27 @@ impl PeerLab {
     /// Whether client moves are decoded and acknowledged.
     pub fn has_pawn_move_acks(&self) -> bool {
         self.pawn_move_acks
+    }
+
+    /// Enable the authored authoritative movement bridge before peers exist.
+    /// Accepted locations are applied to live Bevy entities by checkpoint epoch
+    /// during the poll boundary. The default acknowledgement path is unchanged.
+    pub fn enable_authoritative_movement(&mut self) -> Result<()> {
+        ensure!(
+            self.peers.is_empty() && self.peak_peers == 0,
+            "authoritative movement must precede peers"
+        );
+        ensure!(
+            self.pawn_move_acks,
+            "authoritative movement requires pawn move acknowledgements"
+        );
+        self.authoritative_movement = true;
+        Ok(())
+    }
+
+    /// Whether accepted pawn locations are bridged into live Bevy entities.
+    pub fn has_authoritative_movement(&self) -> bool {
+        self.authoritative_movement
     }
 
     /// The configured wait for Begin ([`PeerLabConfig::begin_timeout`]);
@@ -13162,6 +13186,9 @@ pub(crate) fn poll_peer_lab(world: &mut bevy::prelude::World) {
         // staged in this poll is cut off with the location it carries.
         if lab.checkpoint_saved_locations {
             lab.bridge_saved_locations(world);
+        }
+        if lab.authoritative_movement {
+            lab.bridge_authoritative_movement(world);
         }
         if lab.authored_controller_leave.is_some()
             && let Some(mut registry) = world.get_resource_mut::<PlayerRegistry>()
