@@ -15,13 +15,16 @@ target/release/icarus-server install-official-data --data-dir /var/lib/icarus-na
 # -> /var/lib/icarus-native/official/Icarus/Content/Data/data.pak and install.json
 ```
 
-The installer reads `config/release.toml` by default and refuses to create or
-replace the official data file unless the anonymous public-branch response has
-the pinned app and build. Use `--release-profile PATH` when the canonical
-profile is stored elsewhere. A failed pin check leaves the destination
-untouched.
+Run that command from the repository root, because the default
+`config/release.toml` path is relative to the current working directory. Use
+`--release-profile PATH` when the canonical profile is stored elsewhere. The
+installer reads the profile and refuses to create or replace the official data
+file unless the anonymous public-branch response has the pinned app and build.
+A failed pin check leaves the destination untouched.
 
-After updates rerun; provenance/hashes: `official/install.json`.
+After an official update, qualify and pin `config/release.toml` to the fetched
+build before rerunning. Provenance and hashes are recorded in
+`official/install.json`.
 Fetch: `icarus-fetch --app 2089300 --file PATH --out DIR`; list: `--list`.
 
 ```bash

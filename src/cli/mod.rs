@@ -68,7 +68,8 @@ enum Command {
         #[arg(long, default_value = "public")]
         branch: String,
         /// Complete release profile whose pinned app and build must match the
-        /// fetched public branch before any file is written.
+        /// fetched public branch before any file is written. The default path
+        /// is relative to the current working directory.
         #[arg(long, default_value = "config/release.toml")]
         release_profile: PathBuf,
     },
