@@ -1,0 +1,2 @@
+{"created":"2026-12-01T22:41:53Z","format":"icarus-memory-journal","revisions":1,"version":1}
+{"prev":[],"record":{"class":"local-private","date":"2026-12-01","id":"M-1722","kind":"manifest","label":"REL-3.0.38 native synthetic heavy soak fixity","path":"work/native-heavy-soak-20261201/sha256sums.txt","sha256":"dce18944ac0e223c1bd4dba19369f0116ea3b717ef78312c2fa5f9a9e313573e","size":432,"status":"active","type":"evidence"},"rev":"394d97b72064f75ec78c2e573d54d4a563d6ce228f056e1dce2956c9fa9f55d1","sha256":"f1421f7345ef9bc949d3ecdfd5056af4a2dc12110a43a0abec913867773a586a"}
