@@ -14,6 +14,7 @@ use bevy::time::TimeUpdateStrategy;
 use clap::{Parser, Subcommand};
 use icarus_bevy::{
     config::ConfigOptions,
+    experimental::release::ReleaseProfile,
     leave_runtime_proof::PrivateLeaveProof,
     native_player_runtime::CheckpointWriter,
     network,
@@ -66,6 +67,11 @@ enum Command {
         /// Steam branch of the official server.
         #[arg(long, default_value = "public")]
         branch: String,
+        /// Complete release profile whose pinned app and build must match the
+        /// fetched public branch before any file is written. The default path
+        /// is relative to the current working directory.
+        #[arg(long, default_value = "config/release.toml")]
+        release_profile: PathBuf,
     },
     /// Validate and print effective native configuration without writing files.
     CheckConfig {
@@ -356,8 +362,15 @@ pub fn run_cli() -> std::process::ExitCode {
 
 fn execute(cli: Cli) -> Result<()> {
     match cli.command {
-        Command::InstallOfficialData { data_dir, branch } => {
-            println!("{}", install_official_data(&data_dir, &branch)?);
+        Command::InstallOfficialData {
+            data_dir,
+            branch,
+            release_profile,
+        } => {
+            println!(
+                "{}",
+                install_official_data(&data_dir, &branch, &release_profile)?
+            );
             Ok(())
         }
         Command::CheckConfig { options } => {
@@ -1270,10 +1283,15 @@ impl Autosave {
 
 /// Fetch the official server's data tables into `<data_dir>/official/` and
 /// record what was fetched beside them.
-fn install_official_data(data_dir: &std::path::Path, branch: &str) -> Result<serde_json::Value> {
+fn install_official_data(
+    data_dir: &std::path::Path,
+    branch: &str,
+    release_profile: &std::path::Path,
+) -> Result<serde_json::Value> {
     use icarus_bevy::steam_fetch::{FetchRequest, hex, resolve};
-    let official = data_dir.join(network::OFFICIAL_DIR);
-    std::fs::create_dir_all(&official).context("create the official data directory")?;
+    let profile = ReleaseProfile::load(release_profile)
+        .with_context(|| format!("load release profile {}", release_profile.display()))?;
+    validate_official_profile(&profile)?;
     let request = FetchRequest::new(
         network::OFFICIAL_SERVER_APP_ID,
         branch,
@@ -1282,9 +1300,12 @@ fn install_official_data(data_dir: &std::path::Path, branch: &str) -> Result<ser
     let progress =
         |message: &str| eprintln!("{}", json!({"event": "fetch_progress", "message": message}));
     let resolved = resolve(&request, &progress)?;
+    validate_official_install(&profile, resolved.build_id)?;
     let file = resolved
         .file(&request)?
         .context("the official server lists no data.pak")?;
+    let official = data_dir.join(network::OFFICIAL_DIR);
+    std::fs::create_dir_all(&official).context("create the official data directory")?;
     let sha1 = hex(&file.sha_content);
     let written = resolved.download(&request, &official)?;
     let record = json!({
@@ -1301,6 +1322,30 @@ fn install_official_data(data_dir: &std::path::Path, branch: &str) -> Result<ser
     });
     network::write_install_record(&official, &record)?;
     Ok(record)
+}
+
+/// Bind an anonymous public-branch response to the release profile before the
+/// installer creates or replaces any destination files.
+fn validate_official_install(profile: &ReleaseProfile, fetched_build: Option<u64>) -> Result<u64> {
+    validate_official_profile(profile)?;
+    let fetched_build =
+        fetched_build.context("the public branch response did not include a build id")?;
+    ensure!(
+        fetched_build == profile.pin.build_id,
+        "fetched Steam build {fetched_build} does not match pinned release build {}",
+        profile.pin.build_id
+    );
+    Ok(fetched_build)
+}
+
+fn validate_official_profile(profile: &ReleaseProfile) -> Result<()> {
+    ensure!(
+        profile.pin.app_id == network::OFFICIAL_SERVER_APP_ID,
+        "release profile app_id {} does not match the official server app {}",
+        profile.pin.app_id,
+        network::OFFICIAL_SERVER_APP_ID
+    );
+    Ok(())
 }
 
 fn with_native_replication_counts(
@@ -1946,6 +1991,29 @@ fn run(
     hosting_result?;
     finalization_result?;
     stopped_output
+}
+
+#[cfg(test)]
+mod installer_profile_tests {
+    use super::*;
+
+    #[test]
+    fn installer_accepts_the_pinned_build_only() {
+        let profile = ReleaseProfile::fixture("3.0.38");
+        assert_eq!(
+            validate_official_install(&profile, Some(profile.pin.build_id)).unwrap(),
+            profile.pin.build_id
+        );
+        assert!(validate_official_install(&profile, None).is_err());
+        assert!(validate_official_install(&profile, Some(profile.pin.build_id + 1)).is_err());
+    }
+
+    #[test]
+    fn installer_rejects_a_profile_for_another_app() {
+        let mut profile = ReleaseProfile::fixture("3.0.38");
+        profile.pin.app_id += 1;
+        assert!(validate_official_install(&profile, Some(profile.pin.build_id)).is_err());
+    }
 }
 
 #[cfg(test)]

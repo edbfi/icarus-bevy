@@ -44,7 +44,10 @@ persistence, recovery and save inspection.
 **Experimental data inputs:** protocol row identities come from the free
 official dedicated server (Steam app 2089300);
 `icarus-server install-official-data --data-dir DIR` downloads them anonymously
-without steamcmd or prompts (rerun after official updates). Gameplay values
+without steamcmd or prompts. The installer uses the cwd-relative
+`config/release.toml` by default, checks the fetched app and build against that
+pin before writing, and accepts `--release-profile PATH` for another location.
+After an official update, qualify and pin the new build before rerunning. Gameplay values
 must be independently authored in `network.authored_gameplay`; packaged
 gameplay tables are not runtime inputs. Nothing original is bundled here.
 
