@@ -1289,8 +1289,12 @@ impl Autosave {
         tick.saturating_sub(self.durable_tick)
     }
 
+    fn over_limit(&self, tick: u64, limit_ticks: u64) -> bool {
+        self.unsaved_ticks(tick) > limit_ticks
+    }
+
     fn entered_recovery_point_overrun(&mut self, tick: u64, limit_ticks: u64) -> bool {
-        let overrun = self.unsaved_ticks(tick) > limit_ticks;
+        let overrun = self.over_limit(tick, limit_ticks);
         let entered = overrun && !self.recovery_point_overrun;
         self.recovery_point_overrun = overrun;
         entered
@@ -1921,7 +1925,7 @@ fn run(
                 "save_failures": autosave.failures,
                 "durable_tick": autosave.durable_tick,
                 "unsaved_ticks": autosave.unsaved_ticks(tick),
-                "recovery_point_overrun": autosave.unsaved_ticks(tick) > recovery_point_limit_ticks,
+                "recovery_point_overrun": autosave.over_limit(tick, recovery_point_limit_ticks),
                 "seconds_since_save": autosave.last_commit.map(|time| now.saturating_sub(time).as_secs()),
                 "clamped_frames": (!compressed).then_some(clamped_frames),
                 "tick_deadline_misses": metrics.deadline_misses,

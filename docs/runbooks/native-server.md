@@ -277,10 +277,10 @@ A later crossing emits another event. Pausing the simulation or editing at
 the same tick adds no ticks to the gap. By default, periodic saves are
 submitted every 60 seconds. With the default cadence, an overrun event may
 occur while the snapshot is captured and committed. Set `autosave_seconds`
-below 60 to leave time for that work. The submission interval and `seconds_since_save`
-use elapsed wall time in a paced run and elapsed simulation time with
-`--compressed`. `seconds_since_save` starts counting when the server observes
-a successful save receipt.
+below 60 to leave time for that work. The submission interval and
+`seconds_since_save` use elapsed wall time in a paced run and elapsed
+simulation time with `--compressed`. `seconds_since_save` starts counting
+when the server observes a successful save receipt.
 
 ## Supplied saves
 

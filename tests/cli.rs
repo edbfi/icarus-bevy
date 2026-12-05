@@ -260,7 +260,9 @@ fn recovery_point_overrun_uses_resumed_ticks_and_reports_between_status_records(
         .map(|event| event["tick"].as_u64().unwrap())
         .last()
         .unwrap();
-    assert!(durable_tick >= 2970);
+    // The first periodic save is due at the resumed tick 120 plus
+    // 95 simulated seconds at 30 Hz.
+    assert!(durable_tick >= 120 + 95 * 30);
     assert_eq!(advanced["durable_tick"], durable_tick);
     assert_eq!(advanced["unsaved_ticks"], later_status_tick - durable_tick);
     assert_eq!(
