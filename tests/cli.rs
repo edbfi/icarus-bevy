@@ -190,6 +190,87 @@ fn compressed_run_keeps_every_autosave_of_its_simulated_time() {
     assert_eq!(saved_ticks.last(), Some(&7_200));
 }
 
+#[test]
+fn recovery_point_overrun_uses_resumed_ticks_and_reports_between_status_records() {
+    let directory = tempfile::tempdir().unwrap();
+    let config = directory.path().join("server.toml");
+    let store = directory.path().join("store");
+    fs::write(
+        &config,
+        "tick_hz = 30\nautosave_seconds = 95\nstatus_interval_seconds = 30\n",
+    )
+    .unwrap();
+    let run = |ticks: &str| {
+        let output = cli()
+            .args(["run", "--compressed", "--max-ticks", ticks, "--config"])
+            .arg(&config)
+            .arg("--data-dir")
+            .arg(&store)
+            .output()
+            .unwrap();
+        let log = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{log}");
+        log.lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .collect::<Vec<_>>()
+    };
+    run("120");
+    let events = run("6400");
+    let status_at = |tick: u64| {
+        events
+            .iter()
+            .find(|event| event["event"] == "status" && event["tick"] == tick)
+            .unwrap()
+    };
+    let at_limit = status_at(1920);
+    assert_eq!(at_limit["durable_tick"], 120);
+    assert_eq!(at_limit["unsaved_ticks"], 1800);
+    assert_eq!(at_limit["recovery_point_overrun"], false);
+    assert!(at_limit["seconds_since_save"].is_null());
+
+    let over_limit = status_at(2820);
+    assert_eq!(over_limit["durable_tick"], 120);
+    assert_eq!(over_limit["unsaved_ticks"], 2700);
+    assert_eq!(over_limit["recovery_point_overrun"], true);
+
+    let first_episode_events = events
+        .iter()
+        .take_while(|event| event["event"] != "save_committed")
+        .filter(|event| event["event"] == "recovery_point_overrun")
+        .count();
+    assert_eq!(first_episode_events, 1);
+    let event = events
+        .iter()
+        .find(|event| event["event"] == "recovery_point_overrun")
+        .unwrap();
+    assert_eq!(event["durable_tick"], 120);
+    assert_eq!(event["tick"], 1921);
+    assert_eq!(event["unsaved_ticks"], 1801);
+    assert_eq!(event["limit_ticks"], 1800);
+
+    // By the second submission the compressed runner has waited for the
+    // first ACK if necessary. The second ACK can arrive before or after this
+    // status, so use the stream to identify the latest observed receipt.
+    let later_status_tick = 6420;
+    let advanced = status_at(later_status_tick);
+    let durable_tick = events
+        .iter()
+        .take_while(|event| *event != advanced)
+        .filter(|event| event["event"] == "save_committed")
+        .map(|event| event["tick"].as_u64().unwrap())
+        .last()
+        .unwrap();
+    // The first periodic save is due at the resumed tick 120 plus
+    // 95 simulated seconds at 30 Hz.
+    assert!(durable_tick >= 120 + 95 * 30);
+    assert_eq!(advanced["durable_tick"], durable_tick);
+    assert_eq!(advanced["unsaved_ticks"], later_status_tick - durable_tick);
+    assert_eq!(
+        advanced["recovery_point_overrun"],
+        later_status_tick - durable_tick > 1800
+    );
+}
+
 struct RunningServer {
     child: Child,
     logs: Receiver<String>,

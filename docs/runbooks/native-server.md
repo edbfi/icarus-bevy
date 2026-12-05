@@ -265,6 +265,23 @@ freeze simulation, drain/save by deadline; failure exits nonzero.
 No hard exit-time guarantee (F-869); only local Linux storage qualified,
 not network filesystems/physical power loss (U-035).
 
+The `status` record reports the last acknowledged snapshot's `durable_tick`
+and the number of simulation ticks since that snapshot (`unsaved_ticks`).
+The loaded tick is the starting baseline, or tick zero for a fresh world.
+Divide `unsaved_ticks` by the configured tick rate for seconds of simulation
+progress. After more than 60 seconds of unsaved progress, the server emits a
+`recovery_point_overrun` event even between status reports. This boundary
+measurement covers compressed runs only (F-1327). The status field of
+the same name stays true until a save brings the gap back within the limit.
+A later crossing emits another event. Pausing the simulation or editing at
+the same tick adds no ticks to the gap. By default, periodic saves are
+submitted every 60 seconds. With the default cadence, an overrun event may
+occur while the snapshot is captured and committed. Set `autosave_seconds`
+below 60 to leave time for that work. The submission interval and
+`seconds_since_save` use elapsed wall time in a paced run and elapsed
+simulation time with `--compressed`. `seconds_since_save` starts counting
+when the server observes a successful save receipt.
+
 ## Supplied saves
 
 Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
