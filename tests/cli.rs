@@ -190,6 +190,54 @@ fn compressed_run_keeps_every_autosave_of_its_simulated_time() {
     assert_eq!(saved_ticks.last(), Some(&7_200));
 }
 
+#[test]
+fn recovery_point_overrun_uses_resumed_ticks_and_reports_between_status_records() {
+    let directory = tempfile::tempdir().unwrap();
+    let config = directory.path().join("server.toml");
+    let store = directory.path().join("store");
+    fs::write(
+        &config,
+        "tick_hz = 30\nautosave_seconds = 61\nstatus_interval_seconds = 60\n",
+    )
+    .unwrap();
+    let run = |ticks: &str| {
+        let output = cli()
+            .args(["run", "--compressed", "--max-ticks", ticks, "--config"])
+            .arg(&config)
+            .arg("--data-dir")
+            .arg(&store)
+            .output()
+            .unwrap();
+        let log = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{log}");
+        log.lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .collect::<Vec<_>>()
+    };
+    run("120");
+    let events = run("1830");
+    let first_status = events
+        .iter()
+        .find(|event| event["event"] == "status")
+        .unwrap();
+    assert_eq!(first_status["tick"], 1920);
+    assert_eq!(first_status["durable_tick"], 120);
+    assert_eq!(first_status["unsaved_ticks"], 1800);
+    assert_eq!(first_status["recovery_point_overrun"], false);
+    assert!(first_status["seconds_since_save"].is_null());
+
+    let overruns: Vec<_> = events
+        .iter()
+        .filter(|event| event["event"] == "recovery_point_overrun")
+        .collect();
+    assert_eq!(overruns.len(), 1);
+    let event = overruns[0];
+    assert_eq!(event["durable_tick"], 120);
+    assert_eq!(event["tick"], 1921);
+    assert_eq!(event["unsaved_ticks"], 1801);
+    assert_eq!(event["limit_ticks"], 1800);
+}
+
 struct RunningServer {
     child: Child,
     logs: Receiver<String>,

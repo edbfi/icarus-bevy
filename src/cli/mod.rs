@@ -1246,10 +1246,14 @@ fn saved(receipt: SaveReceipt, submitted: Option<Instant>) -> Result<()> {
     )
 }
 
+const RECOVERY_POINT_SECONDS: u64 = 60;
+
 /// Autosave bookkeeping shared by the loop and a compressed run's wait.
 struct Autosave {
     submitted: Option<Instant>,
     last_commit: Option<Duration>,
+    durable_tick: u64,
+    recovery_point_overrun: bool,
     failures: u64,
     private_proof: bool,
 }
@@ -1260,6 +1264,7 @@ impl Autosave {
         match polled {
             Ok(Some(receipt)) => {
                 self.last_commit = Some(now);
+                self.durable_tick = receipt.tick;
                 saved(receipt, self.submitted.take())?;
                 Ok(true)
             }
@@ -1278,6 +1283,30 @@ impl Autosave {
                 Ok(true)
             }
         }
+    }
+
+    fn unsaved_ticks(&self, tick: u64) -> u64 {
+        tick.saturating_sub(self.durable_tick)
+    }
+
+    fn entered_recovery_point_overrun(&mut self, tick: u64, limit_ticks: u64) -> bool {
+        let overrun = self.unsaved_ticks(tick) > limit_ticks;
+        let entered = overrun && !self.recovery_point_overrun;
+        self.recovery_point_overrun = overrun;
+        entered
+    }
+
+    fn report_recovery_point(&mut self, tick: u64, limit_ticks: u64) -> Result<()> {
+        if self.entered_recovery_point_overrun(tick, limit_ticks) {
+            write_run_record(json!({
+                "event": "recovery_point_overrun",
+                "tick": tick,
+                "durable_tick": self.durable_tick,
+                "unsaved_ticks": self.unsaved_ticks(tick),
+                "limit_ticks": limit_ticks,
+            }))?;
+        }
+        Ok(())
     }
 }
 
@@ -1725,6 +1754,8 @@ fn run(
     let mut autosave = Autosave {
         submitted: None,
         last_commit: None,
+        durable_tick: start_tick,
+        recovery_point_overrun: false,
         failures: 0,
         private_proof: proof.is_some(),
     };
@@ -1732,6 +1763,7 @@ fn run(
     let mut previous_frame = Instant::now();
     let mut proof_ready_reported = false;
     let interval = config.tick_interval();
+    let recovery_point_limit_ticks = RECOVERY_POINT_SECONDS * u64::from(config.tick_hz);
     let run_result = (|| -> Result<()> {
         activation_result?;
         write_run_record(
@@ -1817,6 +1849,7 @@ fn run(
             let tick = app.world().resource::<SimulationClock>().tick;
             let now = clock.elapsed(tick);
             autosave.observe(writer.poll(app.world_mut()), now)?;
+            autosave.report_recovery_point(tick, recovery_point_limit_ticks)?;
             if let Some(proof) = &proof {
                 proof.health()?;
                 // This synchronizes the terminal receipt only after the core's
@@ -1865,6 +1898,12 @@ fn run(
                     network::stop_admission(app.world_mut());
                     break;
                 }
+                // A compressed wait may observe an ACK after the normal poll.
+                // Re-evaluate here so that an ACK at or below the limit rearms
+                // the episode before the next simulation update.
+                if compressed {
+                    autosave.report_recovery_point(tick, recovery_point_limit_ticks)?;
+                }
                 if !writer.is_busy() {
                     writer.submit(app.world_mut())?;
                     // The interval runs from submission, after capture.
@@ -1880,6 +1919,9 @@ fn run(
                     json!({"event": "status", "tick": tick,
                 "gameplay_ready": false, "save_in_flight": writer.is_busy(),
                 "save_failures": autosave.failures,
+                "durable_tick": autosave.durable_tick,
+                "unsaved_ticks": autosave.unsaved_ticks(tick),
+                "recovery_point_overrun": autosave.unsaved_ticks(tick) > recovery_point_limit_ticks,
                 "seconds_since_save": autosave.last_commit.map(|time| now.saturating_sub(time).as_secs()),
                 "clamped_frames": (!compressed).then_some(clamped_frames),
                 "tick_deadline_misses": metrics.deadline_misses,
@@ -1991,6 +2033,55 @@ fn run(
     hosting_result?;
     finalization_result?;
     stopped_output
+}
+
+#[cfg(test)]
+mod autosave_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_receipt_within_the_limit_rearms_the_recovery_point_alarm() {
+        let mut autosave = Autosave {
+            submitted: None,
+            last_commit: None,
+            durable_tick: 10,
+            recovery_point_overrun: false,
+            failures: 0,
+            private_proof: false,
+        };
+        let now = Duration::from_secs(100);
+        assert!(autosave.entered_recovery_point_overrun(90, 60));
+        autosave
+            .observe(Err(anyhow::anyhow!("write failed")), now)
+            .unwrap();
+        assert_eq!(autosave.durable_tick, 10);
+        assert!(!autosave.entered_recovery_point_overrun(91, 60));
+
+        autosave
+            .observe(
+                Ok(Some(SaveReceipt {
+                    generation: 1,
+                    tick: 20,
+                })),
+                now,
+            )
+            .unwrap();
+        assert_eq!(autosave.last_commit, Some(now));
+        assert_eq!(autosave.unsaved_ticks(92), 72);
+        assert!(!autosave.entered_recovery_point_overrun(92, 60));
+
+        autosave
+            .observe(
+                Ok(Some(SaveReceipt {
+                    generation: 2,
+                    tick: 40,
+                })),
+                now,
+            )
+            .unwrap();
+        assert!(!autosave.entered_recovery_point_overrun(100, 60));
+        assert!(autosave.entered_recovery_point_overrun(101, 60));
+    }
 }
 
 #[cfg(test)]
