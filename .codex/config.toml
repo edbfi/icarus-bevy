@@ -1,6 +1,7 @@
 [mcp_servers.rea]
 command = "bash"
 args = ["-c", 'exec bash "$(git rev-parse --show-toplevel)/.agents/rea/rea.sh" "$@"', "rea", "mcp"]
+env_vars = ["GHIDRA_INSTALL_DIR", "REA_GHIDRA_ROOT", "JAVA_HOME", "REA_TSHARK_COMMAND", "REA_CAPINFOS_COMMAND"]
 startup_timeout_sec = 30
 tool_timeout_sec = 600
 
