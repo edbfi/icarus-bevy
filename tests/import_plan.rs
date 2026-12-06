@@ -1229,10 +1229,28 @@ fn malformed_present_transforms_block_import_and_are_not_planned_actors() {
             tag("ActorTransform", "IntProperty", &[0], &0_i32.to_le_bytes()),
         ),
     ];
-    for (index, name, impostor, values) in [
-        (0, "Rotation", "LinearColor", vec![0.0, 0.0, 0.0, 1.0]),
-        (1, "Translation", "Rotator", CLEAN.translation.to_vec()),
-        (2, "Scale3D", "Rotator", vec![1.0, 1.0, 1.0]),
+    let mut extra = transform_children(&CLEAN);
+    extra.push(int_tag("SecretTransformField", 123_456));
+    cases.push((
+        "unexpected typed child".to_owned(),
+        transform_tag("Transform", extra),
+    ));
+    for (index, name, expected, impostor, values) in [
+        (
+            0,
+            "Rotation",
+            "Quat",
+            "LinearColor",
+            vec![0.0, 0.0, 0.0, 1.0],
+        ),
+        (
+            1,
+            "Translation",
+            "Vector",
+            "Rotator",
+            CLEAN.translation.to_vec(),
+        ),
+        (2, "Scale3D", "Vector", "Rotator", vec![1.0, 1.0, 1.0]),
     ] {
         // These impostors type losslessly with the same number of floats.
         let mut children = transform_children(&CLEAN);
@@ -1255,13 +1273,35 @@ fn malformed_present_transforms_block_import_and_are_not_planned_actors() {
             format!("{name} wrong wire type"),
             transform_tag("Transform", children),
         ));
+        let mut children = transform_children(&CLEAN);
+        children[index] = indexed_tag(
+            name,
+            "StructProperty",
+            1,
+            &[fstring(expected), vec![0; 17]].concat(),
+            &floats(&values),
+        );
+        cases.push((
+            format!("{name} nonzero index"),
+            transform_tag("Transform", children),
+        ));
+
+        let other_values = [2.0; 4];
+        let duplicate = struct_tag(name, expected, &floats(&other_values[..values.len()]));
+        for insert_at in [index, index + 1] {
+            let mut children = transform_children(&CLEAN);
+            children.insert(insert_at, duplicate.clone());
+            cases.push((
+                format!("{name} duplicate at child {insert_at}"),
+                transform_tag("Transform", children),
+            ));
+        }
     }
     for (case, transform) in cases {
-        let source = envelope(
-            2,
-            &[recorder_with_transform(ACTOR, &CLEAN, Some(transform))],
-        );
-        let plan = plan_import(source.as_slice(), &catalog).unwrap();
+        let binary = component(&CLEAN, Some(transform));
+        let source = envelope(2, &[recorder_bytes(ACTOR, &binary)]);
+        let candidate = DecodedImportCandidate::decode(source.as_slice()).unwrap();
+        let plan = plan_decoded_import(&candidate, &catalog).unwrap();
         assert_eq!(plan.recorders.typed, 1, "{case}");
         assert_eq!(plan.recorders.uninterpreted_leaves, 0, "{case}");
         assert_eq!(plan.actors.malformed_transforms, 1, "{case}");
@@ -1275,13 +1315,27 @@ fn malformed_present_transforms_block_import_and_are_not_planned_actors() {
         );
         assert!(!plan.importable, "{case}");
         assert!(
-            planned_actors(source.as_slice()).unwrap().is_empty(),
+            planned_actors_from_candidate(&candidate)
+                .unwrap()
+                .is_empty(),
             "{case}"
         );
+        assert_eq!(
+            candidate.recorder_binary_data(0),
+            Some(binary.as_slice()),
+            "{case}"
+        );
+        let (typed, _) = candidate.recorders()[0].typing().lossless().unwrap();
+        assert_eq!(typed.to_bytes().unwrap(), binary, "{case}");
         let json = serde_json::to_value(&plan).unwrap();
         assert_eq!(json["actors"]["malformed_transforms"], 1, "{case}");
         assert_eq!(
             json["blockers"][0]["blocker"], "malformed_transforms",
+            "{case}"
+        );
+        assert_eq!(
+            json["issues"]["issues"],
+            json!([{"recorder_index": 0, "field": "actor.transform", "category": "malformed_transform"}]),
             "{case}"
         );
     }
@@ -1292,7 +1346,15 @@ fn valid_and_absent_transforms_remain_importable_without_inventing_defaults() {
     let catalog =
         ContentCatalog::from_references([ROW, PATH, "SecretTile", "bSecretFlag", "SecretQuestVar"]);
     let absent = recorder_with_transform(ACTOR, &CLEAN, None);
-    for recorders in [vec![absent.clone()], vec![recorder(ACTOR, &CLEAN), absent]] {
+    let mut children = transform_children(&CLEAN);
+    children.reverse();
+    let reordered =
+        recorder_with_transform(ACTOR, &CLEAN, Some(transform_tag("Transform", children)));
+    for recorders in [
+        vec![absent.clone()],
+        vec![recorder(ACTOR, &CLEAN), absent.clone()],
+        vec![reordered, absent],
+    ] {
         let source = envelope(2, &recorders);
         let plan = plan_import(source.as_slice(), &catalog).unwrap();
         assert_eq!(plan.actors.recorded_transforms, recorders.len() - 1);
