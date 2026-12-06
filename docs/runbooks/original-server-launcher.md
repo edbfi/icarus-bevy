@@ -75,18 +75,18 @@ evidence record of a kept build's complete sha256 manifest:
 `--reference-input M-<digits>`. Under the install
 retention decision (F-1297) complete installs are kept only for the pinned
 build and the two builds below it, each at `work/<case>/official`. On
-2026-11-28 these are:
+2026-12-06 these are:
 
 | Build | Selection | Manifest record |
 | --- | --- | --- |
-| 26860960 (pin) | `--reference-input M-1654` | M-1654 |
+| 27051353 (pin) | `--reference-input M-1740` | M-1740 |
+| 26860960 | `--reference-input M-1654` | M-1654 |
 | 26635895 | `--reference-input M-1606` | M-1606 |
-| 26613688 | `--reference-input M-1404` | M-1404 |
 
 Older installs, including the repository-root `icarus-server-<buildid>`
-directories, are to be reduced to executable and PDB under that rule and can
-then no longer be launched; the launcher refuses a reduced or otherwise
-incomplete install before hashing. `icarus-orig` and repository-root
+directories, retain the server executable, PDB, Steam app manifest and version
+file after reduction. The launcher refuses a reduced or otherwise incomplete
+install before hashing. `icarus-orig` and repository-root
 `icarus-server-<digits>` bindings still work for now and hash only the
 executable.
 

@@ -6,8 +6,8 @@ Synthetic: time only (F-895).
 ## B: server here
 
 1. Install: a kept build, selected by its manifest record with
-   `--reference-input M-<digits>` (pin 26860960: M-1654; 26635895: M-1606;
-   26613688: M-1404 on 2026-11-28). Session and `scope.md` bind it and the
+   `--reference-input M-<digits>` (pin 27051353: M-1740; 26860960: M-1654;
+   26635895: M-1606 on 2026-12-06). Session and `scope.md` bind it and the
    launcher verifies the whole tree as the
    [offline intake](original-server-launcher.md#kept-build-intake) does, then
    rechecks it in the container. Complete installs are kept only for the pin
