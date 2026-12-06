@@ -1,20 +1,23 @@
 # Memory service
 
-Project knowledge lives in one loopback Hindsight 1.2.3 instance, reached only
+Project knowledge lives in one loopback Hindsight 1.3.1 instance, reached only
 through `python3 -m tools.memory` (`memory` below) or its `memory` MCP server
 ([rules](../../.agents/rules/memory.md)). The bank is a deterministic function of
 the committed journal `memory/journal/`; this runbook keeps the instance
 running, backed up and rebuildable. Every command runs from a checkout of this
 repository; the service is shared by all of them.
 
+For upstream API and configuration reference, the project-local
+`hindsight-docs` skill is pinned to the same release in `skills-lock.json`.
+Restore it in a new checkout with `bunx skills install --frozen-lockfile -a codex`.
+
 ## Install and start
 
-1. Provision the pinned runtime once per host, and again when
-   `tools/hindsight_runtime.requirements.txt` changes (stop the service first):
+1. For a fresh host, provision the pinned runtime once with
    `tools/hindsight_runtime install`. In the primary checkout's
    `work/hindsight-runtime/` it installs the Python 3.14 environment from
    hash-pinned wheels, downloads the pinned CPU ONNX models, and extracts the
-   PostgreSQL 18.1.0 build bundled in the pinned `pg0` wheel by one throwaway
+   PostgreSQL 18.7.0 build bundled in the pinned `pg0` wheel by one throwaway
    start that it stops and drops, then verifies the build against a pinned
    digest. It needs more than 31 GiB free; a missing build makes
    `memory service install` name this command.
@@ -30,6 +33,26 @@ repository; the service is shared by all of them.
    and never edit or remove the tombstone.
 3. A new instance is empty: `memory rebuild` (needs the 30 GiB free-disk floor),
    then `memory sync` and `memory check --bank`.
+
+When `tools/hindsight_runtime.requirements.txt` changes on an existing host,
+follow the upgrade procedure below instead of the fresh-install sequence.
+
+For an existing instance, run `memory backup` from a checkout matching the
+installed runtime. Then update the primary checkout to the new release and run
+the upgrade there. The daily backup runs from the primary checkout and checks
+its wheel lock against the shared runtime stamp before dumping the database.
+Run `memory service uninstall` to remove the old units before provisioning.
+This keeps the database, connection settings and backups, and prevents a
+reboot from starting a partially upgraded runtime. Provision the new wheels with
+`tools/hindsight_runtime install`, then run `memory service install` to
+recreate the units and update the database's vector extension. If provisioning
+fails, retry it before reinstalling the units.
+Verify `memory service status` reports PostgreSQL 18.7 and pgvector 0.8.7,
+then run `memory check --bank` to compare the live bank with the journal.
+If the extension update fails, the service is already running. Correct the
+reported database problem and rerun `memory service install`.
+After verification, report the superseded PostgreSQL directory under
+`work/hindsight-runtime/pg0-install/` for owner-approved cleanup.
 
 Ranking is fused (semantic, keyword, graph, temporal); the cross-encoder
 reranker is off by default. `memory service install --reranker N` turns it on
