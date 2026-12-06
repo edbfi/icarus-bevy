@@ -1396,23 +1396,24 @@ fn run_replicates_a_preserved_worlds_prospect() {
     // The official server's data tables, authored, where the install step
     // puts them in the data directory: two of the three saved session flags
     // are listed, and run finds them without a configured data_pak.
-    let pak = state
-        .join(icarus_bevy::network::OFFICIAL_DIR)
-        .join(icarus_bevy::network::OFFICIAL_DATA_PAK);
+    let official = state.join(icarus_bevy::network::OFFICIAL_DIR);
+    let pak = official.join(icarus_bevy::network::OFFICIAL_DATA_PAK);
     std::fs::create_dir_all(pak.parent().unwrap()).unwrap();
-    std::fs::write(
-        &pak,
-        pak_writer::official_pak(&[
-            (
-                "Flags/D_SessionFlags.json",
-                pak_writer::table_json(&["Flag_A", "Flag_X", "Flag_B"]),
-            ),
-            ("Factions/D_FactionMissions.json", faction_missions_json()),
-            (
-                "Items/D_ItemsStatic.json",
-                pak_writer::table_json(&["Wood", "Stone", "Tonic"]),
-            ),
-        ]),
+    let bytes = pak_writer::official_pak(&[
+        (
+            "Flags/D_SessionFlags.json",
+            pak_writer::table_json(&["Flag_A", "Flag_X", "Flag_B"]),
+        ),
+        ("Factions/D_FactionMissions.json", faction_missions_json()),
+        (
+            "Items/D_ItemsStatic.json",
+            pak_writer::table_json(&["Wood", "Stone", "Tonic"]),
+        ),
+    ]);
+    std::fs::write(&pak, &bytes).unwrap();
+    icarus_bevy::network::write_install_record(
+        &official,
+        &pak_writer::official_install_record(&bytes, &profile.pin),
     )
     .unwrap();
     let config = directory.path().join("server.toml");

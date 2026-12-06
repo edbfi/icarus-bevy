@@ -18,6 +18,7 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 
 /// Largest accepted pak file.
 pub const MAX_PAK_BYTES: u64 = 256 * 1024 * 1024;
@@ -250,8 +251,13 @@ fn decode_entry(encoded: &[u8], location: usize) -> Result<Entry> {
 impl DataPak {
     /// Open a regular pak file and read its index (no member data).
     pub fn open(path: &Path) -> Result<Self> {
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut file = std::fs::OpenOptions::new()
+        Self::open_with_digest(path, None)
+    }
+
+    /// Validate the installer digest and parse the same open file. An
+    /// installer can replace the pathname after this handle has been opened.
+    pub(crate) fn open_with_digest(path: &Path, expected: Option<(u64, &str)>) -> Result<Self> {
+        let mut file = OpenOptions::new()
             .read(true)
             .custom_flags(crate::nonblocking_flag())
             .open(path)
@@ -263,6 +269,28 @@ impl DataPak {
             (FOOTER_BYTES..=MAX_PAK_BYTES).contains(&file_bytes),
             "data pak size outside 221 B..=256 MiB"
         );
+        if let Some((size, sha256)) = expected {
+            ensure!(
+                file_bytes == size,
+                "data pak size differs from install.json"
+            );
+            let mut input = (&mut file).take(file_bytes + 1);
+            let mut hash = Sha256::new();
+            let mut buffer = [0; 16 * 1024];
+            let mut bytes = 0;
+            loop {
+                let count = input.read(&mut buffer).context("hash installed data pak")?;
+                if count == 0 {
+                    break;
+                }
+                hash.update(&buffer[..count]);
+                bytes += count as u64;
+            }
+            ensure!(
+                bytes == size && crate::hex_lower(&hash.finalize()) == sha256,
+                "data pak SHA-256 differs from install.json"
+            );
+        }
         let footer = read_at(&mut file, file_bytes - FOOTER_BYTES, FOOTER_BYTES)?;
         let mut cursor = Cursor {
             bytes: &footer,
@@ -572,18 +600,29 @@ impl DataTables {
     /// Unrestricted reader for explicitly scoped research and authored fixtures.
     /// Server startup must use [`Self::runtime`] instead.
     pub fn open(path: &Path) -> Result<Self> {
-        Ok(Self {
-            pak: DataPak::open(path)?,
+        Ok(Self::from_pak(DataPak::open(path)?))
+    }
+
+    fn from_pak(pak: DataPak) -> Self {
+        Self {
+            pak,
             rows: BTreeMap::new(),
             bools: BTreeMap::new(),
             objects: BTreeMap::new(),
             authored_only: false,
-        })
+        }
     }
 
     /// Use the pak only for row identities, and a bounded independently authored
     /// JSON file for every object value. Validate all supplied tables before use.
     pub fn runtime(pak_path: &Path, gameplay_path: &Path) -> Result<Self> {
+        Self::runtime_with_catalog(gameplay_path, || DataPak::open(pak_path))
+    }
+
+    pub(crate) fn runtime_with_catalog(
+        gameplay_path: &Path,
+        open_catalog: impl FnOnce() -> Result<DataPak>,
+    ) -> Result<Self> {
         let file = OpenOptions::new()
             .read(true)
             .custom_flags(crate::nonblocking_flag())
@@ -604,12 +643,19 @@ impl DataTables {
             bytes.len() as u64 <= MAX_GAMEPLAY_BYTES,
             "authored gameplay byte limit"
         );
-        Self::runtime_bytes(pak_path, &bytes)
+        Self::runtime_with_catalog_bytes(&bytes, open_catalog)
     }
 
     /// Parse the same owned recipe bytes that startup binds into its player
     /// context. The caller may hash these bytes without reopening the path.
     pub fn runtime_bytes(pak_path: &Path, bytes: &[u8]) -> Result<Self> {
+        Self::runtime_with_catalog_bytes(bytes, || DataPak::open(pak_path))
+    }
+
+    fn runtime_with_catalog_bytes(
+        bytes: &[u8],
+        open_catalog: impl FnOnce() -> Result<DataPak>,
+    ) -> Result<Self> {
         ensure!(
             bytes.len() as u64 <= MAX_GAMEPLAY_BYTES,
             "authored gameplay byte limit"
@@ -620,7 +666,7 @@ impl DataTables {
             matches!(profile.schema_version, 1 | 2),
             "unsupported authored gameplay schema"
         );
-        let mut tables = Self::open(pak_path)?;
+        let mut tables = Self::from_pak(open_catalog()?);
         tables.authored_only = true;
         let mut normalized = NormalizedGameplayBudget::default();
         for (name, objects) in profile.tables {

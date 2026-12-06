@@ -5,6 +5,7 @@ mod pak_writer;
 use std::fs;
 
 use icarus_bevy::data_pak::{DataPak, DataTables};
+use icarus_bevy::experimental::release::ReleaseProfile;
 use pak_writer::{table_json, write_pak, write_pak_blocks};
 use tempfile::TempDir;
 
@@ -482,6 +483,114 @@ fn the_install_record_is_published_whole_and_replaced() {
     icarus_bevy::network::write_install_record(root.path(), &second).unwrap();
     assert_eq!(read(root.path()), second);
     assert!(!root.path().join("install.json.tmp").exists());
+}
+
+#[test]
+fn installed_catalog_requires_a_matching_release_receipt() {
+    use icarus_bevy::network::{OFFICIAL_DATA_PAK, OFFICIAL_DIR, write_install_record};
+
+    let root = TempDir::new().unwrap();
+    let state = root.path().join("state");
+    let official = state.join(OFFICIAL_DIR);
+    let pak_path = official.join(OFFICIAL_DATA_PAK);
+    fs::create_dir_all(pak_path.parent().unwrap()).unwrap();
+    let bytes = pak_writer::official_pak(&[("Flags/D_SessionFlags.json", table_json(&["A"]))]);
+    fs::write(&pak_path, &bytes).unwrap();
+    // Choosing an explicit older profile also checks that startup uses the
+    // configured pin, rather than substituting the repository's default.
+    let release = ReleaseProfile::fixture_path("3.0.38");
+    let profile = ReleaseProfile::load(&release).unwrap();
+    let record = pak_writer::official_install_record(&bytes, &profile.pin);
+    let config = root.path().join("server.toml");
+    let config_text = format!(
+        "[network]\nenabled = true\nport = 0\nrelease_profile = {}\nauthored_gameplay = {}\n",
+        toml::Value::String(release.display().to_string()),
+        toml::Value::String(
+            pak_writer::authored_gameplay(&pak_path)
+                .display()
+                .to_string()
+        )
+    );
+    fs::write(&config, &config_text).unwrap();
+    let run = || {
+        std::process::Command::new(env!("CARGO_BIN_EXE_icarus-server"))
+            .args(["run", "--data-dir"])
+            .arg(&state)
+            .arg("--config")
+            .arg(&config)
+            .args(["--max-ticks", "1", "--compressed"])
+            .output()
+            .unwrap()
+    };
+    let refuse = |reason: &str| {
+        let output = run();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            !output.status.success() && stderr.contains(reason),
+            "{stderr}"
+        );
+        assert!(!stderr.contains("network_listening"), "{stderr}");
+        assert_eq!(fs::read_dir(&state).unwrap().count(), 1);
+    };
+
+    refuse("read official data install record");
+    fs::write(official.join("install.json"), b"{").unwrap();
+    refuse("official data install record: Eof");
+    for (field, wrong, reason) in [
+        (
+            "app",
+            (profile.pin.app_id + 1).into(),
+            "does not match release app",
+        ),
+        (
+            "build_id",
+            (profile.pin.build_id + 1).into(),
+            "does not match release build",
+        ),
+        (
+            "file",
+            "other.pak".into(),
+            "official data install file does not match",
+        ),
+        (
+            "size",
+            (bytes.len() + 1).into(),
+            "data pak size differs from install.json",
+        ),
+    ] {
+        let mut bad_record = record.clone();
+        bad_record[field] = wrong;
+        write_install_record(&official, &bad_record).unwrap();
+        refuse(reason);
+    }
+
+    // A replacement may have the same size as the catalog the installer
+    // recorded, so the digest must be checked before interpreting its bytes.
+    write_install_record(&official, &record).unwrap();
+    let mut replaced = bytes.clone();
+    replaced[0] ^= 1;
+    fs::write(&pak_path, replaced).unwrap();
+    refuse("data pak SHA-256 differs from install.json");
+    fs::write(&pak_path, bytes).unwrap();
+
+    let lock = fs::File::open(&official).unwrap();
+    rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive).unwrap();
+    refuse("lock official data directory");
+    drop(lock);
+
+    let explicit = format!(
+        "{config_text}data_pak = {}\n",
+        toml::Value::String(pak_path.display().to_string())
+    );
+    fs::remove_file(official.join("install.json")).unwrap();
+    fs::write(&config, explicit).unwrap();
+    let output = run();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains(r#""data_pak_source":"configured""#),
+        "{stderr}"
+    );
 }
 
 #[test]
