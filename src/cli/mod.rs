@@ -1339,12 +1339,13 @@ fn install_official_data(
         .context("the official server lists no data.pak")?;
     let official = data_dir.join(network::OFFICIAL_DIR);
     std::fs::create_dir_all(&official).context("create the official data directory")?;
-    let _lock = network::lock_official_data(
-        &official,
-        rustix::fs::FlockOperation::NonBlockingLockExclusive,
-    )?;
     let sha1 = hex(&file.sha_content);
-    let written = resolved.download(&request, &official)?;
+    let (written, _lock) = resolved.download_with_publish_guard(&request, &official, || {
+        network::lock_official_data(
+            &official,
+            rustix::fs::FlockOperation::NonBlockingLockExclusive,
+        )
+    })?;
     let record = json!({
         "event": "official_data_installed",
         "app": network::OFFICIAL_SERVER_APP_ID,
@@ -1416,10 +1417,7 @@ fn run(
     if config.network.enabled && config.network.data_pak.is_none() {
         let official = config.data_dir.join(network::OFFICIAL_DIR);
         let installed = official.join(network::OFFICIAL_DATA_PAK);
-        if installed
-            .try_exists()
-            .with_context(|| format!("discover installed catalog {}", installed.display()))?
-        {
+        if installed.is_file() {
             config.network.data_pak = Some(installed);
             installed_catalog = Some(official);
             data_pak_source = Some("installed");

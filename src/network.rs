@@ -3489,4 +3489,80 @@ mod authored_preparation_tests {
         assert!(!session.clock_prepared);
         assert!(session.bind().is_err());
     }
+
+    #[test]
+    fn installed_catalog_publication_keeps_old_pair_until_locked_rename() {
+        use crate::steam_fetch::{
+            assemble::{AssemblyLimits, assemble_with_publish_guard},
+            chunk::{ChunkSpec, adler32_seed0},
+            manifest::ManifestFile,
+        };
+        use sha1::Sha1;
+
+        let root = tempfile::tempdir().unwrap();
+        let official = root.path().join(OFFICIAL_DIR);
+        let target = official.join(OFFICIAL_DATA_PAK);
+        let parent = target.parent().unwrap();
+        std::fs::create_dir_all(parent).unwrap();
+        let old = crate::pak_writer::official_pak(&[(
+            "Flags/D_SessionFlags.json",
+            crate::pak_writer::table_json(&["Old"]),
+        )]);
+        std::fs::write(&target, &old).unwrap();
+        let profile = ReleaseProfile::parse(include_str!("../config/release.toml")).unwrap();
+        let old_record = crate::pak_writer::official_install_record(&old, &profile.pin);
+        write_install_record(&official, &old_record).unwrap();
+
+        let new = crate::pak_writer::official_pak(&[(
+            "Flags/D_SessionFlags.json",
+            crate::pak_writer::table_json(&["New"]),
+        )]);
+        let hash = Sha1::digest(&new);
+        let manifest = ManifestFile {
+            path: OFFICIAL_DATA_PAK.into(),
+            size: new.len() as u64,
+            flags: 0,
+            sha_content: hash.to_vec(),
+            chunks: vec![ChunkSpec {
+                id: hash.into(),
+                checksum: adler32_seed0(&new),
+                offset: 0,
+                original_len: new.len().try_into().unwrap(),
+                compressed_len: 0,
+            }],
+        };
+        let download = || {
+            assemble_with_publish_guard(
+                &official,
+                &manifest,
+                &AssemblyLimits::default(),
+                1,
+                |_| {
+                    let mut catalog = open_installed_data_pak(&official, &profile)?;
+                    assert_eq!(catalog.table_rows(SESSION_FLAGS_TABLE)?, ["Old"]);
+                    Ok(new.clone())
+                },
+                || lock_official_data(&official, FlockOperation::NonBlockingLockExclusive),
+            )
+        };
+
+        let shared = lock_official_data(&official, FlockOperation::NonBlockingLockShared).unwrap();
+        let error = download().unwrap_err();
+        assert!(error.to_string().contains("lock official data directory"));
+        assert_eq!(std::fs::read(&target).unwrap(), old);
+        assert_eq!(std::fs::read_dir(parent).unwrap().count(), 1);
+        drop(shared);
+
+        let (written, exclusive) = download().unwrap();
+        let new_record = crate::pak_writer::official_install_record(&new, &profile.pin);
+        assert_eq!(written.sha256, new_record["sha256"].as_str().unwrap());
+        let error = open_installed_data_pak(&official, &profile).unwrap_err();
+        assert!(error.to_string().contains("lock official data directory"));
+        write_install_record(&official, &new_record).unwrap();
+        drop(exclusive);
+        assert_eq!(std::fs::read(&target).unwrap(), new);
+        assert_eq!(std::fs::read_dir(parent).unwrap().count(), 1);
+        let mut catalog = open_installed_data_pak(&official, &profile).unwrap();
+        assert_eq!(catalog.table_rows(SESSION_FLAGS_TABLE).unwrap(), ["New"]);
+    }
 }

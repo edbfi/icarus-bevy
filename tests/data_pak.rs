@@ -2,7 +2,7 @@
 #[path = "pak_writer/mod.rs"]
 mod pak_writer;
 
-use std::fs;
+use std::{fs, path::Path, process};
 
 use icarus_bevy::data_pak::{DataPak, DataTables};
 use icarus_bevy::experimental::release::ReleaseProfile;
@@ -13,6 +13,17 @@ fn pak_file(root: &TempDir, bytes: &[u8]) -> std::path::PathBuf {
     let path = root.path().join("data.pak");
     fs::write(&path, bytes).unwrap();
     path
+}
+
+fn run_server(state: &Path, config: &Path) -> process::Output {
+    process::Command::new(env!("CARGO_BIN_EXE_icarus-server"))
+        .args(["run", "--data-dir"])
+        .arg(state)
+        .arg("--config")
+        .arg(config)
+        .args(["--network-port", "0", "--max-ticks", "1", "--compressed"])
+        .output()
+        .unwrap()
 }
 
 #[test]
@@ -363,20 +374,36 @@ fn installed_pak_does_not_enable_packaged_gameplay_without_an_authored_profile()
     fs::write(&pak, b"not a pak").unwrap();
     let config = root.path().join("server.toml");
     fs::write(&config, "[network]\nenabled = true\n").unwrap();
-    let result = std::process::Command::new(env!("CARGO_BIN_EXE_icarus-server"))
-        .args(["run", "--data-dir"])
-        .arg(root.path())
-        .arg("--config")
-        .arg(config)
-        .args(["--network-port", "0", "--max-ticks", "1", "--compressed"])
-        .output()
-        .unwrap();
+    let result = run_server(root.path(), &config);
     assert!(!result.status.success());
     let error = String::from_utf8(result.stderr).unwrap();
     assert!(
         error.contains("network.authored_gameplay must be configured together"),
         "{error}"
     );
+}
+
+#[test]
+fn non_file_at_the_default_catalog_path_does_not_enable_a_catalog() {
+    let root = TempDir::new().unwrap();
+    let config = root.path().join("server.toml");
+    fs::write(&config, "[network]\nenabled = true\n").unwrap();
+    for fifo in [false, true] {
+        let state = root.path().join(if fifo { "fifo" } else { "directory" });
+        let pak = state
+            .join(icarus_bevy::network::OFFICIAL_DIR)
+            .join(icarus_bevy::network::OFFICIAL_DATA_PAK);
+        fs::create_dir_all(pak.parent().unwrap()).unwrap();
+        if fifo {
+            rustix::fs::mkfifoat(rustix::fs::CWD, &pak, rustix::fs::Mode::RUSR).unwrap();
+        } else {
+            fs::create_dir(&pak).unwrap();
+        }
+        let output = run_server(&state, &config);
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(output.status.success(), "{stderr}");
+        assert!(stderr.contains(r#""data_pak_source":null"#), "{stderr}");
+    }
 }
 
 #[test]
@@ -496,32 +523,21 @@ fn installed_catalog_requires_a_matching_release_receipt() {
     fs::create_dir_all(pak_path.parent().unwrap()).unwrap();
     let bytes = pak_writer::official_pak(&[("Flags/D_SessionFlags.json", table_json(&["A"]))]);
     fs::write(&pak_path, &bytes).unwrap();
-    // Choosing an explicit older profile also checks that startup uses the
-    // configured pin, rather than substituting the repository's default.
-    let release = ReleaseProfile::fixture_path("3.0.38");
+    let release = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
     let profile = ReleaseProfile::load(&release).unwrap();
     let record = pak_writer::official_install_record(&bytes, &profile.pin);
     let config = root.path().join("server.toml");
-    let config_text = format!(
-        "[network]\nenabled = true\nport = 0\nrelease_profile = {}\nauthored_gameplay = {}\n",
-        toml::Value::String(release.display().to_string()),
-        toml::Value::String(
-            pak_writer::authored_gameplay(&pak_path)
-                .display()
-                .to_string()
+    let gameplay = pak_writer::authored_gameplay(&pak_path);
+    let config_for = |release: &Path| {
+        format!(
+            "[network]\nenabled = true\nrelease_profile = {}\nauthored_gameplay = {}\n",
+            toml::Value::String(release.display().to_string()),
+            toml::Value::String(gameplay.display().to_string())
         )
-    );
-    fs::write(&config, &config_text).unwrap();
-    let run = || {
-        std::process::Command::new(env!("CARGO_BIN_EXE_icarus-server"))
-            .args(["run", "--data-dir"])
-            .arg(&state)
-            .arg("--config")
-            .arg(&config)
-            .args(["--max-ticks", "1", "--compressed"])
-            .output()
-            .unwrap()
     };
+    let config_text = config_for(&release);
+    fs::write(&config, &config_text).unwrap();
+    let run = || run_server(&state, &config);
     let refuse = |reason: &str| {
         let output = run();
         let stderr = String::from_utf8(output.stderr).unwrap();
@@ -577,6 +593,11 @@ fn installed_catalog_requires_a_matching_release_receipt() {
     rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive).unwrap();
     refuse("lock official data directory");
     drop(lock);
+
+    // A configured historical profile must reject a receipt for the
+    // canonical pin even though its bytes and all other fields match.
+    fs::write(&config, config_for(&ReleaseProfile::fixture_path("3.0.38"))).unwrap();
+    refuse("does not match release build");
 
     let explicit = format!(
         "{config_text}data_pak = {}\n",
