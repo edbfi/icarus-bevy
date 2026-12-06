@@ -47,7 +47,7 @@ fastavro==1.13.1 --hash=sha256:28305b4e0764f362cffe5bb6993021d584c050d49256f153d
 fastmcp==4.2.3 --hash=sha256:82fde5c1db2a6d865015726b15502a2657205e4549295dc1357fcb7b1c521a4d  # fastmcp-4.2.3-py3-none-any.whl
 fastmcp-slim==4.2.3 --hash=sha256:6d68766ad18d5966230d7216c1e070325ffc547a3c8bc49172174f6c42ea617d  # fastmcp_slim-4.2.3-py3-none-any.whl
 fastuuid==0.14.0 --hash=sha256:a8a0dfea3972200f72d4c7df02c8ac70bad1bb4c58d7e0ec1e6f341679073a7f  # fastuuid-0.14.0-cp314-cp314-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
-filelock==4.2.12 --hash=sha256:21decfec02f116ed4c954433cdb31f28c3b346b784543177b6d7059da2702ee9  # filelock-4.2.12-py3-none-any.whl
+filelock==4.3.0 --hash=sha256:143407310acf479e82d88068e3b9a6486f45fb410c0ed8729fe7359eaabeb6f1 --hash=sha256:f933f39f7e01249a4a49b9abab30edc6d4b874624c3de5dd0b0d137aa8adb979  # filelock-4.2.12-py3-none-any.whl
 flatbuffers==25.12.19 --hash=sha256:7634f50c427838bb021c2d66a3d1168e9d199b0607e6329399f04846d42e20b4  # flatbuffers-25.12.19-py2.py3-none-any.whl
 frozenlist==1.8.0 --hash=sha256:cba69cb73723c3f329622e34bdbf5ce1f80c21c290ff04256cff1cd3c2036ed2  # frozenlist-1.8.0-cp314-cp314-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl
 fsspec==2026.9.0 --hash=sha256:8dd6e646e99ea382bd85f97a45e6b526a442d79423a7dc673f1e2756d05fcb5f  # fsspec-2026.9.0-py3-none-any.whl
