@@ -9,34 +9,60 @@ const {spawnSync} = require('node:child_process');
 
 const launcher = path.resolve(__dirname, '../../.agents/rea/rea.sh');
 
-function fixture(t, {lines = [], minimum = '21', javaHome} = {}) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'icarus-rea-launcher-'));
+function fixture(t, {
+  lines = [], minimum = '21', javaHome, ghidraInstallDir = 'ghidra', ghidraRoot,
+  projectGhidra = false, projectJdk = false, projectPcap = false,
+  sharedGhidra = false, tsharkCommand, capinfosCommand,
+} = {}) {
+  const root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'icarus-rea-launcher-'));
   t.after(() => fs.rmSync(root, {recursive: true, force: true}));
   function write(relative, content, executable = false) {
     const file = path.join(root, relative);
     fs.mkdirSync(path.dirname(file), {recursive: true});
     fs.writeFileSync(file, content, {mode: executable ? 0o755 : 0o644});
   }
+  function writeGhidra(relative) {
+    write(`${relative}/support/analyzeHeadless`, '');
+    write(`${relative}/Ghidra/application.properties`, `application.java.min=${minimum}\n`);
+  }
   fs.mkdirSync(path.join(root, '.agents/rea'), {recursive: true});
   fs.copyFileSync(launcher, path.join(root, '.agents/rea/rea.sh'));
   write('.agents/rea/node_modules/rea-agents/scripts/rea.mjs', '');
   write('brew/bin/brew', '#!/bin/sh\nexit 1\n', true);
-  write('brew/bin/node', '#!/bin/sh\nprintf "%s\\n" "${JAVA_HOME:-unset}" "$@"\n', true);
-  write('ghidra/support/analyzeHeadless', '');
-  write('ghidra/Ghidra/application.properties', `application.java.min=${minimum}\n`);
+  write('brew/bin/node', `#!/bin/sh
+printf '%s\\n' "$@" "\${JAVA_HOME:-unset}" "\${GHIDRA_INSTALL_DIR:-unset}" \\
+  "\${REA_TSHARK_COMMAND:-unset}" "\${REA_CAPINFOS_COMMAND:-unset}"
+`, true);
+  if (ghidraInstallDir) writeGhidra(ghidraInstallDir);
+  if (ghidraRoot) writeGhidra(`${ghidraRoot}/current`);
+  if (projectGhidra) {
+    writeGhidra('.agents/rea/ghidra/release');
+    fs.symlinkSync('release', path.join(root, '.agents/rea/ghidra/current'));
+  }
+  if (projectJdk) write('.agents/rea/jdk/bin/java', '', true);
+  if (projectPcap) {
+    write('.agents/rea/wireshark/bin/tshark', '', true);
+    write('.agents/rea/wireshark/bin/capinfos', '', true);
+  }
+  if (sharedGhidra) writeGhidra('shared/rea-ghidra/current');
   for (const line of lines) write(`brew/opt/${line}/libexec/bin/java`, '', true);
-  const env = {...process.env, PATH: `${root}/brew/bin:/usr/bin:/bin`,
-    GHIDRA_INSTALL_DIR: path.join(root, 'ghidra')};
-  delete env.JAVA_HOME;
+  const env = {
+    PATH: `${root}/brew/bin:/usr/bin:/bin`,
+    XDG_DATA_HOME: path.join(root, 'shared'),
+  };
+  if (ghidraInstallDir) env.GHIDRA_INSTALL_DIR = path.join(root, ghidraInstallDir);
+  if (ghidraRoot) env.REA_GHIDRA_ROOT = path.join(root, ghidraRoot);
   if (javaHome !== undefined) env.JAVA_HOME = javaHome;
+  if (tsharkCommand !== undefined) env.REA_TSHARK_COMMAND = tsharkCommand;
+  if (capinfosCommand !== undefined) env.REA_CAPINFOS_COMMAND = capinfosCommand;
   const result = spawnSync('/bin/bash', [path.join(root, '.agents/rea/rea.sh'), 'doctor'],
     {env, encoding: 'utf8', timeout: 5000});
   assert.ifError(result.error);
   assert.equal(result.status, 0, result.stderr);
-  const output = result.stdout.trim().split('\n');
-  assert.equal(output[1], path.join(root, '.agents/rea/node_modules/rea-agents/scripts/rea.mjs'));
-  assert.equal(output[2], 'doctor');
-  return {root, selected: output[0]};
+  const [entry, command, selected, ghidra, tshark, capinfos] = result.stdout.trim().split('\n');
+  assert.equal(entry, path.join(root, '.agents/rea/node_modules/rea-agents/scripts/rea.mjs'));
+  assert.equal(command, 'doctor');
+  return {root, selected, ghidra, tshark, capinfos};
 }
 
 test('REA launcher uses an installed newer versioned JDK when exact and unversioned are absent', t => {
@@ -52,7 +78,7 @@ test('REA launcher prefers Ghidra minimum and then the unversioned Homebrew JDK'
 });
 
 test('REA launcher preserves explicit JAVA_HOME', t => {
-  assert.equal(fixture(t, {lines: ['openjdk@25'], javaHome: '/authored/jdk'}).selected,
+  assert.equal(fixture(t, {lines: ['openjdk@25'], projectJdk: true, javaHome: '/authored/jdk'}).selected,
     '/authored/jdk');
 });
 
@@ -60,4 +86,36 @@ test('REA launcher leaves missing or too-old JDKs for provider diagnosis', t => 
   for (const options of [{}, {lines: ['openjdk@17']}, {lines: ['openjdk@25'], minimum: 'invalid'}]) {
     assert.equal(fixture(t, options).selected, 'unset');
   }
+});
+
+test('REA launcher selects project-local Ghidra, JDK, and packet tools', t => {
+  const result = fixture(t, {
+    ghidraInstallDir: null, projectGhidra: true, projectJdk: true, projectPcap: true,
+    sharedGhidra: true, lines: ['openjdk@21'],
+  });
+  assert.equal(result.ghidra, path.join(result.root, '.agents/rea/ghidra/release'));
+  assert.equal(result.selected, path.join(result.root, '.agents/rea/jdk'));
+  assert.equal(result.tshark, path.join(result.root, '.agents/rea/wireshark/bin/tshark'));
+  assert.equal(result.capinfos, path.join(result.root, '.agents/rea/wireshark/bin/capinfos'));
+});
+
+test('REA launcher honors Ghidra overrides before project-local discovery', t => {
+  let result = fixture(t, {ghidraInstallDir: 'explicit', ghidraRoot: 'override', projectGhidra: true});
+  assert.equal(result.ghidra, path.join(result.root, 'explicit'));
+  result = fixture(t, {ghidraInstallDir: null, ghidraRoot: 'override', projectGhidra: true});
+  assert.equal(result.ghidra, path.join(result.root, 'override/current'));
+});
+
+test('REA launcher falls back to shared Ghidra when project-local Ghidra is absent', t => {
+  const result = fixture(t, {ghidraInstallDir: null, sharedGhidra: true});
+  assert.equal(result.ghidra, path.join(result.root, 'shared/rea-ghidra/current'));
+});
+
+test('REA launcher applies tshark and capinfos overrides independently', t => {
+  let result = fixture(t, {projectPcap: true, tsharkCommand: '/authored/tshark'});
+  assert.equal(result.tshark, '/authored/tshark');
+  assert.equal(result.capinfos, path.join(result.root, '.agents/rea/wireshark/bin/capinfos'));
+  result = fixture(t, {projectPcap: true, capinfosCommand: '/authored/capinfos'});
+  assert.equal(result.tshark, path.join(result.root, '.agents/rea/wireshark/bin/tshark'));
+  assert.equal(result.capinfos, '/authored/capinfos');
 });

@@ -5,10 +5,12 @@ Restore REA and the three reference environments. Usage rules:
 
 ## REA runtime
 
-[REA](https://github.com/morluto/rea) is pinned to `rea-agents@6.9.0` in
-`.agents/rea/package-lock.json`. Codex uses `.codex/config.toml`, Claude
-`.mcp.json`; both use `.agents/skills/reverse-engineer-anything/` (linked under
-`.claude/skills/`). Restore and check from the repository root:
+[REA](https://github.com/morluto/rea) is pinned to `rea-agents@7.0.0` in
+`.agents/rea/package-lock.json`. Codex uses `.codex/config.toml` and Claude
+uses `.mcp.json`. The shared skill lives in
+`.agents/skills/reverse-engineer-anything/` and is linked under `.claude/skills/`.
+Use a Node release allowed by the package's `engines.node` field. Restore the
+runtime from the repository root.
 
 ```bash
 npm ci --prefix .agents/rea --cache .agents/rea/.npm-cache
@@ -16,24 +18,131 @@ npm ci --prefix .agents/rea --cache .agents/rea/.npm-cache
 ```
 
 Restart the client after configuration changes and accept project/MCP trust
-prompts. Do not run global setup; preserve locks, skill provenance and licenses.
+prompts. Use MCP `binary_session` to confirm that the live server reports the
+expected REA version and provider availability. The launcher and client
+registrations live in the checkout.
 
-Doctor checks readiness; MCP `binary_session` checks the connection. User-wide
-registrations are unnecessary. Follow "Ghidra drift" in `.agents/rules/project.md`
-on `unsupported_version`. `rea.sh` prefers
-`~/.local/share/rea-ghidra/current` over Homebrew's Ghidra. It selects the
-declared minimum JDK, unversioned Homebrew JDK, or closest installed newer
-`openjdk@N`, in that order; explicit `JAVA_HOME` takes precedence.
+### Checkout-local Ghidra
 
-Ghidra bytes are loader-adjusted; REA requires default auto-analysis. Physical
+Follow “Ghidra drift” in the [project rules](../../.agents/rules/project.md#project-local-skills-and-tools)
+if doctor reports `unsupported_version`. Download the build doctor recommends
+for your host and verify its published SHA-256 before extraction.
+[Official Ghidra releases](https://github.com/NationalSecurityAgency/ghidra/releases)
+
+Extract the verified archive into the ignored `.agents/rea/ghidra/` directory.
+Set `REA_GHIDRA_RELEASE_DIR` to the extracted directory's basename, then point
+`current` at that directory and rerun doctor.
+
+```bash
+ln -sfn "$REA_GHIDRA_RELEASE_DIR" .agents/rea/ghidra/current
+.agents/rea/rea.sh doctor --provider ghidra --json
+```
+
+An explicit `GHIDRA_INSTALL_DIR` takes precedence. An explicit `REA_GHIDRA_ROOT`
+selects that root's `current` link. Otherwise the launcher tries the checkout's
+`current` link, the shared `${XDG_DATA_HOME:-$HOME/.local/share}/rea-ghidra/current`
+link, then Homebrew. Check the selected path, version, native decompiler and
+Java check in the doctor output before using Ghidra for evidence.
+
+### Checkout-local JDK
+
+A compatible JDK can be installed from a verified Temurin tarball for this host.
+Use the full JDK and verify its published SHA-256 before extracting it into
+`.agents/rea/jdk/`. [Official Temurin releases](https://adoptium.net/temurin/releases/)
+
+```bash
+mkdir -p .agents/rea/jdk
+tar -xf "$REA_JDK_ARCHIVE" --strip-components=1 -C .agents/rea/jdk
+.agents/rea/jdk/bin/java -version
+```
+
+The launcher uses `JAVA_HOME` when set, then tries `.agents/rea/jdk`. Doctor
+checks the selected JDK against the Ghidra minimum before evidence work. The
+Homebrew fallback tries the JDK line named by Ghidra's `application.java.min`,
+the unversioned JDK, and then the closest installed newer `openjdk@N`.
+
+### Checkout-local Wireshark
+
+REA 7 requires Wireshark 4.x `tshark` and `capinfos`. Install both tools and
+their runtime dependencies under the ignored `.agents/rea/wireshark/` prefix.
+[Official Wireshark releases](https://www.wireshark.org/download.html)
+
+On Ubuntu 26.04 amd64, the following Bash commands restore the tested
+4.6.10 CLI pair using signed APT repositories. Run from the checkout root with
+an empty `.agents/rea/wireshark/` prefix. APT downloads and checks the package
+hashes. The Debian source, package lists and build tools are private to the
+temporary directory.
+
+```bash
+(
+  set -eu
+  repo="$PWD"
+  prefix="$PWD/.agents/rea/wireshark"
+  scratch=$(mktemp -d)
+  trap 'rm -rf -- "$scratch"' EXIT
+  cd "$scratch"
+  mkdir -p lists/partial cache/archives/partial apt.conf.d "$prefix/bin"
+  cp /var/lib/dpkg/status status
+  apt-get download debian-archive-keyring patchelf
+  for deb in ./*.deb; do dpkg-deb -x "$deb" tools; done
+  key="$scratch/tools/usr/share/keyrings/debian-archive-keyring.gpg"
+  snapshot=https://snapshot.debian.org/archive/debian/20261205T000000Z/
+  echo "deb [arch=amd64 signed-by=$key check-valid-until=no] $snapshot sid main" > sources.list
+  export APT_CONFIG="$scratch/apt.conf"
+  printf 'Dir::Etc::parts "%s";\nDir::Etc::main "/dev/null";\n' "$scratch/apt.conf.d" > "$APT_CONFIG"
+  apt=(apt-get -o "Dir::Etc::sourcelist=$scratch/sources.list"
+       -o Dir::Etc::sourceparts=- -o "Dir::State::lists=$scratch/lists"
+       -o "Dir::State::status=$scratch/status" -o "Dir::Cache=$scratch/cache"
+       -o Acquire::Languages=none)
+  "${apt[@]}" update
+  "${apt[@]}" --download-only --yes --no-install-recommends --reinstall install \
+    tshark=4.6.10-1 wireshark-common=4.6.10-1
+  for deb in cache/archives/*.deb; do dpkg-deb -x "$deb" "$prefix"; done
+  for cmd in tshark capinfos; do
+    "$scratch/tools/usr/bin/patchelf" --force-rpath --set-rpath '$ORIGIN/../lib/x86_64-linux-gnu' "$prefix/usr/bin/$cmd"
+    ln -s "../usr/bin/$cmd" "$prefix/bin/$cmd"
+    "$prefix/bin/$cmd" --version
+  done
+  REA_TSHARK_COMMAND="$prefix/bin/tshark" \
+  REA_CAPINFOS_COMMAND="$prefix/bin/capinfos" \
+    "$repo/.agents/rea/rea.sh" inspect-pcap-client --json
+)
+```
+
+The dated Debian snapshot keeps the tested package versions available. Its
+source entry permits an expired Release date while APT verifies the archive
+signature and package hashes. When qualifying a newer pair, update the
+snapshot and the two package versions together.
+The launcher honors absolute `REA_TSHARK_COMMAND` and `REA_CAPINFOS_COMMAND`
+overrides independently, then uses the corresponding checkout-local tool when
+present. REA searches absolute entries on `PATH` for the remaining tools.
+In the MCP client, call `inspect_pcap_client` to check both resolved versions.
+
+Additional worktrees can use the main checkout's verified installations through
+ignored symlinks. From a new worktree, set `main` to the main checkout's
+absolute path and create the links before starting the MCP client.
+
+```bash
+main=/absolute/path/to/icarus-bevy
+for tool in ghidra jdk wireshark; do
+  ln -s "$main/.agents/rea/$tool" ".agents/rea/$tool"
+done
+```
+
+For a standalone checkout, copy or reinstall the ignored Ghidra, JDK and
+Wireshark directories from verified releases. Recreate the Ghidra `current`
+link and rerun the readiness checks.
+
+## Direct analysis tooling
+
+Ghidra bytes are loader-adjusted. REA requires default auto-analysis. Physical
 metadata needs a reviewed bounded fallback and independent input hashes.
-Current-reader refusal does not prove legacy-bundle corruption: preserve bytes
-and producing-version evidence (M-975). Never repair identifiers or overwrite
-frozen bundles.
+Preserve the bytes and producing-version evidence when the current reader
+refuses a legacy bundle (M-975). Never repair identifiers or overwrite frozen
+bundles.
 
-Use `Brewfile`'s installed Homebrew radare2, headless Ghidra and Wireshark CLI.
-Check `tshark --version` separately; GUI failure does not rule out headless use.
-For a justified direct fallback, resolve `rea.sh`'s JDK/Ghidra paths in scope:
+Use the Homebrew radare2 installation from `Brewfile`. For a justified direct
+Ghidra fallback, resolve the launcher's JDK and Ghidra paths in scope.
 
 ```bash
 JAVA_HOME="$SCOPED_JDK" "$SCOPED_GHIDRA/support/analyzeHeadless" <arguments>

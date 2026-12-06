@@ -26,41 +26,39 @@ be demonstrated rather than assumed.
   use `.agents/rea/rea.sh` for supported CLI operations; use direct analysis tools
   only for capabilities REA lacks or a diagnosed provider/connection limitation,
   and record the reason. Do not fall back to the removed skill package.
-  REA is project-local: `.agents/rea/` pins `rea-agents@6.9.0`, and
+  REA is project-local: `.agents/rea/` pins `rea-agents@7.0.0`, and
   `.agents/rea/rea.sh` launches the installed runtime. Codex uses
   `.codex/config.toml`; Claude uses `.mcp.json` and the skill link under
   `.claude/skills/`. Do not run upstream global setup or alter user-wide settings.
-- Prefer Homebrew for tool installation, as requested by the user. `Brewfile`
-  records the initial binary and protocol analysis tools. Other package
+- Prefer Homebrew for general tool installation, as requested by the user.
+  `Brewfile` records the initial binary and protocol analysis tools. REA 7
+  requires Wireshark 4.x, so use the checkout-local pair documented in the
+  REA tooling runbook when Homebrew supplies another major. Other package
   managers are fallbacks when a needed tool is unavailable through Homebrew.
 - Check REA's installed provider from the project root with
-  `.agents/rea/rea.sh doctor --provider ghidra --json`. Use the installed
-  `Brewfile` tools and check `tshark --version` separately when needed.
-- Ghidra drift. Ghidra and REA both update often; never pin a Ghidra release in
-  the repository. Each REA release verifies one Ghidra build and, from 6.9.0,
-  also accepts newer minors on its major with an unverified-build limitation;
-  doctor's `ghidra-version` detail names both. Prefer the verified build for
-  cited evidence. When doctor or a provider reports
-  `unsupported_version` (usually Homebrew upgraded Ghidra), resolve it in order
-  and record what you did:
+  `.agents/rea/rea.sh doctor --provider ghidra --json`. For capture inspection,
+  [check the Wireshark CLI tools](../../docs/runbooks/rea-tooling.md#checkout-local-wireshark).
+- Ghidra drift. Keep the Ghidra release selection local to the checkout.
+  Doctor's `ghidra-version`
+  check reports the installed build and any version limitation. Prefer REA's
+  verified build for cited evidence. When doctor or a provider reports
+  `unsupported_version` (usually after a Ghidra upgrade), follow this order
+  and record what you did.
   1. Check REA's releases and issues (`gh release list -R morluto/rea`). If a
      newer REA admits the installed Ghidra, update REA as its own change
      (package lock, `upstream.json`, skill snapshot, licenses).
-  2. Otherwise install the release doctor names from the official
-     `NationalSecurityAgency/ghidra` GitHub release, after checking the SHA-256
-     published there, under `~/.local/share/rea-ghidra/`, and point its
-     `current` link at it. `rea.sh` prefers `current` over Homebrew and picks
-     the Homebrew `openjdk@N` that the selected Ghidra's `application.java.min`
-     names; install that JDK with Homebrew if it is missing.
+  2. Otherwise install the build doctor recommends in the ignored
+     `.agents/rea/ghidra/` directory and set its `current` link as described
+     in [the REA tooling runbook](../../docs/runbooks/rea-tooling.md#checkout-local-ghidra).
+     Use a compatible JDK from the checkout or Homebrew.
   3. Rerun doctor, restart the client (the MCP server reads its environment at
-     launch) and query `binary_session`. Remove `current` once Homebrew's
-     Ghidra is accepted again.
+     launch) and query `binary_session`.
   Never downgrade Homebrew's Ghidra, relabel an installation, patch REA's
   policy or force an override past the gate. For other doctor failures follow
   its `remediation`; Homebrew's Linux Ghidra 12.2 also needed a matching native
   decompiler (M-975), so check that the chosen install has one for this host.
 - When a direct Ghidra fallback is needed, run it headlessly with the Ghidra and
-  JDK that `rea.sh` selects (the `current` link, else Homebrew's).
+  JDK that `rea.sh` selects.
 - Keep original server files under the ignored `icarus-orig/` directory,
   fetched official server installs as ignored `icarus-server-<build>/` or
   `work/<case>/official/` directories retained as the

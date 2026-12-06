@@ -7,14 +7,22 @@ if [[ ! -f "$rea_entry" ]]; then
   echo 'Install REA first: npm ci --prefix .agents/rea --cache .agents/rea/.npm-cache' >&2
   exit 1
 fi
-# A Ghidra the installed REA accepts when Homebrew's has moved past it
-# ("Ghidra drift" in .agents/rules/project.md).
+# Prefer the checkout's Ghidra before the shared fallback.
 rea_ghidra_current="${REA_GHIDRA_ROOT:-${XDG_DATA_HOME:-$HOME/.local/share}/rea-ghidra}/current"
+rea_checkout_ghidra_current="$rea_root/.agents/rea/ghidra/current"
+if [[ -z "${REA_GHIDRA_ROOT:-}" && -f "$rea_checkout_ghidra_current/support/analyzeHeadless" ]]; then
+  rea_ghidra_current="$rea_checkout_ghidra_current"
+fi
 if [[ -z "${GHIDRA_INSTALL_DIR:-}" && -f "$rea_ghidra_current/support/analyzeHeadless" ]]; then
   GHIDRA_INSTALL_DIR="$(cd -- "$rea_ghidra_current" && pwd -P)"
   export GHIDRA_INSTALL_DIR
   # Name the override so a stale link shows up in session logs.
   echo "rea.sh: using Ghidra $GHIDRA_INSTALL_DIR from $rea_ghidra_current" >&2
+fi
+rea_checkout_jdk="$rea_root/.agents/rea/jdk"
+if [[ -z "${JAVA_HOME:-}" && -x "$rea_checkout_jdk/bin/java" ]]; then
+  export JAVA_HOME="$rea_checkout_jdk"
+  echo "rea.sh: using checkout JDK $JAVA_HOME" >&2
 fi
 if command -v brew >/dev/null 2>&1; then
   brew_prefix="$(cd -- "$(dirname -- "$(command -v brew)")/.." && pwd)"
@@ -51,8 +59,13 @@ if command -v brew >/dev/null 2>&1; then
     fi
   fi
 fi
-if [[ -z "${REA_TSHARK_COMMAND:-}" ]] && command -v tshark >/dev/null 2>&1; then
-  export REA_TSHARK_COMMAND="$(command -v tshark)"
+rea_checkout_tshark="$rea_root/.agents/rea/wireshark/bin/tshark"
+rea_checkout_capinfos="$rea_root/.agents/rea/wireshark/bin/capinfos"
+if [[ -z "${REA_TSHARK_COMMAND:-}" && -x "$rea_checkout_tshark" ]]; then
+  export REA_TSHARK_COMMAND="$rea_checkout_tshark"
+fi
+if [[ -z "${REA_CAPINFOS_COMMAND:-}" && -x "$rea_checkout_capinfos" ]]; then
+  export REA_CAPINFOS_COMMAND="$rea_checkout_capinfos"
 fi
 cd -- "$rea_root"
 exec node "$rea_entry" "$@"
