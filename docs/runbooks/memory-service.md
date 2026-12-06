@@ -13,8 +13,7 @@ Restore it in a new checkout with `bunx skills install --frozen-lockfile -a code
 
 ## Install and start
 
-1. Provision the pinned runtime once per host, and again when
-   `tools/hindsight_runtime.requirements.txt` changes (stop the service first):
+1. For a fresh host, provision the pinned runtime once with
    `tools/hindsight_runtime install`. In the primary checkout's
    `work/hindsight-runtime/` it installs the Python 3.14 environment from
    hash-pinned wheels, downloads the pinned CPU ONNX models, and extracts the
@@ -34,6 +33,9 @@ Restore it in a new checkout with `bunx skills install --frozen-lockfile -a code
    and never edit or remove the tombstone.
 3. A new instance is empty: `memory rebuild` (needs the 30 GiB free-disk floor),
    then `memory sync` and `memory check --bank`.
+
+When `tools/hindsight_runtime.requirements.txt` changes on an existing host,
+follow the upgrade procedure below instead of the fresh-install sequence.
 
 For an existing instance, run `memory backup` from a checkout matching the
 installed runtime. Then update the primary checkout to the new release and run
