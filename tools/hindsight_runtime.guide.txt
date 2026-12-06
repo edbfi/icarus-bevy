@@ -33,9 +33,12 @@ Update the primary checkout to the new release, then run these commands there.
 The daily backup checks the primary checkout's wheel lock against the shared
 runtime stamp.
 
-python3 -m tools.memory service stop
+python3 -m tools.memory service uninstall
 tools/hindsight_runtime install
 python3 -m tools.memory service install
+
+The uninstall command removes the old units and keeps the database, connection
+settings and backups. If provisioning fails, retry it before reinstalling the units.
 
 Nothing here starts a server, configures a model provider or registers a
 client: python3 -m tools.memory service manages the instance and the memory

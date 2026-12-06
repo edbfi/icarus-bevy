@@ -39,9 +39,12 @@ For an existing instance, run `memory backup` from a checkout matching the
 installed runtime. Then update the primary checkout to the new release and run
 the upgrade there. The daily backup runs from the primary checkout and checks
 its wheel lock against the shared runtime stamp before dumping the database.
-Run `memory service stop`, provision the new wheels with
-`tools/hindsight_runtime install`, then run `memory service install` to refresh
-the unit and update the database's vector extension.
+Run `memory service uninstall` to remove the old units before provisioning.
+This keeps the database, connection settings and backups, and prevents a
+reboot from starting a partially upgraded runtime. Provision the new wheels with
+`tools/hindsight_runtime install`, then run `memory service install` to
+recreate the units and update the database's vector extension. If provisioning
+fails, retry it before reinstalling the units.
 Verify `memory service status` reports PostgreSQL 18.7 and pgvector 0.8.7,
 then run `memory check --bank` to compare the live bank with the journal.
 

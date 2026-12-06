@@ -169,11 +169,13 @@ install_runtime() {
     (( BASH_REMATCH[1] > 2 || (BASH_REMATCH[1] == 2 && BASH_REMATCH[2] >= 35) )) ||
         fail 'The wheel lock requires glibc 2.35 or later.'
     [[ -x /usr/bin/python3.14 ]] || fail 'Install system Python 3.14 at /usr/bin/python3.14.'
+    local -a refresh=()
+    wheels_verified || refresh+=(--reinstall)
+    # Invalidate the previous verification before changing any shared assets.
+    rm -f -- "$install_stamp"
     if [[ ! -x $venv/bin/python ]]; then
         uv --no-config venv --python /usr/bin/python3.14 --no-python-downloads "$venv"
     fi
-    local -a refresh=()
-    wheels_verified || refresh+=(--reinstall)
     uv --no-config pip sync --python "$venv/bin/python" --default-index https://pypi.org/simple \
         --only-binary :all: --require-hashes --link-mode hardlink "${refresh[@]}" "$requirements"
     uv --no-config pip check --python "$venv/bin/python"

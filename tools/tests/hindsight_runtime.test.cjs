@@ -90,6 +90,7 @@ test('install provisions PostgreSQL by a throwaway pg0 start and refuses a build
   const assets = path.join(repo, 'work', 'alternate');
   fs.mkdirSync(assets, {recursive: true, mode: 0o700});
   const calls = path.join(repo, 'pg0-calls.txt');
+  fs.writeFileSync(path.join(assets, 'wheels.sha256'), '0'.repeat(64) + '\n');
   const pg0 = path.join(assets, 'venv', 'lib', 'python3.14', 'site-packages', 'pg0', 'bin', 'pg0');
   fs.mkdirSync(path.dirname(pg0), {recursive: true});
   fs.mkdirSync(path.join(assets, 'venv', 'bin'), {recursive: true});
