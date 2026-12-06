@@ -15,7 +15,7 @@ channel. `fields.entries` keeps the first 64 keys of target, index, reliability 
 disposition, each with its payload size range; field 39 has its own `fields.movement` rows;
 sub-objects appear as `PawnComponent`/`PawnInventory` ordinals. Blocks without
 a known field bound and unframed bunches are counted only, so a missing row
-proves no missing call. On the pinned REL-3.0.38 profile, authored production
+proves no missing call. On the REL-3.0.38 profile, authored production
 coverage verifies one bounded pawn field reaches this diagnostic and that its
 metadata remains after client disconnect and server shutdown (F-1319). This
 qualifies parser accounting and retention. Field semantics and stock-client
@@ -90,5 +90,5 @@ qualification remain open (F-1186).
 
 If Cancel is absent, use Alt+F4 and confirm client closure before the owned
 server stop. Supervisor 130 denotes that intentional stop, not baseline
-completion (M-1418). An unloaded unit's default ExecMainStatus 0 is not a
+completion (M-1749). An unloaded unit's default ExecMainStatus 0 is not a
 native exit receipt.

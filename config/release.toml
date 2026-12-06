@@ -9,27 +9,27 @@
 # the file until they are qualified and that key is removed. The checksum is
 # derived and checked.
 
-# Build and checksum qualified in F-1289.
-# The release profile is derived from the public 26860960 install recorded in
-# M-1646 and M-1650.
+# The Steam build, version and network checksum are recorded in M-1741.
+# The release profile is derived from the public 27051353 install recorded in
+# M-1740. Retained class identity evidence is summarized in F-1330 and F-1332.
 [release]
 app_id = 2089300
-build_id = 26860960
-project_version = "3.0.38.160489-rel-DangerousHorizons"
-network_checksum = 3837876518
+build_id = 27051353
+project_version = "3.0.39.161024-rel-DangerousHorizons"
+network_checksum = 3722109934
 
-# `UGameplayTagsManager` net-index metadata (F-702, F-1289).
+# `UGameplayTagsManager` net-index metadata (F-1328).
 [tags]
 data_table_tag_count = 130
-ini_tag_count = 1974
-unique_node_count = 2403
+ini_tag_count = 1983
+unique_node_count = 2412
 total_bits = 12
 configured_first_segment = 16
 effective_first_segment = 0
 container_bits = 6
-net_index_hash = 0xb029f816
+net_index_hash = 0x070f1f86
 
-# `FClassNetCache` field-index bounds (F-644, F-705, F-708, F-1278, F-1287).
+# `FClassNetCache` field-index bounds (F-1332).
 [class_net_cache]
 stat_container = 5
 inventory = 11
@@ -40,7 +40,7 @@ bp_mount_horse = 85
 bp_tame_base = 86
 bp_icarus_player_controller_survival = 183
 
-# `FRowHandle` registry and row widths (F-1279, F-1288).
+# `FRowHandle` registry and row widths (F-1329).
 [row_handles]
 table_count = 297
 zero_row_tables = [63, 165, 167, 184]
@@ -95,8 +95,7 @@ connected_player_record = [
     { path = "/Script/Icarus", checksum = 0, no_load = false },
 ]
 
-# `BP_IcarusPlayerCharacterSurvival_C` (F-797); the pawn adds
-# `bIsReworkedCharacter` from 3.0.34.
+# Survival pawn layout and component identities (F-1008, F-1331).
 [pawn]
 layout_version = "reworked_character"
 archetype = [
@@ -129,7 +128,7 @@ inventory_class = [
     { path = "/Script/Icarus", checksum = 0, no_load = false },
 ]
 
-# World managers (F-859, F-861, F-862, F-866, F-914).
+# World managers and retained class identities (F-1332).
 [managers]
 quest_manager = [
     { path = "Default__QuestManager", checksum = 3539440926, no_load = false },

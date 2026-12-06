@@ -1514,8 +1514,8 @@ fn current_stock_lab(early: bool) -> PeerLab {
     .unwrap();
     assert_eq!(
         (profile.pin.build_id, profile.pin.network_checksum),
-        (26_860_960, 3_837_876_518),
-        "this qualification is scoped to REL-3.0.38"
+        (27_051_353, 3_722_109_934),
+        "this qualification is scoped to REL-3.0.39"
     );
     let map = PeerLabAdmission::default().map_url;
     let mut lab = PeerLab::prepare(PeerLabConfig {
@@ -3258,7 +3258,7 @@ fn rejoin_is_corrected_once_in_answer_to_the_first_move_then_applied() {
     assert_eq!((counts.pending, counts.releases_held), (0, 0));
 }
 
-/// The pinned REL-3.0.38 profile carries the authored checkpoint location
+/// The pinned REL-3.0.39 profile carries the authored checkpoint location
 /// through a reconnect. An unapplied returning location remains authoritative
 /// until the client reports the correction target, and only then can a later
 /// accepted move replace it.
