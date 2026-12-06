@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""The always-on memory service: one loopback Hindsight 1.2.3 instance with bank ``icarus``, run by a
+"""The always-on memory service: one loopback Hindsight instance with bank ``icarus``, run by a
 systemd user unit (``.agents/rules/memory.md``, "Instance" and "Agents and service").
 
 Every other module finds the service with ``connection()`` and its directories with ``home()``; nothing
@@ -28,7 +28,7 @@ State lives outside every checkout. ``home()`` gives three directories, each own
 ``ICARUS_MEMORY_HOME`` replaces all three with ``<root>/config``, ``<root>/data`` and
 ``<root>/state``, for tests and scratch instances; such a home is never managed by systemd.
 
-The Python environment, the pg0 PostgreSQL 18.1.0 build and the pinned ONNX models are the ones
+The Python environment, the pg0 PostgreSQL 18.7.0 build and the pinned ONNX models are the ones
 ``tools/hindsight_runtime install`` provisions in the primary checkout's ``work/hindsight-runtime/``
 (found from the Git common directory). They are only read and executed here. The unit holds a shared
 ``flock`` on that directory's ``assets.lock`` for its whole life, so ``install`` (exclusive) refuses
@@ -88,20 +88,22 @@ MAX_RESPONSE = 256 * 1024 * 1024
 
 EMBEDDING = "models--intfloat--multilingual-e5-small/snapshots/614241f622f53c4eeff9890bdc4f31cfecc418b3"
 RERANKER = "models--hindsight-ai--hs-rerank-1/snapshots/927f5be31280298a51cf29af8a29cb111ed812c5"
-PG_VERSION = "18.1.0"
+PG_VERSION = "18.7.0"
+PG_SERVER_VERSION = PG_VERSION.rsplit(".", 1)[0]  # pg0's 18.7.0 bundle is PostgreSQL 18.7.
+PGVECTOR_VERSION = "0.8.7"
 
 # The ``ICARUS_MEMORY_RERANKER`` setting: ``off`` (the default: fused ranking only) or a cap on the candidates the
-# cross-encoder scores per recall. Hindsight 1.2.3's recall request has no per-request cap (its ``rerank`` options
+# cross-encoder scores per recall. Hindsight's recall request has no per-request cap (its ``rerank`` options
 # are prune and dedup only), so it is instance-wide: the connection file carries the setting and the Hindsight
 # variables it implies. On the real corpus (3,093 records, 4 cores) reranking cost recall p50 12 s at cap 50 and
 # 1.7 s at cap 10 with 4 threads against 0.37 s off, and answered the held-out questions no better.
 RERANKER_DEFAULT = "off"
 RERANKER_THREADS = "4"
 RERANKER_VARIABLE = "ICARUS_MEMORY_RERANKER"
-# Hindsight's own reranking switch. Its 1.2.3 default is on (``DEFAULT_ENABLE_RERANKING = True``), so "off" is
+# Hindsight's own reranking switch. Its default is on (``DEFAULT_ENABLE_RERANKING = True``), so "off" is
 # always written, never assumed.
 RERANKING_VARIABLE = "HINDSIGHT_API_ENABLE_RERANKING"
-# Every Hindsight setting the instance depends on; values are checked against config.py of 1.2.3.
+# Every Hindsight setting the instance depends on.
 SETTINGS: dict[str, str] = {
     "HINDSIGHT_API_LLM_PROVIDER": "none",
     "HINDSIGHT_API_SKIP_LLM_VERIFICATION": "true",
@@ -112,6 +114,10 @@ SETTINGS: dict[str, str] = {
     "HINDSIGHT_API_ENABLE_FILE_UPLOAD_API": "false",
     "HINDSIGHT_API_ENABLE_DOCUMENT_IMPORT_API": "false",
     "HINDSIGHT_API_ENABLE_BANK_CONFIG_API": "false",
+    # 1.3 enables separate knowledge-bank storage and ingestion routes by default.
+    "HINDSIGHT_API_ENABLE_KB": "false",
+    # Preserve temporal recall's date parsing across the change to a model-based default.
+    "HINDSIGHT_API_QUERY_ANALYZER": "dateparser",
     "HINDSIGHT_API_MCP_ENABLED": "false",
     "HINDSIGHT_API_LLM_TRACE_ENABLED": "false",
     "HINDSIGHT_API_WORKER_ID": "icarus-memory",
@@ -138,13 +144,13 @@ SETTINGS: dict[str, str] = {
 # GET /version feature flags and GET .../banks/icarus/config values the instance must report.
 EXPECTED_FEATURES: dict[str, bool] = {
     "mcp": False, "bank_config_api": False, "file_upload_api": False, "document_import_api": False,
-    "observations": False, "llm_trace": False,
+    "knowledge_banks": False, "observations": False, "llm_trace": False,
 }
 EXPECTED_BANK_CONFIG: dict[str, str | int | bool] = {
     "retain_extraction_mode": "chunks", "retain_chunk_size": 1800,
     "enable_observations": False, "enable_auto_consolidation": False,
 }
-API_VERSION = "1.2.3"
+API_VERSION = "1.3.1"
 DATABASE_QUERY = "listen_addresses=127.0.0.1&fsync=on&synchronous_commit=on"
 _KEY = re.compile(r"[0-9a-f]{64}")
 _DATABASE_URL = re.compile(r"pg0://hindsight:([0-9a-f]{64})@hindsight:([0-9]{4,5})\?" + re.escape(DATABASE_QUERY))
@@ -780,17 +786,35 @@ class Check:
     detail: str
 
 
-def database_settings(settings: Settings, runtime: Assets) -> dict[str, str]:
-    """``SHOW`` of fsync, synchronous_commit and listen_addresses through psql; the password goes by environment."""
-    query = "SELECT name || '=' || setting FROM pg_settings WHERE name IN ('fsync','synchronous_commit','listen_addresses') ORDER BY name"
+def database_query(settings: Settings, runtime: Assets, query: str) -> str:
+    """Run SQL against the service database; the password goes by environment."""
     result = subprocess.run(
-        [str(runtime.pg_bin / "psql"), "-X", "-A", "-t", "-q", "-h", "127.0.0.1", "-p", str(settings.pg_port), "-U", "hindsight", "-d", "hindsight", "-c", query],
+        [str(runtime.pg_bin / "psql"), "-X", "-A", "-t", "-q", "-w", "-h", "127.0.0.1", "-p", str(settings.pg_port), "-U", "hindsight", "-d", "hindsight", "-c", query],
         capture_output=True, text=True, timeout=30, check=False,
         env={"PATH": "/usr/bin:/bin", "PGPASSWORD": settings.pg_password, "PGCONNECT_TIMEOUT": "5"},
     )
     if result.returncode != 0:
         raise ServiceError(f"psql failed with exit {result.returncode}")
-    return dict(line.split("=", 1) for line in result.stdout.split() if "=" in line)
+    return result.stdout.strip()
+
+
+def database_settings(settings: Settings, runtime: Assets) -> dict[str, str]:
+    """Read settings and versions from the running database, including the installed vector extension."""
+    rows = database_query(settings, runtime, """
+        SELECT name || '=' || setting FROM pg_settings
+        WHERE name IN ('fsync', 'synchronous_commit', 'listen_addresses', 'server_version')
+        UNION ALL SELECT 'pgvector=' || extversion FROM pg_extension WHERE extname = 'vector'
+    """)
+    return dict(line.split("=", 1) for line in rows.splitlines())
+
+
+def ensure_pgvector(settings: Settings, runtime: Assets) -> None:
+    """Bring a surviving cluster's extension up to the pinned runtime version on install."""
+    shown = database_settings(settings, runtime)
+    if shown.get("server_version") != PG_SERVER_VERSION:
+        raise ServiceError(f"PostgreSQL server version is {shown.get('server_version')!r}; expected {PG_SERVER_VERSION}")
+    if shown.get("pgvector") != PGVECTOR_VERSION:
+        _ = database_query(settings, runtime, f"ALTER EXTENSION vector UPDATE TO '{PGVECTOR_VERSION}'")
 
 
 def health(settings: Settings, runtime: Assets) -> list[Check]:
@@ -802,8 +826,10 @@ def health(settings: Settings, runtime: Assets) -> list[Check]:
         return checks
     try:
         shown = database_settings(settings, runtime)
-        expected = {"fsync": "on", "synchronous_commit": "on", "listen_addresses": "127.0.0.1"}
-        checks.append(Check("database", shown == expected, ", ".join(f"{name}={value}" for name, value in sorted(shown.items()))))
+        expected = {"fsync": "on", "synchronous_commit": "on", "listen_addresses": "127.0.0.1",
+                    "server_version": PG_SERVER_VERSION, "pgvector": PGVECTOR_VERSION}
+        detail = ", ".join(f"{key}={shown.get(key, 'missing')}" + (f" (expected {value})" if shown.get(key) != value else "") for key, value in expected.items())
+        checks.append(Check("database", shown == expected, detail))
     except (ServiceError, OSError, subprocess.TimeoutExpired) as error:
         checks.append(Check("database", False, str(error)))
     try:
@@ -959,14 +985,17 @@ def install(where: Home, runtime: Assets, checkout: Path, reranker: str | None =
     _ = systemctl("daemon-reload")
     _ = systemctl("enable", UNIT, BACKUP_TIMER)
     _ = systemctl("start", BACKUP_TIMER)
+    ready = 0.0
     if changed or not unit_active():
-        return start_unit(settings)
-    try:
-        ensure_bank(Api(settings.connection()), settings.bank)
-    except Unauthorized:
-        # An install stopped after writing a new key but before its restart: the old process still holds the old key.
-        return start_unit(settings)
-    return 0.0
+        ready = start_unit(settings)
+    else:
+        try:
+            ensure_bank(Api(settings.connection()), settings.bank)
+        except Unauthorized:
+            # An install stopped after writing a new key but before its restart: the old process still holds the old key.
+            ready = start_unit(settings)
+    ensure_pgvector(settings, runtime)
+    return ready
 
 
 def uninstall() -> list[Path]:

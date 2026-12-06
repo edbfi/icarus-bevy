@@ -62,13 +62,13 @@ embedding_repo=intfloat/multilingual-e5-small
 embedding_revision=614241f622f53c4eeff9890bdc4f31cfecc418b3
 reranker_repo=hindsight-ai/hs-rerank-1
 reranker_revision=927f5be31280298a51cf29af8a29cb111ed812c5
-# PostgreSQL 18.1.0 (with pgvector 0.8.5) is bundled inside the pg0 binary of the hash-pinned pg0-embedded
+# PostgreSQL 18.7.0 (with pgvector 0.8.7) is bundled inside the pg0 binary of the hash-pinned pg0-embedded
 # wheel; pg0 extracts it into PG0_INSTALLATION_DIR on its first start and downloads nothing. install runs
 # that first start on a throwaway instance and checks the extracted tree against this digest (sha256 of the
-# sorted "<sha256> <path>" and "link <path> <target>" lines of every file and symlink under 18.1.0/).
-pg_version=18.1.0
+# sorted "<sha256> <path>" and "link <path> <target>" lines of every file and symlink under 18.7.0/).
+pg_version=18.7.0
 pg_install=$assets_root/pg0-install
-pg_tree_sha256=4eb5d2bf0cdb32f7bc8c4cb887860d599a04fca7b494ff13f9441d1df64f12dc
+pg_tree_sha256=1a79453ffe38d6c7b35a75e0f676d4a2506d8ee49cad4be8c32c26ee66347387
 pg0_bin=$venv/lib/python3.14/site-packages/pg0/bin/pg0
 embedding=$model_cache/hub/models--${embedding_repo/\//--}/snapshots/$embedding_revision
 reranker=$model_cache/hub/models--${reranker_repo/\//--}/snapshots/$reranker_revision
@@ -132,7 +132,7 @@ provision_postgres() {
     [[ -n ${port:-} ]] || fail 'No free loopback port to provision PostgreSQL.'
     password=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
     local -a pg0=(env PG0_HOME="$probe/home" PG0_INSTALLATION_DIR="$pg_install" HOME="$probe" TMPDIR="$probe" "$pg0_bin")
-    "${pg0[@]}" start --name provision --port "$port" --username provision --password "$password" --database provision \
+    "${pg0[@]}" start --name provision --version "$pg_version" --port "$port" --username provision --password "$password" --database provision \
         -c listen_addresses=127.0.0.1 >/dev/null 2>&1 || { rm -rf -- "$probe"; fail 'pg0 could not extract and start PostgreSQL.'; }
     "${pg0[@]}" stop --name provision >/dev/null 2>&1 || true
     "${pg0[@]}" drop --name provision --force >/dev/null 2>&1 || true

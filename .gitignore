@@ -46,6 +46,9 @@ __pycache__/
 /.agents/rea/jdk
 /.agents/rea/wireshark
 
+# Hindsight's upstream reference bundle is restored locally from skills-lock.json.
+/.agents/skills/hindsight-docs/
+
 # uv writes a lockfile when running uvx against pyproject.toml; not a project lockfile.
 uv.lock
 

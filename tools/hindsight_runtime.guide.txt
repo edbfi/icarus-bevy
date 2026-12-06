@@ -6,9 +6,9 @@ checkout's work/hindsight-runtime/; every linked checkout shares it, never
 install per worktree:
 
 1. a Python 3.14 environment with hindsight-api-slim[local-onnx,embedded-db]
-   1.2.3, from SHA-256-pinned PyPI wheels;
+   1.3.1, from SHA-256-pinned PyPI wheels;
 2. the pinned public CPU ONNX snapshots (embedding and reranker models);
-3. PostgreSQL 18.1.0 with pgvector 0.8.5 in pg0-install/. The build is bundled
+3. PostgreSQL 18.7.0 with pgvector 0.8.7 in pg0-install/. The build is bundled
    inside the pg0 binary of the hash-pinned pg0-embedded wheel, so nothing more
    is downloaded: install starts a throwaway pg0 instance once, which extracts
    it, stops and drops that instance (no database or server is left), and
@@ -32,7 +32,7 @@ tools/hindsight_runtime.requirements.txt changes:
 
 python3 -m tools.memory service stop
 tools/hindsight_runtime install
-python3 -m tools.memory service start
+python3 -m tools.memory service install
 
 Nothing here starts a server, configures a model provider or registers a
 client: python3 -m tools.memory service manages the instance and the memory

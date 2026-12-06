@@ -243,9 +243,10 @@ class Units(Scratch):
         runtime = Assets(self.root / "runtime")
         with (patch("tools.memory.service.systemctl"), patch("tools.memory.service.unit_directory", return_value=units),
               patch("tools.memory.service.unit_active", return_value=True), patch("tools.memory.service.start_unit", side_effect=start),
-              patch("tools.memory.service.ensure_bank"), patch("tools.memory.service.primary_checkout_of", return_value=self.root),
+              patch("tools.memory.service.ensure_bank"), patch.object(service, "ensure_pgvector") as vector, patch("tools.memory.service.primary_checkout_of", return_value=self.root),
               patch("tools.memory.service.backup_interpreter", return_value="/usr/bin/python3")):
             _ = install(where, runtime, self.root, reranker)
+            vector.assert_called_once_with(read_settings(where), runtime)
         return self.service_environment(where, (units / UNIT).read_text(encoding="utf-8")), bool(started)
 
     def test_install_sets_reranking_explicitly_in_the_service_environment(self) -> None:
@@ -337,7 +338,8 @@ class Units(Scratch):
 
                 with (patch("tools.memory.service.systemctl"), patch("tools.memory.service.unit_directory", return_value=self.root / "units"),
                       patch("tools.memory.service.unit_active", return_value=True), patch("tools.memory.service.start_unit", side_effect=start),
-                      patch("tools.memory.service.ensure_bank", side_effect=[failure, None]), patch("tools.memory.service.primary_checkout_of", return_value=self.root),
+                      patch("tools.memory.service.ensure_bank", side_effect=[failure, None]), patch.object(service, "ensure_pgvector"),
+                      patch("tools.memory.service.primary_checkout_of", return_value=self.root),
                       patch("tools.memory.service.backup_interpreter", return_value="/usr/bin/python3")):
                     if restarts:
                         self.assertEqual(1.0, install(where, runtime, self.root, None))
@@ -360,6 +362,19 @@ class Units(Scratch):
 
 
 class Configuration(unittest.TestCase):
+    def test_upgrade_the_installed_vector_extension_only_when_behind(self) -> None:
+        settings = Settings(API_PORT, KEY, PG_PORT, PASSWORD, "icarus")
+        runtime = Assets(Path("/runtime"))
+        with patch.object(service, "database_query", side_effect=["server_version=18.7\npgvector=0.8.5", "", "server_version=18.7\npgvector=0.8.7"]) as query:
+            service.ensure_pgvector(settings, runtime)
+            self.assertEqual(query.call_args.args, (settings, runtime, "ALTER EXTENSION vector UPDATE TO '0.8.7'"))
+            service.ensure_pgvector(settings, runtime)
+            self.assertEqual(query.call_count, 3, "the current extension only needs the version query")
+        with patch.object(service, "database_query", return_value="server_version=18.1\npgvector=0.8.5") as query:
+            with self.assertRaisesRegex(ServiceError, "18.1.*expected 18.7"):
+                service.ensure_pgvector(settings, runtime)
+            query.assert_called_once()
+
     def test_bank_config_requires_no_overrides_and_the_values(self) -> None:
         config: dict[str, object] = {"retain_extraction_mode": "chunks", "retain_chunk_size": 1800, "enable_observations": False,
                                      "enable_auto_consolidation": False, "enable_reranking": True}
@@ -368,12 +383,12 @@ class Configuration(unittest.TestCase):
         self.assertEqual(len(problems), 3)
         self.assertTrue(problems[0].startswith("bank overrides present"))
 
-    def test_features_must_be_off_on_1_2_3(self) -> None:
+    def test_required_features_must_be_off_on_the_pinned_release(self) -> None:
         flags: dict[str, object] = {"mcp": False, "bank_config_api": False, "file_upload_api": False, "document_import_api": False,
-                                    "observations": False, "llm_trace": False, "worker": True}
-        self.assertEqual(feature_problems({"api_version": "1.2.3", "features": flags}), [])
-        self.assertEqual(len(feature_problems({"api_version": "1.2.4", "features": flags | {"mcp": True}})), 2)
-        self.assertEqual(len(feature_problems({})), 7)
+                                    "knowledge_banks": False, "observations": False, "llm_trace": False, "worker": True}
+        self.assertEqual(feature_problems({"api_version": "1.3.1", "features": flags}), [])
+        self.assertEqual(len(feature_problems({"api_version": "1.2.3", "features": flags | {"mcp": True, "knowledge_banks": True}})), 3)
+        self.assertEqual(len(feature_problems({})), 8)
 
 
 class Floor(Scratch):

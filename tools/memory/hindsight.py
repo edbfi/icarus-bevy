@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""A minimal typed client for the parts of Hindsight 1.2.3's REST API the memory tool uses.
+"""A minimal typed client for the parts of Hindsight's REST API the memory tool uses.
 
 - Every tag filter is strict: a ``Tags`` leaf matches ``all_strict`` or ``any_strict`` and nothing
   here can express ``any``, ``all``, ``exact`` or fuzzy resolution, so untagged documents never

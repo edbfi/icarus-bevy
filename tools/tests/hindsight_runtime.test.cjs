@@ -34,13 +34,15 @@ test('the supported wheel lock pins one SHA-256 per unique distribution', () => 
     assert.ok(match, `Expected a wheel and a SHA-256 digest for ${line}`);
     const [, distribution, version, , wheel] = match;
     assert.ok(!distributions.has(distribution), `Duplicate dependency ${distribution}`);
-    assert.ok(wheel.startsWith(`${distribution.replaceAll('-', '_')}-${version}-`), wheel);
+    const [wheelDistribution, wheelVersion] = wheel.split('-');
+    assert.equal(wheelDistribution.replace(/[_.]+/g, '-'), distribution, wheel);
+    assert.equal(wheelVersion, version, wheel);
     assert.match(wheel, /(?:none-any|x86_64)\.whl$/);
     distributions.set(distribution, version);
   }
-  assert.equal(distributions.get('hindsight-api-slim'), '1.2.3');
+  assert.equal(distributions.get('hindsight-api-slim'), '1.3.1');
   assert.ok(distributions.has('onnxruntime'));
-  assert.ok(distributions.has('pg0-embedded'));
+  assert.equal(distributions.get('pg0-embedded'), '0.18.1');
 });
 
 test('install refuses while a memory service holds the shared assets lock', t => {
@@ -92,14 +94,14 @@ test('install provisions PostgreSQL by a throwaway pg0 start and refuses a build
   fs.mkdirSync(path.dirname(pg0), {recursive: true});
   fs.mkdirSync(path.join(assets, 'venv', 'bin'), {recursive: true});
   fs.writeFileSync(path.join(assets, 'venv', 'bin', 'python'), '#!/bin/bash\n', {mode: 0o700});
-  // A stand-in pg0: logs its arguments and, on start, "extracts" a build whose binaries report 18.1.
+  // A stand-in pg0 that logs its arguments and extracts a build with the right version but the wrong digest.
   fs.writeFileSync(pg0, `#!/bin/bash
 printf '%s\\n' "$*" >> ${JSON.stringify(calls)}
 if [[ $1 == start ]]; then
-  mkdir -p "$PG0_INSTALLATION_DIR/18.1.0/bin"
+  mkdir -p "$PG0_INSTALLATION_DIR/18.7.0/bin"
   for name in postgres pg_dump pg_restore psql; do
-    printf '#!/bin/bash\\necho "postgres (PostgreSQL) 18.1"\\n' > "$PG0_INSTALLATION_DIR/18.1.0/bin/$name"
-    chmod 700 "$PG0_INSTALLATION_DIR/18.1.0/bin/$name"
+    printf '#!/bin/bash\\necho "postgres (PostgreSQL) 18.7"\\n' > "$PG0_INSTALLATION_DIR/18.7.0/bin/$name"
+    chmod 700 "$PG0_INSTALLATION_DIR/18.7.0/bin/$name"
   done
 fi
 `, {mode: 0o700});
@@ -123,8 +125,9 @@ fi
   });
   const result = run(['install'], {FAKE_COMMON_DIR: path.join(repo, '.git'), ICARUS_HINDSIGHT_ASSETS_ROOT: assets, ICARUS_HINDSIGHT_STATE_ROOT: assets});
   assert.equal(result.status, 1, result.stdout);
-  assert.match(result.stderr, /The extracted PostgreSQL 18\.1\.0 does not match the pinned build/);
-  const logged = fs.readFileSync(calls, 'utf8').trim().split('\n').map(line => line.split(' ').slice(0, 3).join(' '));
-  assert.deepEqual(logged, ['start --name provision', 'stop --name provision', 'drop --name provision']);
+  assert.match(result.stderr, /The extracted PostgreSQL 18\.7\.0 does not match the pinned build/);
+  const logged = fs.readFileSync(calls, 'utf8').trim().split('\n');
+  assert.match(logged[0], /^start --name provision --version 18\.7\.0 --port \d+ /);
+  assert.deepEqual(logged.slice(1), ['stop --name provision', 'drop --name provision --force']);
   assert.equal(fs.existsSync(path.join(assets, 'wheels.sha256')), false, 'no install stamp without a verified PostgreSQL');
 });

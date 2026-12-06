@@ -1,6 +1,6 @@
 # Memory rules
 
-Project knowledge lives in Hindsight 1.2.3, read and written only through
+Project knowledge lives in Hindsight 1.3.1, read and written only through
 `python3 -m tools.memory` (`memory`), also the `memory` stdio MCP server. Nothing else touches the bank; nobody
 authors or reads the journal by hand.
 
@@ -21,7 +21,7 @@ authors or reads the journal by hand.
 
 One instance, one bank `icarus`, `HINDSIGHT_API_LLM_PROVIDER=none`. Settings:
 retain mode `chunks`, chunk size 1,800; observations and auto-consolidation
-off; file upload, document import and bank config APIs off; Hindsight MCP off;
+off; file upload, document import, bank config and knowledge-bank APIs off; Hindsight MCP off;
 LLM trace off; fused ranking, reranker off (`service install --reranker N`
 enables it); loopback; one key; a pinned worker ID;
 `fsync=on&synchronous_commit=on` in the pg0 URL; raw service logs discarded
