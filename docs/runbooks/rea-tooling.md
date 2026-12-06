@@ -76,16 +76,19 @@ temporary directory.
 ```bash
 (
   set -eu
+  repo="$PWD"
   prefix="$PWD/.agents/rea/wireshark"
   scratch=$(mktemp -d)
   trap 'rm -rf -- "$scratch"' EXIT
   cd "$scratch"
-  mkdir -p lists/partial cache/archives/partial "$prefix/bin"
+  mkdir -p lists/partial cache/archives/partial apt.conf.d "$prefix/bin"
   cp /var/lib/dpkg/status status
   apt-get download debian-archive-keyring patchelf
   for deb in ./*.deb; do dpkg-deb -x "$deb" tools; done
   key="$scratch/tools/usr/share/keyrings/debian-archive-keyring.gpg"
   echo "deb [arch=amd64 signed-by=$key] https://deb.debian.org/debian sid main" > sources.list
+  export APT_CONFIG="$scratch/apt.conf"
+  printf 'Dir::Etc::parts "%s";\nDir::Etc::main "/dev/null";\n' "$scratch/apt.conf.d" > "$APT_CONFIG"
   apt=(apt-get -o "Dir::Etc::sourcelist=$scratch/sources.list"
        -o Dir::Etc::sourceparts=- -o "Dir::State::lists=$scratch/lists"
        -o "Dir::State::status=$scratch/status" -o "Dir::Cache=$scratch/cache"
@@ -99,8 +102,10 @@ temporary directory.
     ln -s "../usr/bin/$cmd" "$prefix/bin/$cmd"
     "$prefix/bin/$cmd" --version
   done
+  REA_TSHARK_COMMAND="$prefix/bin/tshark" \
+  REA_CAPINFOS_COMMAND="$prefix/bin/capinfos" \
+    "$repo/.agents/rea/rea.sh" inspect-pcap-client --json
 )
-.agents/rea/rea.sh inspect-pcap-client --json
 ```
 
 If Debian sid has advanced, retrieve the matching signed repository snapshot
