@@ -30,8 +30,10 @@ be demonstrated rather than assumed.
   `.agents/rea/rea.sh` launches the installed runtime. Codex uses
   `.codex/config.toml`; Claude uses `.mcp.json` and the skill link under
   `.claude/skills/`. Do not run upstream global setup or alter user-wide settings.
-- Prefer Homebrew for tool installation, as requested by the user. `Brewfile`
-  records the initial binary and protocol analysis tools. Other package
+- Prefer Homebrew for general tool installation, as requested by the user.
+  `Brewfile` records the initial binary and protocol analysis tools. REA 7
+  requires Wireshark 4.x, so use the checkout-local pair documented in the
+  REA tooling runbook when Homebrew supplies another major. Other package
   managers are fallbacks when a needed tool is unavailable through Homebrew.
 - Check REA's installed provider from the project root with
   `.agents/rea/rea.sh doctor --provider ghidra --json`. For capture inspection,

@@ -86,7 +86,8 @@ temporary directory.
   apt-get download debian-archive-keyring patchelf
   for deb in ./*.deb; do dpkg-deb -x "$deb" tools; done
   key="$scratch/tools/usr/share/keyrings/debian-archive-keyring.gpg"
-  echo "deb [arch=amd64 signed-by=$key] https://deb.debian.org/debian sid main" > sources.list
+  snapshot=https://snapshot.debian.org/archive/debian/20261205T000000Z/
+  echo "deb [arch=amd64 signed-by=$key check-valid-until=no] $snapshot sid main" > sources.list
   export APT_CONFIG="$scratch/apt.conf"
   printf 'Dir::Etc::parts "%s";\nDir::Etc::main "/dev/null";\n' "$scratch/apt.conf.d" > "$APT_CONFIG"
   apt=(apt-get -o "Dir::Etc::sourcelist=$scratch/sources.list"
@@ -108,8 +109,10 @@ temporary directory.
 )
 ```
 
-If Debian sid has advanced, retrieve the matching signed repository snapshot
-for this package set (December 2026) or qualify a newer supported 4.x pair.
+The dated Debian snapshot keeps the tested package versions available. Its
+source entry permits an expired Release date while APT verifies the archive
+signature and package hashes. When qualifying a newer pair, update the
+snapshot and the two package versions together.
 The launcher honors absolute `REA_TSHARK_COMMAND` and `REA_CAPINFOS_COMMAND`
 overrides independently, then uses the corresponding checkout-local tool when
 present. REA searches absolute entries on `PATH` for the remaining tools.

@@ -22,6 +22,7 @@ fi
 rea_checkout_jdk="$rea_root/.agents/rea/jdk"
 if [[ -z "${JAVA_HOME:-}" && -x "$rea_checkout_jdk/bin/java" ]]; then
   export JAVA_HOME="$rea_checkout_jdk"
+  echo "rea.sh: using checkout JDK $JAVA_HOME" >&2
 fi
 if command -v brew >/dev/null 2>&1; then
   brew_prefix="$(cd -- "$(dirname -- "$(command -v brew)")/.." && pwd)"
