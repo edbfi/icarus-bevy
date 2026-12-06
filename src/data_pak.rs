@@ -279,7 +279,10 @@ impl DataPak {
             let mut buffer = [0; 16 * 1024];
             let mut bytes = 0;
             loop {
-                let count = input.read(&mut buffer).context("hash installed data pak")?;
+                let count = match input.read(&mut buffer) {
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                    result => result.context("hash installed data pak")?,
+                };
                 if count == 0 {
                     break;
                 }

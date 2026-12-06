@@ -197,6 +197,7 @@ fn open_installed_data_pak(official: &Path, profile: &ReleaseProfile) -> Result<
 /// Write `record` as `install.json` in `official` durably: a synced
 /// temporary file renamed into place, then the directory synced, so a
 /// crash leaves the old record or the new one, never a partial file.
+/// The installer holds the exclusive catalog lock from the pak rename until this call returns.
 pub fn write_install_record(official: &std::path::Path, record: &serde_json::Value) -> Result<()> {
     use std::io::Write;
     let temporary = official.join("install.json.tmp");
@@ -3504,19 +3505,18 @@ mod authored_preparation_tests {
         let target = official.join(OFFICIAL_DATA_PAK);
         let parent = target.parent().unwrap();
         std::fs::create_dir_all(parent).unwrap();
-        let old = crate::pak_writer::official_pak(&[(
-            "Flags/D_SessionFlags.json",
-            crate::pak_writer::table_json(&["Old"]),
-        )]);
+        let catalog_bytes = |row| {
+            let table = crate::pak_writer::table_json(&[row]);
+            crate::pak_writer::write_pak(&[("Flags/D_SessionFlags.json", &table, false)])
+        };
+        let old = catalog_bytes("Old");
         std::fs::write(&target, &old).unwrap();
         let profile = ReleaseProfile::parse(include_str!("../config/release.toml")).unwrap();
         let old_record = crate::pak_writer::official_install_record(&old, &profile.pin);
         write_install_record(&official, &old_record).unwrap();
 
-        let new = crate::pak_writer::official_pak(&[(
-            "Flags/D_SessionFlags.json",
-            crate::pak_writer::table_json(&["New"]),
-        )]);
+        let new = catalog_bytes("New");
+        assert_eq!(old.len(), new.len());
         let hash = Sha1::digest(&new);
         let manifest = ManifestFile {
             path: OFFICIAL_DATA_PAK.into(),
@@ -3531,15 +3531,17 @@ mod authored_preparation_tests {
                 compressed_len: 0,
             }],
         };
-        let download = || {
+        let download = |check_old_pair: bool| {
             assemble_with_publish_guard(
                 &official,
                 &manifest,
                 &AssemblyLimits::default(),
                 1,
                 |_| {
-                    let mut catalog = open_installed_data_pak(&official, &profile)?;
-                    assert_eq!(catalog.table_rows(SESSION_FLAGS_TABLE)?, ["Old"]);
+                    if check_old_pair {
+                        let mut catalog = open_installed_data_pak(&official, &profile)?;
+                        assert_eq!(catalog.table_rows(SESSION_FLAGS_TABLE)?, ["Old"]);
+                    }
                     Ok(new.clone())
                 },
                 || lock_official_data(&official, FlockOperation::NonBlockingLockExclusive),
@@ -3547,17 +3549,24 @@ mod authored_preparation_tests {
         };
 
         let shared = lock_official_data(&official, FlockOperation::NonBlockingLockShared).unwrap();
-        let error = download().unwrap_err();
+        let error = download(true).unwrap_err();
         assert!(error.to_string().contains("lock official data directory"));
         assert_eq!(std::fs::read(&target).unwrap(), old);
         assert_eq!(std::fs::read_dir(parent).unwrap().count(), 1);
         drop(shared);
 
-        let (written, exclusive) = download().unwrap();
+        let (written, exclusive) = download(true).unwrap();
         let new_record = crate::pak_writer::official_install_record(&new, &profile.pin);
         assert_eq!(written.sha256, new_record["sha256"].as_str().unwrap());
         let error = open_installed_data_pak(&official, &profile).unwrap_err();
         assert!(error.to_string().contains("lock official data directory"));
+        // An interrupted installer releases its lock with new bytes and the old receipt.
+        drop(exclusive);
+        let error = open_installed_data_pak(&official, &profile).unwrap_err();
+        assert!(format!("{error:#}").contains("data pak SHA-256 differs from install.json"));
+
+        let (retried, exclusive) = download(false).unwrap();
+        assert_eq!(retried.sha256, written.sha256);
         write_install_record(&official, &new_record).unwrap();
         drop(exclusive);
         assert_eq!(std::fs::read(&target).unwrap(), new);
