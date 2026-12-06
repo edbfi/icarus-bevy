@@ -362,6 +362,21 @@ class Units(Scratch):
 
 
 class Configuration(unittest.TestCase):
+    def test_health_checks_the_installed_database_versions(self) -> None:
+        settings = Settings(API_PORT, KEY, PG_PORT, PASSWORD, "icarus")
+        runtime = Assets(Path("/runtime"))
+        rows = "fsync=on\nsynchronous_commit=on\nlisten_addresses=127.0.0.1\nserver_version=18.7\n"
+        for extension, ok, detail in (("pgvector=0.8.7", True, "pgvector=0.8.7"),
+                                      ("pgvector=0.8.5", False, "pgvector=0.8.5 (expected 0.8.7)"),
+                                      ("", False, "pgvector=missing (expected 0.8.7)")):
+            result = subprocess.CompletedProcess(["psql"], 0, stdout=rows + "\n" + extension, stderr="")
+            with (self.subTest(extension=extension), patch.object(subprocess, "run", return_value=result),
+                  patch.object(Api, "ready", return_value=True), patch.object(Api, "call", side_effect=ServiceError("offline fixture"))):
+                checks = service.health(settings, runtime)
+                database = next(check for check in checks if check.name == "database")
+                self.assertEqual(ok, database.ok)
+                self.assertIn(detail, database.detail)
+
     def test_upgrade_the_installed_vector_extension_only_when_behind(self) -> None:
         settings = Settings(API_PORT, KEY, PG_PORT, PASSWORD, "icarus")
         runtime = Assets(Path("/runtime"))
@@ -374,6 +389,14 @@ class Configuration(unittest.TestCase):
             with self.assertRaisesRegex(ServiceError, "18.1.*expected 18.7"):
                 service.ensure_pgvector(settings, runtime)
             query.assert_called_once()
+
+        with patch.object(service, "database_query", return_value="server_version=18.7") as query:
+            with self.assertRaisesRegex(ServiceError, "vector extension is missing"):
+                service.ensure_pgvector(settings, runtime)
+            query.assert_called_once()
+        with patch.object(service, "database_query", side_effect=["server_version=18.7\npgvector=0.8.5", ServiceError("psql failed with exit 1")]):
+            with self.assertRaisesRegex(ServiceError, "update pgvector from '0.8.5' to 0.8.7: psql failed with exit 1"):
+                service.ensure_pgvector(settings, runtime)
 
     def test_bank_config_requires_no_overrides_and_the_values(self) -> None:
         config: dict[str, object] = {"retain_extraction_mode": "chunks", "retain_chunk_size": 1800, "enable_observations": False,

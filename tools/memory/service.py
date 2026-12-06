@@ -805,7 +805,7 @@ def database_settings(settings: Settings, runtime: Assets) -> dict[str, str]:
         WHERE name IN ('fsync', 'synchronous_commit', 'listen_addresses', 'server_version')
         UNION ALL SELECT 'pgvector=' || extversion FROM pg_extension WHERE extname = 'vector'
     """)
-    return dict(line.split("=", 1) for line in rows.splitlines())
+    return dict(line.split("=", 1) for line in rows.splitlines() if "=" in line)
 
 
 def ensure_pgvector(settings: Settings, runtime: Assets) -> None:
@@ -813,8 +813,14 @@ def ensure_pgvector(settings: Settings, runtime: Assets) -> None:
     shown = database_settings(settings, runtime)
     if shown.get("server_version") != PG_SERVER_VERSION:
         raise ServiceError(f"PostgreSQL server version is {shown.get('server_version')!r}; expected {PG_SERVER_VERSION}")
-    if shown.get("pgvector") != PGVECTOR_VERSION:
-        _ = database_query(settings, runtime, f"ALTER EXTENSION vector UPDATE TO '{PGVECTOR_VERSION}'")
+    installed = shown.get("pgvector")
+    if installed is None:
+        raise ServiceError("vector extension is missing after Hindsight startup; check the database migrations")
+    if installed != PGVECTOR_VERSION:
+        try:
+            _ = database_query(settings, runtime, f"ALTER EXTENSION vector UPDATE TO '{PGVECTOR_VERSION}'")
+        except ServiceError as error:
+            raise ServiceError(f"could not update pgvector from {installed!r} to {PGVECTOR_VERSION}: {error}") from error
 
 
 def health(settings: Settings, runtime: Assets) -> list[Check]:
