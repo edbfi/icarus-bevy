@@ -2,6 +2,9 @@
 #[path = "pak_writer/mod.rs"]
 mod pak_writer;
 
+#[path = "data_pak/relative_catalog.rs"]
+mod relative_catalog;
+
 use std::{fs, path::Path, process};
 
 use icarus_bevy::data_pak::{DataPak, DataTables};
@@ -592,6 +595,8 @@ fn installed_catalog_requires_a_matching_release_receipt() {
     let lock = fs::File::open(&official).unwrap();
     rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive).unwrap();
     refuse("lock official data directory");
+    // A test child may briefly inherit the open description before exec.
+    rustix::fs::flock(&lock, rustix::fs::FlockOperation::Unlock).unwrap();
     drop(lock);
 
     // A configured historical profile must reject a receipt for the

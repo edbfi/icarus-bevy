@@ -22,6 +22,41 @@ fn explicit_rows(official: &Path, profile: &ReleaseProfile) -> Result<Vec<String
     pak.table_rows(SESSION_FLAGS_TABLE)
 }
 
+#[test]
+fn explicit_pak_without_install_metadata_needs_only_directory_search_access() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = tempfile::tempdir().unwrap();
+    let official = root.path().join(OFFICIAL_DIR);
+    let path = official.join(OFFICIAL_DATA_PAK);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let original = pak_bytes("Unmanaged");
+    fs::write(&path, &original).unwrap();
+
+    // This is also the first-install window before the publisher creates its
+    // marker. The reader can use the pak it opened before probing metadata.
+    let lock = exclusive(&official);
+    let permissions = fs::metadata(&official).unwrap().permissions();
+    fs::set_permissions(&official, fs::Permissions::from_mode(0o100)).unwrap();
+    let read = |hint| {
+        open_configured_data_pak(&path, hint, || panic!("ordinary explicit pak"))?
+            .table_rows(SESSION_FLAGS_TABLE)
+    };
+    let results = [read(None), read(Some(official.as_path()))];
+    fs::set_permissions(&official, permissions).unwrap();
+    for rows in results {
+        assert_eq!(rows.unwrap(), ["Unmanaged"]);
+    }
+
+    let profile = ReleaseProfile::parse(include_str!("../../../config/release.toml")).unwrap();
+    let record = crate::pak_writer::official_install_record(&original, &profile.pin);
+    write_install_record(&official, &record).unwrap();
+    let error = explicit_rows(&official, &profile).unwrap_err();
+    assert!(error.to_string().contains("lock official data directory"));
+    drop(lock);
+    assert_eq!(explicit_rows(&official, &profile).unwrap(), ["Unmanaged"]);
+}
+
 fn exclusive(official: &Path) -> fs::File {
     fs::File::from(lock_official_data(official, FlockOperation::NonBlockingLockExclusive).unwrap())
 }
@@ -49,6 +84,7 @@ fn interrupted_publication_preserves_the_receipt_selected_install_until_commit()
     let other_source = crate::pak_writer::official_install_record(&other, &new_profile.pin);
     for (existing, had_pak) in [
         (None, false),
+        (None, true),
         (Some(InstalledCatalogKind::Pak), true),
         (Some(InstalledCatalogKind::Rows), true),
         (Some(InstalledCatalogKind::Rows), false),
@@ -71,6 +107,7 @@ fn interrupted_publication_preserves_the_receipt_selected_install_until_commit()
                         fs::rename(&pak, root.path().join("preserved.pak")).unwrap();
                     }
                 }
+                None if had_pak => fs::write(&pak, &old).unwrap(),
                 None => {}
             }
             fs::write(&staged, &new).unwrap();
@@ -136,7 +173,7 @@ fn interrupted_publication_preserves_the_receipt_selected_install_until_commit()
                         assert!(installed_rows(&official, &old_profile).is_err());
                     }
                     assert!(explicit_rows(&official, &new_profile).is_err());
-                    if had_pak {
+                    if existing.is_some() && had_pak {
                         assert_eq!(explicit_rows(&official, &old_profile).unwrap(), ["Old"]);
                     } else {
                         assert!(explicit_rows(&official, &old_profile).is_err());
@@ -173,20 +210,7 @@ fn interrupted_publication_preserves_the_receipt_selected_install_until_commit()
 
 #[test]
 fn configured_tables_and_player_preparation_select_the_committed_pak() {
-    check_configured_receipt_selection(false);
-}
-
-#[test]
-#[ignore = "launches test children to isolate the working directory"]
-fn configured_tables_and_player_preparation_from_relative_paths() {
-    check_configured_receipt_selection(true);
-}
-
-fn check_configured_receipt_selection(check_working_directories: bool) {
-    use std::{
-        os::unix::fs::{PermissionsExt, symlink},
-        process::Command,
-    };
+    use std::os::unix::fs::{PermissionsExt, symlink};
 
     use crate::{
         authored_world_bootstrap::AuthoredWorldBootstrap,
@@ -209,20 +233,6 @@ fn check_configured_receipt_selection(check_working_directories: bool) {
                 .growth_row,
         )
     };
-    const RELATIVE_CASE: &str = "ICARUS_TEST_CATALOG_RELATIVE_CASE";
-    if let Some(case) = std::env::var_os(RELATIVE_CASE) {
-        let (network, data_dir, rows, growth): (NetworkConfig, PathBuf, Vec<String>, u8) =
-            serde_json::from_slice(case.as_encoded_bytes()).unwrap();
-        assert_eq!(
-            (
-                tables(&network).map_err(|error| format!("{error:#}")),
-                prepare(&network, &data_dir).map_err(|error| format!("{error:#}"))
-            ),
-            (Ok(rows), Ok(growth))
-        );
-        return;
-    }
-
     let root = tempfile::tempdir().unwrap();
     let official = root.path().join(OFFICIAL_DIR);
     let managed_directory = root.path().join("managed-content");
@@ -379,32 +389,6 @@ fn check_configured_receipt_selection(check_working_directories: bool) {
         ("Icarus", "Content/Data/data.pak"),
         ("Icarus/Content", "Data/data.pak"),
     ];
-    let check_relative = |network: &NetworkConfig, rows: [&str; 2], growth| {
-        // Isolate the working directory from the other tests in this process.
-        relative_paths.map(|(cwd, path)| {
-            let network = NetworkConfig {
-                data_pak: Some(path.into()),
-                ..network.clone()
-            };
-            let case = serde_json::to_string(&(network, &other_data_dir, rows, growth)).unwrap();
-            let output = Command::new(std::env::current_exe().unwrap())
-                .current_dir(official.join(cwd))
-                .env(RELATIVE_CASE, case)
-                .args([
-                    "--ignored",
-                    "--exact",
-                    "network::installed_catalog::tests::configured_tables_and_player_preparation_from_relative_paths",
-                ])
-                .output()
-                .unwrap();
-            assert!(String::from_utf8_lossy(&output.stdout).contains("running 1 test"));
-            (
-                path,
-                output.status.success(),
-                String::from_utf8_lossy(&output.stdout).into_owned(),
-            )
-        })
-    };
     for network in &old_networks {
         assert_eq!(tables(network).unwrap(), ["Creature", "Player"]);
         assert_eq!(prepare(network, root.path()).unwrap(), 1);
@@ -460,23 +444,14 @@ fn check_configured_receipt_selection(check_working_directories: bool) {
             );
         }
     }
-    let relative_before =
-        check_working_directories.then(|| check_relative(&network, ["Creature", "Player"], 1_u8));
     for network in &old_networks {
         assert_eq!(
-            (
-                tables(network).map_err(|error| format!("{error:#}")),
-                prepare(network, &other_data_dir).map_err(|error| format!("{error:#}"))
-            ),
-            (Ok(vec!["Creature".into(), "Player".into()]), Ok(1)),
-            "{:?}; relative path checks: {relative_before:?}",
+            tables(network).unwrap(),
+            ["Creature", "Player"],
+            "{:?}",
             network.data_pak
         );
-    }
-    if let Some(results) = relative_before {
-        for (path, passed, output) in results {
-            assert!(passed, "{path}: {output}");
-        }
+        assert_eq!(prepare(network, &other_data_dir).unwrap(), 1);
     }
     for error in [while_locked.0.unwrap_err(), while_locked.1.unwrap_err()] {
         assert!(format!("{error:#}").contains("lock official data directory"));
@@ -549,12 +524,6 @@ fn check_configured_receipt_selection(check_working_directories: bool) {
         assert_eq!(tables(network).unwrap(), ["Player", "Creature"]);
         assert_eq!(prepare(network, &other_data_dir).unwrap(), 0);
     }
-    if check_working_directories {
-        for (path, passed, output) in check_relative(&next_network, ["Player", "Creature"], 0_u8) {
-            assert!(passed, "{path}: {output}");
-        }
-    }
-
     let directory = exclusive(&official);
     finish_publication(&official, &directory, transaction, staged_install.digest).unwrap();
 }

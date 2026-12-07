@@ -316,12 +316,18 @@ fn configured_pak_root(
     open_error: Option<io::ErrorKind>,
     working_directory: impl FnOnce() -> io::Result<PathBuf>,
 ) -> Result<Option<PathBuf>> {
+    // Include the working directory without expanding any directory symlinks.
+    let mut candidate = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        working_directory().map_or_else(|_| path.to_path_buf(), |directory| directory.join(path))
+    };
     // A receipt can recover a missing public file. Retain the longstanding
     // direct managed-slot spelling with a directory suffix. For aliases,
     // preserve kernel lookup errors before examining receipt candidates.
     let direct_directory_suffix = open_error == Some(io::ErrorKind::NotADirectory)
         && requires_directory(path)
-        && official_pak_directory(path).is_some();
+        && official_pak_directory(&candidate).is_some();
     if open_error.is_some_and(|kind| kind != io::ErrorKind::NotFound)
         && !direct_directory_suffix
         // A successful lookup can still lead to an unreadable public file.
@@ -336,12 +342,6 @@ fn configured_pak_root(
     // The first slot with metadata owns an explicit path through two installs.
     // Match Linux's limit on link traversals in a pathname lookup.
     let mut remaining_links = 40;
-    // Include the working directory without expanding any directory symlinks.
-    let mut candidate = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        working_directory().map_or_else(|_| path.to_path_buf(), |directory| directory.join(path))
-    };
     let mut initial = true;
     loop {
         // Components omit a trailing slash or dot, which require a directory
@@ -405,6 +405,14 @@ pub(super) fn open_configured_data_pak(
     else {
         return DataPak::from_file(raw?, None);
     };
+    // A conventional path can be an ordinary explicit pak. Searching for
+    // install metadata needs no directory read permission. The installer
+    // publishes its marker before replacing the pak, so a metadata-free
+    // read uses the handle pinned before this search, even if installation
+    // starts immediately afterward.
+    if !install_metadata_present(&official)? {
+        return DataPak::from_file(raw?, None);
+    }
     let _lock = lock_official_data(&official, FlockOperation::NonBlockingLockShared)?;
     if !install_metadata_present(&official)? {
         return DataPak::from_file(raw?, None);
