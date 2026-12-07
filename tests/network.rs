@@ -9915,7 +9915,25 @@ fn installed_row_catalog_without_pak_opens_the_same_fresh_pawn() {
         let mut server = spawn_run(&config, state);
         let (address, listening) = listening_address(&mut server);
         assert_eq!(listening["release_build_id"], profile.pin.build_id);
-        let replies = join_pinned_replies(address, profile.pin.network_checksum, 8);
+        let (mut client, replies) = join_pinned_open(address, profile.pin.network_checksum, 32);
+        exchange_profiles(&mut client, profile.engine_network_version, 9, 3);
+        // Observe the only player's record before sending its packet ACK.
+        let before = server.wait_for("own record sent", |event| {
+            event["event"] == "status"
+                && event["sessions"]["connected_player_record_creations_sent"] == 1
+        });
+        assert_eq!(before["sessions"]["players_finalised"], 1);
+        assert_eq!(
+            before["sessions"]["connected_player_record_creations_acked"],
+            0
+        );
+        client.collect(Duration::from_millis(250), 32).unwrap();
+        client.keepalive().unwrap();
+        let after = server.wait_for("own record acknowledged", |event| {
+            event["event"] == "status"
+                && event["sessions"]["connected_player_record_creations_acked"] == 1
+        });
+        assert_eq!(after["sessions"]["active_peers"], 1);
         sigterm(&server);
         let stopped = server.event("stopped");
         assert_eq!(stopped["sessions"]["pawn_opens_sent"], 1);
