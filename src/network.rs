@@ -122,6 +122,9 @@ use crate::{
 
 mod installed_catalog;
 
+use installed_catalog::{
+    InstalledCatalog, installation_present, open_configured_data_pak, open_installed_catalog,
+};
 pub(crate) use installed_catalog::{
     InstalledCatalogKind, prepare_official_directories, validate_official_profile,
 };
@@ -129,7 +132,6 @@ pub use installed_catalog::{
     OFFICIAL_DATA_PAK, OFFICIAL_DIR, OFFICIAL_ROW_CATALOG, OFFICIAL_SERVER_APP_ID,
     publish_official_row_catalog, write_install_record,
 };
-use installed_catalog::{installation_present, open_configured_data_pak, open_installed_catalog};
 
 #[cfg(test)]
 use installed_catalog::{lock_official_data, open_installed_data_pak};
@@ -1731,6 +1733,31 @@ fn data_tables_with_pin(
             Ok(tables)
         })
         .transpose()
+}
+
+/// Read only the installed row projection named by the receipt for this release.
+/// The data directory is the same one used by the native server.
+pub fn installed_row_catalog(
+    data_dir: &Path,
+    profile: &ReleaseProfile,
+) -> Result<crate::data_pak::ProtocolRowCatalog> {
+    let official = data_dir.join(OFFICIAL_DIR);
+    match open_installed_catalog(&official, profile, true)? {
+        InstalledCatalog::Rows(catalog) => Ok(catalog),
+        InstalledCatalog::Pak(_) => bail!("expected an installed row identity catalog"),
+    }
+}
+
+/// Validate authored gameplay against a row projection using the same table
+/// checks as native startup.
+pub fn data_tables_from_row_catalog(
+    catalog: crate::data_pak::ProtocolRowCatalog,
+    gameplay: &Path,
+) -> Result<DataTables> {
+    let bytes = read_gameplay_bytes(gameplay)?;
+    let mut tables = DataTables::runtime_catalog_bytes(catalog, &bytes)?;
+    validate_runtime_tables(&mut tables)?;
+    Ok(tables)
 }
 
 fn installed_runtime_tables(
