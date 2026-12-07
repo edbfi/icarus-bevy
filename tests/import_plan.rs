@@ -3309,17 +3309,23 @@ fn recorder_rows_import_cli_reports_wrong_wire_kinds_without_disclosure() {
         }
 
         fs::write(&source, &bytes).unwrap();
-        let output = Command::new(env!("CARGO_BIN_EXE_icarus-server"))
-            .args(["import-save", "--dry-run", "--source"])
-            .arg(&source)
-            .arg("--destination")
-            .arg(&destination)
-            .arg("--catalog")
-            .arg(&catalog)
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{:?}", output.stderr);
-        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let run = |dry_run: bool| {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_icarus-server"));
+            command
+                .args(["import-save", "--source"])
+                .arg(&source)
+                .arg("--destination")
+                .arg(&destination)
+                .arg("--catalog")
+                .arg(&catalog);
+            if dry_run {
+                command.arg("--dry-run");
+            }
+            command.output().unwrap()
+        };
+        let dry_run = run(true);
+        assert!(dry_run.status.success(), "{:?}", dry_run.stderr);
+        let report: Value = serde_json::from_slice(&dry_run.stdout).unwrap();
         assert_eq!(report["importable"], false);
         assert_eq!(report["world_imported"], false);
         assert_eq!(report["recorders"]["typed"], 2);
@@ -3339,7 +3345,21 @@ fn recorder_rows_import_cli_reports_wrong_wire_kinds_without_disclosure() {
             issue["category"] == "unexpected_recorder_row_field_type"
                 && issue["field"] == "row.faction_missions"
         }));
-        for stream in [&output.stdout, &output.stderr] {
+
+        let rejected = run(false);
+        assert!(!rejected.status.success());
+        assert!(rejected.stdout.is_empty());
+        let fatal: Value = serde_json::from_slice(&rejected.stderr).unwrap();
+        assert_eq!(fatal["event"], "fatal");
+        assert_eq!(
+            fatal["error"],
+            format!(
+                "import blocked by {}; run with --dry-run for the plan; no files were written",
+                report["blockers"]
+            )
+        );
+        assert_eq!(fatal["issues"], report["issues"]);
+        for stream in [&dry_run.stdout, &dry_run.stderr, &rejected.stderr] {
             let text = String::from_utf8_lossy(stream).to_ascii_lowercase();
             for private in [PATH, kind, "QuestName", "FactionMissionName", "123456789"] {
                 assert!(
