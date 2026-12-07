@@ -305,7 +305,7 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
 - `import-save --source … --destination … --dry-run`: print import plan;
   without `--dry-run` refuse writes (F-898). When the plan rejects a save,
   the fatal JSON on stderr includes the same bounded `issues` report as the
-  dry run, including the count of omitted issues. `--catalog FILE`: regular TOML
+  dry run, including the count of omitted issues (N-028). `--catalog FILE`: regular TOML
   ≤4 MiB, `format = 1`, `[references]` lists: `actor_class`,
   `actor_path`, `data_row`, `asset_path`, `world_tile`, `class_variable`,
   `unclassified`. References map only in listed roles; instance names need no list. `--data-pak PATH` resolves `data_row` case-insensitively against
