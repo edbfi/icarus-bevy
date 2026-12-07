@@ -436,8 +436,13 @@ fn configured_tables_and_player_preparation_select_the_committed_pak() {
     for (cwd, path) in relative_paths {
         for hint in [None, Some(other_official.as_path())] {
             let path = Path::new(path);
-            let selected =
-                configured_pak_root(path, hint, None, || Ok(managed_directory.join(cwd)));
+            let directory = managed_directory.join(cwd);
+            let relative = configured_slot(path, Some(&directory)).unwrap();
+            assert_eq!(
+                fs::canonicalize(directory.join(relative)).unwrap(),
+                fs::canonicalize(&managed_directory).unwrap()
+            );
+            let selected = configured_pak_root(&directory.join(path), hint, None);
             assert_eq!(
                 selected.unwrap().as_deref(),
                 Some(managed_directory.as_path())

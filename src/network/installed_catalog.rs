@@ -310,26 +310,48 @@ fn requires_directory(path: &Path) -> bool {
     bytes.ends_with(b"/") || bytes.ends_with(b"/.")
 }
 
+// Use the working directory's name to recognize a shortened managed slot,
+// but open its receipt relative to the caller's directory. Its ancestors
+// need not be searchable by absolute path.
+fn configured_slot(path: &Path, cwd: Option<&Path>) -> Option<PathBuf> {
+    if let Some(official) = official_pak_directory(path) {
+        return Some(official.to_path_buf());
+    }
+    if path.is_absolute() {
+        return None;
+    }
+    let mut name = cwd?;
+    let mut relative = PathBuf::from(".");
+    let mut suffix = path.strip_prefix(".").unwrap_or(path);
+    while let Ok(rest) = suffix.strip_prefix("..") {
+        name = name.parent().unwrap_or(name);
+        relative.push("..");
+        suffix = rest;
+    }
+    let full = name.join(suffix);
+    let official = official_pak_directory(&full)?;
+    for _ in name.strip_prefix(official).ok()?.components() {
+        relative.push("..");
+    }
+    Some(relative)
+}
+
 fn configured_pak_root(
     path: &Path,
     official_hint: Option<&Path>,
     open_error: Option<io::ErrorKind>,
-    working_directory: impl FnOnce() -> io::Result<PathBuf>,
 ) -> Result<Option<PathBuf>> {
-    // Keep a directly named slot relative: its install can be searchable
-    // from the working directory even when an ancestor is inaccessible.
-    // Shorter spellings need the working directory to identify the slot.
-    let mut candidate = if path.is_relative() && official_pak_directory(path).is_none() {
-        working_directory().map_or_else(|_| path.to_path_buf(), |directory| directory.join(path))
-    } else {
-        path.to_path_buf()
-    };
+    let cwd = path
+        .is_relative()
+        .then(std::env::current_dir)
+        .and_then(Result::ok);
+    let mut candidate = path.to_path_buf();
     // A receipt can recover a missing public file. Retain the longstanding
     // direct managed-slot spelling with a directory suffix. For aliases,
     // preserve kernel lookup errors before examining receipt candidates.
     let direct_directory_suffix = open_error == Some(io::ErrorKind::NotADirectory)
         && requires_directory(path)
-        && official_pak_directory(&candidate).is_some();
+        && configured_slot(&candidate, cwd.as_deref()).is_some();
     if open_error.is_some_and(|kind| kind != io::ErrorKind::NotFound)
         && !direct_directory_suffix
         // A successful lookup can still lead to an unreadable public file.
@@ -350,10 +372,10 @@ fn configured_pak_root(
         // when they follow a file alias. Keep the original open error in that case.
         let requires_directory = requires_directory(if initial { path } else { &candidate });
         if (initial || !requires_directory)
-            && let Some(official) = official_pak_directory(&candidate)
-            && install_metadata_present(official)?
+            && let Some(official) = configured_slot(&candidate, cwd.as_deref())
+            && install_metadata_present(&official)?
         {
-            return Ok(Some(official.to_path_buf()));
+            return Ok(Some(official));
         }
         if requires_directory {
             break;
@@ -402,9 +424,7 @@ pub(super) fn open_configured_data_pak(
         .err()
         .and_then(|error| error.downcast_ref::<io::Error>())
         .map(io::Error::kind);
-    let Some(official) =
-        configured_pak_root(path, official_hint, open_error, std::env::current_dir)?
-    else {
+    let Some(official) = configured_pak_root(path, official_hint, open_error)? else {
         return DataPak::from_file(raw?, None);
     };
     // A conventional path can be an ordinary explicit pak. Searching for

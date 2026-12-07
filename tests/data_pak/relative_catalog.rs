@@ -62,6 +62,37 @@ fn relative_managed_catalog_keeps_direct_suffix_spellings() {
             );
             assert_eq!(growth, &Ok(1), "{results:?}");
         }
+        if path == "Content/Data/data.pak" {
+            // An alias that resolves inside this installation must honor the
+            // publisher's lock, even without a matching install hint.
+            symlink(".", "Icarus").unwrap();
+            let directory = fs::File::open("..").unwrap();
+            rustix::fs::flock(
+                &directory,
+                rustix::fs::FlockOperation::NonBlockingLockExclusive,
+            )
+            .unwrap();
+            let aliased = NetworkConfig {
+                data_pak: Some(OFFICIAL_DATA_PAK.into()),
+                ..network.clone()
+            };
+            let rows = data_tables(&aliased).map(|_| ());
+            let players = prepare_run_in_data_dir(
+                &aliased,
+                peer_lab_config(&aliased),
+                30,
+                Path::new("other-state"),
+            )
+            .map(|_| ());
+            rustix::fs::flock(&directory, rustix::fs::FlockOperation::Unlock).unwrap();
+            for result in [rows, players] {
+                let error = result.expect_err("the publisher holds the install lock");
+                assert!(
+                    format!("{error:#}").contains("lock official data directory"),
+                    "{error:#}"
+                );
+            }
+        }
         if path == OFFICIAL_DATA_PAK {
             fs::remove_file("install.json").unwrap();
             let config = NetworkConfig {
