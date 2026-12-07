@@ -7,8 +7,13 @@
 Toolchain F-879; anonymous identities: app 2089300 (F-828, F-831).
 The server takes protocol row identities from the installed catalog or an
 explicit `network.data_pak`. Gameplay values come from
-`network.authored_gameplay` (F-993). Without these inputs, fresh-player
-stats default to zero and a stock client cannot walk (F-1157).
+`network.authored_gameplay` (F-993). With networking enabled, the server
+automatically selects an existing installation under its data directory
+when `network.data_pak` is unset. Startup then requires
+`network.authored_gameplay` and `network.release_profile`. In lab sessions
+with neither a row source nor authored gameplay, the server omits the
+fresh-player stat fields. In the join probe this left the stock client
+with zero stats and zero walk speed (F-1157).
 Install the identities for the pinned server build with
 
 ```bash
@@ -31,21 +36,37 @@ order. Startup checks the release, source identity, catalog size and SHA-256
 against the receipt. It can start with the source pak unavailable. On the
 3.0.39 profile, the authored loopback client received the same fresh-pawn
 payload and acknowledged its own player record with either source (F-1337,
-F-1338). During a refresh, the receipt selects the previous installation until
-the replacement receipt commits. After an interruption, rerun the installer to finish the
-refresh. If startup reports a digest mismatch, reinstall for the same release.
+F-1338).
+
+A refresh that replaces an existing installation uses filesystem hard links
+to preserve the previous artifacts until the replacement receipt commits.
+If the installer cannot create the required links, the refresh fails before
+replacing the public artifacts. After an interruption, startup verifies the
+artifacts selected by the receipt, which may be the preserved copies, and
+refuses to start if verification fails. Once the new receipt commits, it
+selects the replacement even if cleanup was interrupted. Rerun the installer
+to finish an interrupted refresh or repair a digest mismatch for the same
+release.
 
 Existing installations with a pak and the earlier receipt format can still
 use the verified pak (F-1334). An explicit `network.data_pak` selects a pak.
 If it points to the installer’s compatibility pak, startup checks the installed
 receipt and uses the version it identifies, including after an interrupted
-refresh. For player persistence or authenticated hosting,
-select a source in the configuration by setting either
-`network.installed_row_catalog = true` or `network.data_pak`. The
+refresh. For a relative path from inside the conventional install layout,
+the server needs search permission from the working directory up to and
+including the receipt directory to determine whether the installer manages
+the pak. An inaccessible directory stops the lookup. If the receipt exists,
+startup also needs read permission on its directory to lock it and on the
+receipt to verify it. The installer reserves `install.json` in that layout;
+an unrelated file of that name fails receipt validation.
+
+For player persistence or authenticated hosting, select a source by setting
+either `network.installed_row_catalog = true` or `network.data_pak`. The
 `network_listening` event reports the catalog path in `row_identity_catalog`
 when startup uses projected rows, including when a refresh preserves the
-selected version under a temporary name. For pak-backed startup it reports the path
-in `data_pak` and the source in `data_pak_source` (`configured` or `installed`).
+selected version under a temporary name. For pak-backed startup it reports
+the path in `data_pak` and the source in `data_pak_source` (`configured` or
+`installed`).
 Fetch: `icarus-fetch --app 2089300 --file PATH --out DIR`; list: `--list`.
 
 ```bash
@@ -169,11 +190,12 @@ despite traffic causes `closed_by_delivery_stall`/`peers_delivery_stalled`, unli
 closes via `closed_by_possession_abandoned` (F-1116). GUIDs never reuse (F-1083).
 
 
-`authored_gameplay`: regular JSON ≤8 MiB. Schema 1 pins full catalog
+`authored_gameplay` is a regular JSON file up to 8 MiB. Schema 1 pins full catalog
 counts/names/order; schema 2 takes sparse named rows in any order, normalized to
 installed order with independent defaults (F-1179). Missing tables,
 unknown/duplicate/invalid names and ambiguous catalogs fail. Omitted rows/fields
-use parser defaults, never pak values; neither input: lab defaults. Expansion
+use parser defaults. Lab defaults apply when startup selects neither a row
+source nor authored gameplay. Expansion
 caps: 262144 rows/8 MiB UTF-8 names, separate from the 8 MiB recipe. Schema 14
 binds exact recipe bytes; conversion refuses by input name, without reset or
 client qualification ([binding](../architecture.md#persistence)).
