@@ -260,11 +260,18 @@ impl DataPak {
     /// Validate the installer digest and parse the same open file. An
     /// installer can replace the pathname after this handle has been opened.
     pub(crate) fn open_with_digest(path: &Path, expected: Option<(u64, &str)>) -> Result<Self> {
-        let mut file = OpenOptions::new()
+        Self::from_file(Self::open_file(path)?, expected)
+    }
+
+    pub(crate) fn open_file(path: &Path) -> Result<File> {
+        OpenOptions::new()
             .read(true)
             .custom_flags(crate::nonblocking_flag())
             .open(path)
-            .context("open data pak")?;
+            .context("open data pak")
+    }
+
+    pub(crate) fn from_file(mut file: File, expected: Option<(u64, &str)>) -> Result<Self> {
         let metadata = file.metadata()?;
         ensure!(metadata.is_file(), "data pak must be a regular file");
         let file_bytes = metadata.len();

@@ -52,13 +52,33 @@ impl RollbackFiles {
 #[derive(serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct RollbackFile {
-    device: u64,
     inode: u64,
+    size: u64,
+    mode: u32,
+    mtime: i64,
+    mtime_nsec: i64,
 }
 
 impl RollbackFile {
+    fn new(metadata: &fs::Metadata) -> Self {
+        Self {
+            inode: metadata.ino(),
+            size: metadata.size(),
+            mode: metadata.mode(),
+            mtime: metadata.mtime(),
+            mtime_nsec: metadata.mtime_nsec(),
+        }
+    }
+
     fn matches(&self, metadata: &fs::Metadata) -> bool {
-        metadata.dev() == self.device && metadata.ino() == self.inode
+        // A mount's device number can change after reboot. These properties
+        // identify the linked inode across remounts. The reader separately
+        // verifies the bytes against the previous receipt.
+        metadata.ino() == self.inode
+            && metadata.size() == self.size
+            && metadata.mode() == self.mode
+            && metadata.mtime() == self.mtime
+            && metadata.mtime_nsec() == self.mtime_nsec
     }
 
     fn check(&self, path: &Path) -> Result<()> {
@@ -190,17 +210,15 @@ fn reserve_backup(official: &Path, kind: InstalledCatalogKind) -> Result<Option<
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error).context("inspect previous official install"),
     };
-    let backup = RollbackFile {
-        device: metadata.dev(),
-        inode: metadata.ino(),
-    };
+    let backup = RollbackFile::new(&metadata);
     if !path_present(&path)? {
         fs::hard_link(&source, &path).context("preserve previous official install")?;
     }
     // A retry can reuse a link made before the prior installer advanced the
     // marker. At this phase the public artifact has yet to be replaced.
+    let linked = fs::symlink_metadata(&path)?;
     ensure!(
-        backup.matches(&fs::symlink_metadata(&path)?),
+        linked.dev() == metadata.dev() && backup.matches(&linked),
         "official install backup slot is occupied by a different file"
     );
     sync_parent(&path)?;

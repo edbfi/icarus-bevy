@@ -18,7 +18,7 @@ fn installed_rows(official: &Path, profile: &ReleaseProfile) -> Result<Vec<Strin
 
 fn explicit_rows(official: &Path, profile: &ReleaseProfile) -> Result<Vec<String>> {
     let path = official.join(OFFICIAL_DATA_PAK);
-    let mut pak = open_configured_data_pak(&path, || Ok(Some(profile.pin.clone())))?;
+    let mut pak = open_configured_data_pak(&path, None, || Ok(Some(profile.pin.clone())))?;
     pak.table_rows(SESSION_FLAGS_TABLE)
 }
 
@@ -182,7 +182,9 @@ fn configured_tables_and_player_preparation_select_the_committed_pak() {
 
     let root = tempfile::tempdir().unwrap();
     let official = root.path().join(OFFICIAL_DIR);
-    fs::create_dir(&official).unwrap();
+    let managed_directory = root.path().join("managed-content");
+    fs::create_dir(&managed_directory).unwrap();
+    std::os::unix::fs::symlink(&managed_directory, &official).unwrap();
     let published_pak = official.join(OFFICIAL_DATA_PAK);
     let staged = root.path().join("download.pak");
     let gameplay = root.path().join("authored.json");
@@ -207,9 +209,29 @@ fn configured_tables_and_player_preparation_select_the_committed_pak() {
     fs::write(&gameplay, serde_json::to_vec(&recipe).unwrap()).unwrap();
     let old_source = crate::pak_writer::official_install_record(&old_bytes, &old.pin);
     publish_official_row_catalog(&official, &staged, old_source).unwrap();
+    let unmanaged = root
+        .path()
+        .join("unmanaged-content")
+        .join(OFFICIAL_DATA_PAK);
+    fs::create_dir_all(unmanaged.parent().unwrap()).unwrap();
+    fs::write(&unmanaged, &old_bytes).unwrap();
+    let mut unmanaged_pak = open_configured_data_pak(&unmanaged, Some(&official), || {
+        panic!("ordinary explicit pak")
+    })
+    .unwrap();
+    assert_eq!(
+        unmanaged_pak.table_rows(CHARACTER_GROWTH_TABLE).unwrap(),
+        ["Creature", "Player"]
+    );
 
-    let alias = root.path().join("explicit-pak-alias");
-    std::os::unix::fs::symlink(&published_pak, &alias).unwrap();
+    let physical = managed_directory.join(OFFICIAL_DATA_PAK);
+    let alias = root
+        .path()
+        .join("unmanaged")
+        .join(OFFICIAL_DIR)
+        .join(OFFICIAL_DATA_PAK);
+    fs::create_dir_all(alias.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&physical, &alias).unwrap();
     let network = NetworkConfig {
         release_profile: Some(old_release),
         authored_gameplay: Some(gameplay),
@@ -232,6 +254,14 @@ fn configured_tables_and_player_preparation_select_the_committed_pak() {
         release_profile: Some(new_release),
         ..network.clone()
     };
+    let physical_network = NetworkConfig {
+        data_pak: Some(physical.clone()),
+        ..network.clone()
+    };
+    let next_physical_network = NetworkConfig {
+        data_pak: Some(physical),
+        ..next_network.clone()
+    };
     let tables = |network| {
         let mut tables = data_tables(network)?.context("missing configured tables")?;
         Ok::<_, anyhow::Error>(tables.rows(CHARACTER_GROWTH_TABLE)?.to_vec())
@@ -246,8 +276,10 @@ fn configured_tables_and_player_preparation_select_the_committed_pak() {
                 .growth_row,
         )
     };
-    assert_eq!(tables(&network).unwrap(), ["Creature", "Player"]);
-    assert_eq!(prepare(&network).unwrap(), 1);
+    for network in [&network, &physical_network] {
+        assert_eq!(tables(network).unwrap(), ["Creature", "Player"]);
+        assert_eq!(prepare(network).unwrap(), 1);
+    }
 
     let new_bytes = make_pak(&["Player", "Creature"]);
     fs::write(&staged, &new_bytes).unwrap();
@@ -263,14 +295,20 @@ fn configured_tables_and_player_preparation_select_the_committed_pak() {
     directory.sync_all().unwrap();
     fs::rename(&staged, &published_pak).unwrap();
     sync_parent(&published_pak).unwrap();
-    assert!(tables(&network).is_err());
-    assert!(prepare(&network).is_err());
+    for network in [&network, &physical_network] {
+        assert!(tables(network).is_err());
+        assert!(prepare(network).is_err());
+    }
     drop(directory);
 
-    assert_eq!(tables(&network).unwrap(), ["Creature", "Player"]);
-    assert_eq!(prepare(&network).unwrap(), 1);
-    assert!(tables(&next_network).is_err());
-    assert!(prepare(&next_network).is_err());
+    for network in [&network, &physical_network] {
+        assert_eq!(tables(network).unwrap(), ["Creature", "Player"]);
+        assert_eq!(prepare(network).unwrap(), 1);
+    }
+    for network in [&next_network, &next_physical_network] {
+        assert!(tables(network).is_err());
+        assert!(prepare(network).is_err());
+    }
 
     let directory = exclusive(&official);
     publish_official_file(
@@ -280,13 +318,94 @@ fn configured_tables_and_player_preparation_select_the_committed_pak() {
     .unwrap();
     directory.sync_all().unwrap();
     drop(directory);
-    assert!(tables(&network).is_err());
-    assert!(prepare(&network).is_err());
-    assert_eq!(tables(&next_network).unwrap(), ["Player", "Creature"]);
-    assert_eq!(prepare(&next_network).unwrap(), 0);
+    for network in [&network, &physical_network] {
+        assert!(tables(network).is_err());
+        assert!(prepare(network).is_err());
+    }
+    for network in [&next_network, &next_physical_network] {
+        assert_eq!(tables(network).unwrap(), ["Player", "Creature"]);
+        assert_eq!(prepare(network).unwrap(), 0);
+    }
 
     let directory = exclusive(&official);
     finish_publication(&official, &directory, transaction, staged_install.digest).unwrap();
+}
+
+#[test]
+fn committed_backup_cleanup_requires_the_linked_inode_even_for_identical_bytes() {
+    let profile = ReleaseProfile::parse(include_str!("../../../config/release.toml")).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let official = root.path().join(OFFICIAL_DIR);
+    fs::create_dir(&official).unwrap();
+    let staged = root.path().join("download.pak");
+    let initial = pak_bytes("Initial");
+    let source = crate::pak_writer::official_install_record(&initial, &profile.pin);
+    fs::write(&staged, &initial).unwrap();
+    publish_official_row_catalog(&official, &staged, source).unwrap();
+
+    let replacement = pak_bytes("Replacement");
+    let next = crate::pak_writer::official_install_record(&replacement, &profile.pin);
+    fs::write(&staged, &replacement).unwrap();
+    let staged_install = stage_install(&official, &staged, next).unwrap();
+    let directory = exclusive(&official);
+    let transaction = begin_publication(&official, &directory, staged_install.digest).unwrap();
+    let marker: serde_json::Value =
+        serde_json::from_slice(&fs::read(official.join(INSTALL_TRANSACTION)).unwrap()).unwrap();
+    let ownership = &marker["phase"]["publishing"]["backups"]["pak"];
+    assert!(ownership["inode"].is_u64() && ownership["size"].is_u64());
+    assert!(ownership.get("device").is_none());
+    publish_official_file(
+        staged_install.projection,
+        &official.join(OFFICIAL_ROW_CATALOG),
+    )
+    .unwrap();
+    directory.sync_all().unwrap();
+    let pak = official.join(OFFICIAL_DATA_PAK);
+    fs::rename(&staged, &pak).unwrap();
+    sync_parent(&pak).unwrap();
+    publish_official_file(
+        staged_install.receipt,
+        &official.join(OFFICIAL_INSTALL_RECORD),
+    )
+    .unwrap();
+    directory.sync_all().unwrap();
+
+    let backup = InstalledCatalogKind::Pak.backup_path(&official);
+    let preserved = root.path().join("old-pak");
+    fs::rename(&backup, &preserved).unwrap();
+    fs::copy(&preserved, &backup).unwrap();
+    assert!(finish_publication(&official, &directory, transaction, staged_install.digest).is_err());
+    assert_eq!(fs::read(&backup).unwrap(), initial);
+    drop(directory);
+    assert_eq!(explicit_rows(&official, &profile).unwrap(), ["Replacement"]);
+}
+
+#[test]
+fn refresh_repairs_damaged_previous_artifacts() {
+    let profile = ReleaseProfile::parse(include_str!("../../../config/release.toml")).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let official = root.path().join(OFFICIAL_DIR);
+    fs::create_dir(&official).unwrap();
+    let staged = root.path().join("download.pak");
+    let original = pak_bytes("Initial");
+    let receipt = crate::pak_writer::official_install_record(&original, &profile.pin);
+    fs::write(&staged, &original).unwrap();
+    publish_official_row_catalog(&official, &staged, receipt).unwrap();
+    fs::write(official.join(OFFICIAL_ROW_CATALOG), b"bad projection").unwrap();
+    fs::write(official.join(OFFICIAL_DATA_PAK), b"bad pak").unwrap();
+    assert!(installed_rows(&official, &profile).is_err());
+    assert!(explicit_rows(&official, &profile).is_err());
+
+    let replacement = pak_bytes("Replacement");
+    let receipt = crate::pak_writer::official_install_record(&replacement, &profile.pin);
+    fs::write(&staged, &replacement).unwrap();
+    publish_official_row_catalog(&official, &staged, receipt).unwrap();
+    assert_eq!(
+        installed_rows(&official, &profile).unwrap(),
+        ["Replacement"]
+    );
+    assert_eq!(explicit_rows(&official, &profile).unwrap(), ["Replacement"]);
+    assert!(!official.join(INSTALL_TRANSACTION).exists());
 }
 
 #[test]

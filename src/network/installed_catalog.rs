@@ -191,9 +191,13 @@ fn path_present(path: &Path) -> Result<bool> {
 }
 
 pub(super) fn installation_present(official: &Path) -> Result<bool> {
-    Ok(path_present(&official.join(OFFICIAL_ROW_CATALOG))?
-        || path_present(&official.join(OFFICIAL_INSTALL_RECORD))?
-        || official.join(OFFICIAL_DATA_PAK).is_file())
+    Ok(install_metadata_present(official)? || official.join(OFFICIAL_DATA_PAK).is_file())
+}
+
+fn install_metadata_present(official: &Path) -> Result<bool> {
+    Ok(path_present(&official.join(OFFICIAL_INSTALL_RECORD))?
+        || path_present(&official.join(INSTALL_TRANSACTION))?
+        || path_present(&official.join(OFFICIAL_ROW_CATALOG))?)
 }
 
 fn read_installed_receipt(
@@ -228,8 +232,52 @@ fn read_installed_receipt(
 }
 
 fn official_pak_directory(path: &Path) -> Option<&Path> {
+    if !path.ends_with(OFFICIAL_DATA_PAK) {
+        return None;
+    }
     let official = path.ancestors().nth(4)?;
-    (official.ends_with(OFFICIAL_DIR) && path.ends_with(OFFICIAL_DATA_PAK)).then_some(official)
+    if official.as_os_str().is_empty() {
+        Some(Path::new("."))
+    } else {
+        Some(official)
+    }
+}
+
+fn same_pak(path: &Path, resolved: Option<&Path>, expected: &Path) -> bool {
+    path == expected
+        || resolved
+            .is_some_and(|resolved| fs::canonicalize(expected).ok().as_deref() == Some(resolved))
+        || (path.file_name() == expected.file_name()
+            && path
+                .parent()
+                .zip(expected.parent())
+                .is_some_and(|(left, right)| {
+                    fs::canonicalize(left)
+                        .is_ok_and(|left| fs::canonicalize(right).is_ok_and(|right| left == right))
+                }))
+}
+
+fn configured_pak_root(path: &Path, official_hint: Option<&Path>) -> Result<Option<PathBuf>> {
+    let resolved = fs::canonicalize(path).ok();
+    if let Some(official) = official_hint
+        && same_pak(path, resolved.as_deref(), &official.join(OFFICIAL_DATA_PAK))
+    {
+        return Ok(Some(official.to_path_buf()));
+    }
+    let lexical = official_pak_directory(path);
+    let physical = resolved.as_deref().and_then(official_pak_directory);
+    // An ordinary explicit symlink may have the conventional directory shape
+    // itself. Find the managed target before considering naming conventions.
+    for candidate in [lexical, physical].into_iter().flatten() {
+        if install_metadata_present(candidate)? {
+            return Ok(Some(candidate.to_path_buf()));
+        }
+    }
+    Ok([lexical, physical]
+        .into_iter()
+        .flatten()
+        .find(|candidate| candidate.ends_with(OFFICIAL_DIR))
+        .map(Path::to_path_buf))
 }
 
 /// Keep explicit choice of pak-backed tables. The compatibility path is
@@ -237,30 +285,24 @@ fn official_pak_directory(path: &Path) -> Option<&Path> {
 /// failed refresh. An ordinary operator-supplied path remains independent.
 pub(super) fn open_configured_data_pak(
     path: &Path,
+    official_hint: Option<&Path>,
     release_pin: impl FnOnce() -> Result<Option<ReleasePin>>,
 ) -> Result<DataPak> {
-    let resolved;
-    let official = if let Some(official) = official_pak_directory(path) {
-        official
-    } else {
-        resolved = fs::canonicalize(path).ok();
-        let Some(official) = resolved.as_deref().and_then(official_pak_directory) else {
-            return DataPak::open(path);
-        };
-        official
+    // Pin the raw fallback before checking whether an installer owns the path.
+    // A first install can publish its marker and replace the pak during discovery.
+    let raw = DataPak::open_file(path);
+    let Some(official) = configured_pak_root(path, official_hint)? else {
+        return DataPak::from_file(raw?, None);
     };
-    let _lock = lock_official_data(official, FlockOperation::NonBlockingLockShared)?;
-    if !path_present(&official.join(OFFICIAL_INSTALL_RECORD))?
-        && !path_present(&official.join(INSTALL_TRANSACTION))?
-        && !path_present(&official.join(OFFICIAL_ROW_CATALOG))?
-    {
-        return DataPak::open(path);
+    let _lock = lock_official_data(&official, FlockOperation::NonBlockingLockShared)?;
+    if !install_metadata_present(&official)? {
+        return DataPak::from_file(raw?, None);
     }
     let pin = release_pin()?;
-    let (record, receipt) = read_installed_receipt(official, pin.as_ref())?;
+    let (record, receipt) = read_installed_receipt(&official, pin.as_ref())?;
     let kind = InstalledCatalogKind::Pak;
-    let path = previous_catalog_path(official, receipt, kind)?
-        .unwrap_or_else(|| kind.public_path(official));
+    let path = previous_catalog_path(&official, receipt, kind)?
+        .unwrap_or_else(|| kind.public_path(&official));
     open_receipt_pak(&path, &record)
 }
 
@@ -411,6 +453,9 @@ pub fn publish_official_row_catalog(
         receipt,
         digest,
     } = stage_install(official, staged_pak, record)?;
+    fs::File::open(staged_pak)?
+        .sync_all()
+        .context("sync staged official pak")?;
     let pak_path = official.join(OFFICIAL_DATA_PAK);
     prepare_official_directories(official)?;
 

@@ -1696,13 +1696,14 @@ fn validate_runtime_tables(tables: &mut DataTables) -> Result<()> {
 /// a caller can preflight them); `None` when neither is configured. The two
 /// are configured together or not at all.
 pub fn data_tables(network: &NetworkConfig) -> Result<Option<DataTables>> {
-    data_tables_with_pin(network, || {
+    data_tables_with_pin(network, None, || {
         Ok(release_profile(network)?.map(|profile| profile.pin))
     })
 }
 
 fn data_tables_with_pin(
     network: &NetworkConfig,
+    official: Option<&Path>,
     release_pin: impl FnOnce() -> Result<Option<ReleasePin>>,
 ) -> Result<Option<DataTables>> {
     ensure!(
@@ -1723,7 +1724,7 @@ fn data_tables_with_pin(
                 .expect("validated pair");
             let catalog_context = || format!("load network.data_pak {}", path.display());
             let mut tables = DataTables::runtime_with_catalog(gameplay, || {
-                open_configured_data_pak(path, release_pin)
+                open_configured_data_pak(path, official, release_pin)
             })
             .with_context(catalog_context)?;
             validate_runtime_tables(&mut tables).with_context(catalog_context)?;
@@ -2010,7 +2011,7 @@ pub fn prepare_session(
 fn prepare_session_with_catalog(
     network: &NetworkConfig,
     config: PeerLabConfig,
-    installed: Option<&Path>,
+    official: Option<&Path>,
 ) -> Result<Option<PreparedSession>> {
     ensure!(
         !network.authored_controller_leave,
@@ -2023,7 +2024,9 @@ fn prepare_session_with_catalog(
     let profile = release_profile(network)?;
     // The tables run reads are loaded here, so a pak without them fails
     // before the socket binds rather than at the first apply.
-    let (tables, installed_catalog) = if let Some(official) = installed {
+    let (tables, installed_catalog) = if let Some(official) =
+        default_installed_catalog(network, official)?
+    {
         let gameplay_path = network.authored_gameplay.as_deref().context(
             "network.data_pak and network.authored_gameplay must be configured together; installed row identities also require authored gameplay",
         )?;
@@ -2038,7 +2041,7 @@ fn prepare_session_with_catalog(
         (Some(tables), Some(kind))
     } else {
         (
-            data_tables_with_pin(network, || {
+            data_tables_with_pin(network, official, || {
                 Ok(profile.as_ref().map(|profile| profile.pin.clone()))
             })?,
             None,
@@ -2401,21 +2404,27 @@ pub fn prepare_run_in_data_dir(
     data_dir: &Path,
 ) -> Result<(Option<PreparedSession>, Option<PreparedPlayers>)> {
     let official = data_dir.join(OFFICIAL_DIR);
-    let installed = network.data_pak.is_none()
-        && (network.installed_row_catalog || (network.enabled && installation_present(&official)?));
-    prepare_run_with_catalog(
-        network,
-        config,
-        tick_hz,
-        installed.then_some(official.as_path()),
-    )
+    prepare_run_with_catalog(network, config, tick_hz, Some(official.as_path()))
+}
+
+fn default_installed_catalog<'a>(
+    network: &NetworkConfig,
+    official: Option<&'a Path>,
+) -> Result<Option<&'a Path>> {
+    if let Some(official) = official
+        && network.data_pak.is_none()
+        && (network.installed_row_catalog || (network.enabled && installation_present(official)?))
+    {
+        return Ok(Some(official));
+    }
+    Ok(None)
 }
 
 fn prepare_run_with_catalog(
     network: &NetworkConfig,
     config: PeerLabConfig,
     tick_hz: u32,
-    installed: Option<&Path>,
+    official: Option<&Path>,
 ) -> Result<(Option<PreparedSession>, Option<PreparedPlayers>)> {
     ensure!(
         (1..=240).contains(&tick_hz),
@@ -2423,7 +2432,7 @@ fn prepare_run_with_catalog(
     );
     network.validate()?;
     ensure!(
-        !network.installed_row_catalog || installed.is_some(),
+        !network.installed_row_catalog || official.is_some(),
         "network.installed_row_catalog requires startup with a server data directory"
     );
     let inventory = network
@@ -2443,7 +2452,7 @@ fn prepare_run_with_catalog(
     }
     if network.player_persistence.is_none() {
         return Ok((
-            prepare_session_with_catalog(network, config, installed)?,
+            prepare_session_with_catalog(network, config, official)?,
             None,
         ));
     }
@@ -2479,22 +2488,23 @@ fn prepare_run_with_catalog(
         .context("player recipe missing")?;
     let bytes = read_gameplay_bytes(gameplay_path)
         .with_context(|| format!("load network.authored_gameplay {}", gameplay_path.display()))?;
-    let (mut tables, installed_catalog) = if let Some(official) = installed {
-        let (tables, kind) = installed_runtime_tables(official, &profile, true, &bytes)?;
-        (tables, Some(kind))
-    } else {
-        let catalog_path = network
-            .data_pak
-            .as_deref()
-            .context("player protocol catalog missing")?;
-        let catalog_context = || format!("load network.data_pak {}", catalog_path.display());
-        let mut tables = DataTables::runtime_with_catalog_bytes(&bytes, || {
-            open_configured_data_pak(catalog_path, || Ok(Some(profile.pin.clone())))
-        })
-        .with_context(catalog_context)?;
-        validate_runtime_tables(&mut tables).with_context(catalog_context)?;
-        (tables, None)
-    };
+    let (mut tables, installed_catalog) =
+        if let Some(official) = default_installed_catalog(network, official)? {
+            let (tables, kind) = installed_runtime_tables(official, &profile, true, &bytes)?;
+            (tables, Some(kind))
+        } else {
+            let catalog_path = network
+                .data_pak
+                .as_deref()
+                .context("player protocol catalog missing")?;
+            let catalog_context = || format!("load network.data_pak {}", catalog_path.display());
+            let mut tables = DataTables::runtime_with_catalog_bytes(&bytes, || {
+                open_configured_data_pak(catalog_path, official, || Ok(Some(profile.pin.clone())))
+            })
+            .with_context(catalog_context)?;
+            validate_runtime_tables(&mut tables).with_context(catalog_context)?;
+            (tables, None)
+        };
     // Session-only: validated for offline reopen too, bound into no digest.
     let projection = player_inventory_projection(network, inventory.as_ref(), &mut tables)?;
     let initial_vitals = fresh_player_vitals(&mut tables)?;
