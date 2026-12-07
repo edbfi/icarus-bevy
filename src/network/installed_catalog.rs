@@ -257,31 +257,45 @@ fn same_pak(path: &Path, resolved: Option<&Path>, expected: &Path) -> bool {
                 }))
 }
 
+fn fold_pak_detour(path: &Path) -> Option<PathBuf> {
+    let mut prefix = PathBuf::new();
+    let mut components = path.components();
+    while let Some(component) = components.next() {
+        // An ordinary directory followed by `..` can be removed even when
+        // an earlier directory is a link. Check that the kernel can search
+        // through the detour before removing it.
+        if component == Component::ParentDir
+            && prefix.file_name().is_some()
+            && fs::symlink_metadata(&prefix).is_ok_and(|metadata| metadata.is_dir())
+            && fs::metadata(prefix.join("..")).is_ok()
+        {
+            prefix.pop();
+            let suffix = components.as_path();
+            if !suffix.as_os_str().is_empty() {
+                prefix.push(suffix);
+            }
+            return Some(prefix);
+        }
+        prefix.push(component);
+    }
+    None
+}
+
 fn expand_pak_path(path: &Path, remaining_links: &mut usize) -> Option<PathBuf> {
     let mut prefix = PathBuf::new();
     let mut components = path.components();
-    let mut previous_is_directory = false;
     while let Some(component) = components.next() {
-        if component == Component::ParentDir && previous_is_directory {
-            // This prefix has no unresolved symlink and the component being
-            // removed was an existing directory.
-            prefix.pop();
-        } else {
-            prefix.push(component);
-            previous_is_directory = false;
-            if !matches!(component, Component::Normal(_)) {
-                continue;
-            }
-            let metadata = fs::symlink_metadata(&prefix).ok()?;
-            if !metadata.is_symlink() {
-                previous_is_directory = metadata.is_dir();
-                continue;
-            }
-            *remaining_links = remaining_links.checked_sub(1)?;
-            let target = fs::read_link(&prefix).ok()?;
-            prefix.pop();
-            prefix.push(target);
+        prefix.push(component);
+        if !matches!(component, Component::Normal(_)) {
+            continue;
         }
+        if !fs::symlink_metadata(&prefix).ok()?.is_symlink() {
+            continue;
+        }
+        *remaining_links = remaining_links.checked_sub(1)?;
+        let target = fs::read_link(&prefix).ok()?;
+        prefix.pop();
+        prefix.push(target);
         let suffix = components.as_path();
         if !suffix.as_os_str().is_empty() {
             prefix.push(suffix);
@@ -291,19 +305,43 @@ fn expand_pak_path(path: &Path, remaining_links: &mut usize) -> Option<PathBuf> 
     None
 }
 
-fn configured_pak_root(path: &Path, official_hint: Option<&Path>) -> Result<Option<PathBuf>> {
+fn requires_directory(path: &Path) -> bool {
+    let bytes = path.as_os_str().as_encoded_bytes();
+    bytes.ends_with(b"/") || bytes.ends_with(b"/.")
+}
+
+fn configured_pak_root(
+    path: &Path,
+    official_hint: Option<&Path>,
+    open_error: Option<io::ErrorKind>,
+) -> Result<Option<PathBuf>> {
+    // A receipt can recover a missing public file. Retain the longstanding
+    // direct managed-slot spelling with a directory suffix. For aliases,
+    // preserve kernel lookup errors before examining receipt candidates.
+    let direct_directory_suffix = open_error == Some(io::ErrorKind::NotADirectory)
+        && requires_directory(path)
+        && official_pak_directory(path).is_some();
+    if open_error.is_some_and(|kind| kind != io::ErrorKind::NotFound)
+        && !direct_directory_suffix
+        // A successful lookup can still lead to an unreadable public file.
+        // Keep receipt recovery available when only the file open fails.
+        && fs::metadata(path).is_err()
+    {
+        return Ok(None);
+    }
+
     // The full path after one link expansion can still name the managed slot
     // even when a later directory link takes the file outside the install.
     // The first slot with metadata owns an explicit path through two installs.
     // Match Linux's limit on link traversals in a pathname lookup.
     let mut remaining_links = 40;
-    let mut candidate = path.to_path_buf();
+    // Include the working directory without expanding any directory symlinks.
+    let mut candidate = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
     let mut initial = true;
     loop {
         // Components omit a trailing slash or dot, which require a directory
         // when they follow a file alias. Keep the original open error in that case.
-        let bytes = candidate.as_os_str().as_encoded_bytes();
-        let requires_directory = bytes.ends_with(b"/") || bytes.ends_with(b"/.");
+        let requires_directory = requires_directory(if initial { path } else { &candidate });
         if (initial || !requires_directory)
             && let Some(official) = official_pak_directory(&candidate)
             && install_metadata_present(official)?
@@ -313,7 +351,9 @@ fn configured_pak_root(path: &Path, official_hint: Option<&Path>) -> Result<Opti
         if requires_directory {
             break;
         }
-        let Some(expanded) = expand_pak_path(&candidate, &mut remaining_links) else {
+        let Some(expanded) = fold_pak_detour(&candidate)
+            .or_else(|| expand_pak_path(&candidate, &mut remaining_links))
+        else {
             break;
         };
         candidate = expanded;
@@ -350,7 +390,12 @@ pub(super) fn open_configured_data_pak(
     // Pin the raw fallback before checking whether an installer owns the path.
     // A first install can publish its marker and replace the pak during discovery.
     let raw = DataPak::open_file(path);
-    let Some(official) = configured_pak_root(path, official_hint)? else {
+    let open_error = raw
+        .as_ref()
+        .err()
+        .and_then(|error| error.downcast_ref::<io::Error>())
+        .map(io::Error::kind);
+    let Some(official) = configured_pak_root(path, official_hint, open_error)? else {
         return DataPak::from_file(raw?, None);
     };
     let _lock = lock_official_data(&official, FlockOperation::NonBlockingLockShared)?;

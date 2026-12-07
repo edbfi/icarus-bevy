@@ -173,7 +173,10 @@ fn interrupted_publication_preserves_the_receipt_selected_install_until_commit()
 
 #[test]
 fn configured_tables_and_player_preparation_select_the_committed_pak() {
-    use std::os::unix::fs::symlink;
+    use std::{
+        os::unix::fs::{PermissionsExt, symlink},
+        process::Command,
+    };
 
     use crate::{
         authored_world_bootstrap::AuthoredWorldBootstrap,
@@ -181,6 +184,34 @@ fn configured_tables_and_player_preparation_select_the_committed_pak() {
         gameplay_profile::{FreshPlayerValues, fresh_player_profile},
         network::{data_tables, peer_lab_config, prepare_run_in_data_dir},
     };
+
+    let tables = |network: &NetworkConfig| {
+        let mut tables = data_tables(network)?.context("missing configured tables")?;
+        Ok::<_, anyhow::Error>(tables.rows(CHARACTER_GROWTH_TABLE)?.to_vec())
+    };
+    let prepare = |network: &NetworkConfig, data_dir: &Path| {
+        let (_, players) =
+            prepare_run_in_data_dir(network, peer_lab_config(network), 30, data_dir)?;
+        Ok::<_, anyhow::Error>(
+            players
+                .context("missing prepared players")?
+                .initial_vitals
+                .growth_row,
+        )
+    };
+    const RELATIVE_CASE: &str = "ICARUS_TEST_CATALOG_RELATIVE_CASE";
+    if let Some(case) = std::env::var_os(RELATIVE_CASE) {
+        let (network, data_dir, rows, growth): (NetworkConfig, PathBuf, Vec<String>, u8) =
+            serde_json::from_slice(case.as_encoded_bytes()).unwrap();
+        assert_eq!(
+            (
+                tables(&network).map_err(|error| format!("{error:#}")),
+                prepare(&network, &data_dir).map_err(|error| format!("{error:#}"))
+            ),
+            (Ok(rows), Ok(growth))
+        );
+        return;
+    }
 
     let root = tempfile::tempdir().unwrap();
     let official = root.path().join(OFFICIAL_DIR);
@@ -245,6 +276,21 @@ fn configured_tables_and_player_preparation_select_the_committed_pak() {
         &parent_alias,
     )
     .unwrap();
+    fs::create_dir(payload_directory.join("subdir")).unwrap();
+    let data_detour = alias.with_file_name("data-detour.pak");
+    symlink(
+        "../official/Icarus/Content/Data/subdir/../data.pak",
+        &data_detour,
+    )
+    .unwrap();
+    let private = official.join("Icarus/Content/private");
+    fs::create_dir(&private).unwrap();
+    let inaccessible_alias = alias.with_file_name("inaccessible-parent.pak");
+    symlink(
+        "../official/Icarus/Content/private/../Data/data.pak",
+        &inaccessible_alias,
+    )
+    .unwrap();
     let unmanaged_anchor = root.path().join("unmanaged-content/Icarus/anchor");
     fs::create_dir(&unmanaged_anchor).unwrap();
     symlink(&unmanaged_anchor, official.join("Icarus/displaced")).unwrap();
@@ -263,6 +309,15 @@ fn configured_tables_and_player_preparation_select_the_committed_pak() {
     symlink(&physical, &conventional_alias).unwrap();
     let cycle = root.path().join("cycle.pak");
     symlink("cycle.pak", &cycle).unwrap();
+    let mut link_limit = published_pak.clone();
+    // The aliases, the official symlink and Data together take 40 links.
+    for step in 0..38 {
+        let next = root.path().join(format!("link-{step}.pak"));
+        symlink(link_limit, &next).unwrap();
+        link_limit = next;
+    }
+    let excess_links = root.path().join("excess-links.pak");
+    symlink(&link_limit, &excess_links).unwrap();
 
     // Both installations expose the same physical pak, but the explicit
     // path traverses their compatibility slots in a definite order.
@@ -275,7 +330,7 @@ fn configured_tables_and_player_preparation_select_the_committed_pak() {
     let network = NetworkConfig {
         release_profile: Some(old_release),
         authored_gameplay: Some(gameplay),
-        data_pak: Some(alias),
+        data_pak: Some(alias.clone()),
         player_persistence: Some(PlayerPersistenceConfig {
             prospect_id: "authored".into(),
             map_url: "/Authored/Maps/Workshop".into(),
@@ -294,57 +349,52 @@ fn configured_tables_and_player_preparation_select_the_committed_pak() {
         release_profile: Some(new_release),
         ..network.clone()
     };
-    let physical_network = NetworkConfig {
-        data_pak: Some(physical.clone()),
-        ..network.clone()
-    };
-    let conventional_network = NetworkConfig {
-        data_pak: Some(conventional_alias.clone()),
-        ..network.clone()
-    };
-    let parent_network = NetworkConfig {
-        data_pak: Some(parent_alias.clone()),
-        ..network.clone()
-    };
-    let next_physical_network = NetworkConfig {
-        data_pak: Some(physical),
-        ..next_network.clone()
-    };
-    let next_conventional_network = NetworkConfig {
-        data_pak: Some(conventional_alias),
-        ..next_network.clone()
-    };
-    let next_parent_network = NetworkConfig {
-        data_pak: Some(parent_alias),
-        ..next_network.clone()
-    };
-    let old_networks = [
-        &network,
-        &physical_network,
-        &conventional_network,
-        &parent_network,
+    let managed_paths = [
+        alias,
+        physical,
+        conventional_alias,
+        parent_alias,
+        data_detour,
+        link_limit,
     ];
-    let next_networks = [
-        &next_network,
-        &next_physical_network,
-        &next_conventional_network,
-        &next_parent_network,
-    ];
-    let tables = |network: &NetworkConfig| {
-        let mut tables = data_tables(network)?.context("missing configured tables")?;
-        Ok::<_, anyhow::Error>(tables.rows(CHARACTER_GROWTH_TABLE)?.to_vec())
+    let configured_paths = |base: &NetworkConfig| {
+        managed_paths.each_ref().map(|path| NetworkConfig {
+            data_pak: Some(path.clone()),
+            ..base.clone()
+        })
     };
-    let prepare = |network: &NetworkConfig, data_dir: &Path| {
-        let (_, players) =
-            prepare_run_in_data_dir(network, peer_lab_config(network), 30, data_dir)?;
-        Ok::<_, anyhow::Error>(
-            players
-                .context("missing prepared players")?
-                .initial_vitals
-                .growth_row,
-        )
+    let old_networks = configured_paths(&network);
+    let next_networks = configured_paths(&next_network);
+    let check_relative = |network: &NetworkConfig, rows: [&str; 2], growth| {
+        // Isolate the working directory from the other tests in this process.
+        [
+            ("Icarus", "Content/Data/data.pak"),
+            ("Icarus/Content", "Data/data.pak"),
+        ]
+        .map(|(cwd, path)| {
+            let network = NetworkConfig {
+                data_pak: Some(path.into()),
+                ..network.clone()
+            };
+            let case = serde_json::to_string(&(network, &other_data_dir, rows, growth)).unwrap();
+            let output = Command::new(std::env::current_exe().unwrap())
+                .current_dir(official.join(cwd))
+                .env(RELATIVE_CASE, case)
+                .args([
+                    "--exact",
+                    "network::installed_catalog::tests::configured_tables_and_player_preparation_select_the_committed_pak",
+                ])
+                .output()
+                .unwrap();
+            assert!(String::from_utf8_lossy(&output.stdout).contains("running 1 test"));
+            (
+                path,
+                output.status.success(),
+                String::from_utf8_lossy(&output.stdout).into_owned(),
+            )
+        })
     };
-    for network in old_networks {
+    for network in &old_networks {
         assert_eq!(tables(network).unwrap(), ["Creature", "Player"]);
         assert_eq!(prepare(network, root.path()).unwrap(), 1);
     }
@@ -375,14 +425,38 @@ fn configured_tables_and_player_preparation_select_the_committed_pak() {
         fs::read(InstalledCatalogKind::Pak.backup_path(&official)).unwrap(),
         old_bytes
     );
-    for network in old_networks {
-        assert_eq!(tables(network).unwrap(), ["Creature", "Player"]);
-        assert_eq!(prepare(network, &other_data_dir).unwrap(), 1);
+    // Direct slot spellings with directory suffixes predate alias discovery.
+    for path in [published_pak.join("."), published_pak.join("")] {
+        assert_eq!(
+            fs::File::open(&path).unwrap_err().kind(),
+            io::ErrorKind::NotADirectory
+        );
+        let direct = NetworkConfig {
+            data_pak: Some(path),
+            ..network.clone()
+        };
+        assert_eq!(tables(&direct).unwrap(), ["Creature", "Player"]);
+        assert_eq!(prepare(&direct, &other_data_dir).unwrap(), 1);
+    }
+    let relative_before = check_relative(&network, ["Creature", "Player"], 1_u8);
+    for network in &old_networks {
+        assert_eq!(
+            (
+                tables(network).map_err(|error| format!("{error:#}")),
+                prepare(network, &other_data_dir).map_err(|error| format!("{error:#}"))
+            ),
+            (Ok(vec!["Creature".into(), "Player".into()]), Ok(1)),
+            "{:?}; relative path checks: {relative_before:?}",
+            network.data_pak
+        );
+    }
+    for (path, passed, output) in relative_before {
+        assert!(passed, "{path}: {output}");
     }
     for error in [while_locked.0.unwrap_err(), while_locked.1.unwrap_err()] {
         assert!(format!("{error:#}").contains("lock official data directory"));
     }
-    for network in next_networks {
+    for network in &next_networks {
         assert!(tables(network).is_err());
         assert!(prepare(network, &other_data_dir).is_err());
     }
@@ -404,23 +478,34 @@ fn configured_tables_and_player_preparation_select_the_committed_pak() {
     }
 
     let alias_as_directory = network.data_pak.as_ref().unwrap().join(".");
-    for (path, errno) in [
-        (cycle, rustix::io::Errno::LOOP),
-        (alias_as_directory, rustix::io::Errno::NOTDIR),
-    ] {
+    let path_errors = |path| {
         let invalid = NetworkConfig {
             data_pak: Some(path),
             ..network.clone()
         };
-        for error in [
-            tables(&invalid).unwrap_err(),
-            prepare(&invalid, &other_data_dir).unwrap_err(),
-        ] {
-            assert_eq!(
-                error.downcast_ref::<io::Error>().unwrap().raw_os_error(),
-                Some(errno.raw_os_error())
-            );
-        }
+        [
+            tables(&invalid).err(),
+            prepare(&invalid, &other_data_dir).err(),
+        ]
+        .map(|error| {
+            let error = error.as_ref()?;
+            error.downcast_ref::<io::Error>()?.raw_os_error()
+        })
+    };
+    for (path, errno) in [
+        (cycle, rustix::io::Errno::LOOP),
+        (excess_links, rustix::io::Errno::LOOP),
+        (alias_as_directory, rustix::io::Errno::NOTDIR),
+    ] {
+        assert_eq!(path_errors(path), [Some(errno.raw_os_error()); 2]);
+    }
+    fs::set_permissions(&private, fs::Permissions::from_mode(0o000)).unwrap();
+    let denied = fs::metadata(private.join(".."))
+        .is_err_and(|error| error.kind() == io::ErrorKind::PermissionDenied);
+    let errors = path_errors(inaccessible_alias);
+    fs::set_permissions(&private, fs::Permissions::from_mode(0o700)).unwrap();
+    if denied {
+        assert_eq!(errors, [Some(rustix::io::Errno::ACCESS.raw_os_error()); 2]);
     }
 
     let directory = exclusive(&official);
@@ -431,13 +516,16 @@ fn configured_tables_and_player_preparation_select_the_committed_pak() {
     .unwrap();
     directory.sync_all().unwrap();
     drop(directory);
-    for network in old_networks {
+    for network in &old_networks {
         assert!(tables(network).is_err());
         assert!(prepare(network, &other_data_dir).is_err());
     }
-    for network in next_networks {
+    for network in &next_networks {
         assert_eq!(tables(network).unwrap(), ["Player", "Creature"]);
         assert_eq!(prepare(network, &other_data_dir).unwrap(), 0);
+    }
+    for (path, passed, output) in check_relative(&next_network, ["Player", "Creature"], 0_u8) {
+        assert!(passed, "{path}: {output}");
     }
 
     let directory = exclusive(&official);
