@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::experimental::prospect_info::saved_container_positions;
 use crate::experimental::recorders::{
-    StagedProspectSaveState, StagedRecorderDecision, recorder_class_label,
+    StagedProspectSaveState, StagedRecorderDecision, StagedRootEnumField, recorder_class_label,
 };
 use crate::experimental::restore_rules::OwnerResolvePolicy;
 use crate::experimental::tagged::{TagKind, TagProfile, is_name, read_framed_header};
@@ -485,8 +485,21 @@ pub enum ImportIssueCategory {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ImportIssue {
     pub recorder_index: Option<usize>,
+    /// Zero-based ordinal in the source AssociatedMembers array.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub member_index: Option<usize>,
     pub field: &'static str,
     pub category: ImportIssueCategory,
+}
+
+pub(crate) fn prospect_enum_diagnostic_field(field: StagedRootEnumField) -> &'static str {
+    match field {
+        StagedRootEnumField::ProspectState => "root.prospect_info.prospect_state",
+        StagedRootEnumField::Difficulty => "root.prospect_info.difficulty",
+        StagedRootEnumField::AssociatedMemberStatus(_) => {
+            "root.prospect_info.associated_members.status"
+        }
+    }
 }
 
 /// The planner is bounded even when a supplied save contains many repeated
@@ -518,12 +531,17 @@ impl IssueCollector {
         field: &'static str,
         category: ImportIssueCategory,
     ) {
+        self.record(ImportIssue {
+            recorder_index,
+            member_index: None,
+            field,
+            category,
+        });
+    }
+
+    fn record(&mut self, issue: ImportIssue) {
         if self.report.issues.len() < MAX_IMPORT_ISSUES {
-            self.report.issues.push(ImportIssue {
-                recorder_index,
-                field,
-                category,
-            });
+            self.report.issues.push(issue);
         } else {
             self.report.omitted = self.report.omitted.saturating_add(1);
         }
@@ -785,14 +803,26 @@ pub fn plan_decoded_import(
         plan.blockers.push(ImportBlocker::MissingWorldMap);
         issues.push(None, "root.map", ImportIssueCategory::MissingWorldMap);
     }
-    if candidate.root_values().resolved_prospect_info().is_none() {
+    let root_values = candidate.root_values();
+    if root_values.resolved_prospect_info().is_none() {
         plan.blockers
             .push(ImportBlocker::UnresolvedProspectInfoEnums);
-        issues.push(
-            None,
-            "root.prospect_info_enum",
-            ImportIssueCategory::UnresolvedProspectInfoEnums,
-        );
+        for value in root_values
+            .source_enum_values()
+            .iter()
+            .filter(|value| value.resolved_value.is_none())
+        {
+            let member_index = match value.field {
+                StagedRootEnumField::AssociatedMemberStatus(index) => Some(index),
+                _ => None,
+            };
+            issues.record(ImportIssue {
+                recorder_index: None,
+                member_index,
+                field: prospect_enum_diagnostic_field(value.field),
+                category: ImportIssueCategory::UnresolvedProspectInfoEnums,
+            });
+        }
     }
     // Root content stays outside recorder name/class counts. Only the
     // prospect key has a qualified table identity (F-911); the other row

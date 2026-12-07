@@ -2568,6 +2568,29 @@ fn import_cli_reports_unresolved_prospect_enums_without_writing_or_disclosing_va
     fs::create_dir(&destination).unwrap();
     fs::write(&sentinel, b"prior world").unwrap();
 
+    let run = |dry_run| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_icarus-server"));
+        command
+            .args(["import-save", "--source"])
+            .arg(&source)
+            .arg("--destination")
+            .arg(&destination)
+            .arg("--catalog")
+            .arg(&catalog);
+        if dry_run {
+            command.arg("--dry-run");
+        }
+        let output = command.output().unwrap();
+        assert_eq!(output.status.success(), dry_run);
+        for stream in [&output.stdout, &output.stderr] {
+            let text = String::from_utf8_lossy(stream);
+            assert!(!text.contains("Private"));
+            assert!(!text.contains("Secret"));
+        }
+        assert_eq!(fs::read(&sentinel).unwrap(), b"prior world");
+        assert_eq!(fs::read_dir(&destination).unwrap().count(), 1);
+        output
+    };
     for dry_run in [true, false] {
         let [named, raw] = [
             ("EnumProperty", fstring("PrivateUnknownDifficulty")),
@@ -2579,19 +2602,7 @@ fn import_cli_reports_unresolved_prospect_enums_without_writing_or_disclosing_va
             let envelope: Value = serde_json::from_slice(&bytes).unwrap();
             let blob = &envelope["ProspectBlob"];
             let legacy_hash = blob["Hash"].as_str().unwrap();
-            let mut command = Command::new(env!("CARGO_BIN_EXE_icarus-server"));
-            command
-                .args(["import-save", "--source"])
-                .arg(&source)
-                .arg("--destination")
-                .arg(&destination)
-                .arg("--catalog")
-                .arg(&catalog);
-            if dry_run {
-                command.arg("--dry-run");
-            }
-            let output = command.output().unwrap();
-            assert_eq!(output.status.success(), dry_run);
+            let output = run(dry_run);
             let json = if dry_run {
                 assert!(output.stderr.is_empty());
                 let mut report: Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -2625,16 +2636,92 @@ fn import_cli_reports_unresolved_prospect_enums_without_writing_or_disclosing_va
             };
             for stream in [&output.stdout, &output.stderr] {
                 let text = String::from_utf8_lossy(stream);
-                assert!(!text.contains("PrivateUnknownDifficulty"));
-                assert!(!text.contains("Secret"));
                 assert!(!text.contains(legacy_hash));
             }
             assert_eq!(fs::read(&source).unwrap(), bytes);
-            assert_eq!(fs::read(&sentinel).unwrap(), b"prior world");
-            assert_eq!(fs::read_dir(&destination).unwrap().count(), 1);
             json
         });
         assert_eq!(named, raw, "CLI JSON differs for --dry-run={dry_run}");
+    }
+
+    let enum_tag = |field, kind, type_name, value: &[u8]| {
+        tag(field, kind, &[fstring(type_name), vec![0]].concat(), value)
+    };
+    let member = |value: &str| {
+        struct_element(&[
+            tag("UserID", "StrProperty", &[0], &fstring("PrivateMemberId")),
+            enum_tag(
+                "Status",
+                "EnumProperty",
+                "EProspectLocation",
+                &fstring(value),
+            ),
+        ])
+    };
+    let info = struct_element(&[
+        enum_tag(
+            "ProspectState",
+            "EnumProperty",
+            "EProspectState",
+            &fstring("PrivateUnknownState"),
+        ),
+        enum_tag("Difficulty", "ByteProperty", "EMissionDifficulty", &[237]),
+        struct_array(
+            "AssociatedMembers",
+            "AssociatedMemberInfo",
+            &[
+                member("PrivateUnknownStatus"),
+                struct_element(&[]),
+                member("PrivateSecondStatus"),
+            ],
+        ),
+    ]);
+    let current_issues = [
+        ("root.prospect_info.prospect_state", None),
+        ("root.prospect_info.difficulty", None),
+        ("root.prospect_info.associated_members.status", Some(0)),
+        ("root.prospect_info.associated_members.status", Some(2)),
+    ]
+    .map(|(field, member_index)| {
+        let mut issue =
+            json!({"recorder_index": null, "field": field, "category": "unresolved_prospect_info_enums"});
+        if let Some(index) = member_index {
+            issue["member_index"] = json!(index);
+        }
+        issue
+    });
+    for version in [0, 1, 2] {
+        let bytes =
+            envelope_with_prospect_info(version, &[recorder(ACTOR, &CLEAN)], &info, None, None);
+        fs::write(&source, &bytes).unwrap();
+        let dry = run(true);
+        let fatal = run(false);
+        assert!(dry.stderr.is_empty());
+        assert!(fatal.stdout.is_empty());
+        let dry: Value = serde_json::from_slice(&dry.stdout).unwrap();
+        let fatal: Value = serde_json::from_slice(&fatal.stderr).unwrap();
+        let (blocker, issues) = if version == 0 {
+            (
+                "no_retained_recorders",
+                json!([{"recorder_index": 0, "field": "recorder", "category": "dropped_recorder"}]),
+            )
+        } else {
+            ("unresolved_prospect_info_enums", json!(current_issues))
+        };
+        let blockers = json!([{"blocker": blocker}]);
+        assert_eq!(dry["blockers"], blockers);
+        assert_eq!(dry["importable"], false);
+        assert_eq!(dry["world_imported"], false);
+        assert_eq!(dry["issues"], json!({"issues": issues, "omitted": 0}));
+        assert_eq!(fatal["event"], "fatal");
+        assert_eq!(fatal["issues"], dry["issues"]);
+        assert!(
+            fatal["error"]
+                .as_str()
+                .unwrap()
+                .contains(&blockers.to_string())
+        );
+        assert_eq!(fs::read(&source).unwrap(), bytes);
     }
 }
 
