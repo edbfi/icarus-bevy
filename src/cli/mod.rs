@@ -692,17 +692,27 @@ fn execute(cli: Cli) -> Result<()> {
             dry_run,
         } => {
             use icarus_bevy::{
-                native_inventory_restore::{
-                    InventoryRestoreBatchV1, prepare_inventory_owner_restore,
-                },
+                native_inventory_restore::prepare_inventory_owner_restore,
                 simulation::SNAPSHOT_SCHEMA_C001_INVENTORY_OWNERS,
             };
 
-            let request = InventoryRestoreBatchV1::load(&request)
-                .map_err(|_| anyhow::anyhow!("native inventory owner restore request invalid"))?;
+            let (request_file, request_directory) =
+                open_native_action_request(&request, "inventory owner restore").map_err(|_| {
+                    anyhow::anyhow!("native inventory owner restore request invalid")
+                })?;
+            let request_name = request
+                .file_name()
+                .context("native inventory owner restore request invalid")?;
             let mut store = SnapshotStore::open_existing(&data_dir).map_err(|_| {
                 anyhow::anyhow!("open existing native inventory owner store failed")
             })?;
+            store
+                .check_external_input_path(&request_directory, request_name)
+                .map_err(|_| {
+                    anyhow::anyhow!("native inventory owner restore request overlaps managed snapshot store files")
+                })?;
+            let request = read_inventory_owner_restore(request_file)
+                .map_err(|_| anyhow::anyhow!("native inventory owner restore request invalid"))?;
             let loaded = store
                 .load()
                 .map_err(|_| anyhow::anyhow!("load native inventory owner world failed"))?
@@ -725,6 +735,11 @@ fn execute(cli: Cli) -> Result<()> {
                 .context("prepared restore inventory missing")?
                 .revision;
             let (outcome, receipt) = if prepared.already_completed() {
+                if !dry_run {
+                    store.sync_publication().map_err(|_| {
+                        anyhow::anyhow!("synchronize native inventory owner restore failed; publication may be uncertain")
+                    })?;
+                }
                 ("already_completed", None)
             } else if dry_run {
                 ("prepared", None)
@@ -1116,17 +1131,33 @@ fn read_native_modifier_request(
     read_native_action_request(source, "modifier")
 }
 
-/// Request inputs are bounded independently of the saved world. Resolve each
-/// component through an opened directory so intermediate symlinks are refused
-/// too. NONBLOCK prevents a FIFO from stalling before the handle's type check.
-fn read_native_action_request<T: serde::de::DeserializeOwned>(
-    source: &std::path::Path,
-    kind: &'static str,
-) -> Result<T> {
-    use rustix::fs::{Mode, OFlags, open, openat};
+fn read_inventory_owner_restore(
+    file: std::fs::File,
+) -> Result<icarus_bevy::native_inventory_restore::InventoryRestoreBatchV1> {
+    use icarus_bevy::native_inventory_restore::{
+        InventoryRestoreBatchV1, MAX_INVENTORY_RESTORE_BYTES,
+    };
     use std::io::Read;
 
-    const MAX_REQUEST_BYTES: u64 = 64 * 1024;
+    let limit = MAX_INVENTORY_RESTORE_BYTES as u64;
+    ensure!(
+        file.metadata()?.len() <= limit,
+        "inventory restore input limit"
+    );
+    let mut input = String::new();
+    file.take(limit + 1).read_to_string(&mut input)?;
+    InventoryRestoreBatchV1::parse(&input)
+}
+
+/// Resolve each component through an opened directory so intermediate symlinks
+/// are refused too. NONBLOCK prevents a FIFO from stalling before the handle's
+/// type check. Return the parent handle for callers that inspect entry ownership.
+fn open_native_action_request(
+    source: &std::path::Path,
+    kind: &'static str,
+) -> Result<(std::fs::File, std::fs::File)> {
+    use rustix::fs::{Mode, OFlags, open, openat};
+
     let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     let mut directory = open(
         if source.is_absolute() { "/" } else { "." },
@@ -1143,7 +1174,7 @@ fn read_native_action_request<T: serde::de::DeserializeOwned>(
             )
         })
         .peekable();
-    let mut file = loop {
+    let file = loop {
         let component = components
             .next()
             .with_context(|| format!("{kind} request path is empty"))?;
@@ -1168,6 +1199,20 @@ fn read_native_action_request<T: serde::de::DeserializeOwned>(
         .metadata()
         .with_context(|| format!("inspect native {kind} request"))?;
     ensure!(metadata.is_file(), "{kind} request must be a regular file");
+    Ok((file, std::fs::File::from(directory)))
+}
+
+fn read_native_action_request<T: serde::de::DeserializeOwned>(
+    source: &std::path::Path,
+    kind: &'static str,
+) -> Result<T> {
+    use std::io::Read;
+
+    const MAX_REQUEST_BYTES: u64 = 64 * 1024;
+    let (mut file, _) = open_native_action_request(source, kind)?;
+    let metadata = file
+        .metadata()
+        .with_context(|| format!("inspect native {kind} request"))?;
     ensure!(
         metadata.len() <= MAX_REQUEST_BYTES,
         "{kind} request exceeds 64 KiB limit"

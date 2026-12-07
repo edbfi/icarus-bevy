@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, ffi::OsString, fs, path::Path, process::Output};
 
 use icarus_bevy::{
-    native_inventory_restore::InventoryRestoreBatchV1,
+    native_inventory_restore::{InventoryRestoreBatchV1, prepare_inventory_owner_restore},
     persistence::{LoadedSnapshot, SnapshotStore},
     simulation::WorldSnapshot,
 };
@@ -87,12 +87,11 @@ fn write_request(path: &Path, request: &InventoryRestoreBatchV1) {
 fn durable_inventory_restore_cli_publishes_one_generation_and_retries_without_writes() {
     let directory = tempfile::tempdir().unwrap();
     let data_dir = directory.path().join("store");
-    let request_path = directory.path().join("request.json");
+    let request_path = data_dir.join("restore.json");
     let before = inventory_fixture::imported();
     let request = inventory_fixture::replacement(&before);
-    write_request(&request_path, &request);
-
     let mut store = SnapshotStore::open(&data_dir).unwrap();
+    write_request(&request_path, &request);
     let seed = store.save(&before).unwrap();
     drop(store);
     let initial_files = store_files(&data_dir);
@@ -213,8 +212,23 @@ fn durable_inventory_restore_cli_refusals_leave_store_and_private_input_untouche
     drop(store);
 
     let mut rejected = request.clone();
-    rejected.lifecycle.recorders.last_mut().unwrap().owner_name =
-        "private-owner-marker".encode_utf16().collect();
+    let stack = rejected
+        .owners
+        .iter_mut()
+        .flat_map(|owner| &mut owner.inventories)
+        .flat_map(|inventory| inventory.slots.iter_mut().flatten())
+        .find(|stack| stack.count > 1)
+        .unwrap();
+    let private_item = stack.item.clone();
+    stack.count -= 1;
+    // Keep every lifecycle recorder valid and reach conservation after staging.
+    let Err(error) = prepare_inventory_owner_restore(&before, &rejected) else {
+        panic!("stack count change unexpectedly passed conservation");
+    };
+    assert_eq!(
+        error.to_string(),
+        "inventory restore stack multiset mismatch"
+    );
     write_request(&request_path, &rejected);
     let rejected_request = fs::read(&request_path).unwrap();
     assert_refusal(
@@ -223,7 +237,7 @@ fn durable_inventory_restore_cli_refusals_leave_store_and_private_input_untouche
         &request_path,
         &initial_files,
         "native inventory owner restore rejected",
-        &["private-owner-marker"],
+        &[&private_item, "stack multiset mismatch"],
     );
     assert_eq!(fs::read(&request_path).unwrap(), rejected_request);
 
@@ -251,4 +265,42 @@ fn durable_inventory_restore_cli_refusals_leave_store_and_private_input_untouche
         "inventory owner restore requires authored schema 10",
         &[],
     );
+}
+
+#[test]
+fn durable_inventory_restore_cli_refuses_requests_aliasing_the_next_generation() {
+    let directory = tempfile::tempdir().unwrap();
+    let data_dir = directory.path().join("store");
+    let before = inventory_fixture::imported();
+    let request = inventory_fixture::replacement(&before);
+
+    let mut store = SnapshotStore::open(&data_dir).unwrap();
+    let seed = store.save(&before).unwrap();
+    drop(store);
+    let reserved = data_dir.join(format!("snapshot-{}.json", seed.generation + 1));
+    write_request(&reserved, &request);
+    let request_bytes = fs::read(&reserved).unwrap();
+    let original_files = store_files(&data_dir);
+
+    let alias = directory.path().join("external-request.json");
+    std::os::unix::fs::symlink(&reserved, &alias).unwrap();
+    for (request_path, reason) in [
+        (
+            &reserved,
+            "native inventory owner restore request overlaps managed snapshot store files",
+        ),
+        (&alias, "native inventory owner restore request invalid"),
+    ] {
+        assert_refusal(
+            restore(&data_dir, request_path, false),
+            &data_dir,
+            request_path,
+            &original_files,
+            reason,
+            &[reserved.to_str().unwrap()],
+        );
+        assert_eq!(fs::read(request_path).unwrap(), request_bytes);
+        assert_eq!(reload(&data_dir).selected_generation, seed.generation);
+    }
+    assert_eq!(fs::read_link(alias).unwrap(), reserved);
 }

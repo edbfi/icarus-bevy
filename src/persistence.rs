@@ -1275,6 +1275,29 @@ impl SnapshotStore {
         })
     }
 
+    /// Confirm publication of an already-visible generation while holding the
+    /// writer lock. A prior save may have renamed its manifest before failing
+    /// to synchronize the directory.
+    pub fn sync_publication(&self) -> Result<()> {
+        sync_directory(&self.root)
+    }
+
+    /// Reject a request opened in the store under a name that publication or
+    /// retention can replace or remove.
+    pub fn check_external_input_path(&self, parent: &File, name: &std::ffi::OsStr) -> Result<()> {
+        use std::os::unix::fs::MetadataExt;
+
+        if managed_store_name(&name.to_string_lossy()) {
+            let root = self.root.metadata()?;
+            let parent = parent.metadata()?;
+            ensure!(
+                (parent.dev(), parent.ino()) != (root.dev(), root.ino()),
+                "input overlaps managed snapshot store files"
+            );
+        }
+        Ok(())
+    }
+
     fn manifest(&self) -> Result<Option<Manifest>> {
         let path = self.root.join("manifest.json");
         let bytes = match read_bounded(&path, 16 * 1024) {
@@ -2425,11 +2448,7 @@ impl SnapshotStore {
                 }
                 continue;
             }
-            let number = name
-                .strip_prefix("snapshot-")
-                .and_then(|name| name.strip_suffix(".json"))
-                .and_then(|number| number.parse::<u64>().ok());
-            if let Some(number) = number
+            if let Some(number) = generation_number(&name)
                 && number != next_manifest.current.number
                 && !next_manifest
                     .previous
@@ -2570,6 +2589,20 @@ fn sync_directory(path: &Path) -> Result<()> {
 
 /// Prefix of this server's unpublished temporaries; cleanup removes only these.
 const TEMPORARY_PREFIX: &str = ".snapshot-write-";
+
+fn generation_number(name: &str) -> Option<u64> {
+    name.strip_prefix("snapshot-")?
+        .strip_suffix(".json")?
+        .parse()
+        .ok()
+}
+
+fn managed_store_name(name: &str) -> bool {
+    matches!(name, "manifest.json" | "server.lock")
+        || name.starts_with(TEMPORARY_PREFIX)
+        || is_sidecar_name(name)
+        || generation_number(name).is_some()
+}
 
 fn atomic_write(root: &Path, name: &str, bytes: &[u8]) -> Result<()> {
     let mut temporary = tempfile::Builder::new()
