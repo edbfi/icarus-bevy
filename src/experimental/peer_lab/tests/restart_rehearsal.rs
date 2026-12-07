@@ -2273,6 +2273,7 @@ fn current_release_checkpoint_restores_after_restart_and_rejoin() {
         },
     );
 
+    let before_shutdown = server.stored(key).unwrap();
     let stopped = server.shutdown();
     drop(client);
     assert_eq!(stopped.save_failures, 0);
@@ -2284,6 +2285,8 @@ fn current_release_checkpoint_restores_after_restart_and_rejoin() {
     );
     assert_eq!(stopped.players.len(), 1);
     let saved = stopped.players.projection(key).unwrap();
+    assert_eq!(saved.player_id, before_shutdown.player_id);
+    assert_eq!(saved.checkpoint.vitals, before_shutdown.checkpoint.vitals);
     assert_eq!(saved.checkpoint.location_cm, location.map(f64::from));
     assert!(saved.revision > 1);
 
@@ -2327,8 +2330,7 @@ fn current_release_checkpoint_restores_after_restart_and_rejoin() {
     assert_eq!(correction.timestamp, 50.0);
     assert_eq!(correction.location, target);
 
-    // Force the same save boundary used by teardown before the pawn applies
-    // its correction, so the assertion tests a real attempt to save.
+    let held = server.sessions().checkpoint_relocation.unwrap().moves_held;
     client.exchange(
         &mut server,
         &[authored_move(
@@ -2337,23 +2339,22 @@ fn current_release_checkpoint_restores_after_restart_and_rejoin() {
             Some(MOVEMENT_MODE_WALKING),
         )],
     );
-    server
-        .app
-        .world_mut()
-        .resource_scope(|world, mut lab: bevy::prelude::Mut<PeerLab>| {
-            lab.flush_saved_locations(world)
-        });
     assert_eq!(
         server.stored(key).unwrap().checkpoint.location_cm,
         saved.checkpoint.location_cm
     );
-    assert!(server.sessions().checkpoint_relocation.unwrap().moves_held > 0);
+    assert_eq!(
+        server.sessions().checkpoint_relocation.unwrap().moves_held,
+        held + 1
+    );
     assert!(client.seen.acks().is_empty());
 
     client.exchange(
         &mut server,
         &[authored_move(50.2, target, Some(MOVEMENT_MODE_FALLING))],
     );
+    let relocation = server.sessions().checkpoint_relocation.unwrap();
+    assert_eq!((relocation.applied, relocation.pending), (1, 0));
     let later = [target[0] + 100.0, target[1], target[2]];
     client.exchange(
         &mut server,
