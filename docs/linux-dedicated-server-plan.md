@@ -91,12 +91,14 @@ In priority order.
 
 1. Data F-828/F-829/F-831/F-832/F-993; saved rows F-861/F-866. On the 3.0.39 profile, native startup verifies the installed row catalog and refuses stale receipts before opening a listener (F-1334, authored fixtures). Empty clocks F-1271/F-1272; native opt-in pause F-1286 (off by default, 3.0.37 behaviour unobserved). Crop key comparison F-1274; gameplay fidelity open. No client dependency or packaged values.
 2. Import U-045/U-025. Restoration remains unproven (F-766/F-916).
-   On the 3.0.39 server build 27051353, bounded static evidence identifies a
-   24-byte removal argument and conditional writes to its destination (F-1343).
-   F-1260 and F-1301 cover the older build 25621760. Trace final argument values
-   through the unresolved tail target and value-producing call. Establish branch
-   feasibility, native element storage, the ABI, and the comparator's operands
-   and receiver.
+   On the 3.0.39 server build 27051353, one dispatch wrapper calls a helper
+   that copies 24 bytes into a stack argument. On the modeled normal-return
+   path the wrapper passes that destination to removal (F-1344). F-1260 and
+   F-1301 cover the older build 25621760. Trace final argument values through
+   the unresolved tail target, value-producing call and remaining opaque
+   callees. Establish branch feasibility, object identity, aliases, lifetimes,
+   remaining definitions, native element storage, the ABI and the comparator's
+   operands and receiver.
    Candidates F-920/F-927/F-929, the older list/base join F-1195 and lifecycle
    findings F-930/F-937/F-940/F-931 guide the remaining work. All-or-nothing
    import also needs overrides, native owner and subclass bindings, and
