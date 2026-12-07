@@ -346,7 +346,7 @@ enum SnapshotMode {
 
 /// One server process, as `run` starts, steps and stops it, through the same
 /// library calls in the same order. Not covered here: CLI parsing, the
-/// private leave proof, official data discovery (the pak is configured),
+/// private leave proof, automatic official data discovery (the pak or row catalog is selected explicitly),
 /// `--max-ticks`/compressed time, `NativeHosting` (Steam advert, start,
 /// activation, membership publication and stop), the SIGINT/SIGTERM handler,
 /// run-record printing, clamped-frame and tick metrics, and the periodic
@@ -2401,10 +2401,18 @@ fn current_release_checkpoint_restores_after_restart_and_rejoin() {
     assert_eq!(players.projection(key), Some(replaced));
 }
 
-/// Reopen a hosted player's saved bag using the installed row catalog after
-/// removal of the pak used to create the store.
+#[test]
+fn current_release_acknowledged_bag_change_survives_shutdown_and_rejoin() {
+    check_current_release_bag_rejoin(false);
+}
+
+/// Reopen the same store using installed row identities after removing the pak.
 #[test]
 fn current_release_acknowledged_bag_change_survives_catalog_only_rejoin() {
+    check_current_release_bag_rejoin(true);
+}
+
+fn check_current_release_bag_rejoin(catalog_only: bool) {
     let release = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
     let inputs = Inputs::with_release(true, None, &release);
     let pin = ReleaseProfile::load(&release).unwrap().pin;
@@ -2544,24 +2552,28 @@ fn current_release_acknowledged_bag_change_survives_catalog_only_rejoin() {
     assert_eq!(stopped.players.written_under(), Some(&pin));
     assert_eq!(stopped.players.projection(key), Some(before_shutdown));
 
-    let official = config.data_dir.join(network::OFFICIAL_DIR);
-    std::fs::create_dir(&official).unwrap();
-    let staged_pak = config.network.data_pak.take().unwrap();
-    let bytes = std::fs::read(&staged_pak).unwrap();
-    network::publish_official_row_catalog(
-        &official,
-        &staged_pak,
-        crate::pak_writer::official_install_record(&bytes, &pin),
-    )
-    .unwrap();
-    let installed_pak = official.join(network::OFFICIAL_DATA_PAK);
-    std::fs::remove_file(&installed_pak).unwrap();
-    assert!(!staged_pak.exists());
-    assert!(!installed_pak.exists());
-    assert!(official.join(network::OFFICIAL_ROW_CATALOG).is_file());
+    let mut server = if catalog_only {
+        let official = config.data_dir.join(network::OFFICIAL_DIR);
+        std::fs::create_dir(&official).unwrap();
+        let staged_pak = config.network.data_pak.take().unwrap();
+        let bytes = std::fs::read(&staged_pak).unwrap();
+        network::publish_official_row_catalog(
+            &official,
+            &staged_pak,
+            crate::pak_writer::official_install_record(&bytes, &pin),
+        )
+        .unwrap();
+        let installed_pak = official.join(network::OFFICIAL_DATA_PAK);
+        std::fs::remove_file(&installed_pak).unwrap();
+        assert!(!staged_pak.exists());
+        assert!(!installed_pak.exists());
+        assert!(official.join(network::OFFICIAL_ROW_CATALOG).is_file());
 
-    config.network.installed_row_catalog = true;
-    let mut server = Server::try_start_config(&config, None, SnapshotMode::Durable, None).unwrap();
+        config.network.installed_row_catalog = true;
+        Server::try_start_config(&config, None, SnapshotMode::Durable, None).unwrap()
+    } else {
+        Server::start(&inputs.config)
+    };
     assert!(server.reopened);
     assert_eq!(server.stored(key), Some(before_shutdown));
     assert_eq!(
