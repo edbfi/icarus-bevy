@@ -8,6 +8,7 @@ use crate::{
         restore_rules::{LobbyPrivacy, OwnerResolvePolicy},
         tagged::{ParsedRecord, PropertyRecord, TagKind, read_record, read_root},
     },
+    import_plan::prospect_enum_diagnostic_field,
     native_world::NativeTransform,
 };
 use std::collections::BTreeSet;
@@ -87,11 +88,10 @@ pub(crate) fn validate_root(root: &StagedRootValues) -> SemanticResult<()> {
         .find(|value| value.resolved_value.is_none())
     {
         let field = match value.field {
-            StagedRootEnumField::ProspectState => "root.prospect_info.prospect_state",
-            StagedRootEnumField::Difficulty => "root.prospect_info.difficulty",
             StagedRootEnumField::AssociatedMemberStatus(_) => {
                 "root.prospect_info.associated_members"
             }
+            field => prospect_enum_diagnostic_field(field),
         };
         return Err(error(None, field, Unsupported));
     }
