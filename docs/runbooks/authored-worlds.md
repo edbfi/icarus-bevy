@@ -280,6 +280,20 @@ and revision expectations under one lifecycle sequence/completion; no pose-only
 restore. Replacement conserves targeted stack-ID/item/count multisets; bound
 inventories must be unchanged. Scalar/pose/foundation edits preserve inventories.
 
+To restore owners and their inventories in a committed native schema-10
+world, stop the server so the command can take the store lock. Supply a
+complete `InventoryRestoreBatchV1` request for the expected inventory
+revision, lifecycle sequence and owner incarnations.
+
+```bash
+icarus-server restore-native-inventory-owners --data-dir server-data --request restore.json --dry-run
+icarus-server restore-native-inventory-owners --data-dir server-data --request restore.json
+```
+
+The dry run checks the whole batch without publishing a generation. A
+successful restore publishes the owner and inventory state together. Retrying
+the same completed request leaves the committed generation in place.
+
 Schema 10 embeds contracts, contents/allocator/revisions/consumed totals,
 lifecycle and immutable initial provenance/source; optional relationships.
 Reload never resurrects consumed stacks. Limits: 16,384 owners, 1,024 item

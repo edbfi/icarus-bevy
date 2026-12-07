@@ -13,7 +13,8 @@ use icarus_bevy::{
         CompiledInventoryContractsV1, InventoryContractsV1, InventoryDefinitionV1,
         InventoryOwnerClassV1, ItemDefinitionV1, SlotRuleV1,
     },
-    native_lifecycle::RestoreBatch,
+    native_inventory_restore::{InventoryOwnerRestoreV1, InventoryRestoreBatchV1},
+    native_lifecycle::{Presence, RecorderSource, ResolvePolicy, RestoreBatch, RestoreRecorder},
     native_scalar_owners::CompiledScalarOwnerContracts,
     native_world::CompiledNativeCatalog,
     preservation::PreservedSection,
@@ -257,4 +258,73 @@ pub fn imported() -> WorldSnapshot {
 }
 pub fn imported_variant(variant: u8) -> WorldSnapshot {
     fixture_variant(variant).snapshot()
+}
+
+/// A replacement request carries the complete current graph and a single
+/// lifecycle completion; it never reconstructs inventory from source records.
+pub fn replacement(current: &WorldSnapshot) -> InventoryRestoreBatchV1 {
+    let native = current.native_world.as_ref().unwrap();
+    let lifecycle = current.native_lifecycle.as_ref().unwrap();
+    let inventories = current.native_inventories.as_ref().unwrap();
+    InventoryRestoreBatchV1 {
+        format: 1,
+        scalar_contract_id: current
+            .native_scalar_contracts
+            .as_ref()
+            .unwrap()
+            .contract_id
+            .clone(),
+        inventory_contract_id: inventories.contract_id.clone(),
+        expected_inventory_revision: inventories.revision,
+        lifecycle: RestoreBatch {
+            lifecycle_id: lifecycle.lifecycle_id.clone(),
+            sequence: lifecycle.restore_sequence + 1,
+            recorders: native
+                .actors
+                .iter()
+                .map(|actor| {
+                    let declaration = lifecycle
+                        .definition
+                        .slots
+                        .iter()
+                        .find(|slot| slot.placement == actor.placement)
+                        .unwrap();
+                    let owner = lifecycle
+                        .slots
+                        .iter()
+                        .find(|slot| slot.id == actor.id)
+                        .unwrap();
+                    RestoreRecorder {
+                        guid: 900 + actor.id.0 as i32,
+                        kind: declaration.recorder_kind,
+                        target_placement: actor.placement.clone(),
+                        owner_name: declaration.owner_name.clone(),
+                        policy: ResolvePolicy::RespawnOnly,
+                        source: RecorderSource::Detached {
+                            expected_prior_binding: None,
+                        },
+                        create_if_missing: true,
+                        expected_presence: Presence::Live,
+                        expected_incarnation: owner.incarnation,
+                        transform: actor.transform.clone(),
+                        variables: actor.variables.clone(),
+                    }
+                })
+                .collect(),
+        },
+        owners: native
+            .actors
+            .iter()
+            .map(|actor| InventoryOwnerRestoreV1 {
+                target_placement: actor.placement.clone(),
+                inventories: inventories
+                    .owners
+                    .iter()
+                    .find(|owner| owner.owner.id == actor.id)
+                    .unwrap()
+                    .inventories
+                    .clone(),
+            })
+            .collect(),
+    }
 }

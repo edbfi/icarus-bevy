@@ -147,6 +147,16 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Restore owners and inventories together in an existing authored schema-10 world.
+    RestoreNativeInventoryOwners {
+        #[arg(long)]
+        request: PathBuf,
+        #[arg(long)]
+        data_dir: PathBuf,
+        /// Validate the complete batch without publishing a generation.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Materialize only the explicitly bound, authored C001 inert fixture
     /// contract. This does not enable ordinary ICARUS save import.
     CreateC001InertFixture {
@@ -670,6 +680,73 @@ fn execute(cli: Cli) -> Result<()> {
             let mut report = json!({"event":event,"dry_run":dry_run,"published":receipt.is_some(),
                 "outcome":outcome,"revision":revision,"recovered_previous":loaded.recovered_previous,
                 "world_imported":false,"gameplay_ready":false});
+            if let Some(receipt) = receipt {
+                report["receipt"] = json!(receipt);
+            }
+            println!("{report}");
+            Ok(())
+        }
+        Command::RestoreNativeInventoryOwners {
+            request,
+            data_dir,
+            dry_run,
+        } => {
+            use icarus_bevy::{
+                native_inventory_restore::{
+                    InventoryRestoreBatchV1, prepare_inventory_owner_restore,
+                },
+                simulation::SNAPSHOT_SCHEMA_C001_INVENTORY_OWNERS,
+            };
+
+            let request = InventoryRestoreBatchV1::load(&request)
+                .map_err(|_| anyhow::anyhow!("native inventory owner restore request invalid"))?;
+            let mut store = SnapshotStore::open_existing(&data_dir).map_err(|_| {
+                anyhow::anyhow!("open existing native inventory owner store failed")
+            })?;
+            let loaded = store
+                .load()
+                .map_err(|_| anyhow::anyhow!("load native inventory owner world failed"))?
+                .context("inventory owner restore requires an existing committed world")?;
+            ensure!(
+                loaded.snapshot.schema_version == SNAPSHOT_SCHEMA_C001_INVENTORY_OWNERS,
+                "inventory owner restore requires authored schema 10"
+            );
+            let prepared = prepare_inventory_owner_restore(&loaded.snapshot, &request)
+                .map_err(|_| anyhow::anyhow!("native inventory owner restore rejected"))?;
+            let snapshot = prepared.snapshot();
+            let restore_sequence = snapshot
+                .native_lifecycle
+                .as_ref()
+                .context("prepared restore lifecycle missing")?
+                .restore_sequence;
+            let inventory_revision = snapshot
+                .native_inventories
+                .as_ref()
+                .context("prepared restore inventory missing")?
+                .revision;
+            let (outcome, receipt) = if prepared.already_completed() {
+                ("already_completed", None)
+            } else if dry_run {
+                ("prepared", None)
+            } else {
+                let receipt = store.save(snapshot).map_err(|_| {
+                    anyhow::anyhow!(
+                        "save native inventory owner restore failed; publication may be uncertain"
+                    )
+                })?;
+                ("applied", Some(receipt))
+            };
+            let mut report = json!({
+                "event": "native_inventory_owners_restore_result",
+                "outcome": outcome,
+                "dry_run": dry_run,
+                "published": receipt.is_some(),
+                "restore_sequence": restore_sequence,
+                "inventory_revision": inventory_revision,
+                "recovered_previous": loaded.recovered_previous,
+                "world_imported": false,
+                "gameplay_ready": false,
+            });
             if let Some(receipt) = receipt {
                 report["receipt"] = json!(receipt);
             }
