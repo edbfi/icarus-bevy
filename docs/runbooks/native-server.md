@@ -28,9 +28,11 @@ using the installed catalog. Under `official/`, the installer writes
 `row-identities.json`, the verified `Icarus/Content/Data/data.pak` and
 `install.json`. The catalog records table presence and row names in source
 order. Startup checks the release, source identity, catalog size and SHA-256
-against the receipt. It can start with the source pak unavailable. During a
-refresh, the receipt selects the previous installation until the replacement
-receipt commits. After an interruption, rerun the installer to finish the
+against the receipt. It can start with the source pak unavailable. On the
+3.0.39 profile, the authored loopback client received the same fresh-pawn
+payload and acknowledged its own player record with either source (F-1337,
+F-1338). During a refresh, the receipt selects the previous installation until
+the replacement receipt commits. After an interruption, rerun the installer to finish the
 refresh. If startup reports a digest mismatch, reinstall for the same release.
 
 Existing installations with a pak and the earlier receipt format can still
