@@ -41,6 +41,7 @@ pub const MAX_GAMEPLAY_BYTES: u64 = 8 * 1024 * 1024;
 pub const MAX_NORMALIZED_GAMEPLAY_ROWS: usize = 262_144;
 /// Aggregate UTF-8 catalog row-name bytes copied by schema-2 normalization.
 pub const MAX_NORMALIZED_GAMEPLAY_NAME_BYTES: usize = 8 * 1024 * 1024;
+
 #[derive(Default)]
 struct NormalizedGameplayBudget {
     rows: usize,

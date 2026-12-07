@@ -32,7 +32,8 @@ use crate::{
 };
 
 /// The free official ICARUS dedicated server's Steam app (F-828).
-pub const OFFICIAL_SERVER_APP_ID: u32 = 2089300;
+pub use crate::experimental::release::DEDICATED_SERVER_APP_ID as OFFICIAL_SERVER_APP_ID;
+
 /// Where `install-official-data` puts the official server's files, below
 /// the data directory.
 pub const OFFICIAL_DIR: &str = "official";
