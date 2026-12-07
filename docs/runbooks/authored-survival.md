@@ -94,7 +94,10 @@ movement correction answering a client move: at most one per second, five
 attempts or 30 s, applied when a move reports within 300 cm; the frozen release
 waits at most 5 s. [Counters](network-readiness.md):
 `sessions.checkpoint_saved_locations` and `sessions.checkpoint_relocation`.
-`--private-leave-proof` refuses both.
+`--private-leave-proof` refuses both. On the 3.0.39 profile, the authored
+loopback rehearsal reopens the committed player checkpoint after normal
+shutdown. The returning pawn receives its saved vitals before the player
+record, applies one location correction and persists a later move (F-1336).
 
 ## Player inventory
 
