@@ -121,15 +121,32 @@ impl Resolved {
     /// is downloaded, decrypted, decompressed and verified as one attempt,
     /// so a bad body from one CDN host is retried on another.
     pub fn download(&self, request: &FetchRequest, out_dir: &Path) -> Result<AssembledFile> {
+        let (assembled, ()) = self.download_with_publish_guard(request, out_dir, || Ok(()))?;
+        Ok(assembled)
+    }
+
+    pub(crate) fn download_with_publish_guard<G>(
+        &self,
+        request: &FetchRequest,
+        out_dir: &Path,
+        acquire: impl FnOnce() -> Result<G>,
+    ) -> Result<(AssembledFile, G)> {
         let file = self
             .file(request)?
             .context("downloading needs a requested file")?;
-        assemble::assemble(out_dir, file, &request.assembly, request.workers, |chunk| {
-            let start = usize::from(chunk.id[0]);
-            self.cdn.chunk(self.depot_id, chunk, start, |raw| {
-                chunk::process_chunk(&raw, &self.depot_key, chunk)
-            })
-        })
+        assemble::assemble_with_publish_guard(
+            out_dir,
+            file,
+            &request.assembly,
+            request.workers,
+            |chunk| {
+                let start = usize::from(chunk.id[0]);
+                self.cdn.chunk(self.depot_id, chunk, start, |raw| {
+                    chunk::process_chunk(&raw, &self.depot_key, chunk)
+                })
+            },
+            acquire,
+        )
     }
 }
 

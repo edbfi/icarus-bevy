@@ -2,9 +2,10 @@
 #[path = "pak_writer/mod.rs"]
 mod pak_writer;
 
-use std::fs;
+use std::{fs, path::Path, process};
 
 use icarus_bevy::data_pak::{DataPak, DataTables};
+use icarus_bevy::experimental::release::ReleaseProfile;
 use pak_writer::{table_json, write_pak, write_pak_blocks};
 use tempfile::TempDir;
 
@@ -12,6 +13,17 @@ fn pak_file(root: &TempDir, bytes: &[u8]) -> std::path::PathBuf {
     let path = root.path().join("data.pak");
     fs::write(&path, bytes).unwrap();
     path
+}
+
+fn run_server(state: &Path, config: &Path) -> process::Output {
+    process::Command::new(env!("CARGO_BIN_EXE_icarus-server"))
+        .args(["run", "--data-dir"])
+        .arg(state)
+        .arg("--config")
+        .arg(config)
+        .args(["--network-port", "0", "--max-ticks", "1", "--compressed"])
+        .output()
+        .unwrap()
 }
 
 #[test]
@@ -362,20 +374,36 @@ fn installed_pak_does_not_enable_packaged_gameplay_without_an_authored_profile()
     fs::write(&pak, b"not a pak").unwrap();
     let config = root.path().join("server.toml");
     fs::write(&config, "[network]\nenabled = true\n").unwrap();
-    let result = std::process::Command::new(env!("CARGO_BIN_EXE_icarus-server"))
-        .args(["run", "--data-dir"])
-        .arg(root.path())
-        .arg("--config")
-        .arg(config)
-        .args(["--network-port", "0", "--max-ticks", "1", "--compressed"])
-        .output()
-        .unwrap();
+    let result = run_server(root.path(), &config);
     assert!(!result.status.success());
     let error = String::from_utf8(result.stderr).unwrap();
     assert!(
         error.contains("network.authored_gameplay must be configured together"),
         "{error}"
     );
+}
+
+#[test]
+fn non_file_at_the_default_catalog_path_does_not_enable_a_catalog() {
+    let root = TempDir::new().unwrap();
+    let config = root.path().join("server.toml");
+    fs::write(&config, "[network]\nenabled = true\n").unwrap();
+    for fifo in [false, true] {
+        let state = root.path().join(if fifo { "fifo" } else { "directory" });
+        let pak = state
+            .join(icarus_bevy::network::OFFICIAL_DIR)
+            .join(icarus_bevy::network::OFFICIAL_DATA_PAK);
+        fs::create_dir_all(pak.parent().unwrap()).unwrap();
+        if fifo {
+            rustix::fs::mkfifoat(rustix::fs::CWD, &pak, rustix::fs::Mode::RUSR).unwrap();
+        } else {
+            fs::create_dir(&pak).unwrap();
+        }
+        let output = run_server(&state, &config);
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(output.status.success(), "{stderr}");
+        assert!(stderr.contains(r#""data_pak_source":null"#), "{stderr}");
+    }
 }
 
 #[test]
@@ -482,6 +510,108 @@ fn the_install_record_is_published_whole_and_replaced() {
     icarus_bevy::network::write_install_record(root.path(), &second).unwrap();
     assert_eq!(read(root.path()), second);
     assert!(!root.path().join("install.json.tmp").exists());
+}
+
+#[test]
+fn installed_catalog_requires_a_matching_release_receipt() {
+    use icarus_bevy::network::{OFFICIAL_DATA_PAK, OFFICIAL_DIR, write_install_record};
+
+    let root = TempDir::new().unwrap();
+    let state = root.path().join("state");
+    let official = state.join(OFFICIAL_DIR);
+    let pak_path = official.join(OFFICIAL_DATA_PAK);
+    fs::create_dir_all(pak_path.parent().unwrap()).unwrap();
+    let bytes = pak_writer::official_pak(&[("Flags/D_SessionFlags.json", table_json(&["A"]))]);
+    fs::write(&pak_path, &bytes).unwrap();
+    let release = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
+    let profile = ReleaseProfile::load(&release).unwrap();
+    let record = pak_writer::official_install_record(&bytes, &profile.pin);
+    let config = root.path().join("server.toml");
+    let gameplay = pak_writer::authored_gameplay(&pak_path);
+    let config_for = |release: &Path| {
+        format!(
+            "[network]\nenabled = true\nrelease_profile = {}\nauthored_gameplay = {}\n",
+            toml::Value::String(release.display().to_string()),
+            toml::Value::String(gameplay.display().to_string())
+        )
+    };
+    let config_text = config_for(&release);
+    fs::write(&config, &config_text).unwrap();
+    let run = || run_server(&state, &config);
+    let refuse = |reason: &str| {
+        let output = run();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            !output.status.success() && stderr.contains(reason),
+            "{stderr}"
+        );
+        assert!(!stderr.contains("network_listening"), "{stderr}");
+        assert_eq!(fs::read_dir(&state).unwrap().count(), 1);
+    };
+
+    refuse("read official data install record");
+    fs::write(official.join("install.json"), b"{").unwrap();
+    refuse("official data install record: Eof");
+    for (field, wrong, reason) in [
+        (
+            "app",
+            (profile.pin.app_id + 1).into(),
+            "does not match release app",
+        ),
+        (
+            "build_id",
+            (profile.pin.build_id + 1).into(),
+            "does not match release build",
+        ),
+        (
+            "file",
+            "other.pak".into(),
+            "official data install file does not match",
+        ),
+        (
+            "size",
+            (bytes.len() + 1).into(),
+            "data pak size differs from install.json",
+        ),
+    ] {
+        let mut bad_record = record.clone();
+        bad_record[field] = wrong;
+        write_install_record(&official, &bad_record).unwrap();
+        refuse(reason);
+    }
+
+    // A replacement may have the same size as the catalog the installer
+    // recorded, so the digest must be checked before interpreting its bytes.
+    write_install_record(&official, &record).unwrap();
+    let mut replaced = bytes.clone();
+    replaced[0] ^= 1;
+    fs::write(&pak_path, replaced).unwrap();
+    refuse("data pak SHA-256 differs from install.json");
+    fs::write(&pak_path, bytes).unwrap();
+
+    let lock = fs::File::open(&official).unwrap();
+    rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive).unwrap();
+    refuse("lock official data directory");
+    drop(lock);
+
+    // A configured historical profile must reject a receipt for the
+    // canonical pin even though its bytes and all other fields match.
+    fs::write(&config, config_for(&ReleaseProfile::fixture_path("3.0.38"))).unwrap();
+    refuse("does not match release build");
+
+    let explicit = format!(
+        "{config_text}data_pak = {}\n",
+        toml::Value::String(pak_path.display().to_string())
+    );
+    fs::remove_file(official.join("install.json")).unwrap();
+    fs::write(&config, explicit).unwrap();
+    let output = run();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains(r#""data_pak_source":"configured""#),
+        "{stderr}"
+    );
 }
 
 #[test]

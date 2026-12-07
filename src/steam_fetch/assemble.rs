@@ -130,6 +130,25 @@ pub fn assemble<F>(
 where
     F: Fn(&ChunkSpec) -> Result<Vec<u8>> + Sync,
 {
+    let (assembled, ()) =
+        assemble_with_publish_guard(out_dir, file, limits, workers, fetch, || Ok(()))?;
+    Ok(assembled)
+}
+
+/// Acquire a caller's guard after the staged bytes are complete and checked.
+/// Return it after the atomic rename and directory sync so the caller can
+/// protect a related publication under the same guard.
+pub(crate) fn assemble_with_publish_guard<F, G>(
+    out_dir: &Path,
+    file: &ManifestFile,
+    limits: &AssemblyLimits,
+    workers: usize,
+    fetch: F,
+    acquire: impl FnOnce() -> Result<G>,
+) -> Result<(AssembledFile, G)>
+where
+    F: Fn(&ChunkSpec) -> Result<Vec<u8>> + Sync,
+{
     let chunks = plan_chunks(file, limits)?;
     let relative = safe_relative_path(&file.path)?;
     let final_path = out_dir.join(&relative);
@@ -211,16 +230,20 @@ where
     handle
         .set_permissions(fs::Permissions::from_mode(0o644))
         .context("set file mode")?;
+    let guard = acquire()?;
     temp.persist(&final_path)
         .map_err(|error| error.error)
         .with_context(|| format!("rename into {}", final_path.display()))?;
     fs::File::open(&parent)
         .and_then(|dir| dir.sync_all())
         .with_context(|| format!("fsync {}", parent.display()))?;
-    Ok(AssembledFile {
-        path: final_path,
-        size: total,
-        sha1: crate::hex_lower(&sha1),
-        sha256: crate::hex_lower(&sha256.finalize()),
-    })
+    Ok((
+        AssembledFile {
+            path: final_path,
+            size: total,
+            sha1: crate::hex_lower(&sha1),
+            sha256: crate::hex_lower(&sha256.finalize()),
+        },
+        guard,
+    ))
 }
