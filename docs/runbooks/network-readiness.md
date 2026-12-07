@@ -253,7 +253,7 @@ python3 tools/cargo_guard.py --hold-target -- target/debug/examples/fresh_player
 Pass the server data directory that contains `official/install.json` and the
 release profile configured for that server. The generator verifies the
 installed row catalog against the receipt and uses its row names and order.
-The source pak can be absent. To generate from an explicit pak, use
+The source pak can be absent (F-1355). To generate from an explicit pak, use
 `--data-pak PATH/data.pak` in place of the installed-directory and release
 options. Set `network.authored_gameplay` to the generated profile.
 
