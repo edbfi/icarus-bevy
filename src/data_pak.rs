@@ -20,6 +20,10 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
+mod row_catalog;
+
+pub use row_catalog::{ProtocolRowCatalog, RowCatalogSource};
+
 /// Largest accepted pak file.
 pub const MAX_PAK_BYTES: u64 = 256 * 1024 * 1024;
 /// Largest accepted pak index or directory index.
@@ -257,11 +261,18 @@ impl DataPak {
     /// Validate the installer digest and parse the same open file. An
     /// installer can replace the pathname after this handle has been opened.
     pub(crate) fn open_with_digest(path: &Path, expected: Option<(u64, &str)>) -> Result<Self> {
-        let mut file = OpenOptions::new()
+        Self::from_file(Self::open_file(path)?, expected)
+    }
+
+    pub(crate) fn open_file(path: &Path) -> Result<File> {
+        OpenOptions::new()
             .read(true)
             .custom_flags(crate::nonblocking_flag())
             .open(path)
-            .context("open data pak")?;
+            .context("open data pak")
+    }
+
+    pub(crate) fn from_file(mut file: File, expected: Option<(u64, &str)>) -> Result<Self> {
         let metadata = file.metadata()?;
         ensure!(metadata.is_file(), "data pak must be a regular file");
         let file_bytes = metadata.len();
@@ -580,9 +591,15 @@ impl DataPak {
     }
 }
 
-/// Row names by table, loaded on demand from one [`DataPak`].
+enum TableIdentitySource {
+    Pak(DataPak),
+    Installed(ProtocolRowCatalog),
+}
+
+/// Ordered table identities with authored runtime objects or research-only
+/// package objects. An installed catalog has no package handle.
 pub struct DataTables {
-    pak: DataPak,
+    source: TableIdentitySource,
     rows: BTreeMap<String, Vec<String>>,
     bools: BTreeMap<(String, String), Vec<Option<bool>>>,
     objects: BTreeMap<String, TableObjects>,
@@ -601,18 +618,21 @@ impl std::fmt::Debug for DataTables {
 
 impl DataTables {
     /// Unrestricted reader for explicitly scoped research and authored fixtures.
-    /// Server startup must use [`Self::runtime`] instead.
+    /// Startup uses the runtime constructors, which require authored objects.
     pub fn open(path: &Path) -> Result<Self> {
-        Ok(Self::from_pak(DataPak::open(path)?))
+        Ok(Self::new(
+            TableIdentitySource::Pak(DataPak::open(path)?),
+            false,
+        ))
     }
 
-    fn from_pak(pak: DataPak) -> Self {
+    fn new(source: TableIdentitySource, authored_only: bool) -> Self {
         Self {
-            pak,
+            source,
             rows: BTreeMap::new(),
             bools: BTreeMap::new(),
             objects: BTreeMap::new(),
-            authored_only: false,
+            authored_only,
         }
     }
 
@@ -626,27 +646,13 @@ impl DataTables {
         gameplay_path: &Path,
         open_catalog: impl FnOnce() -> Result<DataPak>,
     ) -> Result<Self> {
-        let file = OpenOptions::new()
-            .read(true)
-            .custom_flags(crate::nonblocking_flag())
-            .open(gameplay_path)
-            .context("open authored gameplay profile")?;
-        let metadata = file.metadata()?;
-        ensure!(
-            metadata.is_file(),
-            "authored gameplay requires a regular file"
-        );
-        ensure!(
-            metadata.len() <= MAX_GAMEPLAY_BYTES,
-            "authored gameplay byte limit"
-        );
-        let mut bytes = Vec::new();
-        file.take(MAX_GAMEPLAY_BYTES + 1).read_to_end(&mut bytes)?;
-        ensure!(
-            bytes.len() as u64 <= MAX_GAMEPLAY_BYTES,
-            "authored gameplay byte limit"
-        );
-        Self::runtime_with_catalog_bytes(&bytes, open_catalog)
+        Self::runtime_with_catalog_bytes(&read_gameplay_file(gameplay_path)?, open_catalog)
+    }
+
+    /// Open an installed identity catalog with the same authored recipe bytes
+    /// that startup can bind into its player context.
+    pub fn runtime_catalog_bytes(catalog: ProtocolRowCatalog, bytes: &[u8]) -> Result<Self> {
+        Self::runtime_with_source(bytes, || Ok(TableIdentitySource::Installed(catalog)))
     }
 
     /// Parse the same owned recipe bytes that startup binds into its player
@@ -655,9 +661,16 @@ impl DataTables {
         Self::runtime_with_catalog_bytes(bytes, || DataPak::open(pak_path))
     }
 
-    fn runtime_with_catalog_bytes(
+    pub(crate) fn runtime_with_catalog_bytes(
         bytes: &[u8],
         open_catalog: impl FnOnce() -> Result<DataPak>,
+    ) -> Result<Self> {
+        Self::runtime_with_source(bytes, || open_catalog().map(TableIdentitySource::Pak))
+    }
+
+    fn runtime_with_source(
+        bytes: &[u8],
+        open_source: impl FnOnce() -> Result<TableIdentitySource>,
     ) -> Result<Self> {
         ensure!(
             bytes.len() as u64 <= MAX_GAMEPLAY_BYTES,
@@ -669,8 +682,7 @@ impl DataTables {
             matches!(profile.schema_version, 1 | 2),
             "unsupported authored gameplay schema"
         );
-        let mut tables = Self::from_pak(open_catalog()?);
-        tables.authored_only = true;
+        let mut tables = Self::new(open_source()?, true);
         let mut normalized = NormalizedGameplayBudget::default();
         for (name, objects) in profile.tables {
             ensure!(
@@ -694,17 +706,11 @@ impl DataTables {
                     .try_fold(0_usize, |sum, row| sum.checked_add(row.len()))
                     .context("authored gameplay normalized name byte limit")?;
                 normalized.charge(rows.len(), name_bytes)?;
-                let mut indices = BTreeMap::new();
-                for (index, row) in rows.iter().enumerate() {
-                    ensure!(
-                        !row.is_empty(),
-                        "catalog table {name} has an empty row name"
-                    );
-                    ensure!(
-                        indices.insert(row.as_str(), index).is_none(),
-                        "catalog table {name} has duplicate row names"
-                    );
-                }
+                let indices: BTreeMap<_, _> = rows
+                    .iter()
+                    .enumerate()
+                    .map(|(index, row)| (row.as_str(), index))
+                    .collect();
                 let mut aligned: TableObjects = rows
                     .iter()
                     .map(|row| {
@@ -741,17 +747,25 @@ impl DataTables {
         Ok(tables)
     }
 
-    /// Whether the pak holds data table `table`.
+    /// Whether the identity source holds `table`, even if it has no rows.
     pub fn has_table(&self, table: &str) -> bool {
-        self.pak.has(&format!("{table}.json"))
+        match &self.source {
+            TableIdentitySource::Pak(pak) => pak.has(&format!("{table}.json")),
+            TableIdentitySource::Installed(catalog) => catalog.has_table(table),
+        }
     }
 
     pub fn rows(&mut self, table: &str) -> Result<&[String]> {
-        if !self.rows.contains_key(table) {
-            let rows = self.pak.table_rows(table)?;
-            self.rows.insert(table.to_owned(), rows);
+        match &mut self.source {
+            TableIdentitySource::Pak(pak) => {
+                if !self.rows.contains_key(table) {
+                    let rows = pak.table_rows(table)?;
+                    self.rows.insert(table.to_owned(), rows);
+                }
+                Ok(&self.rows[table])
+            }
+            TableIdentitySource::Installed(catalog) => catalog.rows(table),
         }
-        Ok(&self.rows[table])
     }
 
     /// The row index of `name` (UTF-16) in `table`, if listed.
@@ -766,11 +780,12 @@ impl DataTables {
         table: &str,
     ) -> Result<&[serde_json::Map<String, serde_json::Value>]> {
         if !self.objects.contains_key(table) {
-            ensure!(
-                !self.authored_only,
-                "missing authored gameplay table {table}; packaged gameplay fallback is forbidden"
-            );
-            let rows = self.pak.table_objects(table)?;
+            let rows = match &mut self.source {
+                TableIdentitySource::Pak(pak) if !self.authored_only => pak.table_objects(table)?,
+                _ => bail!(
+                    "missing authored gameplay table {table}; packaged gameplay fallback is forbidden"
+                ),
+            };
             self.objects.insert(table.to_owned(), rows);
         }
         Ok(&self.objects[table])
@@ -807,6 +822,30 @@ impl DataTables {
         }
         Ok(self.bools[&key].get(index).copied().flatten())
     }
+}
+
+fn read_gameplay_file(path: &Path) -> Result<Vec<u8>> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(crate::nonblocking_flag())
+        .open(path)
+        .context("open authored gameplay profile")?;
+    let metadata = file.metadata()?;
+    ensure!(
+        metadata.is_file(),
+        "authored gameplay requires a regular file"
+    );
+    ensure!(
+        metadata.len() <= MAX_GAMEPLAY_BYTES,
+        "authored gameplay byte limit"
+    );
+    let mut bytes = Vec::new();
+    file.take(MAX_GAMEPLAY_BYTES + 1).read_to_end(&mut bytes)?;
+    ensure!(
+        bytes.len() as u64 <= MAX_GAMEPLAY_BYTES,
+        "authored gameplay byte limit"
+    );
+    Ok(bytes)
 }
 
 #[cfg(test)]

@@ -60,8 +60,8 @@ enum Command {
     },
     /// Fetch the basic data the server needs from the free official ICARUS
     /// dedicated server (Steam app 2089300) anonymously, without steamcmd,
-    /// into `<data-dir>/official/` (F-828, F-831): its data tables
-    /// (`Icarus/Content/Data/data.pak`). Unattended; rerunning refreshes it.
+    /// into `<data-dir>/official/` (F-828, F-831). Verify and install the
+    /// runtime row identities and retain the source pak for explicit use.
     InstallOfficialData {
         #[arg(long)]
         data_dir: PathBuf,
@@ -1339,8 +1339,8 @@ impl Autosave {
     }
 }
 
-/// Fetch the official server's data tables into `<data_dir>/official/` and
-/// record what was fetched beside them.
+/// Verify and project a staged download before publishing the installed
+/// row identities, compatibility pak and receipt.
 fn install_official_data(
     data_dir: &std::path::Path,
     branch: &str,
@@ -1358,24 +1358,25 @@ fn install_official_data(
     let progress =
         |message: &str| eprintln!("{}", json!({"event": "fetch_progress", "message": message}));
     let resolved = resolve(&request, &progress)?;
-    validate_official_install(&profile, resolved.build_id)?;
+    let build_id = validate_official_install(&profile, resolved.build_id)?;
     let file = resolved
         .file(&request)?
         .context("the official server lists no data.pak")?;
     let official = data_dir.join(network::OFFICIAL_DIR);
-    std::fs::create_dir_all(&official).context("create the official data directory")?;
+    let pak = official.join(network::OFFICIAL_DATA_PAK);
+    let pak_dir = pak.parent().context("official pak parent missing")?;
+    network::prepare_official_directories(&official)?;
     let sha1 = hex(&file.sha_content);
-    let (written, _lock) = resolved.download_with_publish_guard(&request, &official, || {
-        network::lock_official_data(
-            &official,
-            rustix::fs::FlockOperation::NonBlockingLockExclusive,
-        )
-    })?;
+    let staging = tempfile::Builder::new()
+        .prefix(".official-download-")
+        .tempdir_in(pak_dir)
+        .context("stage the official data download")?;
+    let written = resolved.download(&request, staging.path())?;
     let record = json!({
         "event": "official_data_installed",
         "app": network::OFFICIAL_SERVER_APP_ID,
         "branch": branch,
-        "build_id": resolved.build_id,
+        "build_id": build_id,
         "depot": resolved.depot_id,
         "manifest_gid": resolved.manifest_gid.to_string(),
         "file": network::OFFICIAL_DATA_PAK,
@@ -1383,8 +1384,7 @@ fn install_official_data(
         "sha1": sha1,
         "sha256": written.sha256,
     });
-    network::write_install_record(&official, &record)?;
-    Ok(record)
+    network::publish_official_row_catalog(&official, &written.path, record)
 }
 
 /// Bind an anonymous public-branch response to the release profile before the
@@ -1430,23 +1430,10 @@ fn run(
     compressed: bool,
     private_leave_proof: Option<PathBuf>,
 ) -> Result<()> {
-    let mut config = options.resolve()?;
+    let config = options.resolve()?;
     if private_leave_proof.is_some() {
         ensure!(!compressed, "private proof requires real-time simulation");
         private_leave_proof_config::validate_config(&config)?;
-    }
-    // An installed pak supplies protocol row identities when no catalog is
-    // configured. bind still requires independently authored gameplay input.
-    let mut data_pak_source = config.network.data_pak.as_ref().map(|_| "configured");
-    let mut installed_catalog = None;
-    if config.network.enabled && config.network.data_pak.is_none() {
-        let official = config.data_dir.join(network::OFFICIAL_DIR);
-        let installed = official.join(network::OFFICIAL_DATA_PAK);
-        if installed.is_file() {
-            config.network.data_pak = Some(installed);
-            installed_catalog = Some(official);
-            data_pak_source = Some("installed");
-        }
     }
     ensure!(max_ticks != Some(0), "max_ticks must be positive");
     ensure!(
@@ -1464,12 +1451,33 @@ fn run(
         "hosting requires real-time simulation"
     );
     // Prepare owned inputs and every pure lab plan before world storage or listeners.
-    let (mut prepared, players) = network::prepare_run_with_catalog(
+    let (mut prepared, players) = network::prepare_run_in_data_dir(
         &config.network,
         network::peer_lab_config(&config.network),
         config.tick_hz,
-        installed_catalog.as_deref(),
+        &config.data_dir,
     )?;
+    let installed_catalog = prepared
+        .as_ref()
+        .and_then(|session| session.installed_catalog);
+    let official = config.data_dir.join(network::OFFICIAL_DIR);
+    let (data_pak, data_pak_source, row_identity_catalog) = match installed_catalog {
+        Some(network::InstalledCatalogKind::Rows) => (
+            None,
+            None,
+            Some(official.join(network::OFFICIAL_ROW_CATALOG)),
+        ),
+        Some(network::InstalledCatalogKind::Pak) => (
+            Some(official.join(network::OFFICIAL_DATA_PAK)),
+            Some("installed"),
+            None,
+        ),
+        None => (
+            config.network.data_pak.clone(),
+            config.network.data_pak.as_ref().map(|_| "configured"),
+            None,
+        ),
+    };
     if let Some(prepared) = &mut prepared {
         prepared.prepare_runtime(config.autosave_seconds)?;
     }
@@ -1803,8 +1811,9 @@ fn run(
             "address": address.to_string(), "max_players": config.network.max_players,
             "session_timeout_seconds": config.network.session_timeout_seconds,
             "version_check": pinned_build.is_some(), "release_build_id": pinned_build,
-            "data_pak": config.network.data_pak.as_ref().map(|path| path.display().to_string()),
+            "data_pak": data_pak.as_ref().map(|path| path.display().to_string()),
             "data_pak_source": data_pak_source,
+            "row_identity_catalog": row_identity_catalog.as_ref().map(|path| path.display().to_string()),
             "controller_startup": config.network.controller_startup,
             "spawn_points": config.network.spawn.points.len(),
             // Whether one is set; never the password.

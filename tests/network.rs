@@ -9831,6 +9831,134 @@ fn authored_world_planner_rejects_missing_session_prerequisites() {
     assert!(world.plan(&profile, map).is_err());
 }
 
+/// The pawn open travels as exports plus body. Its final part holds the whole
+/// body, including the replicated properties and subobjects.
+fn fresh_join_pawn_body(replies: &[Vec<u8>]) -> icarus_bevy::experimental::packet::Bunch {
+    use icarus_bevy::experimental::{packet::read_packet, pawn_open::PAWN_CHANNEL_INDEX};
+    let to_client = PacketConfig {
+        receiver: PacketReceiver::Client,
+        ..probe_config().packet
+    };
+    let open = replies
+        .iter()
+        .flat_map(|bytes| read_packet(bytes, &to_client).unwrap().bunches)
+        .find(|bunch| {
+            bunch.header.channel_index == PAWN_CHANNEL_INDEX
+                && !bunch.header.has_package_map_exports
+        })
+        .expect("the pawn open body");
+    assert!(open.header.reliable && open.header.partial_final);
+    open
+}
+
+#[test]
+fn installed_row_catalog_without_pak_opens_the_same_fresh_pawn() {
+    use icarus_bevy::{
+        data_pak::DataPak,
+        gameplay_profile::{FreshPlayerValues, fresh_player_profile},
+    };
+    use sha2::{Digest, Sha256};
+
+    let directory = tempfile::tempdir().unwrap();
+    let staged = directory.path().join("staged.pak");
+    let bytes = pak_writer::fresh_join_pak();
+    fs::write(&staged, &bytes).unwrap();
+    let release = release_toml();
+    let profile = ReleaseProfile::load(&release).unwrap();
+    let values = FreshPlayerValues {
+        walk_speed: 713,
+        max_health: 431,
+        ..FreshPlayerValues::default()
+    };
+    let recipe = fresh_player_profile(&mut DataPak::open(&staged).unwrap(), &values).unwrap();
+    fs::write(
+        directory.path().join("gameplay.json"),
+        serde_json::to_vec(&recipe).unwrap(),
+    )
+    .unwrap();
+    let state = directory.path().join("installed-state");
+    let official = state.join(network::OFFICIAL_DIR);
+    fs::create_dir_all(&official).unwrap();
+    let source_record = pak_writer::official_install_record(&bytes, &profile.pin);
+    network::publish_official_row_catalog(&official, &staged, source_record.clone()).unwrap();
+
+    let catalog_path = official.join(network::OFFICIAL_ROW_CATALOG);
+    let artifact = fs::read(&catalog_path).unwrap();
+    let receipt: Value =
+        serde_json::from_slice(&fs::read(official.join("install.json")).unwrap()).unwrap();
+    for (field, expected) in source_record.as_object().unwrap() {
+        assert_eq!(&receipt[field], expected, "{field}");
+    }
+    assert_eq!(
+        receipt["catalog"],
+        serde_json::json!({
+            "file": "row-identities.json",
+            "size": artifact.len(),
+            "sha256": icarus_bevy::steam_fetch::hex(&Sha256::digest(&artifact)),
+        })
+    );
+    let catalog = String::from_utf8(artifact).unwrap();
+    assert!(catalog.contains("MovementSpeed_+"));
+    assert!(!catalog.contains("bIsReplicated"));
+    assert!(!catalog.contains("StatsGranted"));
+
+    let config = pinned_server_config(directory.path(), &release);
+    let common = format!(
+        "{}authored_gameplay = {}\n",
+        fs::read_to_string(&config).unwrap(),
+        toml::Value::String(directory.path().join("gameplay.json").display().to_string())
+    );
+    let published_pak = official.join(network::OFFICIAL_DATA_PAK);
+    let pak_setting = toml::Value::String(published_pak.display().to_string());
+    fs::write(&config, format!("{common}data_pak = {pak_setting}\n")).unwrap();
+    let run = |state: &std::path::Path| {
+        let mut server = spawn_run(&config, state);
+        let (address, listening) = listening_address(&mut server);
+        assert_eq!(listening["release_build_id"], profile.pin.build_id);
+        let (mut client, replies) = join_pinned_open(address, profile.pin.network_checksum, 32);
+        exchange_profiles(&mut client, profile.engine_network_version, 9, 3);
+        // Observe the only player's record before sending its packet ACK.
+        let before = server.wait_for("own record sent", |event| {
+            event["event"] == "status"
+                && event["sessions"]["connected_player_record_creations_sent"] == 1
+        });
+        assert_eq!(before["sessions"]["players_finalised"], 1);
+        assert_eq!(
+            before["sessions"]["connected_player_record_creations_acked"],
+            0
+        );
+        client.collect(Duration::from_millis(250), 32).unwrap();
+        client.keepalive().unwrap();
+        let after = server.wait_for("own record acknowledged", |event| {
+            event["event"] == "status"
+                && event["sessions"]["connected_player_record_creations_acked"] == 1
+        });
+        assert_eq!(after["sessions"]["active_peers"], 1);
+        sigterm(&server);
+        let stopped = server.event("stopped");
+        assert_eq!(stopped["sessions"]["pawn_opens_sent"], 1);
+        assert_eq!(stopped["sessions"]["open_errors"], 0);
+        assert!(server.wait_exit().success());
+        (fresh_join_pawn_body(&replies).payload, listening)
+    };
+    let (from_pak, listening) = run(&directory.path().join("explicit-state"));
+    assert_eq!(listening["data_pak"], published_pak.to_str().unwrap());
+    assert_eq!(listening["data_pak_source"], "configured");
+    assert_eq!(listening.get("row_identity_catalog"), Some(&Value::Null));
+    fs::remove_file(published_pak).unwrap();
+    assert!(!staged.exists());
+    fs::write(&config, common).unwrap();
+
+    let (from_catalog, listening) = run(&state);
+    assert_eq!(listening.get("data_pak"), Some(&Value::Null));
+    assert_eq!(listening.get("data_pak_source"), Some(&Value::Null));
+    assert_eq!(
+        listening["row_identity_catalog"],
+        catalog_path.to_str().unwrap()
+    );
+    assert_eq!(from_catalog, from_pak);
+}
+
 /// With a data pak and a fresh-player profile written over its catalog
 /// (`gameplay_profile`), `run`'s fresh join opens the pawn with the stat
 /// container the profile gives (F-839): exactly the five speeds at their
@@ -9845,8 +9973,6 @@ fn a_fresh_join_with_tables_opens_the_pawn_with_its_replicated_stats() {
                 ActorChannelCodec, BlockTarget, SubObjectClass, read_actor_bunch_body,
             },
             archive::ByteOrder,
-            packet::read_packet,
-            pawn_open::PAWN_CHANNEL_INDEX,
             peer_lab::PeerLabAdmission,
             rep_layout::{RepCommand, RepLayoutCodec, RepValue},
             rep_rpc::{
@@ -9896,21 +10022,7 @@ fn a_fresh_join_with_tables_opens_the_pawn_with_its_replicated_stats() {
         order: ByteOrder::Little,
         limits: Default::default(),
     };
-    let to_client = PacketConfig {
-        receiver: PacketReceiver::Client,
-        ..probe_config().packet
-    };
-    // The pawn open travels as exports plus body: the body is the final
-    // part and holds the whole open body.
-    let open = replies
-        .iter()
-        .flat_map(|bytes| read_packet(bytes, &to_client).unwrap().bunches)
-        .find(|bunch| {
-            bunch.header.channel_index == PAWN_CHANNEL_INDEX
-                && !bunch.header.has_package_map_exports
-        })
-        .expect("the pawn open body");
-    assert!(open.header.reliable && open.header.partial_final);
+    let open = fresh_join_pawn_body(&replies);
     let body = read_actor_bunch_body(&mut open.payload.reader(), true, &codec).unwrap();
     let plan = profile
         .pawn_open_plan(PeerLabAdmission::default().map_url)
@@ -10131,7 +10243,7 @@ fn fresh_authored_host_preflight_resolves_one_stable_map_and_prospect() {
     let config = NetworkConfig {
         enabled: true,
         release_profile: Some(release_toml()),
-        data_pak: Some(pak),
+        data_pak: Some(pak.clone()),
         authored_gameplay: Some(gameplay),
         hosting: Some(hosting.clone()),
         authored_world: Some(AuthoredWorldBootstrap {
@@ -10160,9 +10272,80 @@ fn fresh_authored_host_preflight_resolves_one_stable_map_and_prospect() {
             "hosting cannot fall back to unauthenticated binding"
         );
     }
+    let official = directory.path().join(network::OFFICIAL_DIR);
+    fs::create_dir_all(&official).unwrap();
+    let source_bytes = fs::read(&pak).unwrap();
+    network::publish_official_row_catalog(
+        &official,
+        &pak,
+        pak_writer::official_install_record(
+            &source_bytes,
+            &ReleaseProfile::load(&release_toml()).unwrap().pin,
+        ),
+    )
+    .unwrap();
+    fs::remove_file(official.join(network::OFFICIAL_DATA_PAK)).unwrap();
+    assert!(!pak.exists());
+
+    let installed = NetworkConfig {
+        data_pak: None,
+        installed_row_catalog: true,
+        ..config.clone()
+    };
+    let config_file = directory.path().join("installed.toml");
+    let server = ServerConfig {
+        network: installed.clone(),
+        ..Default::default()
+    };
+    fs::write(&config_file, toml::to_string(&server).unwrap()).unwrap();
+    let checked = Command::new(env!("CARGO_BIN_EXE_icarus-server"))
+        .arg("check-config")
+        .arg("--config")
+        .arg(&config_file)
+        .output()
+        .unwrap();
+    assert!(
+        checked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&checked.stderr)
+    );
+    let checked: ServerConfig =
+        toml::from_str(std::str::from_utf8(&checked.stdout).unwrap()).unwrap();
+    assert!(checked.network.installed_row_catalog);
+    let (prepared, _) = network::prepare_run_in_data_dir(
+        &installed,
+        network::peer_lab_config(&installed),
+        30,
+        directory.path(),
+    )
+    .unwrap();
+    let mut prepared = prepared.unwrap();
+    prepared.prepare_runtime(60).unwrap();
+    let bound = prepared.session_mut();
+    assert!(bound.lab.local_addr().is_err());
+    assert_eq!(bound.lab.resolved_map_url(), Some(hosting.map_url.as_str()));
+    assert_eq!(
+        hosting
+            .advert(&installed, bound.release.as_ref().unwrap())
+            .unwrap()
+            .prospect
+            .as_deref(),
+        Some("stable-workshop")
+    );
+    assert!(prepared.bind().is_err());
     let mut invalid = config.clone();
     invalid.hosting.as_mut().unwrap().prospect_row = "MissingAuthoredProspect".into();
-    assert!(network::prepare_session(&invalid, network::peer_lab_config(&invalid)).is_err());
+    invalid.data_pak = None;
+    invalid.installed_row_catalog = true;
+    assert!(
+        network::prepare_run_in_data_dir(
+            &invalid,
+            network::peer_lab_config(&invalid),
+            30,
+            directory.path(),
+        )
+        .is_err()
+    );
     assert!(
         config
             .authored_world

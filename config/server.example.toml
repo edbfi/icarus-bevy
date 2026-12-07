@@ -63,7 +63,8 @@ session_timeout_seconds = 30
 # checkpoint_location_correction = false
 
 # OPTIONAL authored server-owned checkpoints, schema-14 stores only.
-# Requires release_profile, data_pak, authored_gameplay and authored_world.
+# Set release_profile, authored_gameplay and authored_world. Choose the row
+# identities with installed_row_catalog = true or an explicit data_pak path.
 # Online use also requires authenticated hosting with the exact same context.
 # Reopening retains this table and the same authored inputs; a new game
 # release does not refuse the store (docs/architecture.md, "Persistence").
@@ -106,9 +107,10 @@ session_timeout_seconds = 30
 # tick_hz = 30
 
 # Optional bounded Steam-authenticated production hosting. Requires enabled
-# networking, explicit game/query ports, release_profile, data_pak,
-# authored_gameplay and [network.authored_world]. Simulation must run in real
-# time. Preserved prospects are refused until saved-map binding is qualified.
+# networking, explicit game/query ports, release_profile, authored_gameplay
+# and [network.authored_world]. Set installed_row_catalog = true or data_pak
+# under [network]. Simulation must run in real time. Preserved prospects are
+# refused until saved-map binding is qualified.
 # These are independently authored example identities, not playable map data.
 # A2S exposes counts; Steam CM receives accepted joined Steam IDs, not save data.
 # [network.hosting]

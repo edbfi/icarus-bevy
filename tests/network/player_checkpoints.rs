@@ -984,6 +984,21 @@ fn actual_offline_runner_creates_reopens_and_refuses_unconfigured_player_store()
         store.save(&snapshot).unwrap();
         accepted
     };
+    let official = state.join(network::OFFICIAL_DIR);
+    fs::create_dir_all(&official).unwrap();
+    let pak = config.network.data_pak.take().unwrap();
+    let bytes = fs::read(&pak).unwrap();
+    network::publish_official_row_catalog(
+        &official,
+        &pak,
+        pak_writer::official_install_record(&bytes, &prepared.release),
+    )
+    .unwrap();
+    fs::remove_file(official.join(network::OFFICIAL_DATA_PAK)).unwrap();
+    assert!(!pak.exists());
+    config.network.installed_row_catalog = true;
+    fs::write(&config_path, toml::to_string_pretty(&config).unwrap()).unwrap();
+
     let (status, records) = run();
     assert!(status.success(), "{records:?}");
     let reopened = records
