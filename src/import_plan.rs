@@ -20,7 +20,7 @@ use crate::experimental::recorders::{
     StagedProspectSaveState, StagedRecorderDecision, recorder_class_label,
 };
 use crate::experimental::restore_rules::OwnerResolvePolicy;
-use crate::experimental::tagged::{TagKind, is_name};
+use crate::experimental::tagged::{TagKind, TagProfile, is_name, read_framed_header};
 use crate::experimental::typed_value::{Item, Scalar, TypedProperty, TypedTree, Value};
 use crate::import_candidate::DecodedImportCandidate;
 use crate::prospect::EnvelopeInspection;
@@ -1212,10 +1212,10 @@ fn base_fields(
     plan.with_sublevel_flag += sublevel;
 }
 
-/// The ten transform parts (translation, rotation quaternion, scale) when the
-/// actor transform is a tagged `Transform` with `Vector` translation/scale and
-/// `Quat` rotation. Returns `None` for absent or malformed transforms; finite
-/// components are checked by callers.
+/// The ten transform parts (translation, rotation quaternion, scale) when
+/// the actor transform is a tagged `Transform` with exactly one unindexed
+/// `Vector` translation, `Quat` rotation and `Vector` scale in any order.
+/// Returns `None` for absent or malformed transforms. Callers check finiteness.
 pub fn actor_transform(tree: &TypedTree) -> Option<[f32; 10]> {
     let Value::TaggedStruct {
         type_name,
@@ -1224,16 +1224,22 @@ pub fn actor_transform(tree: &TypedTree) -> Option<[f32; 10]> {
     else {
         return None;
     };
-    if !type_name.iter().copied().eq("Transform".encode_utf16()) {
+    // Each of the three named children is required. With exactly three
+    // children, there is no room for duplicates or unhandled fields.
+    if !is_name(type_name, "Transform") || inner.properties.len() != 3 {
         return None;
     }
-    let part = |name: &str, expected: &str| match &inner.get(name)?.value {
-        Value::FixedStruct { type_name, value }
-            if type_name.iter().copied().eq(expected.encode_utf16()) =>
-        {
-            Some(value.clone())
+    let part = |name: &str, expected: &str| {
+        let property = inner.get(name)?;
+        let header = read_framed_header(&property.header, TagProfile::MemoryArchive522).ok()?;
+        match &property.value {
+            Value::FixedStruct { type_name, value }
+                if header.index == 0 && is_name(type_name, expected) =>
+            {
+                Some(value)
+            }
+            _ => None,
         }
-        _ => None,
     };
     let translation = part("Translation", "Vector")?.floats::<3>()?;
     let rotation = part("Rotation", "Quat")?.floats::<4>()?;

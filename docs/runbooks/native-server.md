@@ -324,6 +324,10 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   official server tables. After migration, resolve `ProspectDTKey` in
   `D_ProspectList` or authored `data_row` catalog; `FactionMissionDTKey`/custom-setting
   rows use `data_row`; format-1 `ProspectMapName` uses `unclassified`.
+  A recorded actor transform requires one zero-indexed translation, rotation,
+  and scale in any order. The dry run reports malformed shapes as
+  `actor.transform` without projecting a pose. An absent transform stays
+  optional (F-1335, native authored fixtures).
   Ordered rows and save-local link counts: REF-009, Candidate.
 
 Format 2 world scope (F-916):
