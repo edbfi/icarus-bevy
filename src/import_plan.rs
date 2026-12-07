@@ -814,7 +814,7 @@ pub fn plan_decoded_import(
         {
             let member_index = match value.field {
                 StagedRootEnumField::AssociatedMemberStatus(index) => Some(index),
-                _ => None,
+                StagedRootEnumField::ProspectState | StagedRootEnumField::Difficulty => None,
             };
             issues.record(ImportIssue {
                 recorder_index: None,
