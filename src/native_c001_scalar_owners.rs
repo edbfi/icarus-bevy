@@ -832,7 +832,7 @@ pub fn prepare_c001_scalar_owner_import(
         return Err(fail("c001_scalar_owners.base", Binding));
     }
     let binding = bindings.definition();
-    validate_root(candidate.root_values()).map_err(source_error)?;
+    validate_root(candidate.root_values())?;
     validate_source_headers(candidate.payload()).map_err(source_error)?;
     if binding.expected_payload_sha256 != crate::hex_lower(&candidate.preserved().payload_sha256())
         || binding.native_catalog_id != native.catalog_id

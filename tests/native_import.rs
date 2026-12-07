@@ -9,7 +9,8 @@ use icarus_bevy::{
     native_import::{
         AuthoredCoordinatesV1, C001InertAdapter, C001InertBindingsV1, C001InertImportMetadataV1,
         C001PlacementBindingV1, CompiledC001InertBindings, MAX_C001_BINDINGS_BYTES,
-        MAX_C001_METADATA_BYTES, SemanticImportError, prepare_c001_inert_import,
+        MAX_C001_METADATA_BYTES, SemanticImportCategory, SemanticImportError,
+        prepare_c001_inert_import,
     },
     native_world::{
         Aabb3, CompiledNativeCatalog, NativeCatalogDefinition, NativeClassDefinition,
@@ -577,68 +578,107 @@ fn persisted_metadata_cannot_bypass_noncanonical_component_rejection() {
 }
 
 #[test]
-fn all_fifteen_nonidentity_prospect_fields_must_be_neutral() {
-    let fields = vec![
-        Tag::text("ClaimedAccountID", "StrProperty", &units("occupied")),
-        Tag::integer("ClaimedAccountCharacter", 1),
-        Tag::text("ProspectDTKey", "StrProperty", &units("occupied")),
-        Tag::text("FactionMissionDTKey", "StrProperty", &units("occupied")),
-        Tag {
-            name: "ExpireTime",
-            kind: "Int64Property",
-            extras: vec![0],
-            payload: 1_i64.to_le_bytes().to_vec(),
-            index: 0,
-        },
-        Tag {
-            name: "ProspectState",
-            kind: "ByteProperty",
-            extras: [string("None"), vec![0]].concat(),
-            payload: vec![1],
-            index: 0,
-        },
-        Tag::array(
-            "AssociatedMembers",
-            "StructProperty",
-            [
-                1_i32.to_le_bytes().to_vec(),
-                Tag::structure("AssociatedMembers", "AssociatedMemberInfo", stream(&[])).bytes(),
-            ]
-            .concat(),
+fn non_neutral_prospect_fields_report_the_exact_redacted_field() {
+    let fields = [
+        (
+            "claimed_account_id",
+            Tag::text("ClaimedAccountID", "StrProperty", &units("occupied")),
         ),
-        Tag::integer("Cost", 1),
-        Tag::integer("Reward", 1),
-        Tag {
-            name: "Difficulty",
-            kind: "ByteProperty",
-            extras: [string("None"), vec![0]].concat(),
-            payload: vec![1],
-            index: 0,
-        },
-        Tag::boolean("Insurance", true),
-        Tag::boolean("NoRespawns", true),
-        Tag::integer("ElapsedTime", 1),
-        Tag::integer("SelectedDropPoint", 1),
-        Tag::array(
-            "CustomSettings",
-            "StructProperty",
-            [
-                1_i32.to_le_bytes().to_vec(),
-                Tag::structure("CustomSettings", "CustomGameSetting", stream(&[])).bytes(),
-            ]
-            .concat(),
+        (
+            "claimed_account_character",
+            Tag::integer("ClaimedAccountCharacter", 1),
+        ),
+        (
+            "prospect_dt_key",
+            Tag::text("ProspectDTKey", "StrProperty", &units("occupied")),
+        ),
+        (
+            "faction_mission_dt_key",
+            Tag::text("FactionMissionDTKey", "StrProperty", &units("occupied")),
+        ),
+        (
+            "expire_time",
+            Tag {
+                name: "ExpireTime",
+                kind: "Int64Property",
+                extras: vec![0],
+                payload: 1_i64.to_le_bytes().to_vec(),
+                index: 0,
+            },
+        ),
+        (
+            "prospect_state",
+            Tag {
+                name: "ProspectState",
+                kind: "ByteProperty",
+                extras: [string("None"), vec![0]].concat(),
+                payload: vec![1],
+                index: 0,
+            },
+        ),
+        (
+            "associated_members",
+            Tag::array(
+                "AssociatedMembers",
+                "StructProperty",
+                [
+                    1_i32.to_le_bytes().to_vec(),
+                    Tag::structure("AssociatedMembers", "AssociatedMemberInfo", stream(&[]))
+                        .bytes(),
+                ]
+                .concat(),
+            ),
+        ),
+        ("cost", Tag::integer("Cost", 1)),
+        ("reward", Tag::integer("Reward", 1)),
+        (
+            "difficulty",
+            Tag {
+                name: "Difficulty",
+                kind: "ByteProperty",
+                extras: [string("None"), vec![0]].concat(),
+                payload: vec![1],
+                index: 0,
+            },
+        ),
+        ("insurance", Tag::boolean("Insurance", true)),
+        ("no_respawns", Tag::boolean("NoRespawns", true)),
+        ("elapsed_time", Tag::integer("ElapsedTime", 1)),
+        ("selected_drop_point", Tag::integer("SelectedDropPoint", 1)),
+        (
+            "custom_settings",
+            Tag::array(
+                "CustomSettings",
+                "StructProperty",
+                [
+                    1_i32.to_le_bytes().to_vec(),
+                    Tag::structure("CustomSettings", "CustomGameSetting", stream(&[])).bytes(),
+                ]
+                .concat(),
+            ),
         ),
     ];
     assert_eq!(fields.len(), 15);
-    for field in fields {
+    for (field, tag) in fields {
         let mut fixture = Fixture::new();
-        fixture.info.push(field);
-        fixture.decode().unwrap();
-        rejected(&fixture);
+        fixture.info.push(tag);
+        let error = prepare(&fixture).err().unwrap();
+        assert_eq!(error.field, format!("root.prospect_info.{field}"));
+        assert_eq!(error.category, SemanticImportCategory::Unsupported);
+        assert_eq!(error.recorder_index, None);
+        assert!(!format!("{error} {error:?}").contains("occupied"));
     }
-    for (name, enum_name) in [
-        ("ProspectState", "EProspectState"),
-        ("Difficulty", "EMissionDifficulty"),
+    for (name, enum_name, field) in [
+        (
+            "ProspectState",
+            "EProspectState",
+            "root.prospect_info.prospect_state",
+        ),
+        (
+            "Difficulty",
+            "EMissionDifficulty",
+            "root.prospect_info.difficulty",
+        ),
     ] {
         let mut fixture = Fixture::new();
         fixture.info.push(Tag {
@@ -653,7 +693,10 @@ fn all_fifteen_nonidentity_prospect_fields_must_be_neutral() {
             candidate.root_values().source_enum_values()[0].resolved_value,
             None
         );
-        assert!(prepare(&fixture).is_err());
+        let error = prepare(&fixture).err().unwrap();
+        assert_eq!(error.field, field);
+        assert_eq!(error.category, SemanticImportCategory::Unsupported);
+        assert!(!format!("{error} {error:?}").contains("UnresolvedPlaceholder"));
     }
 }
 
@@ -687,7 +730,11 @@ fn roots_require_explicit_current_version_and_no_legacy_even_empty() {
             payload: vec![value],
             index: 0,
         });
-        rejected(&fixture);
+        let error = prepare(&fixture).err().unwrap();
+        assert_eq!(
+            error.to_string(),
+            "C001 fixture import Unsupported: field LobbyPrivacy, recorder None"
+        );
     }
     let mut fixture = Fixture::new();
     fixture.info.retain(|t| t.name != "ProspectID");
