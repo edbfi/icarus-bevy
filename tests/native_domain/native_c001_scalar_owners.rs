@@ -10,6 +10,7 @@ use icarus_bevy::{
         CompiledC001ScalarOwnerBindings, ResolvedC001ScalarOwnerV1,
         prepare_c001_scalar_owner_import, publish_new_c001_scalar_owner_import,
     },
+    native_import::SemanticImportCategory,
     native_lifecycle::{RestoreDisposition, prepare_owner_restore},
     native_world::{MAX_NATIVE_PLACEMENTS, NativeValue},
     simulation::{DomainId, SNAPSHOT_SCHEMA_C001_SCALAR_OWNERS},
@@ -30,6 +31,18 @@ fn replace_enabled(f: &mut Fixture, tag: Tag) {
         .find(|t| t.name == "AuthoredEnabled")
         .unwrap();
     *slot = tag;
+}
+#[test]
+fn scalar_owner_preflight_retains_redacted_root_field() {
+    let mut f = fixture();
+    f.info.push(Tag::integer("SelectedDropPoint", 1));
+    f.rebuild_source();
+    let error =
+        prepare_c001_scalar_owner_import(&f.candidate(), f.base.clone(), &f.bindings, &f.contracts)
+            .unwrap_err();
+    assert_eq!(error.field, "root.prospect_info.selected_drop_point");
+    assert_eq!(error.category, SemanticImportCategory::Unsupported);
+    assert_eq!(error.recorder_index, None);
 }
 #[test]
 fn complete_saved_pairs_overwrite_defaults_on_attach_spawn_and_replacement() {

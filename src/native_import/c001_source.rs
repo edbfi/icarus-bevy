@@ -4,7 +4,7 @@ use crate::{
     experimental::{
         archive::{ByteOrder, decode_string, encode_string},
         component::{BaseComponent, MAX_BOUNDED_COMPONENT_BYTES, read_base_component_with_limit},
-        recorders::{StagedRootMigration, StagedRootValues},
+        recorders::{StagedRootEnumField, StagedRootMigration, StagedRootValues},
         restore_rules::{LobbyPrivacy, OwnerResolvePolicy},
         tagged::{ParsedRecord, PropertyRecord, TagKind, read_record, read_root},
     },
@@ -49,15 +49,23 @@ pub(crate) fn validate_root(root: &StagedRootValues) -> SemanticResult<()> {
         Unsupported,
     )?;
     require(
-        !p.legacy_prospect_id && !p.legacy_prospect_dt_key,
+        !p.legacy_prospect_id,
         None,
-        "legacy_root",
+        "root.legacy_prospect_id",
         Unsupported,
     )?;
     require(
-        p.prospect_info && p.prospect_map_name && p.state_recorder_blobs,
+        !p.legacy_prospect_dt_key,
         None,
-        "root_presence",
+        "root.legacy_prospect_dt_key",
+        Unsupported,
+    )?;
+    require(p.prospect_info, None, "root.prospect_info", Missing)?;
+    require(p.prospect_map_name, None, "root.prospect_map_name", Missing)?;
+    require(
+        p.state_recorder_blobs,
+        None,
+        "root.state_recorder_blobs",
         Missing,
     )?;
     require(
@@ -72,40 +80,80 @@ pub(crate) fn validate_root(root: &StagedRootValues) -> SemanticResult<()> {
         "ProspectMapName",
         Value,
     )?;
-    require(
-        root.resolved_prospect_info().is_some(),
-        None,
-        "ProspectInfo.enum",
-        Unsupported,
-    )?;
+    // At this point the root uses the current version, so every source enum is effective.
+    if let Some(value) = root
+        .source_enum_values()
+        .iter()
+        .find(|value| value.resolved_value.is_none())
+    {
+        let field = match value.field {
+            StagedRootEnumField::ProspectState => "root.prospect_info.prospect_state",
+            StagedRootEnumField::Difficulty => "root.prospect_info.difficulty",
+            StagedRootEnumField::AssociatedMemberStatus(_) => {
+                "root.prospect_info.associated_members"
+            }
+        };
+        return Err(error(None, field, Unsupported));
+    }
     let info = root.prospect_info();
     require(
-        units_valid(&info.prospect_id, true) && units_valid(&info.lobby_name, false),
+        units_valid(&info.prospect_id, true),
         None,
-        "ProspectInfo.identity",
+        "root.prospect_info.prospect_id",
         Value,
     )?;
-    // The two descriptive strings are retained; every other property must be neutral.
     require(
-        info.claimed_account_id.is_empty()
-            && info.claimed_account_character == 0
-            && info.prospect_dt_key.is_empty()
-            && info.faction_mission_dt_key.is_empty()
-            && info.expire_time == 0
-            && info.prospect_state == 0
-            && info.associated_members.is_empty()
-            && info.cost == 0
-            && info.reward == 0
-            && info.difficulty == 0
-            && !info.insurance
-            && !info.no_respawns
-            && info.elapsed_time == 0
-            && info.selected_drop_point == 0
-            && info.custom_settings.is_empty(),
+        units_valid(&info.lobby_name, false),
         None,
-        "ProspectInfo.state",
-        Unsupported,
-    )
+        "root.prospect_info.lobby_name",
+        Value,
+    )?;
+    // Only the two descriptive strings carry over. Report the first non-neutral
+    // field in schema order using static identifiers independent of source values.
+    for (neutral, field) in [
+        (
+            info.claimed_account_id.is_empty(),
+            "root.prospect_info.claimed_account_id",
+        ),
+        (
+            info.claimed_account_character == 0,
+            "root.prospect_info.claimed_account_character",
+        ),
+        (
+            info.prospect_dt_key.is_empty(),
+            "root.prospect_info.prospect_dt_key",
+        ),
+        (
+            info.faction_mission_dt_key.is_empty(),
+            "root.prospect_info.faction_mission_dt_key",
+        ),
+        (info.expire_time == 0, "root.prospect_info.expire_time"),
+        (
+            info.prospect_state == 0,
+            "root.prospect_info.prospect_state",
+        ),
+        (
+            info.associated_members.is_empty(),
+            "root.prospect_info.associated_members",
+        ),
+        (info.cost == 0, "root.prospect_info.cost"),
+        (info.reward == 0, "root.prospect_info.reward"),
+        (info.difficulty == 0, "root.prospect_info.difficulty"),
+        (!info.insurance, "root.prospect_info.insurance"),
+        (!info.no_respawns, "root.prospect_info.no_respawns"),
+        (info.elapsed_time == 0, "root.prospect_info.elapsed_time"),
+        (
+            info.selected_drop_point == 0,
+            "root.prospect_info.selected_drop_point",
+        ),
+        (
+            info.custom_settings.is_empty(),
+            "root.prospect_info.custom_settings",
+        ),
+    ] {
+        require(neutral, None, field, Unsupported)?;
+    }
+    Ok(())
 }
 
 /// Check the original header, including index and both kinds of GUID extension.

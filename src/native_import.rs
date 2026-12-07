@@ -347,7 +347,9 @@ impl fmt::Display for SemanticImportError {
         write!(
             f,
             "{} {:?}: field {}, recorder {:?}",
-            if self.field.starts_with("c001_owners.") {
+            if self.field.starts_with("root.") && self.category != SemanticImportCategory::Header {
+                "C001 fixture import"
+            } else if self.field.starts_with("c001_owners.") {
                 "C001 authored owner import"
             } else {
                 "C001 inert import"

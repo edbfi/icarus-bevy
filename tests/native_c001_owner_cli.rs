@@ -210,6 +210,56 @@ fn creation_dry_run_and_autosave_keep_source_receipt_without_source_files() {
 }
 
 #[test]
+fn rejected_prospect_field_is_redacted_and_preserves_source_and_destination() {
+    let _guard = FIXTURE_LOCK.lock().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let mut fixture = inputs(root.path());
+    let private_value = "AuthoredPrivateAccount";
+    fixture.info.push(fixture::Tag::text(
+        "ClaimedAccountID",
+        "StrProperty",
+        &fixture::units(private_value),
+    ));
+    fixture.rebuild_source();
+    let source = root.path().join("source.json");
+    fs::write(&source, &fixture.envelope).unwrap();
+    fs::write(
+        root.path().join("bindings.json"),
+        serde_json::to_vec(&fixture.bindings).unwrap(),
+    )
+    .unwrap();
+    let destination = root.path().join("world");
+    for existing in [false, true] {
+        if existing {
+            fs::create_dir(&destination).unwrap();
+            fs::write(destination.join("sentinel"), b"unchanged").unwrap();
+        }
+        for dry_run in [false, true] {
+            let output = execute(&mut command(root.path(), dry_run));
+            assert!(!output.status.success());
+            assert!(output.stdout.is_empty());
+            private_safe(&output);
+            let fatal: Value = serde_json::from_slice(&output.stderr).unwrap();
+            assert_eq!(fatal["event"], "fatal");
+            let diagnostic = fatal["error"].as_str().unwrap();
+            assert!(diagnostic.contains(
+                "Unsupported: field root.prospect_info.claimed_account_id, recorder None"
+            ));
+            assert!(!diagnostic.contains(private_value));
+            assert_eq!(fs::read(&source).unwrap(), fixture.envelope);
+            if existing {
+                assert_eq!(
+                    files(&destination),
+                    BTreeMap::from([("sentinel".into(), b"unchanged".to_vec())])
+                );
+            } else {
+                assert!(!destination.exists());
+            }
+        }
+    }
+}
+
+#[test]
 fn invalid_final_binding_never_touches_absent_or_existing_destination() {
     let _guard = FIXTURE_LOCK.lock().unwrap();
     for existing in [false, true] {
