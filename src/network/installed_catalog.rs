@@ -316,11 +316,13 @@ fn configured_pak_root(
     open_error: Option<io::ErrorKind>,
     working_directory: impl FnOnce() -> io::Result<PathBuf>,
 ) -> Result<Option<PathBuf>> {
-    // Include the working directory without expanding any directory symlinks.
-    let mut candidate = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
+    // Keep a directly named slot relative: its install can be searchable
+    // from the working directory even when an ancestor is inaccessible.
+    // Shorter spellings need the working directory to identify the slot.
+    let mut candidate = if path.is_relative() && official_pak_directory(path).is_none() {
         working_directory().map_or_else(|_| path.to_path_buf(), |directory| directory.join(path))
+    } else {
+        path.to_path_buf()
     };
     // A receipt can recover a missing public file. Retain the longstanding
     // direct managed-slot spelling with a directory suffix. For aliases,

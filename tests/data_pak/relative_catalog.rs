@@ -1,4 +1,9 @@
-use std::{fs, os::unix::fs::symlink, path::Path, process::Command};
+use std::{
+    fs,
+    os::unix::fs::{PermissionsExt, symlink},
+    path::Path,
+    process::Command,
+};
 
 use icarus_bevy::{
     authored_world_bootstrap::AuthoredWorldBootstrap,
@@ -20,6 +25,13 @@ fn relative_managed_catalog_keeps_direct_suffix_spellings() {
     if let Some(case) = std::env::var_os(CASE) {
         let (network, path, state): (NetworkConfig, String, std::path::PathBuf) =
             serde_json::from_slice(case.as_encoded_bytes()).unwrap();
+        // The child has already entered the install. Relative opens can still
+        // succeed after an ancestor becomes unsearchable by absolute name.
+        if path == OFFICIAL_DATA_PAK {
+            fs::set_permissions(&state, fs::Permissions::from_mode(0o000)).unwrap();
+            assert!(fs::File::open(&path).is_ok());
+            assert!(fs::File::open("install.json").is_ok());
+        }
         let results = ["", "/", "/."].map(|suffix| {
             let path = format!("{path}{suffix}");
             if !suffix.is_empty() {
@@ -50,15 +62,24 @@ fn relative_managed_catalog_keeps_direct_suffix_spellings() {
             );
             assert_eq!(growth, &Ok(1), "{results:?}");
         }
+        if path == OFFICIAL_DATA_PAK {
+            fs::remove_file("install.json").unwrap();
+            let config = NetworkConfig {
+                data_pak: Some(path.into()),
+                ..network
+            };
+            assert!(data_tables(&config).unwrap().is_some());
+            prepare_run_in_data_dir(&config, peer_lab_config(&config), 30, &state).unwrap();
+        }
         return;
     }
 
     let temp = tempfile::tempdir().unwrap();
-    let state = temp.path();
+    let state = temp.path().join("server-state");
     let official = state.join(OFFICIAL_DIR);
     let pak = official.join(OFFICIAL_DATA_PAK);
     let data = pak.parent().unwrap();
-    let payload = state.join("shared-payload");
+    let payload = temp.path().join("shared-payload");
     fs::create_dir_all(data.parent().unwrap()).unwrap();
     fs::create_dir(&payload).unwrap();
     symlink(payload, data).unwrap();
@@ -79,7 +100,7 @@ fn relative_managed_catalog_keeps_direct_suffix_spellings() {
         &FreshPlayerValues::default(),
     )
     .unwrap();
-    let gameplay = state.join("authored.json");
+    let gameplay = temp.path().join("authored.json");
     fs::write(&gameplay, serde_json::to_vec(&recipe).unwrap()).unwrap();
     let network = NetworkConfig {
         release_profile: Some(release),
@@ -103,9 +124,10 @@ fn relative_managed_catalog_keeps_direct_suffix_spellings() {
     let runs = [
         ("Icarus", "Content/Data/data.pak"),
         ("Icarus/Content", "Data/data.pak"),
+        ("", OFFICIAL_DATA_PAK),
     ]
     .map(|(cwd, path)| {
-        let case = serde_json::to_string(&(&network, path, state)).unwrap();
+        let case = serde_json::to_string(&(&network, path, &state)).unwrap();
         let output = Command::new(std::env::current_exe().unwrap())
             .current_dir(official.join(cwd))
             .env(CASE, case)
@@ -115,6 +137,9 @@ fn relative_managed_catalog_keeps_direct_suffix_spellings() {
             ])
             .output()
             .unwrap();
+        if path == OFFICIAL_DATA_PAK {
+            fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+        }
         (
             cwd,
             output.status,
