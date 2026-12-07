@@ -4,7 +4,7 @@
 //! `authored_controller_leave`, consumption and, in one scenario,
 //! `player_inventory_projection`), driven as `icarus-server run` drives
 //! them: an authored configuration file, `ConfigOptions::resolve`,
-//! `network::prepare_run_with_tick_hz`, the Bevy app with its installed
+//! `network::prepare_run_in_data_dir`, the Bevy app with its installed
 //! systems, the run loop's save passes against the durable store, `run`'s
 //! shutdown (admission stop, bridge drain, teardown, final save), and a
 //! second start that reads everything back from the data directory.
@@ -346,7 +346,7 @@ enum SnapshotMode {
 
 /// One server process, as `run` starts, steps and stops it, through the same
 /// library calls in the same order. Not covered here: CLI parsing, the
-/// private leave proof, official data discovery (the pak is configured),
+/// private leave proof, automatic official data discovery (the pak or row catalog is selected explicitly),
 /// `--max-ticks`/compressed time, `NativeHosting` (Steam advert, start,
 /// activation, membership publication and stop), the SIGINT/SIGTERM handler,
 /// run-record printing, clamped-frame and tick metrics, and the periodic
@@ -437,13 +437,20 @@ impl Server {
         snapshot_mode: SnapshotMode,
         reserved_port: Option<UdpSocket>,
     ) -> anyhow::Result<Self> {
-        assert!(config.network.enabled && config.network.data_pak.is_some());
-        let (mut prepared, players) = network::prepare_run_with_tick_hz(
+        assert!(config.network.enabled);
+        let (mut prepared, players) = network::prepare_run_in_data_dir(
             &config.network,
             network::peer_lab_config(&config.network),
             config.tick_hz,
+            &config.data_dir,
         )
         .unwrap();
+        if config.network.installed_row_catalog {
+            assert!(matches!(
+                prepared.as_ref().unwrap().installed_catalog,
+                Some(network::InstalledCatalogKind::Rows)
+            ));
+        }
         prepared
             .as_mut()
             .unwrap()
@@ -2396,14 +2403,29 @@ fn current_release_checkpoint_restores_after_restart_and_rejoin() {
 
 #[test]
 fn current_release_acknowledged_bag_change_survives_shutdown_and_rejoin() {
+    check_current_release_bag_rejoin(false);
+}
+
+/// Reopen the same store using installed row identities after removing the pak.
+#[test]
+fn current_release_acknowledged_bag_change_survives_catalog_only_rejoin() {
+    check_current_release_bag_rejoin(true);
+}
+
+fn check_current_release_bag_rejoin(catalog_only: bool) {
     let release = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
     let inputs = Inputs::with_release(true, None, &release);
+    let pin = ReleaseProfile::load(&release).unwrap().pin;
+    assert_eq!(pin.build_id, 27_051_353, "REL-3.0.39");
     assert_eq!(inputs.network_version, 3_722_109_934, "REL-3.0.39");
     assert!(inputs.leave.is_none());
     let key = PlayerKey::new(ACCOUNT, SLOT).unwrap();
     let limit = Duration::from_secs(5);
     let expected_bag = (bag_literal(2), 2 * WATER_ITEM_WEIGHT + RATION_ITEM_WEIGHT);
 
+    let mut config = Server::resolve_config(&inputs.config);
+    assert!(!config.network.installed_row_catalog);
+    assert!(config.network.data_pak.as_ref().unwrap().is_file());
     let mut server = Server::start(&inputs.config);
     assert!(!server.reopened);
     let mut client = enter(&mut server, &inputs, limit);
@@ -2527,13 +2549,31 @@ fn current_release_acknowledged_bag_change_survives_shutdown_and_rejoin() {
     drop(client);
     assert_eq!(stopped.save_failures, 0);
     assert_eq!(stopped.record["sessions"]["closed_by_shutdown"], 1);
-    assert_eq!(
-        stopped.players.written_under().unwrap().build_id,
-        27_051_353
-    );
+    assert_eq!(stopped.players.written_under(), Some(&pin));
     assert_eq!(stopped.players.projection(key), Some(before_shutdown));
 
-    let mut server = Server::start(&inputs.config);
+    let mut server = if catalog_only {
+        let official = config.data_dir.join(network::OFFICIAL_DIR);
+        std::fs::create_dir(&official).unwrap();
+        let staged_pak = config.network.data_pak.take().unwrap();
+        let bytes = std::fs::read(&staged_pak).unwrap();
+        network::publish_official_row_catalog(
+            &official,
+            &staged_pak,
+            crate::pak_writer::official_install_record(&bytes, &pin),
+        )
+        .unwrap();
+        let installed_pak = official.join(network::OFFICIAL_DATA_PAK);
+        std::fs::remove_file(&installed_pak).unwrap();
+        assert!(!staged_pak.exists());
+        assert!(!installed_pak.exists());
+        assert!(official.join(network::OFFICIAL_ROW_CATALOG).is_file());
+
+        config.network.installed_row_catalog = true;
+        Server::try_start_config(&config, None, SnapshotMode::Durable, None).unwrap()
+    } else {
+        Server::start(&inputs.config)
+    };
     assert!(server.reopened);
     assert_eq!(server.stored(key), Some(before_shutdown));
     assert_eq!(
@@ -2557,7 +2597,9 @@ fn current_release_acknowledged_bag_change_survives_shutdown_and_rejoin() {
         Some(edited_inventory)
     );
     assert!(server.sessions().controller_leave.is_none());
-    assert_eq!(server.shutdown().save_failures, 0);
+    let stopped = server.shutdown();
+    assert_eq!(stopped.save_failures, 0);
+    assert_eq!(stopped.players.written_under(), Some(&pin));
 }
 
 /// Scenario 1: entry in stock order, a walk with acknowledgements, a normal
