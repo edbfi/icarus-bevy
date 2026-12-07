@@ -371,7 +371,10 @@ pub fn run_cli() -> std::process::ExitCode {
             let mut fatal = json!({"event": "fatal", "error": if private_proof {
                 "private leave proof failed".to_owned()
             } else { format!("{error:#}") }});
-            if !private_proof && let Some(rejection) = error.downcast_ref::<ImportRejection>() {
+            if !private_proof
+                && let Some(rejection) = error.downcast_ref::<ImportRejection>()
+                && !rejection.issues.is_empty()
+            {
                 fatal["issues"] = json!(rejection.issues);
             }
             eprintln!("{fatal}");

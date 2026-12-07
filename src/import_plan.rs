@@ -501,7 +501,7 @@ pub struct ImportIssueReport {
 }
 
 impl ImportIssueReport {
-    fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.issues.is_empty() && self.omitted == 0
     }
 }
