@@ -23,6 +23,20 @@ fn explicit_rows(official: &Path, profile: &ReleaseProfile) -> Result<Vec<String
 }
 
 #[test]
+fn catalog_surveys_the_table_groups_used_for_join_and_restore() {
+    for table in crate::gameplay_profile::FRESH_JOIN_TABLES
+        .iter()
+        .chain(&crate::network::INVENTORY_RESTORE_TABLES)
+        .chain(&crate::network::STAT_RESTORE_TABLES)
+    {
+        assert!(
+            RUNTIME_ROW_TABLES.contains(table),
+            "unsurveyed table {table}"
+        );
+    }
+}
+
+#[test]
 fn explicit_pak_without_install_metadata_needs_only_directory_search_access() {
     use std::os::unix::fs::PermissionsExt;
 
@@ -193,6 +207,31 @@ fn interrupted_publication_preserves_the_receipt_selected_install_until_commit()
                 directory.sync_all().unwrap();
                 drop(directory);
                 old_visible();
+                let directory = exclusive(&official);
+                fs::rename(&staged, &pak).unwrap();
+                sync_parent(&pak).unwrap();
+                drop(directory);
+                old_visible();
+
+                if matches!(existing, Some(InstalledCatalogKind::Rows)) && had_pak && stop == Pak {
+                    // Return to the original build while another receipt is still pending.
+                    fs::write(&staged, &old).unwrap();
+                    publish_official_row_catalog(&official, &staged, old_source.clone()).unwrap();
+                    assert_eq!(installed_rows(&official, &old_profile).unwrap(), ["Old"]);
+                    assert_eq!(explicit_rows(&official, &old_profile).unwrap(), ["Old"]);
+                    assert!(!official.join(INSTALL_TRANSACTION).exists());
+                } else {
+                    let directory = exclusive(&official);
+                    publish_official_file(
+                        alternate.receipt,
+                        &official.join(OFFICIAL_INSTALL_RECORD),
+                    )
+                    .unwrap();
+                    directory.sync_all().unwrap();
+                    drop(directory);
+                    assert_eq!(installed_rows(&official, &new_profile).unwrap(), ["Other"]);
+                    assert_eq!(explicit_rows(&official, &new_profile).unwrap(), ["Other"]);
+                }
             }
 
             fs::write(&staged, &new).unwrap();
