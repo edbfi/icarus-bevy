@@ -344,17 +344,26 @@ pub struct SemanticImportError {
 }
 impl fmt::Display for SemanticImportError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let shared_root = (self.field.starts_with("root.")
+            && self.category != SemanticImportCategory::Header)
+            || matches!(
+                (self.field, self.category),
+                (
+                    "Version" | "LobbyPrivacy",
+                    SemanticImportCategory::Unsupported
+                ) | ("ProspectMapName", SemanticImportCategory::Value)
+            );
+        let adapter = if shared_root {
+            "C001 fixture import"
+        } else if self.field.starts_with("c001_owners.") {
+            "C001 authored owner import"
+        } else {
+            "C001 inert import"
+        };
         write!(
             f,
-            "{} {:?}: field {}, recorder {:?}",
-            if self.field.starts_with("c001_owners.") {
-                "C001 authored owner import"
-            } else {
-                "C001 inert import"
-            },
-            self.category,
-            self.field,
-            self.recorder_index
+            "{adapter} {:?}: field {}, recorder {:?}",
+            self.category, self.field, self.recorder_index
         )
     }
 }
