@@ -94,11 +94,14 @@ In priority order.
    On the 3.0.39 server build 27051353, one dispatch wrapper calls a helper
    that copies 24 bytes into a stack argument. On the modeled normal-return
    path the wrapper passes that destination to removal (F-1344). F-1260 and
-   F-1301 cover the older build 25621760. Trace final argument values through
-   the unresolved tail target, value-producing call and remaining opaque
-   callees. Establish branch feasibility, object identity, aliases, lifetimes,
-   remaining definitions, native element storage, the ABI and the comparator's
-   operands and receiver.
+   F-1301 cover the older build 25621760. On build 27051353 the continuation's
+   tail tests the destination field at offset 4 for zero. The value-producing
+   call uses a 24-byte slot stride on one path. Both exits of its final
+   observed branch leave the recorded span before a return (F-1354).
+   Follow the successors of both tests and the remaining opaque callees to
+   determine the final argument values. Establish branch feasibility, object
+   identity, aliases, lifetimes, remaining definitions, native element storage,
+   the ABI and the comparator's operands and receiver.
    Candidates F-920/F-927/F-929, the older list/base join F-1195 and lifecycle
    findings F-930/F-937/F-940/F-931 guide the remaining work. All-or-nothing
    import also needs overrides, native owner and subclass bindings, and
