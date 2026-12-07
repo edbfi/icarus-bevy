@@ -74,7 +74,8 @@ impl HostingConfig {
             "hosting requires a pinned release and fresh authored world"
         );
         ensure!(
-            network.data_pak.is_some() && network.authored_gameplay.is_some(),
+            (network.data_pak.is_some() || network.installed_row_catalog)
+                && network.authored_gameplay.is_some(),
             "hosting requires protocol catalog and authored gameplay"
         );
         ensure!(

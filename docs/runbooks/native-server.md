@@ -5,14 +5,14 @@
 ## Run
 
 Toolchain F-879; anonymous identities: app 2089300 (F-828, F-831).
-`network.data_pak`: configured or installed default; both need
-`network.authored_gameplay` (F-993); without both, stats are 0 and a stock
-client cannot walk (F-1157). `network_listening`: `data_pak`,
-`data_pak_source` (`configured`/`installed`). Install:
+The server takes protocol row identities from the installed catalog or an
+explicit `network.data_pak`. Gameplay values come from
+`network.authored_gameplay` (F-993). Without these inputs, fresh-player
+stats default to zero and a stock client cannot walk (F-1157).
+Install the identities for the pinned server build with
 
 ```bash
 target/release/icarus-server install-official-data --data-dir /var/lib/icarus-native
-# -> /var/lib/icarus-native/official/Icarus/Content/Data/data.pak and install.json
 ```
 
 Run that command from the repository root, because the default
@@ -24,13 +24,26 @@ A failed pin check leaves the destination untouched.
 
 After an official update, qualify and pin `config/release.toml` to the fetched
 build before rerunning. Set `network.release_profile` to that profile when
-using the installed catalog. Startup checks the receipt against this profile and
-verifies the relative path, byte count and SHA-256 against
-`official/install.json` before using its row identities. A stale or incomplete
-installation fails before the network listener opens. Rerun the installer with
-the same release profile as the server. An explicit `network.data_pak` selects
-an operator-supplied catalog (F-1334). Player persistence and authenticated
-hosting require an explicit `network.data_pak` when the configuration is loaded.
+using the installed catalog. Under `official/`, the installer writes
+`row-identities.json`, the verified `Icarus/Content/Data/data.pak` and
+`install.json`. The catalog records table presence and row names in source
+order. Startup checks the release, source identity, catalog size and SHA-256
+against the receipt. It can start with the source pak unavailable. During a
+refresh, the receipt selects the previous installation until the replacement
+receipt commits. After an interruption, rerun the installer to finish the
+refresh. If startup reports a digest mismatch, reinstall for the same release.
+
+Existing installations with a pak and the earlier receipt format can still
+use the verified pak (F-1334). An explicit `network.data_pak` selects a pak.
+If it points to the installer’s compatibility pak, startup checks the installed
+receipt and uses the version it identifies, including after an interrupted
+refresh. For player persistence or authenticated hosting,
+select a source in the configuration by setting either
+`network.installed_row_catalog = true` or `network.data_pak`. The
+`network_listening` event reports the catalog path in `row_identity_catalog`
+when startup uses projected rows, including when a refresh preserves the
+selected version under a temporary name. For pak-backed startup it reports the path
+in `data_pak` and the source in `data_pak_source` (`configured` or `installed`).
 Fetch: `icarus-fetch --app 2089300 --file PATH --out DIR`; list: `--list`.
 
 ```bash
@@ -140,7 +153,8 @@ All actions must settle without failure under the
 | `session_timeout_seconds` | `30`; idle/delivery/friends query, 1..=600 s |
 | `release_profile` | `"config/release.toml"`; complete qualified [profile](../architecture.md#release-tracking) |
 | `data_pak` | `"/path/to/data.pak"`; protocol row identities |
-| `authored_gameplay` | `"/path/to/gameplay.json"`; required with either pak |
+| `installed_row_catalog` | `true` selects the installer-generated catalog under the server data directory. Omit `data_pak` when using this setting. |
+| `authored_gameplay` | `"/path/to/gameplay.json"`; required with either identity source |
 | `join_password` | unset; never printed ([rules](network-readiness.md#join-password)) |
 
 

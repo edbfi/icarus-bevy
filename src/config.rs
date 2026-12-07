@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::experimental::admission::JoinPassword;
 
-const MAX_CONFIG_BYTES: u64 = 64 * 1024;
+pub(crate) const MAX_CONFIG_BYTES: u64 = 64 * 1024;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -187,8 +187,13 @@ pub struct NetworkConfig {
     /// their indices (saved session flags; F-830).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub data_pak: Option<PathBuf>,
-    /// Independently authored gameplay JSON, required when a data pak supplies
-    /// protocol row identities. Never an export of packaged gameplay values.
+    /// Use the verified row identities installed under the server data
+    /// directory. Hosting and player persistence require an explicit choice
+    /// between this setting and `data_pak`.
+    #[serde(skip_serializing_if = "is_false")]
+    pub installed_row_catalog: bool,
+    /// Independently authored gameplay JSON, required with protocol row
+    /// identities. Never an export of packaged gameplay values.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub authored_gameplay: Option<PathBuf>,
     /// Independently authored, strict JSON declaration for schema-4/7/11 native
@@ -285,6 +290,7 @@ impl Default for NetworkConfig {
             begin_timeout_seconds: 0,
             release_profile: None,
             data_pak: None,
+            installed_row_catalog: false,
             authored_gameplay: None,
             authored_replication: None,
             connected_player_records: true,
@@ -346,6 +352,15 @@ pub const LEVEL_VISIBILITY_ACTORS_GATED: &str = "network.level_visibility_actors
 impl NetworkConfig {
     pub fn validate(&self) -> Result<()> {
         ensure!(
+            !self.installed_row_catalog || self.data_pak.is_none(),
+            "network.installed_row_catalog conflicts with network.data_pak"
+        );
+        ensure!(
+            !self.installed_row_catalog
+                || (self.release_profile.is_some() && self.authored_gameplay.is_some()),
+            "network.installed_row_catalog requires a release profile and authored gameplay"
+        );
+        ensure!(
             !self.authored_controller_leave || self.player_persistence.is_some(),
             "network.authored_controller_leave requires player persistence"
         );
@@ -403,7 +418,7 @@ impl NetworkConfig {
             ensure!(
                 self.release_profile.is_some()
                     && self.authored_gameplay.is_some()
-                    && self.data_pak.is_some()
+                    && (self.data_pak.is_some() || self.installed_row_catalog)
                     && self.authored_world.is_some(),
                 "player persistence requires release, authored world, gameplay and protocol catalog"
             );
@@ -661,6 +676,42 @@ fn is_false(value: &bool) -> bool {
 
 fn is_zero(value: &u64) -> bool {
     *value == 0
+}
+
+#[cfg(test)]
+mod installed_row_catalog_config_tests {
+    use super::*;
+
+    #[test]
+    fn installed_row_catalog_rejects_an_explicit_pak() {
+        let config = NetworkConfig {
+            release_profile: Some("authored-release.toml".into()),
+            authored_gameplay: Some("authored.json".into()),
+            data_pak: Some("authored.pak".into()),
+            installed_row_catalog: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            config.validate().unwrap_err().to_string(),
+            "network.installed_row_catalog conflicts with network.data_pak"
+        );
+    }
+
+    #[test]
+    fn installed_row_catalog_requires_both_release_and_authored_gameplay() {
+        for (release, gameplay) in [(true, false), (false, true), (false, false)] {
+            let config = NetworkConfig {
+                release_profile: release.then(|| "authored-release.toml".into()),
+                authored_gameplay: gameplay.then(|| "authored.json".into()),
+                installed_row_catalog: true,
+                ..Default::default()
+            };
+            assert_eq!(
+                config.validate().unwrap_err().to_string(),
+                "network.installed_row_catalog requires a release profile and authored gameplay"
+            );
+        }
+    }
 }
 
 #[cfg(test)]

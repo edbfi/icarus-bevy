@@ -66,18 +66,18 @@
 use std::{
     collections::BTreeMap,
     net::{SocketAddr, SocketAddrV4},
-    os::fd::OwnedFd,
     path::Path,
 };
 
 use anyhow::{Context, Result, bail, ensure};
 use bevy::prelude::{App, Resource, World};
-use rustix::fs::{FlockOperation, Mode, OFlags};
+#[cfg(test)]
+use rustix::fs::FlockOperation;
 use sha2::{Digest, Sha256};
 
 use crate::{
     config::{NetworkConfig, read_configuration},
-    data_pak::{DataPak, DataTables},
+    data_pak::DataTables,
     experimental::{
         admission::AdmissionPolicy,
         control_messages::ArchiveText,
@@ -120,95 +120,19 @@ use crate::{
     preservation::PreservedSection,
 };
 
-/// The free official ICARUS dedicated server's Steam app (F-828).
-pub const OFFICIAL_SERVER_APP_ID: u32 = 2089300;
-/// Where `install-official-data` puts the official server's files, below
-/// the data directory.
-pub const OFFICIAL_DIR: &str = "official";
-/// The official server's data tables (F-829).
-pub const OFFICIAL_DATA_PAK: &str = "Icarus/Content/Data/data.pak";
+mod installed_catalog;
 
-#[derive(Debug, serde::Deserialize)]
-struct OfficialInstallRecord {
-    app: u32,
-    build_id: u64,
-    file: String,
-    size: u64,
-    sha256: String,
-}
+pub(crate) use installed_catalog::{
+    InstalledCatalogKind, prepare_official_directories, validate_official_profile,
+};
+pub use installed_catalog::{
+    OFFICIAL_DATA_PAK, OFFICIAL_DIR, OFFICIAL_ROW_CATALOG, OFFICIAL_SERVER_APP_ID,
+    publish_official_row_catalog, write_install_record,
+};
+use installed_catalog::{installation_present, open_configured_data_pak, open_installed_catalog};
 
-/// The installer holds an exclusive lock through publication of the pak
-/// and its record. Startup holds a shared lock while it opens the pair.
-pub(crate) fn lock_official_data(official: &Path, operation: FlockOperation) -> Result<OwnedFd> {
-    let directory = rustix::fs::open(
-        official,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .context("open official data directory")?;
-    rustix::fs::flock(&directory, operation).context("lock official data directory")?;
-    Ok(directory)
-}
-
-pub(crate) fn validate_official_profile(profile: &ReleaseProfile) -> Result<()> {
-    ensure!(
-        profile.pin.app_id == OFFICIAL_SERVER_APP_ID,
-        "release profile app_id {} does not match the official server app {}",
-        profile.pin.app_id,
-        OFFICIAL_SERVER_APP_ID
-    );
-    Ok(())
-}
-
-fn open_installed_data_pak(official: &Path, profile: &ReleaseProfile) -> Result<DataPak> {
-    validate_official_profile(profile)?;
-    let _lock = lock_official_data(official, FlockOperation::NonBlockingLockShared)?;
-    let path = official.join(OFFICIAL_DATA_PAK);
-    let record_path = official.join("install.json");
-    let record_text = read_configuration(&record_path).with_context(|| {
-        format!(
-            "read official data install record {}",
-            record_path.display()
-        )
-    })?;
-    let record: OfficialInstallRecord = serde_json::from_str(&record_text)
-        .map_err(|error| crate::json_parse_error("official data install record", error))?;
-    ensure!(
-        record.app == profile.pin.app_id,
-        "official data install app {} does not match release app {}",
-        record.app,
-        profile.pin.app_id
-    );
-    ensure!(
-        record.build_id == profile.pin.build_id,
-        "official data install build {} does not match release build {}",
-        record.build_id,
-        profile.pin.build_id
-    );
-    ensure!(
-        record.file == OFFICIAL_DATA_PAK,
-        "official data install file does not match {}",
-        OFFICIAL_DATA_PAK
-    );
-    DataPak::open_with_digest(&path, Some((record.size, &record.sha256)))
-        .with_context(|| format!("verify official data pak {}", path.display()))
-}
-
-/// Write `record` as `install.json` in `official` durably: a synced
-/// temporary file renamed into place, then the directory synced, so a
-/// crash leaves the old record or the new one, never a partial file.
-/// The installer holds the exclusive catalog lock from the pak rename until this call returns.
-pub fn write_install_record(official: &std::path::Path, record: &serde_json::Value) -> Result<()> {
-    use std::io::Write;
-    let temporary = official.join("install.json.tmp");
-    let mut file = std::fs::File::create(&temporary).context("create install.json.tmp")?;
-    file.write_all(&serde_json::to_vec_pretty(record)?)?;
-    file.sync_all()?;
-    drop(file);
-    std::fs::rename(&temporary, official.join("install.json")).context("publish install.json")?;
-    std::fs::File::open(official)?.sync_all()?;
-    Ok(())
-}
+#[cfg(test)]
+use installed_catalog::{lock_official_data, open_installed_data_pak};
 
 /// The data table whose row order `SessionFlags` indices follow.
 pub const SESSION_FLAGS_TABLE: &str = "D_SessionFlags";
@@ -1772,13 +1696,19 @@ fn validate_runtime_tables(tables: &mut DataTables) -> Result<()> {
 /// a caller can preflight them); `None` when neither is configured. The two
 /// are configured together or not at all.
 pub fn data_tables(network: &NetworkConfig) -> Result<Option<DataTables>> {
-    data_tables_with_catalog(network, DataPak::open)
+    data_tables_with_pin(network, || {
+        Ok(release_profile(network)?.map(|profile| profile.pin))
+    })
 }
 
-fn data_tables_with_catalog(
+fn data_tables_with_pin(
     network: &NetworkConfig,
-    open_catalog: impl FnOnce(&Path) -> Result<DataPak>,
+    release_pin: impl FnOnce() -> Result<Option<ReleasePin>>,
 ) -> Result<Option<DataTables>> {
+    ensure!(
+        !network.installed_row_catalog,
+        "network.installed_row_catalog requires startup with a server data directory"
+    );
     ensure!(
         network.data_pak.is_some() == network.authored_gameplay.is_some(),
         "network.data_pak and network.authored_gameplay must be configured together; packaged gameplay values are not runtime inputs"
@@ -1792,12 +1722,34 @@ fn data_tables_with_catalog(
                 .as_deref()
                 .expect("validated pair");
             let catalog_context = || format!("load network.data_pak {}", path.display());
-            let mut tables = DataTables::runtime_with_catalog(gameplay, || open_catalog(path))
-                .with_context(catalog_context)?;
+            let mut tables = DataTables::runtime_with_catalog(gameplay, || {
+                open_configured_data_pak(path, release_pin)
+            })
+            .with_context(catalog_context)?;
             validate_runtime_tables(&mut tables).with_context(catalog_context)?;
             Ok(tables)
         })
         .transpose()
+}
+
+fn installed_runtime_tables(
+    official: &Path,
+    profile: &ReleaseProfile,
+    projection_required: bool,
+    gameplay: &[u8],
+) -> Result<(DataTables, InstalledCatalogKind)> {
+    let load = || -> Result<_> {
+        let (mut tables, kind) = open_installed_catalog(official, profile, projection_required)?
+            .into_tables(gameplay)?;
+        validate_runtime_tables(&mut tables)?;
+        Ok((tables, kind))
+    };
+    load().with_context(|| {
+        format!(
+            "load installed official data from {}. Verify or refresh it with install-official-data",
+            official.display()
+        )
+    })
 }
 
 /// Everything the pawn open takes from the data tables: its content and the
@@ -1934,6 +1886,7 @@ pub fn bind_authenticated_with_parameters(
 pub struct PreparedSession {
     network: NetworkConfig,
     bound: BoundNetwork,
+    pub(crate) installed_catalog: Option<InstalledCatalogKind>,
     player_context: Option<crate::native_players::PlayerContext>,
     player_context_prepared: bool,
     clock_prepared: bool,
@@ -2070,25 +2023,36 @@ fn prepare_session_with_catalog(
     let profile = release_profile(network)?;
     // The tables run reads are loaded here, so a pak without them fails
     // before the socket binds rather than at the first apply.
-    let tables = data_tables_with_catalog(network, |path| match installed {
-        Some(official) => {
-            let profile = profile
-                .as_ref()
-                .context("installed official data requires network.release_profile")?;
-            open_installed_data_pak(official, profile).with_context(|| {
-                format!(
-                    "load installed official data from {}. Verify or refresh it with install-official-data",
-                    official.display()
-                )
-            })
-        }
-        None => DataPak::open(path),
-    })?;
+    let (tables, installed_catalog) = if let Some(official) = installed {
+        let gameplay_path = network.authored_gameplay.as_deref().context(
+            "network.data_pak and network.authored_gameplay must be configured together; installed row identities also require authored gameplay",
+        )?;
+        let bytes = read_gameplay_bytes(gameplay_path).with_context(|| {
+            format!("load network.authored_gameplay {}", gameplay_path.display())
+        })?;
+        let profile = profile
+            .as_ref()
+            .context("installed official data requires network.release_profile")?;
+        let (tables, kind) =
+            installed_runtime_tables(official, profile, network.installed_row_catalog, &bytes)?;
+        (Some(tables), Some(kind))
+    } else {
+        (
+            data_tables_with_pin(network, || {
+                Ok(profile.as_ref().map(|profile| profile.pin.clone()))
+            })?,
+            None,
+        )
+    };
     ensure!(
         network.player_persistence.is_none(),
         "player persistence requires prepare_run, which prepares the player store"
     );
-    prepare_session_inputs(network, config, profile, tables)
+    let mut session = prepare_session_inputs(network, config, profile, tables)?;
+    if let Some(session) = &mut session {
+        session.installed_catalog = installed_catalog;
+    }
+    Ok(session)
 }
 
 /// Immutable startup result prepared from the same owned bytes used to parse
@@ -2426,9 +2390,28 @@ pub fn prepare_run_with_tick_hz(
     prepare_run_with_catalog(network, config, tick_hz, None)
 }
 
-/// Prepare the runtime and verify the installer receipt when the CLI has
-/// selected the default installed catalog.
-pub(crate) fn prepare_run_with_catalog(
+/// Prepare the runtime without binding listeners or writing stores. An
+/// explicit pak path takes precedence. An installed catalog is selected
+/// automatically for ordinary network sessions, or explicitly for hosting and
+/// persistence with `network.installed_row_catalog`.
+pub fn prepare_run_in_data_dir(
+    network: &NetworkConfig,
+    config: PeerLabConfig,
+    tick_hz: u32,
+    data_dir: &Path,
+) -> Result<(Option<PreparedSession>, Option<PreparedPlayers>)> {
+    let official = data_dir.join(OFFICIAL_DIR);
+    let installed = network.data_pak.is_none()
+        && (network.installed_row_catalog || (network.enabled && installation_present(&official)?));
+    prepare_run_with_catalog(
+        network,
+        config,
+        tick_hz,
+        installed.then_some(official.as_path()),
+    )
+}
+
+fn prepare_run_with_catalog(
     network: &NetworkConfig,
     config: PeerLabConfig,
     tick_hz: u32,
@@ -2439,6 +2422,10 @@ pub(crate) fn prepare_run_with_catalog(
         "invalid authored simulation rate"
     );
     network.validate()?;
+    ensure!(
+        !network.installed_row_catalog || installed.is_some(),
+        "network.installed_row_catalog requires startup with a server data directory"
+    );
     let inventory = network
         .player_inventory
         .as_deref()
@@ -2460,10 +2447,6 @@ pub(crate) fn prepare_run_with_catalog(
             None,
         ));
     }
-    ensure!(
-        installed.is_none(),
-        "player persistence requires explicit network.data_pak"
-    );
     let release_path = network
         .release_profile
         .as_deref()
@@ -2496,14 +2479,22 @@ pub(crate) fn prepare_run_with_catalog(
         .context("player recipe missing")?;
     let bytes = read_gameplay_bytes(gameplay_path)
         .with_context(|| format!("load network.authored_gameplay {}", gameplay_path.display()))?;
-    let catalog_path = network
-        .data_pak
-        .as_deref()
-        .context("player protocol catalog missing")?;
-    let catalog_context = || format!("load network.data_pak {}", catalog_path.display());
-    let mut tables =
-        DataTables::runtime_bytes(catalog_path, &bytes).with_context(catalog_context)?;
-    validate_runtime_tables(&mut tables).with_context(catalog_context)?;
+    let (mut tables, installed_catalog) = if let Some(official) = installed {
+        let (tables, kind) = installed_runtime_tables(official, &profile, true, &bytes)?;
+        (tables, Some(kind))
+    } else {
+        let catalog_path = network
+            .data_pak
+            .as_deref()
+            .context("player protocol catalog missing")?;
+        let catalog_context = || format!("load network.data_pak {}", catalog_path.display());
+        let mut tables = DataTables::runtime_with_catalog_bytes(&bytes, || {
+            open_configured_data_pak(catalog_path, || Ok(Some(profile.pin.clone())))
+        })
+        .with_context(catalog_context)?;
+        validate_runtime_tables(&mut tables).with_context(catalog_context)?;
+        (tables, None)
+    };
     // Session-only: validated for offline reopen too, bound into no digest.
     let projection = player_inventory_projection(network, inventory.as_ref(), &mut tables)?;
     let initial_vitals = fresh_player_vitals(&mut tables)?;
@@ -2568,6 +2559,7 @@ pub(crate) fn prepare_run_with_catalog(
     let session = if network.enabled {
         let mut session = prepare_session_inputs(network, config, Some(profile), Some(tables))?
             .context("player session missing")?;
+        session.installed_catalog = installed_catalog;
         session
             .bound
             .lab
@@ -2932,6 +2924,7 @@ fn prepare_session_inputs(
         .transpose()?;
     let mut prepared = PreparedSession {
         network: network.clone(),
+        installed_catalog: None,
         player_context: None,
         player_context_prepared: false,
         clock_prepared: false,

@@ -1,0 +1,444 @@
+//! Install and verify the protocol row catalog for the pinned server release.
+use std::{
+    fs, io,
+    os::fd::OwnedFd,
+    path::{Path, PathBuf},
+};
+
+#[cfg(test)]
+use anyhow::bail;
+use anyhow::{Context, Result, ensure};
+use rustix::fs::{FlockOperation, Mode, OFlags};
+use sha2::{Digest, Sha256};
+
+use super::{
+    CHARACTER_GROWTH_TABLE, FACTION_MISSIONS_TABLE, INVENTORY_ID_TABLE, INVENTORY_INFO_TABLE,
+    INVENTORY_TABLE, ITEMABLE_TABLE, ITEMS_STATIC_TABLE, MODIFIER_STATES_TABLE,
+    PROSPECT_LIST_TABLE, PROSPECT_STATS_TABLE, QUESTS_TABLE, SESSION_FLAGS_TABLE,
+    STARTING_STATS_TABLE, TAG_QUERIES_TABLE,
+};
+mod directories;
+pub(crate) use directories::prepare_official_directories;
+mod transaction;
+use transaction::{
+    INSTALL_TRANSACTION, ReceiptDigest, begin_publication, finish_publication,
+    previous_catalog_path, receipt_digest, sync_parent,
+};
+
+use crate::{
+    config::{MAX_CONFIG_BYTES, read_configuration},
+    data_pak::{DataPak, DataTables, ProtocolRowCatalog, RowCatalogSource},
+    experimental::release::{ReleasePin, ReleaseProfile},
+};
+
+/// The free official ICARUS dedicated server's Steam app (F-828).
+pub const OFFICIAL_SERVER_APP_ID: u32 = 2089300;
+/// Where `install-official-data` puts the official server's files, below
+/// the data directory.
+pub const OFFICIAL_DIR: &str = "official";
+/// The official server's data tables (F-829).
+pub const OFFICIAL_DATA_PAK: &str = "Icarus/Content/Data/data.pak";
+/// A bounded projection of the official runtime protocol row identities.
+pub const OFFICIAL_ROW_CATALOG: &str = "row-identities.json";
+const OFFICIAL_INSTALL_RECORD: &str = "install.json";
+
+// Keep in step with the production DataTables consumers, including optional
+// restore, inventory and authored prospect tables. Surveyed absence is
+// distinct from the artifact leaving a table out.
+const RUNTIME_ROW_TABLES: &[&str] = &[
+    SESSION_FLAGS_TABLE,
+    FACTION_MISSIONS_TABLE,
+    QUESTS_TABLE,
+    INVENTORY_TABLE,
+    INVENTORY_INFO_TABLE,
+    INVENTORY_ID_TABLE,
+    ITEMS_STATIC_TABLE,
+    ITEMABLE_TABLE,
+    TAG_QUERIES_TABLE,
+    STARTING_STATS_TABLE,
+    CHARACTER_GROWTH_TABLE,
+    crate::pawn_stats::STATS_TABLE,
+    MODIFIER_STATES_TABLE,
+    "D_Decayable",
+    "D_Equippable",
+    "D_Armour",
+    "D_ArmourSets",
+    "D_ArmourSetBonus",
+    "D_Alterations",
+    PROSPECT_LIST_TABLE,
+    PROSPECT_STATS_TABLE,
+];
+
+#[derive(Debug, serde::Deserialize)]
+struct OfficialInstallRecord {
+    app: u32,
+    build_id: u64,
+    file: String,
+    size: u64,
+    sha256: String,
+    #[serde(default, deserialize_with = "present_row_catalog")]
+    catalog: Option<InstalledRowCatalogRecord>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InstalledRowCatalogRecord {
+    file: String,
+    size: u64,
+    sha256: String,
+}
+
+fn present_row_catalog<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Option<InstalledRowCatalogRecord>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    serde::Deserialize::deserialize(deserializer).map(Some)
+}
+
+impl OfficialInstallRecord {
+    fn validate_source_file(&self) -> Result<()> {
+        ensure!(
+            self.file == OFFICIAL_DATA_PAK,
+            "official data install file does not match {}",
+            OFFICIAL_DATA_PAK
+        );
+        Ok(())
+    }
+
+    fn source(&self) -> RowCatalogSource {
+        RowCatalogSource {
+            app: self.app,
+            build_id: self.build_id,
+            size: self.size,
+            sha256: self.sha256.clone(),
+        }
+    }
+}
+
+/// The installer holds an exclusive lock through publication. Startup
+/// holds a shared lock while it opens and verifies the selected pair.
+pub(super) fn lock_official_data(official: &Path, operation: FlockOperation) -> Result<OwnedFd> {
+    let directory = rustix::fs::open(
+        official,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .context("open official data directory")?;
+    rustix::fs::flock(&directory, operation).context("lock official data directory")?;
+    Ok(directory)
+}
+
+pub(crate) fn validate_official_profile(profile: &ReleaseProfile) -> Result<()> {
+    ensure!(
+        profile.pin.app_id == OFFICIAL_SERVER_APP_ID,
+        "release profile app_id {} does not match the official server app {}",
+        profile.pin.app_id,
+        OFFICIAL_SERVER_APP_ID
+    );
+    Ok(())
+}
+
+pub(super) enum InstalledCatalog {
+    Pak(DataPak),
+    Rows(ProtocolRowCatalog),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum InstalledCatalogKind {
+    Pak,
+    Rows,
+}
+
+impl InstalledCatalogKind {
+    fn public_path(self, official: &Path) -> PathBuf {
+        official.join(match self {
+            Self::Pak => OFFICIAL_DATA_PAK,
+            Self::Rows => OFFICIAL_ROW_CATALOG,
+        })
+    }
+
+    fn backup_path(self, official: &Path) -> PathBuf {
+        self.public_path(official).with_file_name(match self {
+            Self::Pak => ".previous-data.pak",
+            Self::Rows => ".previous-row-identities.json",
+        })
+    }
+}
+
+impl InstalledCatalog {
+    pub(super) fn into_tables(self, gameplay: &[u8]) -> Result<(DataTables, InstalledCatalogKind)> {
+        match self {
+            Self::Pak(pak) => Ok((
+                DataTables::runtime_with_catalog_bytes(gameplay, || Ok(pak))?,
+                InstalledCatalogKind::Pak,
+            )),
+            Self::Rows(catalog) => Ok((
+                DataTables::runtime_catalog_bytes(catalog, gameplay)?,
+                InstalledCatalogKind::Rows,
+            )),
+        }
+    }
+}
+
+fn path_present(path: &Path) -> Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error).with_context(|| format!("inspect {}", path.display())),
+    }
+}
+
+pub(super) fn installation_present(official: &Path) -> Result<bool> {
+    Ok(path_present(&official.join(OFFICIAL_ROW_CATALOG))?
+        || path_present(&official.join(OFFICIAL_INSTALL_RECORD))?
+        || official.join(OFFICIAL_DATA_PAK).is_file())
+}
+
+fn read_installed_receipt(
+    official: &Path,
+    pin: Option<&ReleasePin>,
+) -> Result<(OfficialInstallRecord, ReceiptDigest)> {
+    let record_path = official.join(OFFICIAL_INSTALL_RECORD);
+    let record_text = read_configuration(&record_path).with_context(|| {
+        format!(
+            "read official data install record {}",
+            record_path.display()
+        )
+    })?;
+    let record: OfficialInstallRecord = serde_json::from_str(&record_text)
+        .map_err(|error| crate::json_parse_error("official data install record", error))?;
+    let app_id = pin.map_or(OFFICIAL_SERVER_APP_ID, |pin| pin.app_id);
+    ensure!(
+        app_id == OFFICIAL_SERVER_APP_ID && record.app == app_id,
+        "official data install app {} does not match release app {app_id} or the official server",
+        record.app,
+    );
+    if let Some(pin) = pin {
+        ensure!(
+            record.build_id == pin.build_id,
+            "official data install build {} does not match release build {}",
+            record.build_id,
+            pin.build_id
+        );
+    }
+    record.validate_source_file()?;
+    Ok((record, receipt_digest(record_text.as_bytes())))
+}
+
+fn official_pak_directory(path: &Path) -> Option<&Path> {
+    let official = path.ancestors().nth(4)?;
+    (official.ends_with(OFFICIAL_DIR) && path.ends_with(OFFICIAL_DATA_PAK)).then_some(official)
+}
+
+/// Keep explicit choice of pak-backed tables. The compatibility path is
+/// receipt-selected whenever installed metadata exists, including across a
+/// failed refresh. An ordinary operator-supplied path remains independent.
+pub(super) fn open_configured_data_pak(
+    path: &Path,
+    release_pin: impl FnOnce() -> Result<Option<ReleasePin>>,
+) -> Result<DataPak> {
+    let resolved;
+    let official = if let Some(official) = official_pak_directory(path) {
+        official
+    } else {
+        resolved = fs::canonicalize(path).ok();
+        let Some(official) = resolved.as_deref().and_then(official_pak_directory) else {
+            return DataPak::open(path);
+        };
+        official
+    };
+    let _lock = lock_official_data(official, FlockOperation::NonBlockingLockShared)?;
+    if !path_present(&official.join(OFFICIAL_INSTALL_RECORD))?
+        && !path_present(&official.join(INSTALL_TRANSACTION))?
+        && !path_present(&official.join(OFFICIAL_ROW_CATALOG))?
+    {
+        return DataPak::open(path);
+    }
+    let pin = release_pin()?;
+    let (record, receipt) = read_installed_receipt(official, pin.as_ref())?;
+    let kind = InstalledCatalogKind::Pak;
+    let path = previous_catalog_path(official, receipt, kind)?
+        .unwrap_or_else(|| kind.public_path(official));
+    open_receipt_pak(&path, &record)
+}
+
+fn open_receipt_pak(path: &Path, record: &OfficialInstallRecord) -> Result<DataPak> {
+    DataPak::open_with_digest(path, Some((record.size, &record.sha256)))
+        .with_context(|| format!("verify official data pak {}", path.display()))
+}
+
+pub(super) fn open_installed_catalog(
+    official: &Path,
+    profile: &ReleaseProfile,
+    projection_required: bool,
+) -> Result<InstalledCatalog> {
+    validate_official_profile(profile)?;
+    let _lock = lock_official_data(official, FlockOperation::NonBlockingLockShared)?;
+    let (record, receipt) = read_installed_receipt(official, Some(&profile.pin))?;
+    let kind = if record.catalog.is_some() {
+        InstalledCatalogKind::Rows
+    } else {
+        InstalledCatalogKind::Pak
+    };
+    let previous = previous_catalog_path(official, receipt, kind)?;
+    if let Some(catalog) = &record.catalog {
+        ensure!(
+            catalog.file == OFFICIAL_ROW_CATALOG,
+            "installed row catalog file does not match {OFFICIAL_ROW_CATALOG}"
+        );
+        let path = previous.unwrap_or_else(|| kind.public_path(official));
+        return ProtocolRowCatalog::load(
+            &path,
+            (catalog.size, &catalog.sha256),
+            &record.source(),
+            RUNTIME_ROW_TABLES,
+        )
+        .map(InstalledCatalog::Rows)
+        .with_context(|| format!("verify installed row catalog {}", path.display()));
+    }
+    ensure!(
+        !projection_required
+            && (previous.is_some() || !path_present(&official.join(OFFICIAL_ROW_CATALOG))?),
+        "official data install record has no row catalog; refresh with install-official-data"
+    );
+    let path = previous.unwrap_or_else(|| kind.public_path(official));
+    open_receipt_pak(&path, &record).map(InstalledCatalog::Pak)
+}
+
+#[cfg(test)]
+pub(super) fn open_installed_data_pak(
+    official: &Path,
+    profile: &ReleaseProfile,
+) -> Result<DataPak> {
+    match open_installed_catalog(official, profile, false)? {
+        InstalledCatalog::Pak(pak) => Ok(pak),
+        InstalledCatalog::Rows(_) => bail!("expected a legacy pak installation"),
+    }
+}
+
+fn stage_official_file(
+    official: &Path,
+    prefix: &str,
+    bytes: &[u8],
+) -> Result<tempfile::NamedTempFile> {
+    use std::{io::Write, os::unix::fs::PermissionsExt};
+    let mut file = tempfile::Builder::new()
+        .prefix(prefix)
+        .permissions(fs::Permissions::from_mode(0o644))
+        .tempfile_in(official)
+        .with_context(|| format!("stage {prefix} in {}", official.display()))?;
+    file.write_all(bytes)?;
+    file.as_file().sync_all()?;
+    Ok(file)
+}
+
+fn stage_install_record(
+    official: &Path,
+    record: &serde_json::Value,
+) -> Result<(tempfile::NamedTempFile, ReceiptDigest)> {
+    let bytes = serde_json::to_vec_pretty(record)?;
+    ensure!(
+        bytes.len() as u64 <= MAX_CONFIG_BYTES,
+        "official data install record exceeds 64 KiB"
+    );
+    let file = stage_official_file(official, ".install-record-", &bytes)?;
+    Ok((file, receipt_digest(&bytes)))
+}
+
+fn publish_official_file(file: tempfile::NamedTempFile, path: &Path) -> Result<()> {
+    file.persist(path)
+        .map_err(|error| error.error)
+        .with_context(|| format!("publish {}", path.display()))?;
+    Ok(())
+}
+
+struct StagedInstall {
+    record: serde_json::Value,
+    projection: tempfile::NamedTempFile,
+    receipt: tempfile::NamedTempFile,
+    digest: ReceiptDigest,
+}
+
+fn stage_install(
+    official: &Path,
+    staged_pak: &Path,
+    mut record: serde_json::Value,
+) -> Result<StagedInstall> {
+    let input: OfficialInstallRecord = serde_json::from_value(record.clone())
+        .map_err(|error| crate::json_parse_error("official data install record", error))?;
+    input.validate_source_file()?;
+    ensure!(
+        input.app == OFFICIAL_SERVER_APP_ID && input.catalog.is_none(),
+        "invalid staged official data install record"
+    );
+    let pak_path = official.join(OFFICIAL_DATA_PAK);
+    ensure!(
+        staged_pak != pak_path && fs::symlink_metadata(staged_pak)?.is_file(),
+        "staged official pak must be a separate regular file"
+    );
+    let bytes =
+        ProtocolRowCatalog::project(staged_pak, input.source(), RUNTIME_ROW_TABLES)?.encode()?;
+    record["catalog"] = serde_json::json!({
+        "file": OFFICIAL_ROW_CATALOG,
+        "size": bytes.len(),
+        "sha256": crate::hex_lower(&Sha256::digest(&bytes)),
+    });
+    let projection = stage_official_file(official, ".row-catalog-", &bytes)?;
+    let (receipt, digest) = stage_install_record(official, &record)?;
+    Ok(StagedInstall {
+        record,
+        projection,
+        receipt,
+        digest,
+    })
+}
+
+/// Stage a row-identity projection from the verified download, then publish
+/// it, the compatibility pak and the receipt under the same directory lock.
+/// The caller owns the staged pak, which must be on the same filesystem as
+/// the final pak. The receipt is written last to commit the checked pair.
+pub fn publish_official_row_catalog(
+    official: &Path,
+    staged_pak: &Path,
+    record: serde_json::Value,
+) -> Result<serde_json::Value> {
+    ensure!(official.is_dir(), "official install directory missing");
+    let StagedInstall {
+        record,
+        projection,
+        receipt,
+        digest,
+    } = stage_install(official, staged_pak, record)?;
+    let pak_path = official.join(OFFICIAL_DATA_PAK);
+    prepare_official_directories(official)?;
+
+    let directory = fs::File::from(lock_official_data(
+        official,
+        FlockOperation::NonBlockingLockExclusive,
+    )?);
+    let transaction = begin_publication(official, &directory, digest)?;
+    publish_official_file(projection, &official.join(OFFICIAL_ROW_CATALOG))?;
+    directory.sync_all()?;
+    fs::rename(staged_pak, &pak_path).context("publish official data pak")?;
+    sync_parent(&pak_path)?;
+    publish_official_file(receipt, &official.join(OFFICIAL_INSTALL_RECORD))?;
+    directory.sync_all()?;
+    finish_publication(official, &directory, transaction, digest)?;
+    Ok(record)
+}
+
+/// Write `record` as `install.json` in `official` durably: a synced
+/// temporary file renamed into place, then the directory synced, so a
+/// crash leaves the old record or the new one, never a partial file.
+/// A caller replacing an installed pair holds the exclusive catalog lock.
+pub fn write_install_record(official: &Path, record: &serde_json::Value) -> Result<()> {
+    let (receipt, _) = stage_install_record(official, record)?;
+    publish_official_file(receipt, &official.join(OFFICIAL_INSTALL_RECORD))?;
+    fs::File::open(official)?.sync_all()?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;
