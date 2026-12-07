@@ -3,17 +3,13 @@
 //! Gameplay values come from the operator's flags. The generator loads the
 //! written profile and reports the fresh pawn's stat count and movement stat
 //! row positions. With `--skeleton TABLE`, it writes a names-only template.
-use std::{
-    io::Write,
-    path::{Path, PathBuf},
-};
+use std::{io::Write, path::PathBuf};
 
 use anyhow::{Context, Result, ensure};
 use clap::Parser;
 use icarus_bevy::{
     config::NetworkConfig,
     data_pak::{DataPak, DataTables},
-    experimental::release::ReleaseProfile,
     gameplay_profile::{
         FreshPlayerValues, SPEED_GRANTS, catalog_skeleton, catalog_skeleton_from_catalog,
         fresh_player_profile, fresh_player_profile_from_catalog,
@@ -104,12 +100,15 @@ fn generate(options: Options) -> Result<serde_json::Value> {
         .installed_data_dir
         .as_deref()
         .map(|data_dir| {
-            let release = ReleaseProfile::load(
-                options
-                    .release_profile
-                    .as_deref()
-                    .unwrap_or_else(|| Path::new("config/release.toml")),
-            )?;
+            let release = network::release_profile(&NetworkConfig {
+                release_profile: Some(
+                    options
+                        .release_profile
+                        .unwrap_or_else(|| "config/release.toml".into()),
+                ),
+                ..NetworkConfig::default()
+            })?
+            .context("missing release profile for installed row identities")?;
             network::installed_row_catalog(data_dir, &release)
         })
         .transpose()?;

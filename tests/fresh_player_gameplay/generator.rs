@@ -11,6 +11,29 @@ mod pak_writer;
 
 const RELEASE_PROFILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/config/release.toml");
 
+#[test]
+fn installed_authoring_enforces_the_server_release_profile_size_limit() {
+    let directory = tempfile::tempdir().unwrap();
+    let profile = directory.path().join("release.toml");
+    let mut bytes = fs::read(RELEASE_PROFILE).unwrap();
+    bytes.resize(64 * 1024 + 1, b' ');
+    fs::write(&profile, bytes).unwrap();
+    let output = directory.path().join("gameplay.json");
+    let options = Options::try_parse_from([
+        "fresh_player_gameplay",
+        "--installed-data-dir",
+        directory.path().to_str().unwrap(),
+        "--release-profile",
+        profile.to_str().unwrap(),
+        "--output",
+        output.to_str().unwrap(),
+    ])
+    .unwrap();
+    let error = generate(options).unwrap_err();
+    assert!(format!("{error:#}").contains("configuration exceeds 64 KiB limit"));
+    assert!(!output.exists());
+}
+
 fn generate_recipe(source: [&str; 2], output: &Path) -> anyhow::Result<Value> {
     let mut args = vec![
         "fresh_player_gameplay",
