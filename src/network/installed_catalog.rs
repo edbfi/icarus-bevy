@@ -314,6 +314,7 @@ fn configured_pak_root(
     path: &Path,
     official_hint: Option<&Path>,
     open_error: Option<io::ErrorKind>,
+    working_directory: impl FnOnce() -> io::Result<PathBuf>,
 ) -> Result<Option<PathBuf>> {
     // A receipt can recover a missing public file. Retain the longstanding
     // direct managed-slot spelling with a directory suffix. For aliases,
@@ -336,7 +337,11 @@ fn configured_pak_root(
     // Match Linux's limit on link traversals in a pathname lookup.
     let mut remaining_links = 40;
     // Include the working directory without expanding any directory symlinks.
-    let mut candidate = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut candidate = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        working_directory().map_or_else(|_| path.to_path_buf(), |directory| directory.join(path))
+    };
     let mut initial = true;
     loop {
         // Components omit a trailing slash or dot, which require a directory
@@ -395,7 +400,9 @@ pub(super) fn open_configured_data_pak(
         .err()
         .and_then(|error| error.downcast_ref::<io::Error>())
         .map(io::Error::kind);
-    let Some(official) = configured_pak_root(path, official_hint, open_error)? else {
+    let Some(official) =
+        configured_pak_root(path, official_hint, open_error, std::env::current_dir)?
+    else {
         return DataPak::from_file(raw?, None);
     };
     let _lock = lock_official_data(&official, FlockOperation::NonBlockingLockShared)?;

@@ -173,6 +173,16 @@ fn interrupted_publication_preserves_the_receipt_selected_install_until_commit()
 
 #[test]
 fn configured_tables_and_player_preparation_select_the_committed_pak() {
+    check_configured_receipt_selection(false);
+}
+
+#[test]
+#[ignore = "launches test children to isolate the working directory"]
+fn configured_tables_and_player_preparation_from_relative_paths() {
+    check_configured_receipt_selection(true);
+}
+
+fn check_configured_receipt_selection(check_working_directories: bool) {
     use std::{
         os::unix::fs::{PermissionsExt, symlink},
         process::Command,
@@ -365,13 +375,13 @@ fn configured_tables_and_player_preparation_select_the_committed_pak() {
     };
     let old_networks = configured_paths(&network);
     let next_networks = configured_paths(&next_network);
+    let relative_paths = [
+        ("Icarus", "Content/Data/data.pak"),
+        ("Icarus/Content", "Data/data.pak"),
+    ];
     let check_relative = |network: &NetworkConfig, rows: [&str; 2], growth| {
         // Isolate the working directory from the other tests in this process.
-        [
-            ("Icarus", "Content/Data/data.pak"),
-            ("Icarus/Content", "Data/data.pak"),
-        ]
-        .map(|(cwd, path)| {
+        relative_paths.map(|(cwd, path)| {
             let network = NetworkConfig {
                 data_pak: Some(path.into()),
                 ..network.clone()
@@ -381,8 +391,9 @@ fn configured_tables_and_player_preparation_select_the_committed_pak() {
                 .current_dir(official.join(cwd))
                 .env(RELATIVE_CASE, case)
                 .args([
+                    "--ignored",
                     "--exact",
-                    "network::installed_catalog::tests::configured_tables_and_player_preparation_select_the_committed_pak",
+                    "network::installed_catalog::tests::configured_tables_and_player_preparation_from_relative_paths",
                 ])
                 .output()
                 .unwrap();
@@ -438,7 +449,19 @@ fn configured_tables_and_player_preparation_select_the_committed_pak() {
         assert_eq!(tables(&direct).unwrap(), ["Creature", "Player"]);
         assert_eq!(prepare(&direct, &other_data_dir).unwrap(), 1);
     }
-    let relative_before = check_relative(&network, ["Creature", "Player"], 1_u8);
+    for (cwd, path) in relative_paths {
+        for hint in [None, Some(other_official.as_path())] {
+            let path = Path::new(path);
+            let selected =
+                configured_pak_root(path, hint, None, || Ok(managed_directory.join(cwd)));
+            assert_eq!(
+                selected.unwrap().as_deref(),
+                Some(managed_directory.as_path())
+            );
+        }
+    }
+    let relative_before =
+        check_working_directories.then(|| check_relative(&network, ["Creature", "Player"], 1_u8));
     for network in &old_networks {
         assert_eq!(
             (
@@ -450,8 +473,10 @@ fn configured_tables_and_player_preparation_select_the_committed_pak() {
             network.data_pak
         );
     }
-    for (path, passed, output) in relative_before {
-        assert!(passed, "{path}: {output}");
+    if let Some(results) = relative_before {
+        for (path, passed, output) in results {
+            assert!(passed, "{path}: {output}");
+        }
     }
     for error in [while_locked.0.unwrap_err(), while_locked.1.unwrap_err()] {
         assert!(format!("{error:#}").contains("lock official data directory"));
@@ -524,8 +549,10 @@ fn configured_tables_and_player_preparation_select_the_committed_pak() {
         assert_eq!(tables(network).unwrap(), ["Player", "Creature"]);
         assert_eq!(prepare(network, &other_data_dir).unwrap(), 0);
     }
-    for (path, passed, output) in check_relative(&next_network, ["Player", "Creature"], 0_u8) {
-        assert!(passed, "{path}: {output}");
+    if check_working_directories {
+        for (path, passed, output) in check_relative(&next_network, ["Player", "Creature"], 0_u8) {
+            assert!(passed, "{path}: {output}");
+        }
     }
 
     let directory = exclusive(&official);
