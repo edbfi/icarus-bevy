@@ -2,7 +2,7 @@
 use std::{
     fs, io,
     os::fd::OwnedFd,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 #[cfg(test)]
@@ -257,23 +257,82 @@ fn same_pak(path: &Path, resolved: Option<&Path>, expected: &Path) -> bool {
                 }))
 }
 
+fn expand_pak_path(path: &Path, remaining_links: &mut usize) -> Option<PathBuf> {
+    let mut prefix = PathBuf::new();
+    let mut components = path.components();
+    let mut previous_is_directory = false;
+    while let Some(component) = components.next() {
+        if component == Component::ParentDir && previous_is_directory {
+            // This prefix has no unresolved symlink and the component being
+            // removed was an existing directory.
+            prefix.pop();
+        } else {
+            prefix.push(component);
+            previous_is_directory = false;
+            if !matches!(component, Component::Normal(_)) {
+                continue;
+            }
+            let metadata = fs::symlink_metadata(&prefix).ok()?;
+            if !metadata.is_symlink() {
+                previous_is_directory = metadata.is_dir();
+                continue;
+            }
+            *remaining_links = remaining_links.checked_sub(1)?;
+            let target = fs::read_link(&prefix).ok()?;
+            prefix.pop();
+            prefix.push(target);
+        }
+        let suffix = components.as_path();
+        if !suffix.as_os_str().is_empty() {
+            prefix.push(suffix);
+        }
+        return Some(prefix);
+    }
+    None
+}
+
 fn configured_pak_root(path: &Path, official_hint: Option<&Path>) -> Result<Option<PathBuf>> {
+    // The full path after one link expansion can still name the managed slot
+    // even when a later directory link takes the file outside the install.
+    // The first slot with metadata owns an explicit path through two installs.
+    // Match Linux's limit on link traversals in a pathname lookup.
+    let mut remaining_links = 40;
+    let mut candidate = path.to_path_buf();
+    let mut initial = true;
+    loop {
+        // Components omit a trailing slash or dot, which require a directory
+        // when they follow a file alias. Keep the original open error in that case.
+        let bytes = candidate.as_os_str().as_encoded_bytes();
+        let requires_directory = bytes.ends_with(b"/") || bytes.ends_with(b"/.");
+        if (initial || !requires_directory)
+            && let Some(official) = official_pak_directory(&candidate)
+            && install_metadata_present(official)?
+        {
+            return Ok(Some(official.to_path_buf()));
+        }
+        if requires_directory {
+            break;
+        }
+        let Some(expanded) = expand_pak_path(&candidate, &mut remaining_links) else {
+            break;
+        };
+        candidate = expanded;
+        initial = false;
+    }
+
     let resolved = fs::canonicalize(path).ok();
+    let physical = resolved.as_deref().and_then(official_pak_directory);
+    if let Some(official) = physical
+        && install_metadata_present(official)?
+    {
+        return Ok(Some(official.to_path_buf()));
+    }
     if let Some(official) = official_hint
         && same_pak(path, resolved.as_deref(), &official.join(OFFICIAL_DATA_PAK))
     {
         return Ok(Some(official.to_path_buf()));
     }
-    let lexical = official_pak_directory(path);
-    let physical = resolved.as_deref().and_then(official_pak_directory);
-    // An ordinary explicit symlink may have the conventional directory shape
-    // itself. Find the managed target before considering naming conventions.
-    for candidate in [lexical, physical].into_iter().flatten() {
-        if install_metadata_present(candidate)? {
-            return Ok(Some(candidate.to_path_buf()));
-        }
-    }
-    Ok([lexical, physical]
+    Ok([official_pak_directory(path), physical]
         .into_iter()
         .flatten()
         .find(|candidate| candidate.ends_with(OFFICIAL_DIR))
