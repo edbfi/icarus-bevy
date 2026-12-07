@@ -809,6 +809,8 @@ struct Observed {
     own_record_packet: Option<u16>,
     /// Reliable non-open pawn update bodies, in delivery order.
     pawn_updates: Vec<Payload>,
+    /// Wire packet sequence for the last received reliable pawn update.
+    last_pawn_update_packet: Option<u16>,
     /// Wire packet sequence for each part of the decoded held pawn update.
     pawn_update_packets: Vec<u16>,
     responses: Vec<MoveResponse>,
@@ -1290,7 +1292,7 @@ impl StockClient {
             PLAYER_CONTROLLER_CHANNEL_INDEX => {
                 self.on_controller(bunch, lab.player_controller_open.as_ref().unwrap())
             }
-            PAWN_CHANNEL_INDEX => self.on_pawn(lab, bunch),
+            PAWN_CHANNEL_INDEX => self.on_pawn(lab, bunch, packet),
             PLAYER_STATE_CHANNEL_INDEX if bunch.open => {
                 let spawn = read_spawn(&mut bunch.payload.reader(), &self.codec.actor).unwrap();
                 self.seen.player_state = Some(spawn.actor.guid);
@@ -1502,7 +1504,7 @@ impl StockClient {
         }
     }
 
-    fn on_pawn(&mut self, lab: &PeerLab, bunch: &ActorBunch) {
+    fn on_pawn(&mut self, lab: &PeerLab, bunch: &ActorBunch, packet: u16) {
         if bunch.open {
             let plan = &lab.pawn_open.as_ref().unwrap().0;
             let body = read_actor_bunch_body(&mut bunch.payload.reader(), true, &self.codec.actor)
@@ -1574,6 +1576,7 @@ impl StockClient {
                     .append(&mut self.held_pawn_parts);
             }
             self.seen.pawn_updates.push(bunch.payload.clone());
+            self.seen.last_pawn_update_packet = Some(packet);
             self.note("pawn update");
             return;
         }
@@ -2389,6 +2392,172 @@ fn current_release_checkpoint_restores_after_restart_and_rejoin() {
     players.open(stopped.players.context(), release).unwrap();
     assert_eq!(players.len(), 1);
     assert_eq!(players.projection(key), Some(replaced));
+}
+
+#[test]
+fn current_release_acknowledged_bag_change_survives_shutdown_and_rejoin() {
+    let release = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
+    let inputs = Inputs::with_release(true, None, &release);
+    assert_eq!(inputs.network_version, 3_722_109_934, "REL-3.0.39");
+    assert!(inputs.leave.is_none());
+    let key = PlayerKey::new(ACCOUNT, SLOT).unwrap();
+    let limit = Duration::from_secs(5);
+    let expected_bag = (bag_literal(2), 2 * WATER_ITEM_WEIGHT + RATION_ITEM_WEIGHT);
+
+    let mut server = Server::start(&inputs.config);
+    assert!(!server.reopened);
+    let mut client = enter(&mut server, &inputs, limit);
+    let address = client.address;
+    let connection = server.lab().peers[&address].connection_id.unwrap();
+    assert_eq!(
+        projected_bag(
+            server.lab(),
+            connection,
+            client.seen.pawn_updates_before_record(),
+        ),
+        (bag_literal(3), 3 * WATER_ITEM_WEIGHT + RATION_ITEM_WEIGHT)
+    );
+    client.until(&mut server, limit, "water depletion", |_, server| {
+        let vitals = server.stored(key).unwrap().checkpoint.vitals;
+        vitals.water < vitals.max_water
+    });
+    server
+        .app
+        .insert_resource(TimeUpdateStrategy::FixedTimesteps(0));
+    let pawn_settled = |server: &Server| {
+        server.lab().peers[&address]
+            .peer
+            .actor_channel_settled(PAWN_CHANNEL_INDEX)
+    };
+    client.until(&mut server, limit, "the initial pawn ACKs", |_, server| {
+        pawn_settled(server)
+    });
+
+    let before = server.stored(key).unwrap();
+    let player_id = before.player_id;
+    let epoch = server.lab().peers[&address].checkpoint_epoch.unwrap();
+    let before_bag = server.registry().inventory_bag(player_id).unwrap();
+    let water_stack_id = before_bag.inventories[0].slots[0].as_ref().unwrap().id;
+    let request = PlayerInventoryRequestV1 {
+        player_id,
+        expected_player_revision: before.revision,
+        expected_bag_revision: before_bag.revision,
+        action: PlayerInventoryActionV1::Use {
+            source: endpoint(&server.app, player_id, "bag", 0),
+        },
+    };
+    let updates_before = client.seen.pawn_updates.len();
+    let counts_before = server.sessions().player_bag_projection.unwrap();
+    assert_eq!(
+        apply_player_inventory_action(server.app.world_mut(), key, epoch, &request).unwrap(),
+        InventoryActionOutcomeV1::Applied
+    );
+    let edited = server.stored(key).unwrap();
+    assert_eq!(edited.player_id, player_id);
+    assert_eq!(edited.revision, before.revision + 1);
+    assert_eq!(
+        edited.checkpoint.vitals.water,
+        (before.checkpoint.vitals.water + WATER_PER_USE).min(before.checkpoint.vitals.max_water)
+    );
+    let edited_inventory = server.registry().inventory_snapshot().unwrap();
+    let bag = edited_inventory.bag(player_id).unwrap();
+    assert_eq!(bag.revision, request.expected_bag_revision + 1);
+    let stack = bag.inventories[0].slots[0].as_ref().unwrap();
+    assert_eq!(
+        (stack.id, stack.item.as_str(), stack.count),
+        (water_stack_id, "water", 2)
+    );
+    assert_eq!(
+        bag.consumed
+            .iter()
+            .find(|row| row.item == "water")
+            .map(|row| row.count),
+        Some(1)
+    );
+    // Let the scheduled checkpoint bridge publish the change for one tick.
+    server
+        .app
+        .insert_resource(TimeUpdateStrategy::FixedTimesteps(1));
+    client.exchange(&mut server, &[]);
+    server
+        .app
+        .insert_resource(TimeUpdateStrategy::FixedTimesteps(0));
+
+    client.until(&mut server, limit, "the live bag page", |seen, _| {
+        seen.pawn_updates.len() > updates_before
+    });
+    assert_eq!(client.seen.pawn_updates.len(), updates_before + 1);
+    assert_eq!(
+        projected_bag(server.lab(), connection, &client.seen.pawn_updates),
+        expected_bag
+    );
+    let counts = server.sessions().player_bag_projection.unwrap();
+    assert_eq!(counts.updates_queued, counts_before.updates_queued + 1);
+    assert_eq!(counts.slots_queued, counts_before.slots_queued + 1);
+    assert_eq!(counts.projection_errors + counts.sessions_closed, 0);
+
+    // Nothing else on the settled pawn was pending when the Use was applied.
+    // Verify that this peer's next packet positively ACKs the observed page.
+    assert!(!pawn_settled(&server));
+    let page = client.seen.last_pawn_update_packet.unwrap();
+    let mut notify = server.lab().peers[&address]
+        .peer
+        .sequencer()
+        .notify()
+        .clone();
+    let bytes = client.exchange(&mut server, &[]);
+    let ack = read_packet(&bytes, &client.write).unwrap();
+    let mut delivery = None;
+    notify
+        .update(&ack.header, |sequence, delivered| {
+            if sequence == page {
+                delivery = Some(delivered);
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(delivery, Some(true));
+    client.until(&mut server, limit, "the live bag ACK", |_, server| {
+        pawn_settled(server)
+    });
+    assert_eq!(server.lab().peers[&address].checkpoint_epoch, Some(epoch));
+
+    let before_shutdown = server.stored(key).unwrap();
+    let stopped = server.shutdown();
+    drop(client);
+    assert_eq!(stopped.save_failures, 0);
+    assert_eq!(stopped.record["sessions"]["closed_by_shutdown"], 1);
+    assert_eq!(
+        stopped.players.written_under().unwrap().build_id,
+        27_051_353
+    );
+    assert_eq!(stopped.players.projection(key), Some(before_shutdown));
+
+    let mut server = Server::start(&inputs.config);
+    assert!(server.reopened);
+    assert_eq!(server.stored(key), Some(before_shutdown));
+    assert_eq!(
+        server.registry().inventory_snapshot(),
+        Some(edited_inventory.clone())
+    );
+    let client = enter(&mut server, &inputs, limit);
+    let peer = &server.lab().peers[&client.address];
+    assert!(peer.own_record_acked);
+    assert_eq!(peer.checkpoint_projection.unwrap().player_id, player_id);
+    assert_eq!(
+        projected_bag(
+            server.lab(),
+            peer.connection_id.unwrap(),
+            client.seen.pawn_updates_before_record(),
+        ),
+        expected_bag
+    );
+    assert_eq!(
+        server.registry().inventory_snapshot(),
+        Some(edited_inventory)
+    );
+    assert!(server.sessions().controller_leave.is_none());
+    assert_eq!(server.shutdown().save_failures, 0);
 }
 
 /// Scenario 1: entry in stock order, a walk with acknowledgements, a normal
