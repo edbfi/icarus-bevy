@@ -1,0 +1,2 @@
+{"created":"2026-12-07T06:37:09Z","format":"icarus-memory-journal","revisions":1,"version":1}
+{"prev":[],"record":{"class":"local-private","date":"2026-12-07","id":"M-1800","kind":"manifest","label":"Bounded current save-binding case fixity","path":"work/u045-current-binding-20261207/case-fixity.sha256","sha256":"5a4861cb41f03308ed27488b361fc229de09efd940ee7f5b031186c81a7cfc18","size":8637,"status":"active","type":"evidence"},"rev":"439a3dbee37d1e71ec1f85cac2a11b29cc7a1eeb48e9ae09ba67f17b59bafef6","sha256":"a59836f16bc3922e6e6d38b1392d6adee6273509f15bf6e7b18ecb96fd0f763b"}
