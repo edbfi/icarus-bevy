@@ -1445,6 +1445,24 @@ fn import_cli_prints_the_plan_on_dry_run_and_refuses_otherwise_without_writing()
     assert!(!destination.exists());
     assert_eq!(fs::read(&path).unwrap(), source);
     assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+
+    let empty = envelope(2, &[]);
+    fs::write(&path, &empty).unwrap();
+    let dry = run(true);
+    let refused = run(false);
+    assert!(dry.status.success());
+    assert!(!refused.status.success());
+    let plan: Value = serde_json::from_slice(&dry.stdout).unwrap();
+    let fatal: Value = serde_json::from_slice(&refused.stderr).unwrap();
+    assert_eq!(
+        plan["blockers"],
+        json!([{"blocker": "no_retained_recorders"}])
+    );
+    assert!(plan.get("issues").is_none());
+    assert_eq!(fatal["event"], "fatal");
+    assert_eq!(fatal.get("issues"), plan.get("issues"));
+    assert_eq!(fs::read(&path).unwrap(), empty);
+    assert!(!destination.exists());
 }
 
 #[test]
@@ -3309,17 +3327,23 @@ fn recorder_rows_import_cli_reports_wrong_wire_kinds_without_disclosure() {
         }
 
         fs::write(&source, &bytes).unwrap();
-        let output = Command::new(env!("CARGO_BIN_EXE_icarus-server"))
-            .args(["import-save", "--dry-run", "--source"])
-            .arg(&source)
-            .arg("--destination")
-            .arg(&destination)
-            .arg("--catalog")
-            .arg(&catalog)
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{:?}", output.stderr);
-        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let run = |dry_run: bool| {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_icarus-server"));
+            command
+                .args(["import-save", "--source"])
+                .arg(&source)
+                .arg("--destination")
+                .arg(&destination)
+                .arg("--catalog")
+                .arg(&catalog);
+            if dry_run {
+                command.arg("--dry-run");
+            }
+            command.output().unwrap()
+        };
+        let dry_run = run(true);
+        assert!(dry_run.status.success(), "{:?}", dry_run.stderr);
+        let report: Value = serde_json::from_slice(&dry_run.stdout).unwrap();
         assert_eq!(report["importable"], false);
         assert_eq!(report["world_imported"], false);
         assert_eq!(report["recorders"]["typed"], 2);
@@ -3339,7 +3363,21 @@ fn recorder_rows_import_cli_reports_wrong_wire_kinds_without_disclosure() {
             issue["category"] == "unexpected_recorder_row_field_type"
                 && issue["field"] == "row.faction_missions"
         }));
-        for stream in [&output.stdout, &output.stderr] {
+
+        let rejected = run(false);
+        assert!(!rejected.status.success());
+        assert!(rejected.stdout.is_empty());
+        let fatal: Value = serde_json::from_slice(&rejected.stderr).unwrap();
+        assert_eq!(fatal["event"], "fatal");
+        assert_eq!(
+            fatal["error"],
+            format!(
+                "import blocked by {}; run with --dry-run for the plan; no files were written",
+                report["blockers"]
+            )
+        );
+        assert_eq!(fatal["issues"], report["issues"]);
+        for stream in [&dry_run.stdout, &dry_run.stderr, &rejected.stderr] {
             let text = String::from_utf8_lossy(stream).to_ascii_lowercase();
             for private in [PATH, kind, "QuestName", "FactionMissionName", "123456789"] {
                 assert!(
@@ -3409,19 +3447,43 @@ fn field_issue_report_caps_repeated_failures_and_keeps_aggregate_counts() {
             )
         })
         .collect();
-    let plan = plan_import(envelope(2, &recorders).as_slice(), &ContentCatalog::empty()).unwrap();
-    assert_eq!(plan.issues.issues.len(), MAX_IMPORT_ISSUES);
-    assert!(plan.issues.omitted > 0);
-    let references = plan
-        .blockers
+    let root = TempDir::new().unwrap();
+    let source = root.path().join("authored.json");
+    let destination = root.path().join("world");
+    let bytes = envelope(2, &recorders);
+    fs::write(&source, &bytes).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_icarus-server"));
+    command
+        .args(["import-save", "--source"])
+        .arg(&source)
+        .arg("--destination")
+        .arg(&destination);
+    let refused = command.output().unwrap();
+    let dry = command.arg("--dry-run").output().unwrap();
+    assert!(!refused.status.success());
+    assert!(dry.status.success());
+    let fatal: Value = serde_json::from_slice(&refused.stderr).unwrap();
+    let plan: Value = serde_json::from_slice(&dry.stdout).unwrap();
+    let issues = &plan["issues"];
+    assert_eq!(&fatal["issues"], issues);
+    assert_eq!(
+        issues["issues"].as_array().unwrap().len(),
+        MAX_IMPORT_ISSUES
+    );
+    let omitted = issues["omitted"].as_u64().unwrap();
+    assert!(omitted > 0);
+    let blocker = plan["blockers"]
+        .as_array()
+        .unwrap()
         .iter()
-        .find_map(|blocker| match blocker {
-            ImportBlocker::UnmappedContent { references, .. } => Some(*references),
-            _ => None,
-        })
+        .find(|entry| entry["blocker"] == "unmapped_content")
         .unwrap();
-    assert!(references > MAX_IMPORT_ISSUES);
-    assert_eq!(plan.issues.issues.len() + plan.issues.omitted, references);
+    assert_eq!(
+        blocker["references"].as_u64().unwrap(),
+        MAX_IMPORT_ISSUES as u64 + omitted
+    );
+    assert_eq!(fs::read(&source).unwrap(), bytes);
+    assert!(!destination.exists());
 }
 
 #[test]
