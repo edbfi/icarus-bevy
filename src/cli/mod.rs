@@ -15,6 +15,7 @@ use clap::{Parser, Subcommand};
 use icarus_bevy::{
     config::ConfigOptions,
     experimental::release::ReleaseProfile,
+    import_plan::ImportIssueReport,
     leave_runtime_proof::PrivateLeaveProof,
     native_player_runtime::CheckpointWriter,
     network,
@@ -312,6 +313,24 @@ enum Command {
     },
 }
 
+#[derive(Debug)]
+struct ImportRejection {
+    blockers: String,
+    issues: ImportIssueReport,
+}
+
+impl std::fmt::Display for ImportRejection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "import blocked by {}; run with --dry-run for the plan; no files were written",
+            self.blockers
+        )
+    }
+}
+
+impl std::error::Error for ImportRejection {}
+
 /// Run the `icarus-server` command-line interface.
 pub fn run_cli() -> std::process::ExitCode {
     // Clap can echo a rejected value. A private proof request redacts parse
@@ -349,12 +368,16 @@ pub fn run_cli() -> std::process::ExitCode {
     match execute(cli) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!(
-                "{}",
-                json!({"event": "fatal", "error": if private_proof {
-                    "private leave proof failed".to_owned()
-                } else { format!("{error:#}") }})
-            );
+            let mut fatal = json!({"event": "fatal", "error": if private_proof {
+                "private leave proof failed".to_owned()
+            } else { format!("{error:#}") }});
+            if !private_proof
+                && let Some(rejection) = error.downcast_ref::<ImportRejection>()
+                && !rejection.issues.is_empty()
+            {
+                fatal["issues"] = json!(rejection.issues);
+            }
+            eprintln!("{fatal}");
             std::process::ExitCode::FAILURE
         }
     }
@@ -917,11 +940,13 @@ fn execute(cli: Cli) -> Result<()> {
                 println!("{}", serde_json::to_string(&plan)?);
                 return Ok(());
             }
-            ensure!(
-                plan.importable,
-                "import blocked by {}; run with --dry-run for the plan; no files were written",
-                serde_json::to_string(&plan.blockers)?
-            );
+            if !plan.importable {
+                return Err(ImportRejection {
+                    blockers: serde_json::to_string(&plan.blockers)?,
+                    issues: plan.issues,
+                }
+                .into());
+            }
             bail!("native world import writing is not implemented; no files were written")
         }
         Command::InspectSave {
