@@ -4,6 +4,27 @@ use std::io::Write;
 
 use flate2::{Compression, write::ZlibEncoder};
 
+/// Model the receipt produced by installing an authored fixture.
+#[allow(dead_code)]
+pub fn official_install_record(
+    bytes: &[u8],
+    pin: &icarus_bevy::experimental::release::ReleasePin,
+) -> serde_json::Value {
+    use sha2::{Digest, Sha256};
+
+    serde_json::json!({
+        "event": "official_data_installed",
+        "app": pin.app_id,
+        "branch": "public",
+        "build_id": pin.build_id,
+        "depot": 2089301,
+        "manifest_gid": "1",
+        "file": icarus_bevy::network::OFFICIAL_DATA_PAK,
+        "size": bytes.len(),
+        "sha256": icarus_bevy::steam_fetch::hex(&Sha256::digest(bytes)),
+    })
+}
+
 /// Supply the same authored definitions on both sides of a fixture. This is
 /// test-only and must never be used to turn original gameplay data into a profile.
 #[allow(dead_code)]

@@ -23,8 +23,14 @@ file unless the anonymous public-branch response has the pinned app and build.
 A failed pin check leaves the destination untouched.
 
 After an official update, qualify and pin `config/release.toml` to the fetched
-build before rerunning. Provenance and hashes are recorded in
-`official/install.json`.
+build before rerunning. Set `network.release_profile` to that profile when
+using the installed catalog. Startup checks the receipt against this profile and
+verifies the relative path, byte count and SHA-256 against
+`official/install.json` before using its row identities. A stale or incomplete
+installation fails before the network listener opens. Rerun the installer with
+the same release profile as the server. An explicit `network.data_pak` selects
+an operator-supplied catalog (F-1334). Player persistence and authenticated
+hosting require an explicit `network.data_pak` when the configuration is loaded.
 Fetch: `icarus-fetch --app 2089300 --file PATH --out DIR`; list: `--list`.
 
 ```bash

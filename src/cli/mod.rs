@@ -1324,7 +1324,7 @@ fn install_official_data(
     use icarus_bevy::steam_fetch::{FetchRequest, hex, resolve};
     let profile = ReleaseProfile::load(release_profile)
         .with_context(|| format!("load release profile {}", release_profile.display()))?;
-    validate_official_profile(&profile)?;
+    network::validate_official_profile(&profile)?;
     let request = FetchRequest::new(
         network::OFFICIAL_SERVER_APP_ID,
         branch,
@@ -1340,7 +1340,12 @@ fn install_official_data(
     let official = data_dir.join(network::OFFICIAL_DIR);
     std::fs::create_dir_all(&official).context("create the official data directory")?;
     let sha1 = hex(&file.sha_content);
-    let written = resolved.download(&request, &official)?;
+    let (written, _lock) = resolved.download_with_publish_guard(&request, &official, || {
+        network::lock_official_data(
+            &official,
+            rustix::fs::FlockOperation::NonBlockingLockExclusive,
+        )
+    })?;
     let record = json!({
         "event": "official_data_installed",
         "app": network::OFFICIAL_SERVER_APP_ID,
@@ -1360,7 +1365,6 @@ fn install_official_data(
 /// Bind an anonymous public-branch response to the release profile before the
 /// installer creates or replaces any destination files.
 fn validate_official_install(profile: &ReleaseProfile, fetched_build: Option<u64>) -> Result<u64> {
-    validate_official_profile(profile)?;
     let fetched_build =
         fetched_build.context("the public branch response did not include a build id")?;
     ensure!(
@@ -1369,16 +1373,6 @@ fn validate_official_install(profile: &ReleaseProfile, fetched_build: Option<u64
         profile.pin.build_id
     );
     Ok(fetched_build)
-}
-
-fn validate_official_profile(profile: &ReleaseProfile) -> Result<()> {
-    ensure!(
-        profile.pin.app_id == network::OFFICIAL_SERVER_APP_ID,
-        "release profile app_id {} does not match the official server app {}",
-        profile.pin.app_id,
-        network::OFFICIAL_SERVER_APP_ID
-    );
-    Ok(())
 }
 
 fn with_native_replication_counts(
@@ -1419,13 +1413,13 @@ fn run(
     // An installed pak supplies protocol row identities when no catalog is
     // configured. bind still requires independently authored gameplay input.
     let mut data_pak_source = config.network.data_pak.as_ref().map(|_| "configured");
+    let mut installed_catalog = None;
     if config.network.enabled && config.network.data_pak.is_none() {
-        let installed = config
-            .data_dir
-            .join(network::OFFICIAL_DIR)
-            .join(network::OFFICIAL_DATA_PAK);
+        let official = config.data_dir.join(network::OFFICIAL_DIR);
+        let installed = official.join(network::OFFICIAL_DATA_PAK);
         if installed.is_file() {
             config.network.data_pak = Some(installed);
+            installed_catalog = Some(official);
             data_pak_source = Some("installed");
         }
     }
@@ -1445,10 +1439,11 @@ fn run(
         "hosting requires real-time simulation"
     );
     // Prepare owned inputs and every pure lab plan before world storage or listeners.
-    let (mut prepared, players) = network::prepare_run_with_tick_hz(
+    let (mut prepared, players) = network::prepare_run_with_catalog(
         &config.network,
         network::peer_lab_config(&config.network),
         config.tick_hz,
+        installed_catalog.as_deref(),
     )?;
     if let Some(prepared) = &mut prepared {
         prepared.prepare_runtime(config.autosave_seconds)?;
@@ -2107,7 +2102,7 @@ mod installer_profile_tests {
     fn installer_rejects_a_profile_for_another_app() {
         let mut profile = ReleaseProfile::fixture("3.0.38");
         profile.pin.app_id += 1;
-        assert!(validate_official_install(&profile, Some(profile.pin.build_id)).is_err());
+        assert!(network::validate_official_profile(&profile).is_err());
     }
 }
 
