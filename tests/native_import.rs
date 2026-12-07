@@ -730,7 +730,11 @@ fn roots_require_explicit_current_version_and_no_legacy_even_empty() {
             payload: vec![value],
             index: 0,
         });
-        rejected(&fixture);
+        let error = prepare(&fixture).err().unwrap();
+        assert_eq!(
+            error.to_string(),
+            "C001 fixture import Unsupported: field LobbyPrivacy, recorder None"
+        );
     }
     let mut fixture = Fixture::new();
     fixture.info.retain(|t| t.name != "ProspectID");
