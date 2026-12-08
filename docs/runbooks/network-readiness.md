@@ -246,8 +246,18 @@ not ICARUS balance). Unrelated row inserts/removals/reorders leave its bytes unc
 ```bash
 python3 tools/cargo_guard.py build --locked --example fresh_player_gameplay
 python3 tools/cargo_guard.py --hold-target -- target/debug/examples/fresh_player_gameplay \
-  --data-pak PATH/data.pak --output work/<case>/fresh-gameplay.json
+  --installed-data-dir server-data --release-profile config/release.toml \
+  --output fresh-gameplay.json
 ```
+
+Pass the server data directory that contains `official/install.json` and the
+release profile configured for that server. If you omit `--release-profile`,
+the generator reads `config/release.toml` relative to the working directory.
+The generator verifies the
+installed row catalog against the receipt and uses its row names and order.
+The source pak can be absent (F-1355). To generate from an explicit pak, use
+`--data-pak PATH/data.pak` in place of the installed-directory and release
+options. Set `network.authored_gameplay` to the generated profile.
 
 Speeds in cm/s: `--walk-speed` 600, `--sprint-speed` 900, `--crouch-speed`
 300, `--swim-speed` 300, `--swim-sprint-speed` 450. Vitals: `--max-health`,
@@ -259,7 +269,9 @@ but are never sent as stats 0 and 3 (F-1166). An existing `--output` is never
 replaced; a written profile the loader refuses is removed. Stdout:
 `table_rows`, `fresh_pawn_stats` and `movement_stat_ids`, which must read 58,
 61, 65, 69 and 73 (F-1153); never a packaged value. `--skeleton TABLE`
-(repeatable) writes a full schema-1 names-only template instead.
+(repeatable) writes a schema-1 names-only template. With
+`--installed-data-dir`, each requested table must have been surveyed for the
+installed row catalog.
 
 Probe `--data-pak PATH --authored-gameplay PATH`, both or neither, as
 `[network] data_pak`/`authored_gameplay`. Before sockets, TLS or Steam the

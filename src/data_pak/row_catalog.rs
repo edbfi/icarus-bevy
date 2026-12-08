@@ -161,7 +161,7 @@ impl ProtocolRowCatalog {
         Ok(Self(file))
     }
 
-    pub(super) fn rows(&self, table: &str) -> Result<&[String]> {
+    pub(crate) fn rows(&self, table: &str) -> Result<&[String]> {
         match self.0.tables.get(table) {
             Some(Some(rows)) => Ok(rows),
             Some(None) => bail!("row identity table {table} is absent from the source pak"),
@@ -169,7 +169,7 @@ impl ProtocolRowCatalog {
         }
     }
 
-    pub(super) fn has_table(&self, table: &str) -> bool {
+    pub(crate) fn has_table(&self, table: &str) -> bool {
         matches!(self.0.tables.get(table), Some(Some(_)))
     }
 }

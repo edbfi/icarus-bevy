@@ -37,6 +37,24 @@ fn catalog_surveys_the_table_groups_used_for_join_and_restore() {
 }
 
 #[test]
+fn projection_only_reader_rejects_a_pak_receipt_before_opening_its_transaction() {
+    let root = tempfile::tempdir().unwrap();
+    let official = root.path().join(OFFICIAL_DIR);
+    fs::create_dir(&official).unwrap();
+    let profile = ReleaseProfile::parse(include_str!("../../../config/release.toml")).unwrap();
+    let receipt = crate::pak_writer::official_install_record(&pak_bytes("Old"), &profile.pin);
+    write_install_record(&official, &receipt).unwrap();
+    fs::write(official.join(INSTALL_TRANSACTION), b"invalid transaction").unwrap();
+
+    let error = crate::network::installed_row_catalog(root.path(), &profile).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("install record has no row catalog")
+    );
+}
+
+#[test]
 fn explicit_pak_without_install_metadata_needs_only_directory_search_access() {
     use std::os::unix::fs::PermissionsExt;
 

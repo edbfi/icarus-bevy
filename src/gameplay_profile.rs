@@ -1,14 +1,14 @@
 //! An independently authored gameplay profile (`network.authored_gameplay`,
 //! F-993) that lets a fresh player's pawn open carry replicated stats
-//! (F-839) over the official server's `data.pak`. Row identities are checked
-//! against the pak's catalog (protocol identity, F-830); every value comes
-//! from [`FreshPlayerValues`]. Nothing of a packaged row is read but its name.
+//! (F-839) over the official server's row catalog (protocol identity, F-830).
+//! Every gameplay value comes from [`FreshPlayerValues`]. The generator uses
+//! the catalog to check table presence, row names and row order.
 use std::collections::BTreeMap;
 
 use anyhow::{Context, Result, ensure};
 use serde_json::{Map, Value, json};
 
-use crate::data_pak::DataPak;
+use crate::data_pak::{DataPak, ProtocolRowCatalog};
 use crate::experimental::stat_restore::OVERBURDENED_WEIGHT_PER_CAPACITY;
 use crate::network::{
     FACTION_MISSIONS_TABLE, INVENTORY_TABLE, MODIFIER_STATES_TABLE, PLAYER_INVENTORY_ROW,
@@ -144,14 +144,44 @@ impl FreshPlayerValues {
     }
 }
 
-/// `table`'s catalog rows as names-only objects, in catalog order.
-fn names_only(pak: &mut DataPak, table: &str) -> Result<Vec<Map<String, Value>>> {
-    Ok(pak
-        .table_rows(table)
-        .with_context(|| format!("read the {table} catalog"))?
-        .into_iter()
-        .map(|name| Map::from_iter([("Name".to_owned(), Value::String(name))]))
-        .collect())
+enum ProfileCatalog<'a> {
+    Pak(&'a mut DataPak),
+    Projection(&'a ProtocolRowCatalog),
+}
+
+impl ProfileCatalog<'_> {
+    fn has_table(&self, table: &str) -> bool {
+        match self {
+            Self::Pak(pak) => pak.has(&format!("{table}.json")),
+            Self::Projection(catalog) => catalog.has_table(table),
+        }
+    }
+
+    /// The table's rows as names-only objects, in catalog order.
+    fn names_only(&mut self, table: &str) -> Result<Vec<Map<String, Value>>> {
+        let names = match self {
+            Self::Pak(pak) => pak.table_rows(table),
+            Self::Projection(catalog) => catalog.rows(table).map(<[String]>::to_vec),
+        }
+        .with_context(|| format!("read the {table} catalog"))?;
+        Ok(names
+            .into_iter()
+            .map(|name| Map::from_iter([("Name".to_owned(), Value::String(name))]))
+            .collect())
+    }
+
+    fn require_table(&self, table: &str) -> Result<()> {
+        if self.has_table(table) {
+            return Ok(());
+        }
+        match self {
+            Self::Pak(_) => anyhow::bail!("the data pak has no {table} table"),
+            Self::Projection(catalog) => {
+                catalog.rows(table)?;
+                Ok(())
+            }
+        }
+    }
 }
 
 /// The position of the row named `name` in `rows`, which the catalog must
@@ -167,9 +197,21 @@ fn row_index(rows: &[Map<String, Value>], table: &str, name: &str) -> Result<usi
 /// order with only their `Name`, for the operator to author values into.
 /// Every listed table must be in the pak.
 pub fn catalog_skeleton(pak: &mut DataPak, tables: &[&str]) -> Result<Value> {
+    skeleton(ProfileCatalog::Pak(pak), tables)
+}
+
+/// A names-only skeleton of surveyed tables in an installed projection.
+pub fn catalog_skeleton_from_catalog(
+    catalog: &ProtocolRowCatalog,
+    tables: &[&str],
+) -> Result<Value> {
+    skeleton(ProfileCatalog::Projection(catalog), tables)
+}
+
+fn skeleton(mut catalog: ProfileCatalog<'_>, tables: &[&str]) -> Result<Value> {
     let mut out = BTreeMap::new();
     for table in tables {
-        out.insert((*table).to_owned(), names_only(pak, table)?);
+        out.insert((*table).to_owned(), catalog.names_only(table)?);
     }
     Ok(json!({"schema_version": 1, "tables": out}))
 }
@@ -186,22 +228,31 @@ pub fn catalog_skeleton(pak: &mut DataPak, tables: &[&str]) -> Result<Value> {
 /// defaults apply. The maxima still reach the character state's vitals
 /// (`network::fresh_player_vitals`).
 pub fn fresh_player_profile(pak: &mut DataPak, values: &FreshPlayerValues) -> Result<Value> {
+    fresh_profile(ProfileCatalog::Pak(pak), values)
+}
+
+/// A complete fresh-player profile using the installed projection's row names.
+pub fn fresh_player_profile_from_catalog(
+    catalog: &ProtocolRowCatalog,
+    values: &FreshPlayerValues,
+) -> Result<Value> {
+    fresh_profile(ProfileCatalog::Projection(catalog), values)
+}
+
+fn fresh_profile(mut catalog: ProfileCatalog<'_>, values: &FreshPlayerValues) -> Result<Value> {
     values.validate()?;
     for table in REQUIRED_TABLES {
-        ensure!(
-            pak.has(&format!("{table}.json")),
-            "the data pak has no {table} table"
-        );
+        catalog.require_table(table)?;
     }
     let present: Vec<&str> = FRESH_JOIN_TABLES
         .into_iter()
-        .filter(|table| pak.has(&format!("{table}.json")))
+        .filter(|table| catalog.has_table(table))
         .collect();
     let mut tables = BTreeMap::new();
     for table in &present {
         tables.insert(*table, Vec::new());
     }
-    let catalog_stats = names_only(pak, STATS_TABLE)?;
+    let catalog_stats = catalog.names_only(STATS_TABLE)?;
     let stats = tables.get_mut(STATS_TABLE).context("stats table")?;
     for (grant, (base, derived, _)) in values.grants().into_iter().enumerate() {
         row_index(&catalog_stats, STATS_TABLE, base)?;
@@ -223,7 +274,7 @@ pub fn fresh_player_profile(pak: &mut DataPak, values: &FreshPlayerValues) -> Re
         .map(|(base, _, value)| (format!("(Value=\"{base}\")"), Value::from(*value)))
         .collect();
     row_index(
-        &names_only(pak, STARTING_STATS_TABLE)?,
+        &catalog.names_only(STARTING_STATS_TABLE)?,
         STARTING_STATS_TABLE,
         STARTING_STATS_ROW,
     )?;
@@ -235,7 +286,7 @@ pub fn fresh_player_profile(pak: &mut DataPak, values: &FreshPlayerValues) -> Re
         ("StatsGranted".to_owned(), Value::Object(granted)),
     ]));
     row_index(
-        &names_only(pak, INVENTORY_TABLE)?,
+        &catalog.names_only(INVENTORY_TABLE)?,
         INVENTORY_TABLE,
         PLAYER_INVENTORY_ROW,
     )?;
