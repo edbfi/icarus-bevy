@@ -17,6 +17,9 @@ use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, fmt, marker::PhantomData, mem::size_of, path::Path};
 
 pub const MAX_INVENTORY_RESTORE_BYTES: usize = 64 * 1024 * 1024;
+// TOML materializes tokens, parser events and a document before calling the
+// bounded DTO visitors. Count tokens with the same lexer before that allocation.
+const MAX_RESTORE_TOML_TOKENS: usize = 256 * 1024;
 const OWNERS: usize = 16_384;
 
 /// Shared bounded sequence reader. The seed rejects the next element before
@@ -320,6 +323,13 @@ impl InventoryRestoreBatchV1 {
             serde_json::from_str(input)
                 .map_err(|_| anyhow::anyhow!("inventory restore JSON invalid"))?
         } else {
+            ensure!(
+                toml_parser::Source::new(input)
+                    .lex()
+                    .nth(MAX_RESTORE_TOML_TOKENS)
+                    .is_none(),
+                "inventory restore TOML token limit"
+            );
             toml::from_str(input).map_err(|_| anyhow::anyhow!("inventory restore TOML invalid"))?
         };
         value.validate_bounds()?;
@@ -634,8 +644,7 @@ pub fn prepare_inventory_owner_restore(
 mod allocation_tests {
     use super::*;
 
-    #[test]
-    fn borrowed_request_counts_capacities_growth_and_both_mirror_conversions() {
+    fn request_with_spare_capacity() -> InventoryRestoreBatchV1 {
         let mut owner_name = Vec::with_capacity(17);
         owner_name.extend([65; 5]);
         let mut text = String::with_capacity(64);
@@ -673,7 +682,7 @@ mod allocation_tests {
             target_placement: "owner".into(),
             inventories: Vec::new(),
         });
-        let request = InventoryRestoreBatchV1 {
+        InventoryRestoreBatchV1 {
             format: 1,
             scalar_contract_id: "a".repeat(64),
             inventory_contract_id: "b".repeat(64),
@@ -684,7 +693,12 @@ mod allocation_tests {
                 recorders: vec![command],
             },
             owners,
-        };
+        }
+    }
+
+    #[test]
+    fn borrowed_request_counts_capacities_growth_and_both_mirror_conversions() {
+        let request = request_with_spare_capacity();
         let c = &request.lifecycle.recorders[0];
         // Independent totals for this concrete shape: the JSON readers grow
         // one-element vectors to four; spare caller capacity wins where larger.
@@ -711,6 +725,29 @@ mod allocation_tests {
                 .unwrap()
                 .request_digest()
                 .unwrap()
+        );
+    }
+
+    #[test]
+    fn toml_token_budget_accepts_the_boundary_and_rejects_one_more_token() {
+        let request = request_with_spare_capacity();
+        let toml = toml::to_string(&request).unwrap();
+        let token_count = toml_parser::Source::new(&toml).lex().count();
+        let mut at_limit = "\n".repeat(MAX_RESTORE_TOML_TOKENS - token_count);
+        at_limit.push_str(&toml);
+        assert_eq!(
+            InventoryRestoreBatchV1::parse(&at_limit)
+                .unwrap()
+                .request_digest()
+                .unwrap(),
+            request.request_digest().unwrap()
+        );
+        at_limit.insert(0, '\n');
+        assert_eq!(
+            InventoryRestoreBatchV1::parse(&at_limit)
+                .unwrap_err()
+                .to_string(),
+            "inventory restore TOML token limit"
         );
     }
 

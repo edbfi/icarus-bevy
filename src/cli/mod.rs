@@ -703,6 +703,8 @@ fn execute(cli: Cli) -> Result<()> {
             let request_name = request
                 .file_name()
                 .context("native inventory owner restore request invalid")?;
+            let batch = read_inventory_owner_restore(&request_file)
+                .map_err(|_| anyhow::anyhow!("native inventory owner restore request invalid"))?;
             let mut store = SnapshotStore::open_existing(&data_dir).map_err(|_| {
                 anyhow::anyhow!("open existing native inventory owner store failed")
             })?;
@@ -717,8 +719,6 @@ fn execute(cli: Cli) -> Result<()> {
                 !overlaps,
                 "native inventory owner restore request overlaps managed snapshot store files"
             );
-            let request = read_inventory_owner_restore(request_file)
-                .map_err(|_| anyhow::anyhow!("native inventory owner restore request invalid"))?;
             let loaded = store
                 .load()
                 .map_err(|_| anyhow::anyhow!("load native inventory owner world failed"))?
@@ -727,7 +727,7 @@ fn execute(cli: Cli) -> Result<()> {
                 loaded.snapshot.schema_version == SNAPSHOT_SCHEMA_C001_INVENTORY_OWNERS,
                 "inventory owner restore requires authored schema 10"
             );
-            let prepared = prepare_inventory_owner_restore(&loaded.snapshot, &request)
+            let prepared = prepare_inventory_owner_restore(&loaded.snapshot, &batch)
                 .map_err(|_| anyhow::anyhow!("native inventory owner restore rejected"))?;
             let snapshot = prepared.snapshot();
             let restore_sequence = snapshot
@@ -1138,7 +1138,7 @@ fn read_native_modifier_request(
 }
 
 fn read_inventory_owner_restore(
-    file: std::fs::File,
+    file: &std::fs::File,
 ) -> Result<icarus_bevy::native_inventory_restore::InventoryRestoreBatchV1> {
     use icarus_bevy::native_inventory_restore::{
         InventoryRestoreBatchV1, MAX_INVENTORY_RESTORE_BYTES,
@@ -1146,11 +1146,9 @@ fn read_inventory_owner_restore(
     use std::io::Read;
 
     let limit = MAX_INVENTORY_RESTORE_BYTES as u64;
-    ensure!(
-        file.metadata()?.len() <= limit,
-        "inventory restore input limit"
-    );
-    let mut input = String::new();
+    let length = file.metadata()?.len();
+    ensure!(length <= limit, "inventory restore input limit");
+    let mut input = String::with_capacity(usize::try_from(length)? + 1);
     file.take(limit + 1).read_to_string(&mut input)?;
     InventoryRestoreBatchV1::parse(&input)
 }
@@ -1167,6 +1165,13 @@ fn open_native_action_request(
     let shared_flags = OFlags::NOFOLLOW | OFlags::CLOEXEC;
     let directory_flags = shared_flags | OFlags::PATH | OFlags::DIRECTORY;
     let file_flags = shared_flags | OFlags::RDONLY | OFlags::NONBLOCK;
+    // components() would discard a final separator or "/." and turn a
+    // directory-only lookup into a successful request-file open.
+    let path_bytes = source.as_os_str().as_encoded_bytes();
+    ensure!(
+        !path_bytes.ends_with(b"/") && !path_bytes.ends_with(b"/."),
+        "{kind} request path requires a directory"
+    );
     let mut directory = open(
         if source.is_absolute() { "/" } else { "." },
         directory_flags,

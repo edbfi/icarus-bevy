@@ -214,6 +214,18 @@ fn durable_inventory_restore_cli_refusals_leave_store_and_private_input_untouche
     assert_eq!(fs::read(&request_path).unwrap(), valid_request);
     drop(store);
 
+    for path in [request_path.join(""), request_path.join(".")] {
+        assert_refusal(
+            restore(&data_dir, &path, false),
+            &data_dir,
+            &path,
+            &initial_files,
+            "native inventory owner restore request invalid",
+            &[],
+        );
+    }
+    assert_eq!(fs::read(&request_path).unwrap(), valid_request);
+
     let mut rejected = request.clone();
     let stack = rejected
         .owners
@@ -321,4 +333,21 @@ fn durable_inventory_restore_cli_refuses_requests_aliasing_the_next_generation()
         assert_eq!(reload(&data_dir).selected_generation, seed.generation);
     }
     assert_eq!(fs::read_link(alias).unwrap(), reserved);
+
+    // Publishing replaces the store's entry by rename. A hard link in a
+    // different directory remains a valid source for the same request.
+    let external = directory.path().join("restore.json");
+    fs::hard_link(&reserved, &external).unwrap();
+    report(restore(&data_dir, &external, false), "applied", false, true);
+    assert_eq!(fs::read(&external).unwrap(), request_bytes);
+    assert_ne!(fs::read(&reserved).unwrap(), request_bytes);
+    let applied = store_files(&data_dir);
+    report(
+        restore(&data_dir, &external, false),
+        "already_completed",
+        false,
+        false,
+    );
+    assert_eq!(store_files(&data_dir), applied);
+    assert_eq!(fs::read(&external).unwrap(), request_bytes);
 }
