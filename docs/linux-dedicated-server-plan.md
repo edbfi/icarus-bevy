@@ -96,7 +96,11 @@ In priority order.
    Offline entry preflight accepted an authored hosted configuration using
    installed rows with both UDP ports occupied. It rejected a damaged catalog
    receipt, a missing prospect row and an incomplete entry plan before
-   opening world storage (F-1359). Stock-client entry remains open (U-038).
+   opening world storage (F-1359). With authored installed rows, fresh hosted
+   entry and native checkpoints accepted recipes that omitted values used only
+   to restore legacy pawns. A loopback player recovered its bag counts and
+   weight after a catalog-only restart with an authored base inventory
+   (N-036, F-1362). Stock-client entry remains open (U-038).
 2. Import U-045/U-025. Restoration remains unproven (F-766/F-916).
    On the 3.0.39 server build 27051353, one dispatch wrapper calls a helper
    that copies 24 bytes into a stack argument. On the modeled normal-return
