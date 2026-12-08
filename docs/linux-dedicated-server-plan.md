@@ -124,11 +124,12 @@ In priority order.
    In the next server-only run, the same checker started 1.30 seconds after
    Olympus reported empty-server startup and 37.17 seconds after the map
    loaded. It received a valid challenge on its one local attempt (F-1382).
-   In a later player trial, the official server reached empty startup and
-   answered the local game-port check. Local A2S reported an empty,
-   password-protected, one-slot Direct listing. A public Steam lookup matched
-   its endpoint, app and server identity. The invitation expired with zero
-   recorded login or join requests (F-1384).
+   In a later Olympus trial, the official server had a configured join password
+   and answered the local game-port check after empty startup. Local A2S reported
+   zero players, one slot, Direct mode, `L_s=1` and visibility 0. The matching
+   public Steam record reported `password=0`. The invitation expired with zero
+   recorded login or join requests. The current client’s password prompt and
+   player-side reachability remain unverified (F-1385).
    A verified clear-ground spawn and stock-client entry remain open (U-038).
 2. Import U-045/U-025. Restoration remains unproven (F-766/F-916).
    On the 3.0.39 server build 27051353, one dispatch wrapper calls a helper
