@@ -3212,7 +3212,7 @@ fn recorder_rows_import_cli_checks_installed_or_authored_membership_without_writ
     let lower = ROW.to_ascii_lowercase();
     for (members, declarations, unmapped, conflicts) in [
         (
-            vec![("D_Unrelated.json", pak_writer::table_json(&[ROW]))],
+            vec![("Items/D_ItemsStatic.json", pak_writer::table_json(&[ROW]))],
             Some(&flat),
             2,
             0,
@@ -3236,7 +3236,7 @@ fn recorder_rows_import_cli_checks_installed_or_authored_membership_without_writ
             0,
         ),
         (
-            vec![("D_Unrelated.json", pak_writer::table_json(&[ROW]))],
+            vec![("Items/D_ItemsStatic.json", pak_writer::table_json(&[ROW]))],
             Some(&authored),
             0,
             0,
