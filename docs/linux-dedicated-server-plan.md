@@ -126,10 +126,11 @@ In priority order.
    modeled destination for zero. The value-producing call uses a 24-byte slot
    stride on one path. Both exits of its final observed branch leave the
    recorded span (F-1354). A follow-up traced those exits and both paths of
-   the tail test (F-1378). The tail returns zero when the argument pair fails
-   the index, field or flag checks. When those checks pass, it returns the
-   first 64-bit slot value, which can also be zero. The separate value call
-   returns the slot's existing nonzero field at offset 16, the candidate it
+   the tail test (F-1379). The tail returns zero when the argument pair fails
+   the index, slot-address, field or flag checks. When those checks pass, it
+   returns the first 64-bit slot value, which can also be zero. On the
+   below-bound path the separate value call returns the slot's existing
+   nonzero field at offset 16, the candidate it
    successfully installs there, or the value observed when the atomic
    compare-and-exchange fails. For signed candidates at or below 1,000,
    reaching that exchange assumes both opaque calls return normally and
