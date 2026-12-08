@@ -23,6 +23,8 @@
 //! settings and component bindings; see [`run_inbound_metadata`] for its JSONL
 //! contract and [`InboundLimits`] for resource ceilings. Its exclusive output
 //! contains framing metadata only, with no decoded values or object identities.
+//! `--pawn-position-scope` reads that datagram format in both directions
+//! and reports client walking positions for one externally bound pawn.
 //!
 //! Stdout carries aggregate counts only; channel names appear as hard-coded
 //! indices or the word `string`. Per-item detail, including any path or class
@@ -36,6 +38,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[path = "capture_decode/pawn_positions.rs"]
+mod pawn_positions;
 #[path = "capture_decode/selected_visibility_cli.rs"]
 mod selected_visibility_cli;
 
@@ -53,7 +57,7 @@ use icarus_bevy::experimental::{
     archive::{ByteOrder, read_string_frame},
     control_messages::{ControlCodec, Decoded, read_control_messages},
     packet::{
-        BitReader, BitWriter, Bunch, BunchHeader, BunchLimits, ChannelCloseReason, Name,
+        BitReader, BitWriter, Bunch, BunchHeader, BunchLimits, ChannelCloseReason, Name, Packet,
         PacketConfig, Payload, RELIABLE_SEQUENCE_LIMIT, Receiver, read_packet,
     },
     peer_lab::PeerLabConfig,
@@ -110,6 +114,7 @@ use icarus_bevy::experimental::{
 };
 use serde::Serialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 #[derive(Parser)]
 struct Options {
@@ -142,6 +147,13 @@ struct Options {
     player_data_guid: Option<u32>,
     #[arg(long)]
     bestiary_guid: Option<u32>,
+    /// Observe walking positions from timed datagram JSONL under a private
+    /// scope binding one peer epoch, pawn channel, and possession interval.
+    /// Detail rows contain private coordinates.
+    #[arg(long, requires_all = ["release_profile", "engine_net_version", "byte_order"],
+        conflicts_with_all = ["inbound_controller_metadata", "values_channel", "controller_channel",
+        "backend_proxy_guid", "player_data_guid", "bestiary_guid"])]
+    pawn_position_scope: Option<PathBuf>,
 }
 
 /// The probe's channel-index ceiling for replies (handshake_probe).
@@ -2813,12 +2825,19 @@ pub fn run_recording(
 
 /// Parse and validate the same CLI as the example, with an injectable output
 /// root for authored tests. Inbound configuration is checked before output opens.
+#[cfg(test)]
 pub fn run_cli_in<I, T>(args: I, work_root: &Path) -> Result<Value>
 where
     I: IntoIterator<Item = T>,
     T: Into<std::ffi::OsString> + Clone,
 {
-    let options = Options::try_parse_from(args)?;
+    run_options(Options::try_parse_from(args)?, work_root)
+}
+
+fn run_options(options: Options, work_root: &Path) -> Result<Value> {
+    if let Some(scope) = &options.pawn_position_scope {
+        return pawn_positions::run(&options, work_root, scope);
+    }
     if options.inbound_controller_metadata {
         ensure!(
             options.values_channel.is_none(),
@@ -2886,7 +2905,16 @@ fn main() -> Result<()> {
     if let Some(code) = selected_visibility_cli::dispatch(&args, &repository_work()) {
         std::process::exit(code);
     }
-    let result = run_cli_in(args, &repository_work());
+    let result = Options::try_parse_from(args)
+        .map_err(anyhow::Error::from)
+        .and_then(|options| {
+            let work_root = if options.pawn_position_scope.is_some() {
+                pawn_positions::primary_work(Path::new(env!("CARGO_MANIFEST_DIR")))?
+            } else {
+                repository_work()
+            };
+            run_options(options, &work_root)
+        });
     if let Err(error) = &result
         && let Some(error) = error.downcast_ref::<clap::Error>()
     {
@@ -3097,12 +3125,18 @@ impl InboundConfig {
 }
 
 #[derive(Default, Serialize)]
-struct InboundStats {
+struct InboundReadStats {
     lines: usize,
     file_bytes: usize,
     skipped_rows: usize,
     datagrams: usize,
     datagram_bytes: usize,
+}
+
+#[derive(Default, Serialize)]
+struct InboundStats {
+    #[serde(flatten)]
+    input: InboundReadStats,
     stateless_handshakes: usize,
     steam_auth_frames: usize,
     packets_decoded: usize,
@@ -3146,6 +3180,43 @@ struct InboundInputRow {
     direction: Option<Value>,
     ms: Option<Value>,
     hex: Option<Value>,
+}
+
+struct InboundDatagram<'a> {
+    ordinal: usize,
+    ms: u64,
+    receiver: Receiver,
+    bytes: &'a [u8],
+}
+
+enum InboundFrame {
+    StatelessHandshake,
+    SteamAuth,
+    Data(Packet),
+}
+
+fn read_inbound_frame(
+    bytes: &[u8],
+    receiver: Receiver,
+    byte_order: ByteOrder,
+) -> Result<InboundFrame> {
+    // Validate complete handler frames before skipping them. Neither kind
+    // carries a connection sequence header.
+    if bytes.first().is_some_and(|first| first & 1 != 0)
+        && icarus_bevy::experimental::handshake::decode_frame(bytes).is_ok()
+    {
+        return Ok(InboundFrame::StatelessHandshake);
+    }
+    if bytes.first().is_some_and(|first| first & 3 == 2)
+        && icarus_bevy::experimental::steam_auth::decode_datagram(bytes, byte_order, 0, 0).is_ok()
+    {
+        return Ok(InboundFrame::SteamAuth);
+    }
+    let mut config = packet_config();
+    config.receiver = receiver;
+    // max_packet_bytes determines the wire payload-length bit width. The
+    // JSONL reader bounds the input independently of that framing parameter.
+    Ok(InboundFrame::Data(read_packet(bytes, &config)?))
 }
 
 struct InboundDecoder<'a> {
@@ -3206,36 +3277,23 @@ impl InboundDecoder<'_> {
         self.row(ms, "controller_bunch", None, bits, disposition)
     }
 
-    fn feed(&mut self, ms: u64, bytes: &[u8]) -> Result<()> {
-        // These complete handler frames carry no connection sequence header.
-        // Validate before classifying: malformed prefixes still reach the packet
-        // rejection path. Both codecs bound allocation; retain only counters,
-        // never authentication fields or stateless cookies.
-        if bytes.first().is_some_and(|first| first & 1 != 0)
-            && icarus_bevy::experimental::handshake::decode_frame(bytes).is_ok()
-        {
-            self.stats.stateless_handshakes += 1;
-            return Ok(());
-        }
-        if bytes.first().is_some_and(|first| first & 3 == 2)
-            && icarus_bevy::experimental::steam_auth::decode_datagram(
-                bytes,
-                self.config.byte_order.archive(),
-                0,
-                0,
-            )
-            .is_ok()
-        {
-            self.stats.steam_auth_frames += 1;
-            return Ok(());
-        }
-        let mut config = packet_config();
-        config.receiver = Receiver::Server;
-        // max_packet_bytes determines the wire payload-length bit width, not
-        // this reader's resource ceiling. Keep the qualified framing unchanged;
-        // run_inbound_metadata bounds each datagram before it reaches this path.
-        let packet = match read_packet(bytes, &config) {
-            Ok(packet) => packet,
+    fn feed(&mut self, datagram: InboundDatagram<'_>) -> Result<()> {
+        let InboundDatagram {
+            ordinal,
+            ms,
+            receiver,
+            bytes,
+        } = datagram;
+        let packet = match read_inbound_frame(bytes, receiver, self.config.byte_order.archive()) {
+            Ok(InboundFrame::Data(packet)) => packet,
+            Ok(InboundFrame::StatelessHandshake) => {
+                self.stats.stateless_handshakes += 1;
+                return Ok(());
+            }
+            Ok(InboundFrame::SteamAuth) => {
+                self.stats.steam_auth_frames += 1;
+                return Ok(());
+            }
             Err(_) => {
                 self.stats.packets_rejected += 1;
                 // No packet identity can be trusted after a framing error.
@@ -3267,19 +3325,19 @@ impl InboundDecoder<'_> {
                 self.stats.other_channel_bunches += 1;
                 continue;
             }
-            self.receive(ms, bunch)?;
+            self.receive(ordinal, ms, bunch)?;
         }
         Ok(())
     }
 
-    fn receive(&mut self, ms: u64, bunch: Bunch) -> Result<()> {
+    fn receive(&mut self, ordinal: usize, ms: u64, bunch: Bunch) -> Result<()> {
         let Some(raw) = bunch
             .header
             .reliable_sequence_raw
             .filter(|_| bunch.header.reliable)
         else {
             return self.delivered(Arrival {
-                datagram: self.stats.datagrams,
+                datagram: ordinal,
                 ms: Some(ms),
                 sequence: self.packet_sequence,
                 bunch,
@@ -3309,7 +3367,7 @@ impl InboundDecoder<'_> {
             return self.row(ms, "controller_bunch", None, bits, "reliable_pending_limit");
         }
         let arrival = Arrival {
-            datagram: self.stats.datagrams,
+            datagram: ordinal,
             ms: Some(ms),
             sequence,
             bunch,
@@ -3543,32 +3601,56 @@ pub fn run_inbound_metadata(
         pending_total: 0,
         partial: PartialBunchReassembler::new(),
     };
+    (decoder.stats.input, _) = read_inbound_datagrams(file, &config.limits, None, |datagram| {
+        decoder.feed(datagram)
+    })?;
+    decoder.stats.reliable_pending_at_end = decoder.pending_bytes.len();
+    decoder.stats.reliable_pending_bytes_at_end = decoder.pending_total;
+    decoder.stats.partial_in_progress_at_end = decoder.partial.in_progress();
+    decoder.output.flush()?;
+    Ok(json!({"mode":"inbound_controller_metadata", "stats":decoder.stats}))
+}
+
+/// The metadata reader visits C2S only. With an observation cutoff the reader
+/// visits both directions through that datagram ordinal and hashes all rows.
+fn read_inbound_datagrams(
+    file: File,
+    limits: &InboundLimits,
+    observation_cutoff: Option<usize>,
+    mut visit: impl FnMut(InboundDatagram<'_>) -> Result<()>,
+) -> Result<(InboundReadStats, Option<[u8; 32]>)> {
+    let mut stats = InboundReadStats::default();
+    let mut digest = observation_cutoff.map(|_| Sha256::new());
     let mut reader = BufReader::new(file);
     let mut line = Vec::new();
     let mut last_ms = None;
     loop {
         line.clear();
-        let remaining = config
-            .limits
-            .max_file_bytes
-            .saturating_sub(decoder.stats.file_bytes);
+        let remaining = limits.max_file_bytes.saturating_sub(stats.file_bytes);
         let bytes = (&mut reader)
-            .take((config.limits.max_line_bytes.min(remaining) + 1) as u64)
+            .take((limits.max_line_bytes.min(remaining) + 1) as u64)
             .read_until(b'\n', &mut line)?;
         if bytes == 0 {
             break;
         }
         ensure!(bytes <= remaining, "inbound file byte limit exceeded");
         ensure!(
-            bytes <= config.limits.max_line_bytes,
+            bytes <= limits.max_line_bytes,
             "inbound line byte limit exceeded"
         );
         ensure!(
-            decoder.stats.lines < config.limits.max_lines,
+            stats.lines < limits.max_lines,
             "inbound line count limit exceeded"
         );
-        decoder.stats.lines += 1;
-        decoder.stats.file_bytes += bytes;
+        stats.lines += 1;
+        stats.file_bytes += bytes;
+        if let Some(digest) = &mut digest {
+            ensure!(
+                line.last() == Some(&b'\n'),
+                "incomplete datagram JSONL line"
+            );
+            digest.update(&line);
+        }
         ensure!(
             line.iter().find(|byte| !byte.is_ascii_whitespace()) == Some(&b'{'),
             "inbound row must be an object"
@@ -3576,7 +3658,7 @@ pub fn run_inbound_metadata(
         let value: InboundInputRow = serde_json::from_slice(&line)
             .map_err(|_| anyhow::anyhow!("invalid inbound JSONL row"))?;
         if value.event != "datagram" {
-            decoder.stats.skipped_rows += 1;
+            stats.skipped_rows += 1;
             continue;
         }
         let direction = value
@@ -3584,10 +3666,11 @@ pub fn run_inbound_metadata(
             .as_ref()
             .and_then(Value::as_str)
             .context("datagram requires direction")?;
-        ensure!(
-            matches!(direction, "client_to_server" | "server_to_client"),
-            "invalid datagram direction"
-        );
+        let receiver = match direction {
+            "client_to_server" => Receiver::Server,
+            "server_to_client" => Receiver::Client,
+            _ => bail!("invalid datagram direction"),
+        };
         let ms = value
             .ms
             .as_ref()
@@ -3601,40 +3684,42 @@ pub fn run_inbound_metadata(
         ensure!(
             !hex.is_empty()
                 && hex.len().is_multiple_of(2)
-                && hex.len() / 2 <= config.limits.max_datagram_bytes
+                && hex.len() / 2 <= limits.max_datagram_bytes
                 && hex.bytes().all(|byte| byte.is_ascii_hexdigit()),
             "invalid or oversized datagram hex"
         );
-        if direction == "server_to_client" {
-            decoder.stats.skipped_rows += 1;
+        if observation_cutoff.is_none() && receiver == Receiver::Client {
+            stats.skipped_rows += 1;
             continue;
         }
         ensure!(
-            last_ms.is_none_or(|last| ms >= last),
-            "inbound timestamps must be nondecreasing"
-        );
-        last_ms = Some(ms);
-        ensure!(
-            decoder.stats.datagrams < config.limits.max_datagrams,
+            stats.datagrams < limits.max_datagrams,
             "inbound datagram count limit exceeded"
         );
         let size = hex.len() / 2;
         ensure!(
-            size <= config
-                .limits
+            size <= limits
                 .max_total_datagram_bytes
-                .saturating_sub(decoder.stats.datagram_bytes),
+                .saturating_sub(stats.datagram_bytes),
             "inbound total datagram byte limit exceeded"
         );
-        decoder.stats.datagrams += 1;
-        decoder.stats.datagram_bytes += size;
-        decoder.feed(ms, &decode_hex(hex)?)?;
+        stats.datagrams += 1;
+        stats.datagram_bytes += size;
+        if observation_cutoff.is_none_or(|end| stats.datagrams <= end) {
+            ensure!(
+                last_ms.is_none_or(|last| ms >= last),
+                "inbound timestamps must be nondecreasing"
+            );
+            last_ms = Some(ms);
+            visit(InboundDatagram {
+                ordinal: stats.datagrams,
+                ms,
+                receiver,
+                bytes: &decode_hex(hex)?,
+            })?;
+        }
     }
-    decoder.stats.reliable_pending_at_end = decoder.pending_bytes.len();
-    decoder.stats.reliable_pending_bytes_at_end = decoder.pending_total;
-    decoder.stats.partial_in_progress_at_end = decoder.partial.in_progress();
-    decoder.output.flush()?;
-    Ok(json!({"mode":"inbound_controller_metadata", "stats":decoder.stats}))
+    Ok((stats, digest.map(|digest| digest.finalize().into())))
 }
 
 #[cfg(test)]

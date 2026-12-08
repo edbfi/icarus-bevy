@@ -13,6 +13,8 @@ use icarus_bevy::experimental::{
     selected_visibility_replay::{ReplayProfile, ReplaySummary, replay},
     visibility::{VisibilityArchiveProfile, VisibilityRpc82Layout},
 };
+use rustix::fd::OwnedFd;
+use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, openat2};
 
 #[derive(Parser)]
 #[command(about = "Conditional offline selected RPC82 replay; provenance unverified")]
@@ -123,38 +125,19 @@ fn open_files(
     work_root: &Path,
     before_create: impl FnOnce(),
 ) -> Result<(File, File), CliError> {
-    use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, openat2};
-    if work_root
-        .components()
-        .any(|part| matches!(part, Component::ParentDir))
-    {
-        return Err(CliError::Path);
-    }
-    let root = std::path::absolute(work_root).map_err(|_| CliError::Path)?;
-    let input_path = relative(input, &root)?;
+    open_private_files(input, output, work_root, MAX_OUTPUT_BYTES, before_create)
+}
+
+pub(super) fn open_private_files(
+    input: &Path,
+    output: &Path,
+    work_root: &Path,
+    max_input_bytes: usize,
+    before_create: impl FnOnce(),
+) -> Result<(File, File), CliError> {
+    let (root, directory) = private_directory(work_root)?;
     let output_path = relative(output, &root)?;
-    let directory = openat2(
-        CWD,
-        &root,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-        Mode::empty(),
-        ResolveFlags::NO_SYMLINKS,
-    )
-    .map_err(|_| CliError::Path)?;
-    let input = File::from(
-        openat2(
-            &directory,
-            &input_path,
-            OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
-            Mode::empty(),
-            ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS,
-        )
-        .map_err(|_| CliError::Input)?,
-    );
-    let metadata = input.metadata().map_err(|_| CliError::Input)?;
-    if !metadata.is_file() || metadata.len() > MAX_OUTPUT_BYTES as u64 {
-        return Err(CliError::Input);
-    }
+    let input = open_input(&directory, &relative(input, &root)?, max_input_bytes)?;
     before_create();
     // Existing files, input aliases and hardlinks all fail EXCL. Symlinks in
     // any ancestor fail inside the same kernel resolution operation.
@@ -169,6 +152,52 @@ fn open_files(
         .map_err(|_| CliError::Output)?,
     );
     Ok((input, output))
+}
+
+pub(super) fn open_private_input(
+    input: &Path,
+    work_root: &Path,
+    max_input_bytes: usize,
+) -> Result<File, CliError> {
+    let (root, directory) = private_directory(work_root)?;
+    open_input(&directory, &relative(input, &root)?, max_input_bytes)
+}
+
+fn private_directory(work_root: &Path) -> Result<(PathBuf, OwnedFd), CliError> {
+    if work_root
+        .components()
+        .any(|part| matches!(part, Component::ParentDir))
+    {
+        return Err(CliError::Path);
+    }
+    let root = std::path::absolute(work_root).map_err(|_| CliError::Path)?;
+    let directory = openat2(
+        CWD,
+        &root,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+        ResolveFlags::NO_SYMLINKS,
+    )
+    .map_err(|_| CliError::Path)?;
+    Ok((root, directory))
+}
+
+fn open_input(directory: &OwnedFd, path: &Path, max_input_bytes: usize) -> Result<File, CliError> {
+    let input = File::from(
+        openat2(
+            directory,
+            path,
+            OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+            ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS,
+        )
+        .map_err(|_| CliError::Input)?,
+    );
+    let metadata = input.metadata().map_err(|_| CliError::Input)?;
+    if !metadata.is_file() || metadata.len() > max_input_bytes as u64 {
+        return Err(CliError::Input);
+    }
+    Ok(input)
 }
 
 #[cfg(test)]

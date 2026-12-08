@@ -40,7 +40,8 @@ use serde::Serialize;
 
 use super::actor_channel::{
     ActorBunchBody, ActorChannelCodec, BlockTarget, CompressedRotator, ContentBlock,
-    encode_actor_bunch_body, read_packed, read_rotator, write_rotator,
+    encode_actor_bunch_body, read_client_actor_bunch_body, read_packed, read_rotator,
+    write_rotator,
 };
 use super::archive::ByteOrder;
 use super::packet::{BitReader, BitWriter, Payload};
@@ -50,7 +51,7 @@ use super::rep_layout::{
 };
 use super::rep_rpc::{
     BP_ICARUS_PLAYER_CHARACTER_SURVIVAL_FIELD_INDEX_BOUND, CLIENT_MOVE_RESPONSE_PACKED_FIELD_INDEX,
-    FieldHeader, read_field_header, write_field_header,
+    FieldHeader, SERVER_MOVE_PACKED_FIELD_INDEX, read_field_header, write_field_header,
 };
 
 /// Authored cap on a packed move's declared container bit count, far above
@@ -232,6 +233,36 @@ pub fn read_server_move_packed(payload: &Payload, codec: &RepLayoutCodec) -> Res
         old,
         disable_combined,
     })
+}
+
+/// Read the packed move fields of a whole client survival pawn bunch body.
+/// The caller binds the pawn channel and checks the bunch header first.
+/// A framing error rejects the whole body. An individual move's decoding
+/// error is returned in its original field order.
+pub fn read_pawn_bunch_moves(
+    reader: &mut BitReader<'_>,
+    codec: &RepLayoutCodec,
+) -> Result<Vec<Result<PackedMove>>> {
+    let body = read_client_actor_bunch_body(reader, &codec.actor)?;
+    let mut moves = Vec::new();
+    for block in body.blocks {
+        if block.target != BlockTarget::Actor {
+            continue;
+        }
+        ensure!(!block.has_rep_layout, "client pawn properties not read");
+        let mut reader = block.payload.reader();
+        while !reader.at_end() {
+            let field = read_field_header(
+                &mut reader,
+                BP_ICARUS_PLAYER_CHARACTER_SURVIVAL_FIELD_INDEX_BOUND,
+                usize::MAX,
+            )?;
+            if field.index == SERVER_MOVE_PACKED_FIELD_INDEX {
+                moves.push(read_server_move_packed(&field.payload, codec));
+            }
+        }
+    }
+    Ok(moves)
 }
 
 /// Write a field-39 payload; [`read_server_move_packed`]'s inverse.

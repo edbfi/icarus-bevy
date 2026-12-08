@@ -13,8 +13,8 @@ use anyhow::Result;
 use icarus_bevy::experimental::{
     actor_channel::{
         ActorBunchBody, ActorChannelCodec, ActorChannelLimits, BlockTarget, CompressedRotator,
-        ContentBlock, DynamicSpawn, NetGuidRef, SpawnRecord, SpawnVector, SubObjectClass,
-        encode_actor_bunch_body,
+        ContentBlock, DynamicSpawn, GuidExport, NetGuidRef, SpawnRecord, SpawnVector,
+        SubObjectClass, encode_actor_bunch_body, write_export_prefix,
     },
     archive::ByteOrder,
     packet::{
@@ -721,6 +721,415 @@ fn run_inbound_rows(
         .map(serde_json::from_str)
         .collect::<Result<Vec<Value>, _>>()?;
     Ok((report, rows))
+}
+
+#[test]
+fn inbound_pawn_positions_observe_only_the_bound_unbased_walking_moves() -> Result<()> {
+    use std::{os::unix::fs::PermissionsExt, path::Path};
+
+    use icarus_bevy::experimental::{
+        character_move::{
+            MOVEMENT_MODE_FALLING, MOVEMENT_MODE_WALKING, MoveFields, NewMove, PackedMove,
+            move_response_codec, write_server_move_packed,
+        },
+        handshake::{LegacyHandshake, encode, initial_request},
+        release::ReleaseProfile,
+        rep_layout::{NetworkName, VectorPacking, quantize_vector},
+        rep_rpc::{
+            BP_ICARUS_PLAYER_CHARACTER_SURVIVAL_FIELD_INDEX_BOUND, FieldHeader,
+            SERVER_MOVE_PACKED_FIELD_INDEX, write_field_header,
+        },
+        sequencing::{SEQUENCE_MASK, split_outgoing_bunch},
+        session_open::compose_controller_possession_update,
+    };
+    use sha2::{Digest, Sha256};
+
+    let profile = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
+    let release = ReleaseProfile::load(&profile)?;
+    let codec = move_response_codec(release.engine_network_version, ByteOrder::Big);
+    let fields = MoveFields {
+        timestamp: 1.5,
+        acceleration: quantize_vector([0.0; 3], VectorPacking::NetQuantize10)?,
+        location: quantize_vector([100.0, -200.0, 50.25], VectorPacking::NetQuantize100)?,
+        rotation: CompressedRotator {
+            pitch: None,
+            yaw: None,
+            roll: None,
+        },
+        flags: None,
+    };
+    let mut previous = fields.clone();
+    previous.location = quantize_vector([3.0; 3], VectorPacking::NetQuantize100)?;
+    let walking = PackedMove {
+        new: NewMove {
+            fields,
+            base: None,
+            bone: None,
+            mode: None,
+        },
+        pending: Some((false, previous.clone())),
+        old: Some(previous),
+        disable_combined: false,
+    };
+    let pawn = |packed: &PackedMove, guid, malformed_tail, move_count| -> Result<Bunch> {
+        let mut writer = BitWriter::new();
+        let field = FieldHeader {
+            index: SERVER_MOVE_PACKED_FIELD_INDEX,
+            payload: write_server_move_packed(packed, &codec)?,
+        };
+        for _ in 0..move_count {
+            write_field_header(
+                &mut writer,
+                &field,
+                BP_ICARUS_PLAYER_CHARACTER_SURVIVAL_FIELD_INDEX_BOUND,
+            )?;
+        }
+        if malformed_tail {
+            writer.write_bit(true);
+        }
+        inbound_bunch(
+            None,
+            vec![inbound_block(guid, Payload::from_writer(writer))],
+        )
+    };
+    let s2c = |ms, sequence, bunches| -> Result<Value> {
+        Ok(
+            json!({"event":"datagram", "direction":"server_to_client", "ms":ms,
+            "hex":datagram(sequence, bunches)?}),
+        )
+    };
+    let handshake_row = |direction, ms, packet: [u8; 29]| {
+        json!({"event":"datagram", "direction":direction, "ms":ms,
+            "hex":packet.iter().map(|byte| format!("{byte:02x}")).collect::<String>()})
+    };
+    let mut cookie = [0; 20];
+    cookie[..4].copy_from_slice(&[0xff, 0x3f, 0xfe, 0x3f]);
+    let challenge = LegacyHandshake {
+        restart: false,
+        secret_id: false,
+        timestamp: 2.0,
+        cookie,
+    };
+    let acknowledgement = LegacyHandshake {
+        secret_id: true,
+        timestamp: -1.0,
+        ..challenge
+    };
+    let opening = Bunch {
+        header: BunchHeader {
+            control: true,
+            open: true,
+            ..header(Some(1023))
+        },
+        payload: encode_actor_bunch_body(
+            &ActorBunchBody {
+                spawn: Some(SpawnRecord {
+                    actor: NetGuidRef::plain(200),
+                    dynamic: Some(DynamicSpawn {
+                        archetype: NetGuidRef::plain(201),
+                        level: Some(NetGuidRef::plain(203)),
+                        location: None,
+                        rotation: None,
+                        scale: None,
+                        velocity: None,
+                    }),
+                }),
+                blocks: Vec::new(),
+            },
+            &codec.actor,
+        )?,
+    };
+    let mut export = BitWriter::new();
+    let archetype = NetGuidRef {
+        guid: 201,
+        export: Some(GuidExport {
+            no_load: false,
+            path: None,
+            checksum: None,
+            bare_checksum_flag: false,
+        }),
+    };
+    write_export_prefix(&mut export, &[archetype], &codec.actor)?;
+    let parts = split_outgoing_bunch(&opening, &[Payload::from_writer(export)], 1024, None)?;
+    let [open_initial, open_final] = parts.as_slice() else {
+        panic!("two opening fragments")
+    };
+    let controller = release
+        .player_controller_open_plan("/Game/Maps/Authored/Map", [0.0; 3])?
+        .unwrap();
+    let possession = Bunch {
+        header: BunchHeader {
+            channel_index: 2,
+            ..header(Some(1))
+        },
+        payload: compose_controller_possession_update(200, &controller.actor_layout, &codec)?,
+    };
+    let good = pawn(&walking, None, false, 1)?;
+    let mut explicit = walking.clone();
+    explicit.new.mode = Some(MOVEMENT_MODE_WALKING);
+    let mut based = walking.clone();
+    based.new.base = Some(22);
+    let mut bone_only = walking.clone();
+    bone_only.new.bone = Some(NetworkName::Hardcoded(1));
+    let mut falling = walking.clone();
+    falling.new.mode = Some(MOVEMENT_MODE_FALLING);
+    let mut invalid_timestamp = walking.clone();
+    invalid_timestamp.new.fields.timestamp = f32::NAN;
+    let mut other_channel = good.clone();
+    other_channel.header.channel_index = 4;
+    let mut partial = good.clone();
+    partial.header.partial = true;
+    partial.header.partial_initial = true;
+    let reliable = Bunch {
+        header: header(Some(1)),
+        ..good.clone()
+    };
+    let close = Bunch {
+        header: BunchHeader {
+            control: true,
+            close: true,
+            close_reason: Some(0),
+            ..header(Some(1))
+        },
+        payload: Payload::from_writer(BitWriter::new()),
+    };
+    let mut rows = vec![
+        handshake_row("client_to_server", 0, initial_request()),
+        handshake_row("server_to_client", 10, encode(&challenge)?),
+        handshake_row("client_to_server", 20, encode(&challenge)?),
+        handshake_row("server_to_client", 30, encode(&acknowledgement)?),
+        s2c(100, 16383, vec![open_initial.clone()])?,
+        s2c(125, 0, vec![open_initial.clone()])?,
+        s2c(200, 1, vec![open_final.clone()])?,
+        inbound_row(300, 16382, vec![good.clone()])?, // Before the possession anchor.
+        s2c(400, 2, vec![possession])?,
+        s2c(450, 3, vec![open_initial.clone()])?,
+    ];
+    let movements = [
+        good.clone(),
+        other_channel,
+        pawn(&based, None, false, 1)?,
+        pawn(&bone_only, None, false, 1)?,
+        pawn(&falling, None, false, 1)?,
+        pawn(&invalid_timestamp, None, false, 1)?,
+        pawn(&walking, Some(22), false, 1)?,
+        pawn(&walking, None, true, 1)?,
+        partial,
+        reliable,
+        pawn(&explicit, None, false, 1)?,
+        pawn(&walking, None, false, 2)?,
+    ];
+    for (index, movement) in movements.into_iter().enumerate() {
+        rows.push(inbound_row(
+            500 + 100 * index as u64,
+            (16383 + index as u16) & SEQUENCE_MASK,
+            vec![movement],
+        )?);
+    }
+    let end = rows.len();
+    rows.push(inbound_row(1700, 11, vec![good])?); // After the bound observation.
+    rows.push(s2c(1800, 99, vec![close.clone()])?); // Gap and reuse past the cutoff.
+    rows.push(s2c(1900, 100, vec![opening.clone()])?);
+
+    let root = tempfile::tempdir()?;
+    let input = root.path().join("datagrams.jsonl");
+    let scope = root.path().join("scope.json");
+    let output = root.path().join("positions.jsonl");
+    let args_with_profile = |output: &Path, profile: &Path| {
+        vec![
+            "capture_decode".into(),
+            input.as_os_str().to_owned(),
+            output.as_os_str().to_owned(),
+            "--pawn-position-scope".into(),
+            scope.as_os_str().to_owned(),
+            "--release-profile".into(),
+            profile.as_os_str().to_owned(),
+            "--engine-net-version".into(),
+            release.engine_network_version.to_string().into(),
+            "--byte-order".into(),
+            "big".into(),
+        ]
+    };
+    let args = |output: &Path| args_with_profile(output, &profile);
+    let write_capture = |rows: &[Value],
+                         possession_datagram: usize,
+                         bind_digest: bool|
+     -> Result<()> {
+        let contents = json_lines(rows);
+        let digest: [u8; 32] = if bind_digest {
+            Sha256::digest(contents.as_bytes()).into()
+        } else {
+            [0; 32]
+        };
+        let sha256 = digest
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        fs::write(
+            &scope,
+            serde_json::to_vec(&json!({
+                "client": "192.0.2.1:5000", "server": "192.0.2.2:17777",
+                "capture_epoch_unix_ms": 1000, "datagrams_sha256": sha256,
+                "server_build": release.pin.build_id, "pawn_channel": 3, "pawn_actor_guid": 200,
+                "open_datagram": 5, "possession_datagram": possession_datagram,
+                "last_possessed_datagram": end, "ownership_evidence": "authored controller update",
+            }))?,
+        )?;
+        fs::write(&input, contents)?;
+        Ok(())
+    };
+    write_capture(&rows, 9, true)?;
+    let summary = decoder::run_cli_in(args(&output), root.path())?;
+    assert_eq!(
+        summary,
+        json!({
+            "mode":"pawn_positions", "positions":2, "selected_bunches":11, "skipped_bunches":9,
+        })
+    );
+    assert_eq!(fs::metadata(&output)?.permissions().mode() & 0o777, 0o600);
+    let observations: Vec<Value> = fs::read_to_string(&output)?
+        .lines()
+        .map(serde_json::from_str)
+        .collect::<Result<_, _>>()?;
+    assert_eq!(
+        observations,
+        [(11, 500), (21, 1500)].map(|(datagram, ms)| json!({
+            "datagram":datagram, "elapsed_ms":ms, "unix_ms":1000 + ms, "move_timestamp":1.5,
+            "position_cm":[100.0, -200.0, 50.25],
+        }))
+    );
+
+    let reject = |name, expected: &str| -> Result<()> {
+        let report = root.path().join(name);
+        let error = decoder::run_cli_in(args(&report), root.path()).unwrap_err();
+        assert!(error.to_string().contains(expected), "{error}");
+        assert_eq!(fs::metadata(report)?.len(), 0);
+        Ok(())
+    };
+    write_capture(&rows, 9, false)?;
+    reject("wrong-digest.jsonl", "scoped SHA-256")?;
+    write_capture(&rows, 8, true)?;
+    reject("wrong-possession.jsonl", "possession anchor")?;
+
+    let mut unfragmented = rows.clone();
+    unfragmented[4] = s2c(100, 16383, vec![opening.clone()])?;
+    unfragmented[5] = s2c(125, 0, vec![opening.clone()])?;
+    unfragmented[6] = s2c(200, 1, vec![])?;
+    unfragmented[9] = s2c(450, 3, vec![opening.clone()])?;
+    write_capture(&unfragmented, 9, true)?;
+    let whole_output = root.path().join("whole-open.jsonl");
+    assert_eq!(
+        decoder::run_cli_in(args(&whole_output), root.path())?,
+        summary
+    );
+    assert_eq!(fs::read(whole_output)?, fs::read(&output)?);
+
+    let mut one_bit = BitWriter::new();
+    one_bit.write_bit(false);
+    let one_bit = Payload::from_writer(one_bit);
+    let mut malformed = rows.clone();
+    for (name, expected, index, ms, seq, bunch) in [
+        (
+            "bad-whole.jsonl",
+            "malformed pawn actor opening",
+            4,
+            100,
+            16383,
+            &opening,
+        ),
+        (
+            "bad-export.jsonl",
+            "malformed pawn opening export prefix",
+            4,
+            100,
+            16383,
+            open_initial,
+        ),
+        (
+            "bad-partial.jsonl",
+            "malformed pawn actor opening",
+            6,
+            200,
+            1,
+            open_final,
+        ),
+    ] {
+        malformed[index] = s2c(
+            ms,
+            seq,
+            vec![Bunch {
+                payload: one_bit.clone(),
+                ..Bunch::clone(bunch)
+            }],
+        )?;
+        write_capture(&malformed, 9, true)?;
+        reject(name, expected)?;
+        malformed[index] = rows[index].clone();
+    }
+
+    write_capture(&rows, 9, true)?;
+    let mut changed_scope: Value = serde_json::from_slice(&fs::read(&scope)?)?;
+    changed_scope["pawn_actor_guid"] = json!(202);
+    fs::write(&scope, serde_json::to_vec(&changed_scope)?)?;
+    reject("wrong-pawn.jsonl", "scoped dynamic actor")?;
+    let mut missing_fragment = rows.clone();
+    missing_fragment[6] = s2c(200, 1, vec![])?;
+    write_capture(&missing_fragment, 9, true)?;
+    reject("missing-fragment.jsonl", "possession anchor")?;
+
+    let mut missing_ack = rows.clone();
+    missing_ack.remove(3);
+    write_capture(&missing_ack, 9, true)?;
+    reject("missing-ack.jsonl", "incomplete stateless handshake prefix")?;
+    let mut wrong_ack = rows.clone();
+    let wrong = LegacyHandshake {
+        cookie: [0; 20],
+        ..acknowledgement
+    };
+    wrong_ack[3] = handshake_row("server_to_client", 30, encode(&wrong)?);
+    write_capture(&wrong_ack, 9, true)?;
+    reject(
+        "wrong-ack.jsonl",
+        "stateless handshake direction or contents",
+    )?;
+    let mut wrong_seed = rows.clone();
+    wrong_seed[4] = s2c(100, 450, vec![open_initial.clone()])?;
+    write_capture(&wrong_seed, 9, true)?;
+    reject("wrong-server-seed.jsonl", "packet sequence gap")?;
+    let mut missing_first_client = rows.clone();
+    missing_first_client[7] = inbound_row(300, 16383, vec![])?;
+    write_capture(&missing_first_client, 9, true)?;
+    reject("wrong-client-seed.jsonl", "packet sequence gap")?;
+
+    let mut gap = rows.clone();
+    gap.remove(19);
+    write_capture(&gap, 9, true)?;
+    reject("packet-gap.jsonl", "packet sequence gap")?;
+    let mut repeated_open = rows.clone();
+    repeated_open[9] = s2c(450, 3, vec![opening])?;
+    write_capture(&repeated_open, 9, true)?;
+    reject("repeated-open.jsonl", "ambiguous pawn channel opening")?;
+    let mut closed = rows.clone();
+    closed[9] = s2c(450, 3, vec![close])?;
+    write_capture(&closed, 9, true)?;
+    reject(
+        "early-close.jsonl",
+        "pawn or connection closed during observation",
+    )?;
+
+    write_capture(&rows, 9, true)?;
+    let fifo = root.path().join("profile.fifo");
+    rustix::fs::mkfifoat(rustix::fs::CWD, &fifo, rustix::fs::Mode::RUSR)?;
+    let oversized_profile = root.path().join("oversized-profile.toml");
+    fs::File::create(&oversized_profile)?.set_len(64 * 1024 + 1)?;
+    let refused_profile = root.path().join("refused-profile.jsonl");
+    for bad in [&fifo, &oversized_profile] {
+        let error =
+            decoder::run_cli_in(args_with_profile(&refused_profile, bad), root.path()).unwrap_err();
+        assert_eq!(error.to_string(), "invalid pawn position release profile");
+        assert!(!refused_profile.exists());
+    }
+    Ok(())
 }
 
 #[test]
