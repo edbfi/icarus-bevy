@@ -114,7 +114,10 @@ In priority order.
    Candidates F-920/F-927/F-929, the older list/base join F-1195 and lifecycle
    findings F-930/F-937/F-940/F-931 guide the remaining work. An authored
    schema-10 restore published owner and inventory changes in one native
-   generation. An exact retry kept that generation (F-1356). All-or-nothing
+   generation. An exact retry kept that generation (F-1356). On authored actor
+   Boolean and integer variable records, the native planner accepted name-typed
+   identities and reported the recorder index for rejected string and integer
+   identities (N-035, F-1361). All-or-nothing
    import also needs overrides, native owner and subclass bindings, and
    coordinates. Publication stays closed (F-660). See the
    [procedures](runbooks/authored-worlds.md) and costs F-926.
