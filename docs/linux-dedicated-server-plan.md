@@ -119,7 +119,7 @@ In priority order.
    The operator stopped the server-only trial during travel to Olympus after
    the verifier interpreted the lobby network driver's shutdown as an engine exit.
    The earlier offline run logged the same shutdown before Olympus loaded and
-   reported empty-server startup. The connected run sent no game-port request
+   reported empty-server startup. The stopped server-only trial sent no game-port request
    (F-1381).
    In the next server-only run, the same checker started 1.30 seconds after
    Olympus reported empty-server startup and 37.17 seconds after the map
