@@ -20,7 +20,7 @@ from unittest.mock import patch
 from tools import reference_intake
 from tools.run_reference_connected import (CAPTURE_FILE, CAPTURE_FILTER, DIRECT_ENGINE_INI, ENGINE_INI, GAME_PORT, QUERY_PORT, SERVER_LOG,
     ApprovedRun, Arguments, ProspectCreate, capture_launch, observe, prepare_launch, prospect_observation, record_outputs,
-    reserve_run, returned_to_lobby, server_settings, stop_capped_capture, validate_session)
+    reserve_run, returned_to_lobby, server_settings, reconcile_capped_capture, validate_session)
 from tools.run_reference_offline import Budget, IMAGE, PLAYER_DATA, PROSPECTS, REFERENCE_EXE, SERVER_SETTINGS, digest
 from tools.runtime_types import JsonObject, json_object, parse_json, string_field
 from tools.tests.kept_install_fixtures import FakeRecords, KeptInstall
@@ -602,6 +602,8 @@ class ConnectedTests(unittest.TestCase):
                     clock[0] = approved.observation_seconds - 1
                     return True
 
+                stop_failure = subprocess.TimeoutExpired(["docker", "stop"], 2)
+
                 def cleanup(_run: Path, name: str, _token: str, _container: str | None,
                             budget: Budget, label: str = "") -> JsonObject:
                     stops.append((name, budget.deadline))
@@ -609,7 +611,9 @@ class ConnectedTests(unittest.TestCase):
                         clock[0] += 2
                         _ = log.write_text(WORLD_MAP_LOG)
                         if timeout:
-                            raise subprocess.TimeoutExpired(["docker", "stop"], 2)
+                            raise stop_failure
+                    elif timeout:
+                        raise RuntimeError("authored server cleanup failure")
                     return {"removed": True}
 
                 def on_socket(args: Sequence[str], timeout: float = 30, check: bool = True) -> subprocess.CompletedProcess[str]:
@@ -624,8 +628,10 @@ class ConnectedTests(unittest.TestCase):
                       patch("tools.run_reference_connected.shutil.disk_usage", new=disk_space),
                       patch("tools.run_reference_connected.time.monotonic", side_effect=lambda: clock[0])):
                     if timeout:
-                        with self.assertRaises(subprocess.TimeoutExpired):
+                        with self.assertRaises(subprocess.TimeoutExpired) as raised:
                             _ = observe(approved, run, NAME, TOKEN, ["docker", "run"])
+                        self.assertIs(raised.exception, stop_failure)
+                        self.assertIn("stop_server failed: authored server cleanup failure", raised.exception.__notes__)
                         self.assertFalse((run / "observed.json").exists())
                     else:
                         result = observe(approved, run, NAME, TOKEN, ["docker", "run"])
@@ -635,18 +641,17 @@ class ConnectedTests(unittest.TestCase):
                 self.assertEqual([name for name, _ in stops], [NAME + "-capture", NAME])
                 self.assertLess(stops[0][1], stops[1][1])
 
-    def test_capped_capture_retries_only_an_owned_sidecar_still_present(self) -> None:
+    def test_capped_capture_reconciles_only_the_exact_remaining_id(self) -> None:
         identity = "a" * 64
-        failure = subprocess.TimeoutExpired(["docker", "rm"], 2)
         with tempfile.TemporaryDirectory() as directory:
-            result = subprocess.CompletedProcess(["docker", "ps"], 0, stdout=identity + "\n")
-            with (patch("tools.run_reference_connected.cleanup_container",
-                        side_effect=[failure, {"removed": True}]) as cleanup,
-                  patch.object(Budget, "run", return_value=result),
-                  self.assertRaises(subprocess.TimeoutExpired) as raised):
-                _ = stop_capped_capture(Path(directory), NAME, TOKEN, identity, Budget(time.monotonic() + 10))
-            self.assertIs(raised.exception, failure)
-            self.assertEqual([call.kwargs["label"] for call in cleanup.call_args_list], ["capture-", "capture-retry-"])
+            for remaining in ("", identity):
+                with self.subTest(remaining=remaining):
+                    result = subprocess.CompletedProcess(["docker", "ps"], 0, stdout=remaining)
+                    with (patch("tools.run_reference_connected.cleanup_container") as cleanup,
+                          patch.object(Budget, "run", return_value=result)):
+                        reconcile_capped_capture(Path(directory), NAME, TOKEN, identity, Budget(time.monotonic() + 10))
+                    self.assertEqual([call.kwargs["label"] for call in cleanup.call_args_list],
+                                     ["capture-retry-"] if remaining else [])
 
     def test_create_observation_records_lobby_end_and_cleans_up_through_local_daemon(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

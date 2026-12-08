@@ -28,8 +28,8 @@ game UDP listener. Without direct mode the packaged configuration is kept.
 """
 
 import argparse
-from collections.abc import Generator
-from contextlib import contextmanager
+from collections.abc import Callable, Generator
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 import datetime
 import fcntl
@@ -479,24 +479,28 @@ def final_log_tail(log: Path) -> str:
         return tail.decode(errors="replace")
 
 
-def stop_capped_capture(run: Path, name: str, token: str, container: str, budget: Budget) -> JsonObject:
-    """Preserve the first failure and its receipt if removal needs another attempt."""
+def reconcile_capped_capture(run: Path, name: str, token: str, container: str, budget: Budget) -> None:
+    """Retry removal only for an exact ID still present after interrupted cleanup."""
+    remaining = budget.run(["docker", "ps", "--all", "--no-trunc", "--filter",
+                            f"id={container}", "--format", "{{.ID}}"]).stdout.strip()
+    if remaining == container:
+        _ = cleanup_container(run, name, token, container, budget, label="capture-retry-")
+    elif remaining:
+        raise RuntimeError("unexpected container ID during capture cleanup verification")
+
+
+@contextmanager
+def cleanup_on_exit(action: Callable[[], None]) -> Generator[None]:
     try:
-        return cleanup_container(run, name, token, container, budget, label="capture-")
-    except (Exception, KeyboardInterrupt) as error:
-        # Cleanup may have removed the sidecar before stop or verification raised.
-        # Only retry a still-present exact ID, using the remaining capture budget.
-        if time.monotonic() < budget.deadline:
-            try:
-                remaining = budget.run(["docker", "ps", "--all", "--no-trunc", "--filter",
-                                        f"id={container}", "--format", "{{.ID}}"]).stdout.strip()
-                if remaining == container:
-                    _ = cleanup_container(run, name, token, container, budget, label="capture-retry-")
-                elif remaining:
-                    error.add_note("unexpected container ID during capture cleanup verification")
-            except (Exception, KeyboardInterrupt) as retry_error:
-                error.add_note(f"capture cleanup verification or retry failed: {retry_error}")
+        yield
+    except BaseException as failure:
+        try:
+            action()
+        except (Exception, KeyboardInterrupt) as cleanup_error:
+            failure.add_note(f"{action.__name__} failed: {cleanup_error}")
         raise
+    else:
+        action()
 
 
 def observe(approved: ApprovedRun, run: Path, name: str, token: str, argv: list[str]) -> JsonObject:
@@ -531,7 +535,24 @@ def observe(approved: ApprovedRun, run: Path, name: str, token: str, argv: list[
     observed, lobby = prospect_observation("", approved.prospect)
     map_reported = False
     polling = True
-    try:
+    cleanup: JsonObject = {}
+
+    def stop_server() -> None:
+        cleanup.update(cleanup_container(run, name, token, container, budget))
+
+    def stop_capture() -> None:
+        if capture_started and "truncated" not in capture:
+            if not polling and capture_id is not None:
+                reconcile_capped_capture(run, capture_name, token, capture_id, capture_cleanup)
+            else:
+                capture.update(cleanup_container(run, capture_name, token, capture_id, capture_cleanup,
+                                                 label="capture-"))
+
+    with ExitStack() as finish:
+        _ = finish.callback(signal.signal, signal.SIGINT, previous_int)
+        _ = finish.callback(signal.signal, signal.SIGTERM, previous)
+        _ = finish.enter_context(cleanup_on_exit(stop_server))
+        _ = finish.enter_context(cleanup_on_exit(stop_capture))
         result = observation.run(argv, cap=45)
         candidate = result.stdout.strip()
         if re.fullmatch(r"[0-9a-f]{64}", candidate) is None:
@@ -578,7 +599,8 @@ def observe(approved: ApprovedRun, run: Path, name: str, token: str, argv: list[
                     if (capture_id is not None and "truncated" not in capture and pcap.is_file()
                             and pcap.stat().st_size >= approved.capture_max_bytes):
                         polling = False
-                        capture.update(stop_capped_capture(run, capture_name, token, capture_id, capture_cleanup))
+                        capture.update(cleanup_container(run, capture_name, token, capture_id, capture_cleanup,
+                                                         label="capture-"))
                         capture["truncated"] = True
                         capture_id = None
                         if not lobby and time.monotonic() >= observation.deadline:
@@ -604,18 +626,6 @@ def observe(approved: ApprovedRun, run: Path, name: str, token: str, argv: list[
             observed, _ = prospect_observation(final_log_tail(log), approved.prospect)
         observations: JsonObject = {"prospect_mode": approved.prospect_mode, "ended": ended, **observed}
         _ = (run / "observed.json").write_text(json.dumps({"seconds": time.monotonic() - start, **observations}) + "\n")
-    finally:
-        try:
-            try:
-                # The sidecar shares the server's namespace, so it stops first.
-                if capture_started and polling and "truncated" not in capture:
-                    capture.update(cleanup_container(run, capture_name, token, capture_id, capture_cleanup,
-                                                     label="capture-"))
-            finally:
-                cleanup = cleanup_container(run, name, token, container, budget)
-        finally:
-            _ = signal.signal(signal.SIGTERM, previous)
-            _ = signal.signal(signal.SIGINT, previous_int)
     cleanup.update(observations)
     if capture_started:
         pcap = run / "capture" / CAPTURE_FILE
