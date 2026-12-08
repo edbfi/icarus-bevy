@@ -116,8 +116,8 @@ In priority order.
    offline run, the server logged its empty-world startup 34.83 seconds
    after the map loaded (F-1377). The same helper received a valid reply
    from a project-authored responder on a local Docker port (M-1941).
-   A server-only timing control stopped during travel from the lobby to Olympus.
-   The verifier treated the lobby network driver's shutdown as an engine exit.
+   The operator stopped the server-only trial during travel to Olympus after
+   the verifier interpreted the lobby network driver's shutdown as an engine exit.
    Replay of the successful offline load showed the same driver shutdown
    before world startup. The connected run sent no game-port request (F-1380).
    A verified clear-ground spawn and stock-client entry remain open (U-038).
