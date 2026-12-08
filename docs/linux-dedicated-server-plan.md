@@ -125,12 +125,16 @@ In priority order.
    prefix of the continuation's tail target tests the field at offset 4 of the
    modeled destination for zero. The value-producing call uses a 24-byte slot
    stride on one path. Both exits of its final observed branch leave the
-   recorded span. The return value remains unknown (F-1354).
-   The continuation returns the first 64-bit slot value when the
-   argument pair passes the index, field and flag checks. A failed check
-   returns zero. The separate value call returns an existing nonzero slot
-   value or uses an atomic compare-and-exchange to initialize the zero field. Two opaque
-   calls on the small-candidate path must return normally (F-1378).
+   recorded span (F-1354). A follow-up traced those exits and both paths of
+   the tail test (F-1378). The tail returns the first 64-bit slot value when
+   the argument pair passes the index, field and flag checks. Otherwise it
+   returns zero. The separate value call returns the existing nonzero field,
+   the candidate it successfully installs, or the value observed when the
+   atomic compare-and-exchange fails. For signed candidates at or below
+   1,000, that result assumes both opaque calls return normally and preserve
+   registers according to the calling convention. On the modeled non-null
+   path, the parent writes the result at destination offset 4. Both operations
+   use the same static table fields. Whether they select the same slot is open.
    Trace the shared predicate and the removal entry to establish when the
    pair is copied or resolved again, what the comparator receives, and
    whether the runtime fields correspond to a saved identity.
