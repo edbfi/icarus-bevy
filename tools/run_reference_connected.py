@@ -4,8 +4,8 @@ the user's stock client joins over the internet (connected-scenarios route B).
 
 The server runs in the pinned Proton image on a bridged network with only the
 game and query UDP ports published, behind a generated join password. It loads
-one case-local save copy, and the run ends once the server has saved and
-returned to its lobby after the last player left, or at the session's deadline.
+one case-local save copy or creates a prospect in a fresh private home for one
+player. The run observes a save and return to lobby, exit, or deadline.
 Container ownership, budgets and cleanup are the offline launcher's.
 
 A session may bind a local capture image (`capture_image`, an image ID built
@@ -42,6 +42,7 @@ import secrets
 import shutil
 import signal
 import stat
+import subprocess
 import sys
 import time
 from types import FrameType
@@ -51,6 +52,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from tools import reference_intake
+from tools.install_retention import accepted_pin
 from tools.run_reference_offline import (IMAGE, PLAYER_DATA, PROSPECT_FILE, PROSPECTS, REFERENCE_EXE,
     SERVER_SETTINGS, Budget, approved_intake, available_memory, cleanup_container, digest, guarded_command,
     owned_container, regular_path, scope_bytes, selected_intake, unredirected, validate_scope_text, verified_tree)
@@ -85,7 +87,15 @@ SCENARIO_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,23}")
 SERVER_LOG = Path("Icarus/Saved/Logs/Icarus.log")
 PROSPECT_LOADED = "Prospect file loaded"
 SAVING = "Saving and shutting down"
-LOBBY_LOADED = "LoadMap(/Game/Maps/DedicatedServerEntry)"
+LOBBY_MAP = "/Game/Maps/DedicatedServerEntry"
+LOBBY_LOADED = f"LoadMap({LOBBY_MAP})"
+MAP_LOADED = re.compile(
+    r"^(?:\[[^\r\n\]]*\]\s*)*LogLoad: Took [0-9]+(?:\.[0-9]+)? seconds to LoadMap\((/Game/[A-Za-z0-9_/.]+)\)",
+    re.MULTILINE,
+)
+# The publisher's Prospect Names page and launch-parameter example list these identifiers.
+CREATE_PROSPECT_TYPES = frozenset({"Outpost006_Olympus", "OpenWorld_Styx", "Tier1_Forest_Recon_0"})
+WINDOWS_DEVICE_NAME = re.compile(r"(?i:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])")
 # Proton's Steam bridge loads the Linux client library from $HOME/.steam/sdk*,
 # where the user's Pelican egg installer copies SteamCMD's copies.
 STEAMCLIENT_ROOT = Path.home() / ".local/share/steamcmd"
@@ -103,12 +113,37 @@ def validate_connected_scope(scope: Path) -> None:
 
 
 @dataclass(frozen=True)
+class ProspectCreate:
+    prospect_type: str
+    difficulty: int
+    hardcore: bool
+    save_name: str
+
+    @classmethod
+    def parse(cls, value: JsonValue) -> "ProspectCreate":
+        if not isinstance(value, dict) or value.keys() != {"prospect_type", "difficulty", "hardcore", "save_name"}:
+            raise ValueError("create_prospect must be an object with prospect_type, difficulty, hardcore and save_name")
+        prospect_type = string_field(value, "prospect_type")
+        difficulty = integer_field(value, "difficulty")
+        hardcore = value["hardcore"]
+        save_name = string_field(value, "save_name")
+        if prospect_type not in CREATE_PROSPECT_TYPES:
+            raise ValueError("create_prospect.prospect_type must be a supported publisher identifier")
+        if not 1 <= difficulty <= 4 or not isinstance(hardcore, bool):
+            raise ValueError("create_prospect requires difficulty 1..4 and a boolean hardcore")
+        if (PROSPECT_FILE.fullmatch(save_name + ".json") is None
+                or WINDOWS_DEVICE_NAME.fullmatch(save_name) is not None):
+            raise ValueError("create_prospect.save_name must be a Windows-safe prospect basename without .json")
+        return cls(prospect_type, difficulty, hardcore, save_name)
+
+
+@dataclass(frozen=True)
 class ApprovedRun:
     case: Path
     session: JsonObject
     session_sha256: str
     reference: Path
-    save_input: Path
+    prospect: Path | ProspectCreate
     scenario: str
     not_joined_seconds: int
     empty_seconds: int
@@ -120,6 +155,10 @@ class ApprovedRun:
     capture_max_bytes: int = 0
     direct: bool = False
     intake: reference_intake.Intake | None = None
+
+    @property
+    def prospect_mode(self) -> str:
+        return "create" if isinstance(self.prospect, ProspectCreate) else "load"
 
 
 def validate_session(root: Path, args: Arguments, now: datetime.datetime,
@@ -142,10 +181,27 @@ def validate_session(root: Path, args: Arguments, now: datetime.datetime,
     session = json_object(parse_json(raw, unique_keys=args.reference_input is not None))
     if string_field(session, "scope") != "reference-connected":
         raise ValueError("session does not authorize reference-connected")
-    if not string_field(session, "authorization_source").strip():
+    authorization = string_field(session, "authorization_source")
+    if not authorization.strip():
         raise ValueError("authorization_source must identify the current instruction")
     if string_field(session, "case_root") != str(case) or string_field(session, "image") != IMAGE:
         raise ValueError("session case/image binding mismatch")
+    prospect: Path | ProspectCreate
+    if "create_prospect" in session:
+        if "save_input" in session or "save_input_sha256" in session:
+            raise ValueError("create_prospect and save input fields are mutually exclusive")
+        if intake is None or "reference_input" not in session:
+            raise ValueError("create_prospect requires explicit --reference-input and a session intake binding")
+        prospect = ProspectCreate.parse(session["create_prospect"])
+        if ("release" not in json_object(session["reference_input"])
+                or intake.build_id != accepted_pin(root)):
+            raise ValueError("create_prospect requires an intake bound to the pinned build and its accepted release")
+    else:
+        if "save_input" not in session or "save_input_sha256" not in session:
+            raise ValueError("session must bind save_input and save_input_sha256 or create_prospect")
+        prospect = regular_path(Path(string_field(session, "save_input")))
+        if not prospect.is_relative_to(case) or PROSPECT_FILE.fullmatch(prospect.name) is None:
+            raise ValueError("save input must be a case-local <prospect>.json file")
     checks: list[tuple[str, Path]] = []
     if intake is None:
         if "reference_input" in session:
@@ -161,18 +217,12 @@ def validate_session(root: Path, args: Arguments, now: datetime.datetime,
         raise ValueError("session does not approve the selected reference input")
     else:
         reference = intake.root
-    save_input = regular_path(Path(string_field(session, "save_input")))
-    if not save_input.is_relative_to(case) or PROSPECT_FILE.fullmatch(save_input.name) is None:
-        raise ValueError("save input must be a case-local <prospect>.json file")
-    checks.append(("save_input_sha256", save_input))
+    if isinstance(prospect, Path):
+        checks.append(("save_input_sha256", prospect))
     for field, path in checks:
         expected = string_field(session, field)
         if re.fullmatch(r"[0-9a-f]{64}", expected) is None or expected != digest(path):
             raise ValueError(f"{field} mismatch")
-    if intake is None or records is None:
-        validate_connected_scope(scope)
-    else:
-        approved_intake(intake, scope_bytes(scope, session), session, records, mode="connected")
     scenario = string_field(session, "scenario_id")
     if SCENARIO_ID.fullmatch(scenario) is None:
         raise ValueError("scenario_id must be short lowercase alphanumeric/hyphens")
@@ -190,6 +240,24 @@ def validate_session(root: Path, args: Arguments, now: datetime.datetime,
         raise ValueError("server timers or player cap out of bounds")
     if not 1 <= max_runs <= 4:
         raise ValueError("max_runs must be 1..4")
+    scope_fields: dict[tuple[str, str], str] = {}
+    if isinstance(prospect, ProspectCreate):
+        if players != 1:
+            raise ValueError("create_prospect requires max_players=1")
+        scope_fields = {("create_prospect", key): value for key, value in {
+            "status": "granted", "authorization_source": authorization,
+            "start_utc": string_field(session, "start_utc"), "end_utc": string_field(session, "end_utc"),
+            "prospect_type": prospect.prospect_type, "difficulty": str(prospect.difficulty),
+            "hardcore": str(prospect.hardcore).lower(), "save_name": prospect.save_name,
+            "max_players": str(players), "observation_seconds": str(observation),
+            "run_timeout_seconds": str(lifetime), "max_runs": str(max_runs),
+            "shutdown_if_not_joined_seconds": str(not_joined), "shutdown_if_empty_seconds": str(empty),
+        }.items()}
+    if intake is None or records is None:
+        validate_connected_scope(scope)
+    else:
+        approved_intake(intake, scope_bytes(scope, session), session, records, mode="connected",
+                        exact_fields=scope_fields)
     capture_image: str | None = None
     capture_max_bytes = 0
     if ("capture_image" in session) != ("capture_max_bytes" in session):
@@ -213,7 +281,7 @@ def validate_session(root: Path, args: Arguments, now: datetime.datetime,
         raise ValueError("session timestamps must include timezone offsets")
     if not start <= now < end or now + datetime.timedelta(seconds=lifetime) >= end:
         raise ValueError("session is future, expired or has insufficient approved time")
-    return ApprovedRun(case, session, hashlib.sha256(raw).hexdigest(), reference, save_input, scenario,
+    return ApprovedRun(case, session, hashlib.sha256(raw).hexdigest(), reference, prospect, scenario,
                        not_joined, empty, players, observation, lifetime, max_runs, capture_image,
                        capture_max_bytes, direct, intake)
 
@@ -232,7 +300,7 @@ def reserve_run(approved: ApprovedRun, run_name: str) -> Generator[Path]:
         if sum(1 for _ in runs.glob("run-*")) >= approved.max_runs:
             raise RuntimeError("approved run count exhausted")
         run = runs / ("run-" + run_name)
-        run.mkdir()
+        run.mkdir(mode=0o700 if isinstance(approved.prospect, ProspectCreate) else 0o777)
         yield run
     finally:
         os.close(descriptor)
@@ -253,13 +321,26 @@ def prepare_launch(root: Path, approved: ApprovedRun, run: Path, name: str, toke
     home = run / "home"
     if tree is not None:
         home.mkdir(mode=0o700)
-    relative = PROSPECTS / approved.save_input.name
-    (home / relative).parent.mkdir(parents=True)
-    _ = shutil.copyfile(approved.save_input, home / relative)
-    if digest(home / relative) != string_field(approved.session, "save_input_sha256"):
-        raise ValueError("save copy digest mismatch")
+    prospect = approved.prospect
+    save_copy_sha256: str | None = None
+    settings = server_settings(approved, password)
+    prospect_arg = ""
+    if isinstance(prospect, ProspectCreate):
+        hardcore = str(prospect.hardcore).lower()
+        # Use the publisher's config form to keep the value intact across Proton startup.
+        settings += f"CreateProspect={prospect.prospect_type} {prospect.difficulty} {hardcore} {prospect.save_name}\n"
+        # A joining player must not be able to start a second prospect via admin login.
+        settings += f"AdminPassword={secrets.token_hex(16)}\n"
+    else:
+        target = home / PROSPECTS / prospect.name
+        target.parent.mkdir(parents=True)
+        _ = shutil.copyfile(prospect, target)
+        save_copy_sha256 = digest(target)
+        if save_copy_sha256 != string_field(approved.session, "save_input_sha256"):
+            raise ValueError("save copy digest mismatch")
+        prospect_arg = f" -LoadProspect={prospect.stem}"
     (home / SERVER_SETTINGS).parent.mkdir(parents=True)
-    _ = (home / SERVER_SETTINGS).write_text(server_settings(approved, password))
+    _ = (home / SERVER_SETTINGS).write_text(settings)
     engine: str | None = None
     if approved.direct:
         _ = (home / ENGINE_INI).write_text(DIRECT_ENGINE_INI)
@@ -276,10 +357,10 @@ def prepare_launch(root: Path, approved: ApprovedRun, run: Path, name: str, toke
     secret.chmod(0o600)
     server_name = "icarus-research-" + approved.scenario
     launch = ('mkdir -p "$STEAM_COMPAT_DATA_PATH"; exec xvfb-run -a proton run '
-              '/reference/Icarus/Binaries/Win64/IcarusServer-Win64-Shipping.exe '
-              '-UserDir="Z:/home/container/Icarus" -Log '
-              f'-SteamServerName="{server_name}" -PORT={GAME_PORT} -QueryPort={QUERY_PORT} '
-              f'-LoadProspect={approved.save_input.stem}')
+              + '/reference/Icarus/Binaries/Win64/IcarusServer-Win64-Shipping.exe '
+              + '-UserDir="Z:/home/container/Icarus" -Log '
+              + f'-SteamServerName="{server_name}" -PORT={GAME_PORT} -QueryPort={QUERY_PORT}'
+              + prospect_arg)
     reference_mount = f"type=bind,src={approved.reference},dst=/reference,readonly"
     home_mount = f"type=bind,src={home},dst=/home/container"
     if tree is not None:
@@ -306,13 +387,16 @@ def prepare_launch(root: Path, approved: ApprovedRun, run: Path, name: str, toke
         argv += guarded_command(tree, home, None, token, launch)
         helpers += [root / "tools/reference_intake.py", root / "tools/sha256_manifest.py"]
         binding = f"{approved.intake.evidence}_full_tree"
+    if isinstance(prospect, ProspectCreate):
+        helpers.append(root / "tools/install_retention.py")
     record_argv: list[JsonValue] = list(reference_intake.local_docker_argv(argv) if tree is not None else argv)
     record: JsonObject = {
         "time": datetime.datetime.now(datetime.UTC).isoformat(), "argv": record_argv, "reference_binding": binding,
         "server_name": server_name, "join_password_sha256": hashlib.sha256(password.encode()).hexdigest(),
         "timeout_seconds": approved.lifetime_seconds, "observation_seconds": approved.observation_seconds,
         "approval": approved.session, "session_sha256": approved.session_sha256,
-        "save_copy_sha256": digest(home / relative), "steamclient": steam, "server_settings_sha256": digest(home / SERVER_SETTINGS),
+        "prospect_mode": approved.prospect_mode, "save_copy_sha256": save_copy_sha256,
+        "steamclient": steam, "server_settings_sha256": digest(home / SERVER_SETTINGS),
         "engine_ini_sha256": engine,
         "helpers": {str(path.relative_to(root)): digest(path) for path in helpers},
     }
@@ -357,6 +441,21 @@ def returned_to_lobby(log: str) -> bool:
     return saving >= 0 and log.find(LOBBY_LOADED, saving) >= 0
 
 
+def prospect_observation(log: str, prospect: Path | ProspectCreate) -> tuple[JsonObject, bool]:
+    if isinstance(prospect, Path):
+        return {"prospect_file_loaded": PROSPECT_LOADED in log}, returned_to_lobby(log)
+    # A fresh launch may never load a prospect file. Report only completed
+    # non-lobby map loads, independently of listing, client entry and save output.
+    for match in MAP_LOADED.finditer(log):
+        if match[1].partition(".")[0] != LOBBY_MAP:
+            saving = log.find(SAVING, match.end())
+            lobby = saving >= 0 and any(
+                event[1].partition(".")[0] == LOBBY_MAP for event in MAP_LOADED.finditer(log, saving)
+            )
+            return {"non_lobby_map_loaded": match[1]}, lobby
+    return {"non_lobby_map_loaded": None}, False
+
+
 def observe(approved: ApprovedRun, run: Path, name: str, token: str, argv: list[str]) -> JsonObject:
     bound = approved.intake is not None
     if bound:
@@ -365,9 +464,10 @@ def observe(approved: ApprovedRun, run: Path, name: str, token: str, argv: list[
             raise RuntimeError("resource floor reached before container launch")
     start = time.monotonic()
     now = datetime.datetime.now(datetime.UTC)
+    session_start = datetime.datetime.fromisoformat(string_field(approved.session, "start_utc"))
     end = datetime.datetime.fromisoformat(string_field(approved.session, "end_utc"))
     remaining = (end - now).total_seconds()
-    if remaining <= approved.observation_seconds + CLEANUP_SECONDS:
+    if now < session_start or remaining <= approved.observation_seconds + CLEANUP_SECONDS:
         raise ValueError("session has insufficient approved time at launch")
     budget = Budget(start + min(approved.lifetime_seconds, remaining), local_docker=bound)
     observation = Budget(start + approved.observation_seconds, local_docker=bound)
@@ -383,6 +483,8 @@ def observe(approved: ApprovedRun, run: Path, name: str, token: str, argv: list[
     capture_started = False
     capture: JsonObject = {}
     ended = "deadline"
+    observed, lobby = prospect_observation("", approved.prospect)
+    map_reported = False
     try:
         result = observation.run(argv, cap=45)
         candidate = result.stdout.strip()
@@ -408,38 +510,48 @@ def observe(approved: ApprovedRun, run: Path, name: str, token: str, argv: list[
         log = run / "home" / SERVER_LOG
         verified = not bound
         receipt = run / "home" / reference_intake.MOUNT_RECEIPT
-        with (run / "resource-samples.jsonl").open("x") as samples:
-            while time.monotonic() < observation.deadline:
-                if available_memory() < 3 * 1024**3 or shutil.disk_usage(approved.case).free < 30 * 1024**3:
-                    raise RuntimeError("resource floor reached during observation")
-                inspected = observation.run(["docker", "inspect", container])
-                _ = owned_container(inspected.stdout, name, token, container)
-                if not verified:
-                    verified = reference_intake.mount_verified(receipt, token)
-                # A server exit can take the shared namespace and the sidecar
-                # with it; record the exit before judging the sidecar.
-                if not parse_container_state(inspected.stdout).running:
-                    ended = "exited"
-                    break
-                pcap = run / "capture" / CAPTURE_FILE
-                if capture_id is not None and not capture_running(observation, capture_name, token, capture_id):
-                    raise RuntimeError("capture sidecar stopped during the run")
-                if (capture_id is not None and "truncated" not in capture and pcap.is_file()
-                        and pcap.stat().st_size >= approved.capture_max_bytes):
-                    capture.update(cleanup_container(run, capture_name, token, capture_id, observation,
-                                                     label="capture-"))
-                    capture["truncated"] = True
-                    capture_id = None
-                if log.is_file() and returned_to_lobby(log.read_text(errors="replace")):
-                    ended = "lobby"
-                    break
-                _ = samples.write(observation.run(["docker", "stats", "--no-stream", "--format",
-                                                   "{{json .}}", container]).stdout)
-                samples.flush()
-                time.sleep(min(5, max(0, observation.deadline - time.monotonic())))
+        try:
+            with (run / "resource-samples.jsonl").open("x") as samples:
+                while time.monotonic() < observation.deadline:
+                    if available_memory() < 3 * 1024**3 or shutil.disk_usage(approved.case).free < 30 * 1024**3:
+                        raise RuntimeError("resource floor reached during observation")
+                    inspected = observation.run(["docker", "inspect", container])
+                    _ = owned_container(inspected.stdout, name, token, container)
+                    if not verified:
+                        verified = reference_intake.mount_verified(receipt, token)
+                    if verified and log.is_file() and log.resolve() == log and log.stat().st_nlink == 1:
+                        observed, lobby = prospect_observation(log.read_text(errors="replace"), approved.prospect)
+                    # A server exit can take the shared namespace and the sidecar
+                    # with it; record the exit before judging the sidecar.
+                    if not parse_container_state(inspected.stdout).running:
+                        ended = "exited"
+                        break
+                    pcap = run / "capture" / CAPTURE_FILE
+                    if capture_id is not None and not capture_running(observation, capture_name, token, capture_id):
+                        raise RuntimeError("capture sidecar stopped during the run")
+                    if (capture_id is not None and "truncated" not in capture and pcap.is_file()
+                            and pcap.stat().st_size >= approved.capture_max_bytes):
+                        capture.update(cleanup_container(run, capture_name, token, capture_id, observation,
+                                                         label="capture-"))
+                        capture["truncated"] = True
+                        capture_id = None
+                    if lobby:
+                        ended = "lobby"
+                        break
+                    if not map_reported and observed.get("non_lobby_map_loaded") is not None:
+                        print(json.dumps({"run": str(run), "prospect_mode": approved.prospect_mode, **observed}), flush=True)
+                        map_reported = True
+                    _ = samples.write(observation.run(["docker", "stats", "--no-stream", "--format",
+                                                       "{{json .}}", container]).stdout)
+                    samples.flush()
+                    time.sleep(min(5, max(0, observation.deadline - time.monotonic())))
+        except (TimeoutError, subprocess.TimeoutExpired):
+            if time.monotonic() < observation.deadline:
+                raise
         if not verified and not reference_intake.mount_verified(receipt, token):
             raise RuntimeError("container did not verify its reference mount before execution")
-        _ = (run / "observed.json").write_text(json.dumps({"seconds": time.monotonic() - start, "ended": ended}) + "\n")
+        observations: JsonObject = {"prospect_mode": approved.prospect_mode, "ended": ended, **observed}
+        _ = (run / "observed.json").write_text(json.dumps({"seconds": time.monotonic() - start, **observations}) + "\n")
     finally:
         try:
             try:
@@ -452,7 +564,7 @@ def observe(approved: ApprovedRun, run: Path, name: str, token: str, argv: list[
         finally:
             _ = signal.signal(signal.SIGTERM, previous)
             _ = signal.signal(signal.SIGINT, previous_int)
-    cleanup["ended"] = ended
+    cleanup.update(observations)
     if capture_started:
         pcap = run / "capture" / CAPTURE_FILE
         capture["file"] = str(pcap.relative_to(run)) if pcap.is_file() else None
@@ -465,12 +577,18 @@ def observe(approved: ApprovedRun, run: Path, name: str, token: str, argv: list[
 def record_outputs(run: Path, approved: ApprovedRun) -> JsonObject:
     player_data = run / "home" / PLAYER_DATA
     files: list[JsonObject] = []
-    if player_data.is_dir():
+    if player_data.is_dir() and player_data.resolve() == player_data:
         for path in sorted(player_data.rglob("*")):
-            if path.is_file() and not path.is_symlink():
+            info = path.stat(follow_symlinks=False)
+            if stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and path.resolve() == path:
                 files.append({"relative_path": str(path.relative_to(run / "home")),
-                              "bytes": path.stat().st_size, "sha256": digest(path)})
-    outputs: JsonObject = {"input_sha256": string_field(approved.session, "save_input_sha256"), "files": list(files)}
+                              "bytes": info.st_size, "sha256": digest(path)})
+    outputs: JsonObject = {"prospect_mode": approved.prospect_mode, "files": list(files), "input_sha256": None}
+    if isinstance(approved.prospect, ProspectCreate):
+        expected = str(PROSPECTS / (approved.prospect.save_name + ".json"))
+        outputs["created_prospect"] = next((file for file in files if file["relative_path"] == expected), None)
+    else:
+        outputs["input_sha256"] = string_field(approved.session, "save_input_sha256")
     _ = (run / "save-outputs.json").write_text(json.dumps(outputs, indent=2) + "\n")
     return outputs
 
@@ -497,12 +615,19 @@ def main() -> None:
         argv = prepare_launch(root, approved, run, name, token, password, tree)
         if validate_session(root, args, datetime.datetime.now(datetime.UTC)) != approved:
             raise RuntimeError("session changed during preparation")
-        print(json.dumps({"run": str(run), "server_name": "icarus-research-" + approved.scenario,
-                          "join_password": password}), flush=True)
+        print(json.dumps({"run": str(run), "prospect_mode": approved.prospect_mode,
+                          "server_name": "icarus-research-" + approved.scenario, "join_password": password}), flush=True)
         try:
             cleanup = observe(approved, run, name, token, argv)
-        finally:
-            _ = record_outputs(run, approved)
+        except BaseException as failure:
+            try:
+                _ = record_outputs(run, approved)
+            except Exception as recording:
+                failure.add_note(f"save outputs not recorded: {recording}")
+            raise
+        outputs = record_outputs(run, approved)
+        if isinstance(approved.prospect, ProspectCreate):
+            cleanup["created_prospect"] = outputs["created_prospect"]
         print(json.dumps({"run": str(run), **cleanup}))
 
 

@@ -2,7 +2,9 @@
 
 from collections.abc import Sequence
 import configparser
+from contextlib import redirect_stdout
 import datetime
+import io
 import json
 import os
 from pathlib import Path
@@ -16,14 +18,19 @@ import unittest
 from unittest.mock import patch
 
 from tools import reference_intake
-from tools.run_reference_connected import (CAPTURE_FILTER, DIRECT_ENGINE_INI, ENGINE_INI, GAME_PORT, QUERY_PORT,
-    ApprovedRun, Arguments, capture_launch, observe, prepare_launch, returned_to_lobby, server_settings, validate_session)
-from tools.run_reference_offline import IMAGE, REFERENCE_EXE, digest
+from tools.run_reference_connected import (CAPTURE_FILTER, DIRECT_ENGINE_INI, ENGINE_INI, GAME_PORT, QUERY_PORT, SERVER_LOG,
+    ApprovedRun, Arguments, ProspectCreate, capture_launch, observe, prepare_launch, prospect_observation, record_outputs,
+    reserve_run, returned_to_lobby, server_settings, validate_session)
+from tools.run_reference_offline import IMAGE, PLAYER_DATA, PROSPECTS, REFERENCE_EXE, SERVER_SETTINGS, digest
 from tools.runtime_types import JsonObject, json_object, parse_json, string_field
 from tools.tests.kept_install_fixtures import FakeRecords, KeptInstall
-from tools.tests.test_reference_offline import NAME, TOKEN, DockerFixture, disk_space
+from tools.tests.test_reference_offline import NAME, TOKEN, DockerFixture, disk_space, inspection
 
 ROOT = Path(__file__).resolve().parents[2]
+CREATE: JsonObject = {"prospect_type": "Outpost006_Olympus", "difficulty": 3, "hardcore": False, "save_name": "Test_01"}
+LOBBY_MAP_LOG = "LogLoad: Took 1.0 seconds to LoadMap(/Game/Maps/DedicatedServerEntry)"
+WORLD_MAP_LOG = "[2026.01.01-00.00.00:123][ 10]LogLoad: Took 5.0 seconds to LoadMap(/Game/Maps/AuthoredWorld)"
+SAVE_LOG = "-------  Saving and shutting down  -------"
 
 
 class Fixture:
@@ -92,6 +99,16 @@ class KeptFixture(Fixture):
     @override
     def approve(self) -> ApprovedRun:
         return validate_session(self.root, self.args, self.now, self.records)
+
+    def authorize_create(self) -> None:
+        del self.session["save_input"], self.session["save_input_sha256"]
+        self.session["create_prospect"] = CREATE
+        self.scope_base += ("## create_prospect\n- status: granted\n- authorization_source: authored test authorization\n"
+                            f"- start_utc: {self.session['start_utc']}\n- end_utc: {self.session['end_utc']}\n"
+                            "- prospect_type: Outpost006_Olympus\n- difficulty: 3\n- hardcore: false\n- save_name: Test_01\n"
+                            "- max_players: 1\n- observation_seconds: 1800\n- run_timeout_seconds: 1920\n- max_runs: 2\n"
+                            "- shutdown_if_not_joined_seconds: 900\n- shutdown_if_empty_seconds: 60\n")
+        self.write_binding()
 
 
 class ConnectedTests(unittest.TestCase):
@@ -340,6 +357,221 @@ class ConnectedTests(unittest.TestCase):
         self.assertFalse(returned_to_lobby("\n".join([startup_lobby, load])))
         self.assertFalse(returned_to_lobby("\n".join([startup_lobby, load, save])))
         self.assertFalse(returned_to_lobby("\n".join([lobby, save, load])))
+
+    def test_create_requires_pinned_intake_and_a_separate_scope_grant(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = KeptFixture(directory)
+            with patch("tools.run_reference_connected.accepted_pin", return_value=fixture.kept.build_id):
+                fixture.write({"create_prospect": CREATE})
+                with self.assertRaisesRegex(ValueError, "mutually exclusive"):
+                    _ = fixture.approve()
+                fixture.authorize_create()
+                self.assertEqual(fixture.approve().prospect, ProspectCreate("Outpost006_Olympus", 3, False, "Test_01"))
+                fixture.args.reference_input = None
+                with self.assertRaisesRegex(ValueError, "requires explicit --reference-input"):
+                    _ = fixture.approve()
+                fixture.args.reference_input = fixture.kept.identifier
+
+                approved_scope = fixture.scope.read_text()
+                for before, after in (("## create_prospect", "## notes"), ("save_name: Test_01", "save_name: test_01"),
+                                      ("hardcore: false", "hardcore: false\n- hardcore: true"),
+                                      ("run_timeout_seconds: 1920", "run_timeout_seconds: 1921")):
+                    with self.subTest(field=before):
+                        _ = fixture.scope.write_text(approved_scope.replace(before, after))
+                        fixture.write({"scope_sha256": digest(fixture.scope)})
+                        with self.assertRaisesRegex(ValueError, r"create_prospect\."):
+                            _ = fixture.approve()
+                fixture.write_binding()
+                for field in ("start_utc", "end_utc"):
+                    fixture.write({field: (fixture.now + datetime.timedelta(hours=3)).isoformat()})
+                    with self.assertRaisesRegex(ValueError, rf"create_prospect\.{field}"):
+                        _ = fixture.approve()
+                shorter = (fixture.now + datetime.timedelta(seconds=1920)).isoformat()
+                _ = fixture.scope.write_text(fixture.scope.read_text().replace(str(fixture.session["end_utc"]), shorter))
+                fixture.write({"end_utc": shorter, "scope_sha256": digest(fixture.scope)})
+                with self.assertRaisesRegex(ValueError, "insufficient approved time"):
+                    _ = fixture.approve()
+                fixture.write_binding()
+                fixture.write({"scope_sha256": "0" * 64})
+                with self.assertRaisesRegex(ValueError, "scope_sha256 mismatch"):
+                    _ = fixture.approve()
+                fixture.write({"reference_input": {**fixture.binding, "release": "incorrect-release"}})
+                with self.assertRaisesRegex(ValueError, "selected reference intake's release"):
+                    _ = fixture.approve()
+                fixture.write()
+            with (patch("tools.run_reference_connected.accepted_pin", return_value=fixture.kept.build_id + 1),
+                  self.assertRaisesRegex(ValueError, "pinned build")):
+                _ = fixture.approve()
+
+    def test_create_rejects_mixed_inputs_untyped_settings_and_unsafe_names(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = KeptFixture(directory)
+            fixture.authorize_create()
+            with patch("tools.run_reference_connected.accepted_pin", return_value=fixture.kept.build_id):
+                invalid_sessions: list[JsonObject] = [
+                    {"save_input_sha256": None}, {"save_input": str(fixture.save)}, {"max_players": 2},
+                    {"create_prospect": "Outpost006_Olympus 3 false Test_01"},
+                    {"create_prospect": {"prospect_type": "Outpost006_Olympus"}},
+                ]
+                invalid_create: list[JsonObject] = [
+                    {"prospect_type": "OpenWorld_Olympus"}, {"prospect_type": "Outpost006_Olympus --help"},
+                    {"difficulty": True}, {"difficulty": 0}, {"difficulty": 5}, {"hardcore": "false"},
+                    {"save_name": "../other"}, {"save_name": "CON"}, {"save_name": "Test.json"},
+                    {"save_name": "a\nLoadProspect=other"}, {"save_name": "$(whoami)"}, {"args": ["--unexpected"]},
+                ]
+                invalid_sessions.extend({"create_prospect": {**CREATE, **item}} for item in invalid_create)
+                for update in invalid_sessions:
+                    with self.subTest(update=update):
+                        fixture.write(update)
+                        with self.assertRaisesRegex(ValueError, "create_prospect|hardcore|difficulty"):
+                            _ = fixture.approve()
+                fixture.write()
+                _ = fixture.path.write_text(fixture.path.read_text().replace('"difficulty": 3', '"difficulty": 3, "difficulty": 4'))
+                with self.assertRaisesRegex(ValueError, "duplicate JSON key"):
+                    _ = fixture.approve()
+
+    def test_create_launch_starts_with_a_private_writable_home_and_records_output(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = KeptFixture(directory)
+            fixture.authorize_create()
+            fixture.save.unlink()
+            with patch("tools.run_reference_connected.accepted_pin", return_value=fixture.kept.build_id):
+                approved = fixture.approve()
+            if approved.intake is None:
+                raise AssertionError("expected intake approval")
+            tree = reference_intake.verify_install(approved.intake, time.monotonic() + 10)
+            steam = fixture.root / "steamcmd"
+            for bits in ("32", "64"):
+                (steam / f"linux{bits}").mkdir(parents=True)
+                _ = (steam / f"linux{bits}/steamclient.so").write_bytes(b"authored")
+            with (reserve_run(approved, "authored") as run,
+                  patch("tools.run_reference_connected.STEAMCLIENT_ROOT", new=steam)):
+                argv = prepare_launch(ROOT, approved, run, NAME, TOKEN, "abcd1234", tree)
+                home = run / "home"
+                self.assertEqual(stat.S_IMODE(run.stat().st_mode), 0o700)
+                self.assertEqual(stat.S_IMODE(home.stat().st_mode), 0o700)
+                self.assertIn(f"type=bind,src={fixture.kept.install},dst=/reference,readonly,bind-recursive=disabled", argv)
+                self.assertIn(f"type=bind,src={home},dst=/home/container,bind-recursive=disabled", argv)
+                self.assertIn('-UserDir="Z:/home/container/Icarus"', argv[-1])
+                self.assertNotIn("-LoadProspect", argv[-1])
+                self.assertNotIn("-ResumeProspect", argv[-1])
+                self.assertFalse((home / PLAYER_DATA).exists())
+                config = configparser.ConfigParser(interpolation=None)
+                config.read_string((home / SERVER_SETTINGS).read_text())
+                settings = config["/Script/Icarus.DedicatedServerSettings"]
+                self.assertEqual(settings["CreateProspect"], "Outpost006_Olympus 3 false Test_01")
+                self.assertEqual((settings["JoinPassword"], settings["MaxPlayers"], settings["ResumeProspect"]),
+                                 ("abcd1234", "1", "False"))
+                self.assertEqual(settings["AllowNonAdminsToLaunchProspects"], "False")
+                self.assertRegex(settings["AdminPassword"], "^[0-9a-f]{32}$")
+                self.assertNotIn("LoadProspect", settings)
+                receipt = (run / "invocation.json").read_text()
+                record = json_object(parse_json(receipt))
+                self.assertEqual(record["prospect_mode"], "create")
+                self.assertIsNone(record["save_copy_sha256"])
+                self.assertNotIn("abcd1234", receipt)
+                self.assertNotIn(settings["AdminPassword"], receipt)
+                with self.assertRaises(FileExistsError):
+                    _ = prepare_launch(ROOT, approved, run, NAME, TOKEN, "abcd1234", tree)
+                self.assertIsNone(record_outputs(run, approved)["created_prospect"])
+                candidate = home / PROSPECTS / "Test_01.json"
+                candidate.parent.mkdir(parents=True)
+                candidate.symlink_to(fixture.kept.data)
+                self.assertEqual(record_outputs(run, approved)["files"], [])
+                candidate.unlink()
+                _ = os.link(fixture.kept.data, candidate)
+                self.assertIsNone(record_outputs(run, approved)["created_prospect"])
+                candidate.unlink()
+                _ = candidate.write_bytes(b'{"authored":true}')
+                outputs = record_outputs(run, approved)
+                self.assertEqual(outputs["created_prospect"], {"relative_path": str(candidate.relative_to(home)),
+                                                              "bytes": candidate.stat().st_size, "sha256": digest(candidate)})
+                self.assertIsNone(outputs["input_sha256"])
+
+    def test_create_observes_completed_world_map_before_save_and_lobby(self) -> None:
+        create = ProspectCreate("Outpost006_Olympus", 3, False, "Test_01")
+        expected = {"non_lobby_map_loaded": "/Game/Maps/AuthoredWorld"}
+        self.assertEqual(prospect_observation("\n".join((LOBBY_MAP_LOG, WORLD_MAP_LOG, SAVE_LOG, LOBBY_MAP_LOG)), create),
+                         (expected, True))
+        self.assertEqual(prospect_observation("\n".join((SAVE_LOG, WORLD_MAP_LOG, LOBBY_MAP_LOG)), create),
+                         (expected, False))
+        self.assertEqual(prospect_observation("\n".join((WORLD_MAP_LOG, SAVE_LOG)), create), (expected, False))
+        for line in ("Prospect file loaded", "LogLoad: LoadMap(/Game/Maps/AuthoredWorld)", LOBBY_MAP_LOG):
+            with self.subTest(line=line):
+                self.assertEqual(prospect_observation("\n".join((line, SAVE_LOG, LOBBY_MAP_LOG)), create),
+                                 ({"non_lobby_map_loaded": None}, False))
+
+    def test_poll_timeout_records_only_an_expired_deadline_and_cleans_up(self) -> None:
+        for expired in (False, True):
+            with self.subTest(expired=expired), tempfile.TemporaryDirectory() as directory:
+                fixture = KeptFixture(directory)
+                fixture.authorize_create()
+                with patch("tools.run_reference_connected.accepted_pin", return_value=fixture.kept.build_id):
+                    approved = fixture.approve()
+                docker = DockerFixture(payload=inspection(running=True))
+                clock = [0.0]
+
+                def on_socket(args: Sequence[str], timeout: float = 30, check: bool = True) -> subprocess.CompletedProcess[str]:
+                    if args[3] == "stats":
+                        clock[0] += approved.observation_seconds if expired else 1
+                        raise subprocess.TimeoutExpired(list(args), timeout)
+                    return docker([args[0], *args[3:]], timeout, check)
+
+                with reserve_run(approved, "authored") as run:
+                    home = run / "home"
+                    home.mkdir()
+                    _ = (home / reference_intake.MOUNT_RECEIPT).write_text(TOKEN + "\n")
+                    with (patch.object(reference_intake, "verify_local_dockerd"),
+                          patch("tools.run_reference_offline.command", new=on_socket),
+                          patch("tools.run_reference_connected.available_memory", return_value=4 * 1024**3),
+                          patch("tools.run_reference_connected.shutil.disk_usage", new=disk_space),
+                          patch("tools.run_reference_connected.time.monotonic", side_effect=lambda: clock[0])):
+                        if expired:
+                            result = observe(approved, run, NAME, TOKEN, ["docker", "run"])
+                            self.assertEqual(result["ended"], "deadline")
+                            receipt = json_object(parse_json((run / "observed.json").read_text()))
+                            self.assertEqual(receipt["ended"], "deadline")
+                        else:
+                            with self.assertRaises(subprocess.TimeoutExpired):
+                                _ = observe(approved, run, NAME, TOKEN, ["docker", "run"])
+                    self.assertIn(["docker", "rm", "--force", "a" * 64], docker.calls)
+
+    def test_create_observation_records_lobby_end_and_cleans_up_through_local_daemon(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = KeptFixture(directory)
+            fixture.authorize_create()
+            with patch("tools.run_reference_connected.accepted_pin", return_value=fixture.kept.build_id):
+                approved = fixture.approve()
+            docker = DockerFixture(payload=inspection(running=True))
+            with reserve_run(approved, "authored") as run:
+                home = run / "home"
+                log = home / SERVER_LOG
+                log.parent.mkdir(parents=True)
+                _ = (home / reference_intake.MOUNT_RECEIPT).write_text(TOKEN + "\n")
+                _ = log.write_text("\n".join((LOBBY_MAP_LOG, WORLD_MAP_LOG)))
+
+                def on_socket(args: Sequence[str], timeout: float = 30, check: bool = True) -> subprocess.CompletedProcess[str]:
+                    self.assertEqual(list(args[:3]), ["docker", "--host", f"unix://{reference_intake.DOCKER_SOCKET}"])
+                    if args[3] == "stats":
+                        with log.open("a") as stream:
+                            _ = stream.write("\n" + SAVE_LOG + "\n" + LOBBY_MAP_LOG)
+                    return docker([args[0], *args[3:]], timeout, check)
+
+                stdout = io.StringIO()
+                with (patch.object(reference_intake, "verify_local_dockerd"),
+                      patch("tools.run_reference_offline.command", new=on_socket),
+                      patch("tools.run_reference_connected.available_memory", return_value=4 * 1024**3),
+                      patch("tools.run_reference_connected.shutil.disk_usage", new=disk_space),
+                      patch("tools.run_reference_connected.time.sleep"), redirect_stdout(stdout)):
+                    cleanup = observe(approved, run, NAME, TOKEN, ["docker", "run"])
+                status = json_object(parse_json(stdout.getvalue()))
+                self.assertEqual(status["non_lobby_map_loaded"], "/Game/Maps/AuthoredWorld")
+                observations = json_object(parse_json((run / "observed.json").read_text()))
+                self.assertEqual(observations["prospect_mode"], "create")
+                self.assertEqual(observations["non_lobby_map_loaded"], "/Game/Maps/AuthoredWorld")
+                self.assertEqual(observations["ended"], "lobby")
+                self.assertEqual(cleanup["ended"], "lobby")
+                self.assertIn(["docker", "rm", "--force", "a" * 64], docker.calls)
 
 
 if __name__ == "__main__":

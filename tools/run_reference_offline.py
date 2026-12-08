@@ -103,14 +103,18 @@ def validate_offline_scope(scope: Path) -> None:
 
 
 def validate_scope_text(scope: str, intake: dict[str, str] | None = None, mode: str = "offline",
-                        unbound: tuple[str, ...] = ()) -> None:
+                        unbound: tuple[str, ...] = (),
+                        *, exact_fields: dict[tuple[str, str], str] | None = None) -> None:
     """Check the project runtime contract in the case's Markdown scope file.
 
     ``unbound`` names ``reference_input`` fields the session does not bind; the scope may not state them either.
+    ``exact_fields`` binds additional fields using their original case.
     """
     required = {("auth", "status"): "granted",
                 ("network_profile", "mode"): mode,
                 ("signoff", "ready_for_act"): "true"}
+    exact_fields = exact_fields or {}
+    required.update(exact_fields)
     if intake is not None:
         required.update({("reference_input", key): value for key, value in intake.items()})
     fields: dict[tuple[str, str], str] = {}
@@ -125,7 +129,7 @@ def validate_scope_text(scope: str, intake: dict[str, str] | None = None, mode: 
             if key in required:
                 if key in fields:
                     raise ValueError(f"duplicate scope field: {section}.{match[1]}")
-                fields[key] = match[2] if section == "reference_input" else match[2].lower()
+                fields[key] = match[2] if section == "reference_input" or key in exact_fields else match[2].lower()
     for key, expected in required.items():
         if fields.get(key) != expected:
             raise ValueError(f"scope {'.'.join(key)} must be {expected}")
@@ -141,7 +145,8 @@ def selected_intake(root: Path, case: Path, selector: str, records: reference_in
 
 
 def approved_intake(intake: reference_intake.Intake, scope: str, session: JsonObject,
-                    records: reference_intake.Records, mode: str = "offline") -> None:
+                    records: reference_intake.Records, mode: str = "offline", *,
+                    exact_fields: dict[tuple[str, str], str] | None = None) -> None:
     """The session and scope bind exactly the selected record, its manifest, build and executable."""
     binding = json_object(session["reference_input"])
     expected = {"evidence": intake.evidence, "manifest": str(intake.manifest), "manifest_sha256": intake.manifest_sha256}
@@ -163,7 +168,7 @@ def approved_intake(intake: reference_intake.Intake, scope: str, session: JsonOb
                  for key in ("reference_root", "reference_executable", "reference_sha256")}
     validate_scope_text(scope, {**expected, **reference, "status": "granted", "authorization_source": source,
                                 "build_id": str(intake.build_id)}, mode,
-                        unbound=() if "release" in expected else ("release",))
+                        unbound=() if "release" in expected else ("release",), exact_fields=exact_fields)
     if (reference["reference_root"] != str(intake.root)
             or reference["reference_executable"] != str(intake.root / REFERENCE_EXE)
             or reference["reference_sha256"] != intake.files[REFERENCE_EXE]):

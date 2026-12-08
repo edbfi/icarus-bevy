@@ -26,8 +26,9 @@ For the independent server, see the [protected native entry trial](protected-nat
    After the pin move merges, `tools/install_retention.py status` and the
    [retention steps](../../.agents/rules/storage.md#server-installs).
 2. `tools/run_reference_connected.py`: case `network_profile.mode: connected`;
-   session scope `reference-connected`, install/executable/hash, case-local
-   `<prospect>.json` copy/hash, `scenario_id`, `shutdown_if_not_joined_seconds`,
+   session scope `reference-connected`, install/executable/hash, `save_input`
+   and `save_input_sha256` for a case-local `<prospect>.json` or a separately
+   approved [fresh prospect](#fresh-prospect), `scenario_id`, `shutdown_if_not_joined_seconds`,
    `shutdown_if_empty_seconds`, `max_players`, observation 60–2700 s,
    timeout +120 s, `max_runs` ≤4, session window.
 3. Launcher copies Linux `steamclient.so` to `.steam/sdk32`/`sdk64` (F-687),
@@ -35,12 +36,62 @@ For the independent server, see the [protected native entry trial](protected-nat
    prints credentials; stops on departure/save/lobby reload/deadline.
    Registration: Steam `GetServersAtAddress`.
    `connection_method: "direct"` advertises Direct/uses `IpNetDriver` (F-1005).
-   UDP 17777 stateless challenge required after load/before invite; listing/log insufficient. `capture_image` (`tools/capture.Dockerfile`),
+   Before inviting the player, verify the expected password-protected listing
+   and the UDP 17777 stateless challenge after the prospect starts. `capture_image` (`tools/capture.Dockerfile`),
    `capture_max_bytes`: both ports → `capture/game.pcap`;
    `examples/a2s_query`: `127.0.0.1:27015`.
 4. Icarus → world's character → **Join Session** → dedicated servers →
    `icarus-research-<scenario>` → password → scenario; leave:
    **Esc > exit to the main menu**, never dropship.
+
+### Fresh prospect
+
+Use the connected-run gate and a current case-specific grant that explicitly
+covers creating the named prospect. Select `--reference-input M-<digits>`
+for the accepted pin on `origin/main`, and include the accepted `release` in
+the session and scope intake bindings. Replace both save input fields in the
+session with `create_prospect` and set `max_players` to `1`.
+
+```json
+{"create_prospect": {"prospect_type": "Outpost006_Olympus", "difficulty": 3, "hardcore": false, "save_name": "Calibration01"}}
+```
+
+The launcher accepts `Outpost006_Olympus`, `OpenWorld_Styx` and
+`Tier1_Forest_Recon_0` with their published spelling. Use an integer
+difficulty from 1 to 4, a JSON boolean for `hardcore` and a Windows-safe save
+basename of 1–64 ASCII letters, digits, underscores or hyphens. The launcher
+writes the documented `CreateProspect` value into the run's private
+`ServerSettings.ini` and starts with an empty `PlayerData` tree. See
+[RocketWerkz launch parameters](https://github.com/RocketWerkz/IcarusDedicatedServer/wiki/Server-Config-%26-Launch-Parameters#prospect-setup-and-load)
+and [prospect names](https://github.com/RocketWerkz/IcarusDedicatedServer/wiki/Prospect-Names).
+
+Add this section to `scope.md` with the exact session values and bind its
+updated hash via `scope_sha256`.
+
+```markdown
+## create_prospect
+- status: granted
+- authorization_source: <same current instruction as in session>
+- start_utc: <exact session start_utc>
+- end_utc: <exact session end_utc>
+- prospect_type: Outpost006_Olympus
+- difficulty: 3
+- hardcore: false
+- save_name: Calibration01
+- max_players: 1
+- observation_seconds: 300
+- run_timeout_seconds: 420
+- max_runs: 1
+- shutdown_if_not_joined_seconds: 240
+- shutdown_if_empty_seconds: 30
+```
+
+The launcher reports a completed non-lobby map in the log while observing
+creation. Check the expected map, listing and UDP challenge before the invite.
+The `observed.json` receipt records the map and whether observation ended at
+lobby return, exit or the deadline. `save-outputs.json` records the resulting
+named JSON by relative path, byte size and hash when present. The map and file
+observations leave stock-client entry and save usability untested.
 
 ## A: user PC
 
