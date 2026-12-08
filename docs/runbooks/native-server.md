@@ -112,6 +112,8 @@ python3 tools/cargo_guard.py --hold-target -- target/release/icarus-server \
 The check prepares the configured network inputs, player entry plans and
 hosting advert when enabled. Inspect `release_build_id` and `catalog_source`
 in the JSON result. On refusal, `stage` identifies where the check failed.
+The server can run with networking or frozen movement release disabled.
+The player entry check requires both and reports `entry_plan` if either is off.
 A malformed value attached to the preflight flag reports `arguments` and
 omits the supplied bytes (F-1360).
 This command exits before opening the world store, binding sockets or
