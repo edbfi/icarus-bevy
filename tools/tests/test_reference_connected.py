@@ -4,32 +4,46 @@ from collections.abc import Sequence
 import configparser
 from contextlib import redirect_stdout
 import datetime
+import errno
+import fcntl
 import io
 import json
 import os
 from pathlib import Path
 import stat
 import subprocess
+import sys
 import tempfile
 import time
+from types import SimpleNamespace
 from typing import final, override
 import unittest
 
 from unittest.mock import patch
 
 from tools import reference_intake
-from tools.run_reference_connected import (CAPTURE_FILE, CAPTURE_FILTER, DIRECT_ENGINE_INI, ENGINE_INI, GAME_PORT, QUERY_PORT, SERVER_LOG,
-    ApprovedRun, Arguments, LogObservation, ProspectCreate, ProspectEvents, capture_launch, observe, prepare_launch,
-    prospect_observation, reconcile_capped_capture, record_outputs, reserve_run, returned_to_lobby, server_settings, validate_session)
+from tools.run_reference_connected import (CAPTURE_FILE, CAPTURE_FILTER, DIRECT_ENGINE_INI, ENGINE_INI,
+    F_SEAL_EXEC, F_SEAL_GROW, F_SEAL_SEAL, F_SEAL_SHRINK, F_SEAL_WRITE, GAME_PORT, GAME_PORT_HELPER,
+    GAME_PORT_OUTPUT_BYTES, MFD_EXEC, QUERY_PORT, SERVER_LOG,
+    ApprovedRun, Arguments, GamePortCheck, LogObservation, ProspectCreate, ProspectEvents, capture_launch, observe, prepare_launch,
+    prospect_observation, reconcile_capped_capture, record_outputs, reserve_run, returned_to_lobby, run_game_port_helper,
+    server_settings, validate_session)
 from tools.run_reference_offline import Budget, IMAGE, PLAYER_DATA, PROSPECTS, REFERENCE_EXE, SERVER_SETTINGS, digest
 from tools.runtime_types import JsonObject, json_object, parse_json, string_field
 from tools.tests.kept_install_fixtures import FakeRecords, KeptInstall
-from tools.tests.test_reference_offline import NAME, TOKEN, DockerFixture, disk_space, inspection
+from tools.tests.test_reference_offline import NAME, TOKEN, Clock, DockerFixture, disk_space, inspection
 
 ROOT = Path(__file__).resolve().parents[2]
+F_GET_SEALS = 1024 + 10  # linux/fcntl.h
 CREATE: JsonObject = {"prospect_type": "Outpost006_Olympus", "difficulty": 3, "hardcore": False, "save_name": "Test_01"}
 LOBBY_MAP_LOG = "LogLoad: Took 1.0 seconds to LoadMap(/Game/Maps/DedicatedServerEntry)"
 WORLD_MAP_LOG = "[2026.01.01-00.00.00:123][ 10]LogLoad: Took 5.0 seconds to LoadMap(/Game/Maps/AuthoredWorld)"
+GAME_PORT_MAP = "/Game/Maps/Authoring/ReadinessWorld.ReadinessWorld"
+GAME_PORT_MAP_LOG = f"LogLoad: Took 5.0 seconds to LoadMap({GAME_PORT_MAP})"
+OTHER_GAME_PORT_MAP_LOG = GAME_PORT_MAP_LOG.replace("/Authoring/", "/Other/")
+GAME_PORT_START_LOG = f"[2026.01.01-00.00.00:123][ 10]LogLoad: LoadMap: {GAME_PORT_MAP.partition('.')[0]}?listen"
+OTHER_GAME_PORT_START_LOG = GAME_PORT_START_LOG.replace("/Authoring/", "/Other/")
+HELPER_BYTES = b"authored non-executable game port helper fixture"
 SAVE_LOG = "-------  Saving and shutting down  -------"
 PROSPECT_LOAD_LOG = "Prospect file loaded. Loading map..."
 
@@ -110,10 +124,21 @@ class KeptFixture(Fixture):
                             f"- connection_method: {self.session.get('connection_method', 'default')}\n"
                             f"- capture_image: {self.session.get('capture_image', 'none')}\n"
                             f"- capture_max_bytes: {self.session.get('capture_max_bytes', 0)}\n"
-                            "- prospect_type: Outpost006_Olympus\n- difficulty: 3\n- hardcore: false\n- save_name: Test_01\n"
-                            "- max_players: 1\n- observation_seconds: 1800\n- run_timeout_seconds: 1920\n- max_runs: 2\n"
-                            "- shutdown_if_not_joined_seconds: 900\n- shutdown_if_empty_seconds: 60\n")
+                            "- prospect_type: Outpost006_Olympus\n- difficulty: 3\n- hardcore: false\n- save_name: Test_01\n")
+        self.scope_base += "".join(f"- {name}: {self.session[name]}\n" for name in (
+            "max_players", "observation_seconds", "run_timeout_seconds", "max_runs",
+            "shutdown_if_not_joined_seconds", "shutdown_if_empty_seconds"))
         self.write_binding()
+
+    def authorize_game_port_check(self) -> GamePortCheck:
+        helper = self.case / GAME_PORT_HELPER
+        _ = helper.write_bytes(HELPER_BYTES)
+        check = GamePortCheck(GAME_PORT_MAP, digest(helper))
+        self.session["game_port_check"] = {"expected_map": check.expected_map, "helper_sha256": check.helper_sha256}
+        self.scope_base += ("## game_port_check\n- status: granted\n"
+                            f"- expected_map: {check.expected_map}\n- helper_sha256: {check.helper_sha256}\n")
+        self.write_binding()
+        return check
 
 
 class ConnectedTests(unittest.TestCase):
@@ -462,6 +487,331 @@ class ConnectedTests(unittest.TestCase):
                 _ = fixture.path.write_text(fixture.path.read_text().replace('"difficulty": 3', '"difficulty": 3, "difficulty": 4'))
                 with self.assertRaisesRegex(ValueError, "duplicate JSON key"):
                     _ = fixture.approve()
+
+    def test_game_port_check_requires_direct_connection(self) -> None:
+        for method in (None, "default"):
+            with self.subTest(method=method), tempfile.TemporaryDirectory() as directory:
+                fixture = KeptFixture(directory)
+                if method is not None:
+                    fixture.session["connection_method"] = method
+                fixture.authorize_create()
+                _ = fixture.authorize_game_port_check()
+                with (patch("tools.run_reference_connected.accepted_pin", return_value=fixture.kept.build_id),
+                      self.assertRaisesRegex(ValueError, "requires connection_method: direct")):
+                    _ = fixture.approve()
+
+    def test_game_port_check_requires_an_exact_fresh_prospect_grant(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = KeptFixture(directory)
+            self.assertIsNone(fixture.approve().game_port_check)
+            fixture.write({"game_port_check": {"expected_map": GAME_PORT_MAP, "helper_sha256": "a" * 64}})
+            with self.assertRaisesRegex(ValueError, "requires a fresh prospect"):
+                _ = fixture.approve()
+            fixture.session["connection_method"] = "direct"
+            fixture.authorize_create()
+            with patch("tools.run_reference_connected.accepted_pin", return_value=fixture.kept.build_id):
+                self.assertIsNone(fixture.approve().game_port_check)
+                check = fixture.authorize_game_port_check()
+                self.assertEqual(fixture.approve().game_port_check, check)
+                for field, value in (("expected_map", GAME_PORT_MAP.lower()), ("helper_sha256", "0" * 64)):
+                    grant = {**json_object(fixture.session["game_port_check"]), field: value}
+                    fixture.write({"game_port_check": grant})
+                    with self.assertRaisesRegex(ValueError, rf"game_port_check\.{field}"):
+                        _ = fixture.approve()
+                fixture.write({"scenario_id": "changed"})
+                with self.assertRaisesRegex(ValueError, r"create_prospect\.scenario_id"):
+                    _ = fixture.approve()
+                scope = fixture.scope.read_text()
+                for denied in (scope.replace("## game_port_check\n- status: granted", "## game_port_check\n- status: pending"),
+                               scope.replace("## game_port_check", "## other"),
+                               scope + "## game_port_check\n- status: granted\n"):
+                    _ = fixture.scope.write_text(denied)
+                    fixture.write({"scope_sha256": digest(fixture.scope)})
+                    with self.assertRaisesRegex(ValueError, r"game_port_check\."):
+                        _ = fixture.approve()
+                fixture.write_binding()
+                helper = fixture.case / GAME_PORT_HELPER
+                _ = helper.write_bytes(b"changed")
+                with self.assertRaisesRegex(ValueError, "helper_sha256 mismatch"):
+                    _ = fixture.approve()
+                helper.unlink()
+                helper.symlink_to(fixture.save)
+                with self.assertRaisesRegex(ValueError, "redirected game port helper"):
+                    _ = fixture.approve()
+
+    def test_game_port_helper_snapshot_cannot_be_replaced_or_written(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = KeptFixture(directory)
+            check = fixture.authorize_game_port_check()
+            original_create = os.memfd_create
+            writable_fds: list[int] = []
+            extra_seals = 0
+
+            def tracked_create(name: str, flags: int) -> int:
+                nonlocal extra_seals
+                fd = original_create(name, flags)
+                if flags & MFD_EXEC:
+                    extra_seals = F_SEAL_EXEC
+                writable_fds.append(fd)
+                return fd
+
+            # Model Python builds that expose the syscall wrapper without seal constants.
+            with (patch("tools.run_reference_connected.os.memfd_create", new=tracked_create),
+                  patch("tools.run_reference_connected.fcntl", new=SimpleNamespace(fcntl=fcntl.fcntl)),
+                  check.executable(fixture.case) as fd):
+                _ = (fixture.case / GAME_PORT_HELPER).write_bytes(b"changed")
+                self.assertEqual(os.pread(fd, len(HELPER_BYTES), 0), HELPER_BYTES)
+                self.assertEqual(len(writable_fds), 1)
+                with self.assertRaises(OSError) as closed:
+                    _ = os.fstat(writable_fds[0])
+                self.assertEqual(closed.exception.errno, errno.EBADF)
+                self.assertEqual(fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_ACCMODE, os.O_RDONLY)
+                expected_seals = F_SEAL_WRITE | F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL | extra_seals
+                self.assertEqual(fcntl.fcntl(fd, F_GET_SEALS) & expected_seals, expected_seals)
+                with self.assertRaises(OSError) as read_only:
+                    _ = os.pwrite(fd, b"changed", 0)
+                self.assertEqual(read_only.exception.errno, errno.EBADF)
+            with self.assertRaisesRegex(ValueError, "helper_sha256 mismatch"):
+                with check.executable(fixture.case):
+                    self.fail("helper executable should have been rejected")
+
+    def test_game_port_helper_respects_kernel_execution_policy(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = KeptFixture(directory)
+            check = fixture.authorize_game_port_check()
+            legacy = os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING
+            with patch("tools.run_reference_connected.os.memfd_create",
+                       side_effect=PermissionError(errno.EACCES, "no executable memory files")) as create:
+                with self.assertRaises(PermissionError), check.executable(fixture.case):
+                    self.fail("enforced no-exec policy should prevent execution")
+                create.assert_called_once_with(GAME_PORT_HELPER, legacy | MFD_EXEC)
+
+            original_create = os.memfd_create
+            for executable in (True, False):
+                with self.subTest(executable=executable):
+                    def legacy_create(name: str, flags: int) -> int:
+                        if flags & MFD_EXEC:
+                            raise OSError(errno.EINVAL, "unrecognized flag")
+                        try:
+                            fd = original_create(name, flags | MFD_EXEC)
+                        except OSError as error:
+                            if error.errno != errno.EINVAL:
+                                raise
+                            fd = original_create(name, flags)
+                        os.fchmod(fd, 0o700 if executable else 0o600)
+                        return fd
+
+                    with patch("tools.run_reference_connected.os.memfd_create", new=legacy_create):
+                        if executable:
+                            with check.executable(fixture.case) as fd:
+                                self.assertEqual(os.pread(fd, len(HELPER_BYTES), 0), HELPER_BYTES)
+                        else:
+                            with self.assertRaisesRegex(PermissionError, "executable memory file"), check.executable(fixture.case):
+                                self.fail("non-executable fallback should be refused before chmod")
+
+    def authored_game_port_helper(self, case: Path, body: str) -> GamePortCheck:
+        helper = case / GAME_PORT_HELPER
+        _ = helper.write_text(f"#!{sys.executable}\n{body}")
+        return GamePortCheck(GAME_PORT_MAP, digest(helper))
+
+    def test_game_port_subprocess_contract(self) -> None:
+        valid = b'{"event":"game_port_challenge","local_port":32001}'
+        full = valid.ljust(GAME_PORT_OUTPUT_BYTES)
+        contract = ("import os, sys\n"
+                    "assert len(sys.argv) == 1\n"
+                    "assert os.environ['ICARUS_REFERENCE_GAME_PORT_CHECK'] == '1'\n"
+                    "assert sys.stdin.read() == ''\n")
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory)
+            check = self.authored_game_port_helper(case, f"{contract}sys.stdout.buffer.write({full!r})\n")
+            with check.executable(case) as fd:
+                self.assertEqual(run_game_port_helper(fd, time.monotonic() + 5), 32001)
+
+            for output, exit_status, error in (
+                    (valid, 7, "did not return a challenge"),
+                    (full + b" ", 0, "output exceeds"),
+                    (valid.replace(b"32001", b"32001, \"local_port\": 32002"), 0, "duplicate JSON key"),
+                    (b'{"event":', 0, "Expecting value"),
+                    (valid.replace(b"32001", b"true"), 0, "must be an integer"),
+                    (valid.replace(b"32001", b"0"), 0, "invalid game port helper local port"),
+                    (valid.replace(b"32001", b"65536"), 0, "invalid game port helper local port")):
+                with self.subTest(error=error, output=output, exit_status=exit_status):
+                    check = self.authored_game_port_helper(
+                        case, f"{contract}sys.stdout.buffer.write({output!r})\nsys.exit({exit_status})\n")
+                    with check.executable(case) as fd, self.assertRaisesRegex(ValueError, error):
+                        _ = run_game_port_helper(fd, time.monotonic() + 5)
+
+    def test_game_port_subprocess_deadline_reaps_the_started_helper(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory)
+            pid_path = case / "authored-helper.pid"
+            body = ("import os, time\n"
+                    f"with open({str(pid_path)!r}, 'w') as stream:\n"
+                    "    stream.write(str(os.getpid()))\n"
+                    "time.sleep(10)\n")
+            check = self.authored_game_port_helper(case, body)
+            with check.executable(case) as fd:
+                with self.assertRaises(TimeoutError):
+                    _ = run_game_port_helper(fd, time.monotonic())
+                self.assertFalse(pid_path.exists())
+                with self.assertRaises(TimeoutError):
+                    _ = run_game_port_helper(fd, time.monotonic() + 1)
+            pid = int(pid_path.read_text())
+            with self.assertRaises(ChildProcessError):
+                _ = os.waitpid(pid, os.WNOHANG)
+
+    def test_game_port_check_observes_one_active_map_within_the_run(self) -> None:
+        for mode, expected, attempts in (
+                ("ready", "ready", 1), ("default", None, 0), ("wrong_map", "deadline", 0),
+                ("default_pending_travel", None, 0), ("load_finishes_before_check", "ready", 1),
+                ("historical", "deadline", 0), ("backlog", "deadline", 0),
+                ("deadline", "deadline", 0), ("exited", "exited", 0), ("lobby", "lobby", 0),
+                ("reopened_lobby", "deadline", 0), ("unverified", "deadline", 0),
+                ("failed", "failed", 1), ("timed_out", "timed_out", 1), ("world_inactive", "world_inactive", 1),
+                ("saving", "deadline", 0), ("saving_before_load", "deadline", 0),
+                ("saving_on_prior_poll", "deadline", 0), ("saving_during_check", "world_inactive", 1),
+                ("other_interface", "deadline", 0), ("binding_removed", "world_inactive", 1),
+                ("exited_during_check", "exited", 1), ("pending_travel", "deadline", 0),
+                ("pending_reload", "deadline", 0), ("partial_start", "deadline", 0),
+                ("travel_during_check", "world_inactive", 1), ("reload_during_check", "world_inactive", 1),
+                ("reload_finishes_during_check", "world_inactive", 1), ("completion_during_check", "world_inactive", 1)):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
+                self.check_game_port_observation(directory, mode, expected, attempts)
+
+    def check_game_port_observation(self, directory: str, mode: str, expected: str | None, attempts: int) -> None:
+        fixture = KeptFixture(directory)
+        fixture.session.update(observation_seconds=60, run_timeout_seconds=180, shutdown_if_not_joined_seconds=60)
+        if expected is not None:
+            fixture.session["connection_method"] = "direct"
+        fixture.authorize_create()
+        check = fixture.authorize_game_port_check() if expected is not None else None
+        with patch("tools.run_reference_connected.accepted_pin", return_value=fixture.kept.build_id):
+            approved = fixture.approve()
+        raw = parse_json(inspection(running=mode != "exited"))
+        assert isinstance(raw, list)
+        inspected = json_object(raw[0])
+        host = "192.0.2.1" if mode == "other_interface" else "0.0.0.0"
+        inspected["NetworkSettings"] = {"Ports": {"17777/udp": [{"HostIp": host, "HostPort": "17777"}]}}
+        docker = DockerFixture(payload=json.dumps(raw))
+        clock = Clock()
+        stdout = io.StringIO()
+        with reserve_run(approved, "authored") as run:
+            home = run / "home"
+            mount = home / reference_intake.MOUNT_RECEIPT
+            log = home / SERVER_LOG
+            log.parent.mkdir(parents=True)
+            if mode not in {"unverified", "ready"}:
+                _ = mount.write_text(TOKEN + "\n")
+            historical = "\n".join((GAME_PORT_MAP_LOG, OTHER_GAME_PORT_MAP_LOG))
+            pending_travel = "\n".join((GAME_PORT_MAP_LOG, OTHER_GAME_PORT_START_LOG))
+            pending_reload = "\n".join((GAME_PORT_MAP_LOG, GAME_PORT_START_LOG))
+            maps = {
+                "wrong_map": OTHER_GAME_PORT_MAP_LOG,
+                "saving": "\n".join((GAME_PORT_MAP_LOG, SAVE_LOG)),
+                "saving_before_load": "\n".join((SAVE_LOG, GAME_PORT_MAP_LOG)),
+                "saving_on_prior_poll": SAVE_LOG,
+                "historical": historical,
+                "backlog": historical,
+                "default_pending_travel": pending_travel,
+                "pending_travel": pending_travel,
+                "pending_reload": pending_reload,
+                "partial_start": GAME_PORT_MAP_LOG + "\nLogLoad: LoadMap:",
+                "load_finishes_before_check": pending_reload,
+                "deadline": LOBBY_MAP_LOG,
+                "lobby": "\n".join((GAME_PORT_MAP_LOG, SAVE_LOG, LOBBY_MAP_LOG)),
+                "reopened_lobby": "\n".join((GAME_PORT_MAP_LOG, LOBBY_MAP_LOG, GAME_PORT_MAP_LOG)),
+            }
+            _ = log.write_text(maps.get(mode, GAME_PORT_MAP_LOG) + ("" if mode == "partial_start" else "\n"))
+            attempt_times: list[float] = []
+
+            def on_socket(args: Sequence[str], timeout: float = 30, check: bool = True) -> subprocess.CompletedProcess[str]:
+                self.assertEqual(list(args[:3]), ["docker", "--host", f"unix://{reference_intake.DOCKER_SOCKET}"])
+                if args[3] == "stats" and clock.now == 0:
+                    if mode == "ready":
+                        _ = mount.write_text(TOKEN + "\n")
+                    elif mode in {"saving_on_prior_poll", "load_finishes_before_check"}:
+                        with log.open("a") as stream:
+                            _ = stream.write(GAME_PORT_MAP_LOG + "\n")
+                    elif mode == "deadline":
+                        clock.now = 54
+                if args[3] == "inspect" and mode == "deadline" and clock.now == 59:
+                    with log.open("a") as stream:
+                        _ = stream.write(GAME_PORT_MAP_LOG + "\n")
+                    clock.now = 60
+                if args[3] == "stats" and mode == "unverified" and clock.now == 55:
+                    # A token first read at cutoff is insufficient to start the helper.
+                    _ = mount.write_text(TOKEN + "\n")
+                    clock.now = 60
+                return docker([args[0], *args[3:]], timeout, check)
+
+            def mock_helper(fd: int, deadline: float) -> int:
+                self.assertEqual(os.pread(fd, len(HELPER_BYTES), 0), HELPER_BYTES)
+                self.assertEqual(mount.read_text(), TOKEN + "\n")
+                self.assertLess(clock.now, deadline)
+                self.assertLessEqual(deadline, float(approved.observation_seconds))
+                attempt_times.append(clock.now)
+                if mode == "failed":
+                    raise ValueError("private helper output")
+                if mode == "timed_out":
+                    clock.now = deadline
+                    raise subprocess.TimeoutExpired([GAME_PORT_HELPER], 1)
+                transitions = {
+                    "world_inactive": OTHER_GAME_PORT_MAP_LOG + "\n",
+                    "saving_during_check": SAVE_LOG + "\n",
+                    "travel_during_check": OTHER_GAME_PORT_START_LOG + "\n",
+                    "reload_during_check": GAME_PORT_START_LOG,
+                    "reload_finishes_during_check": GAME_PORT_START_LOG + "\n" + GAME_PORT_MAP_LOG + "\n",
+                    "completion_during_check": GAME_PORT_MAP_LOG + "\n",
+                }
+                if mode in transitions:
+                    with log.open("a") as stream:
+                        _ = stream.write(transitions[mode])
+                elif mode == "binding_removed":
+                    docker.payload = inspection(running=True)
+                elif mode == "exited_during_check":
+                    docker.payload = inspection(running=False)
+                return 32001
+
+            with (patch.object(reference_intake, "verify_local_dockerd"),
+                  patch("tools.run_reference_offline.command", new=on_socket),
+                  patch("tools.run_reference_connected.available_memory", return_value=4 * 1024**3),
+                  patch("tools.run_reference_connected.shutil.disk_usage", new=disk_space),
+                  patch("tools.run_reference_connected.time.monotonic", new=clock),
+                  patch("tools.run_reference_connected.time.sleep", new=clock.sleep),
+                  patch("tools.run_reference_connected.run_game_port_helper", new=mock_helper),
+                  patch("tools.run_reference_connected.LOG_READ_BYTES", new=(
+                      len(GAME_PORT_MAP_LOG) + 1 if mode == "backlog" else 8 * 1024**2)),
+                  redirect_stdout(stdout)):
+                outcome = observe(approved, run, NAME, TOKEN, ["docker", "run"])
+            self.assertEqual(len(attempt_times), attempts)
+            self.assertIs(outcome["removed"], True)
+            receipt = run / "game-port-check.json"
+            if check is None:
+                self.assertNotIn("game_port_check", outcome)
+                self.assertFalse(receipt.exists())
+            else:
+                record = json_object(parse_json(receipt.read_text()))
+                self.assertEqual(record, outcome["game_port_check"])
+                self.assertEqual(record["result"], expected)
+                self.assertEqual(record["endpoint"], "127.0.0.1:17777")
+                self.assertEqual(record["expected_map"], check.expected_map)
+                self.assertEqual(record["helper_sha256"], check.helper_sha256)
+                self.assertEqual(stat.S_IMODE(receipt.stat().st_mode), 0o600)
+                self.assertEqual(record["started_utc"] is not None, attempts > 0)
+                self.assertNotIn("private helper output", receipt.read_text())
+            self.assertEqual(stdout.getvalue().count('"game_port_ready": true'), int(expected == "ready"))
+            if expected == "ready":
+                self.assertEqual(attempt_times, [5.0])
+            if expected in {"failed", "timed_out", "world_inactive"}:
+                self.assertEqual(outcome["ended"], "game_port_check_failed")
+                self.assertLess(clock.now, approved.observation_seconds)
+            if mode == "exited_during_check":
+                self.assertEqual(outcome["ended"], "exited")
+            if mode in {"binding_removed", "saving_during_check", "exited_during_check"}:
+                self.assertEqual(clock.now, attempt_times[0])
+                self.assertFalse(any(command[1] == "stats" for command in docker.calls))
+            if mode in {"deadline", "historical", "backlog", "default_pending_travel"}:
+                self.assertEqual(outcome["non_lobby_map_loaded"], GAME_PORT_MAP)
 
     def test_create_launch_starts_with_a_private_writable_home_and_records_output(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
