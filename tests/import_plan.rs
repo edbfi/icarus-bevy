@@ -3479,6 +3479,140 @@ fn recorder_rows_import_cli_reports_wrong_wire_kinds_without_disclosure() {
 }
 
 #[test]
+fn class_variable_identity_accepts_names_and_preserves_legacy_strings() {
+    let bytes = envelope(
+        2,
+        &variable_identity_recorders(&name_field("VariableName", ROW)),
+    );
+    let catalog = ContentCatalog::parse(&variable_identity_catalog()).unwrap();
+    let plan = plan_import(bytes.as_slice(), &catalog).unwrap();
+    assert!(plan.importable, "{:?}", plan.blockers);
+    assert!(plan.issues.is_empty());
+    assert_eq!(plan.content.name_references, 2);
+    assert_eq!(
+        plan.content.roles[&ContentRole::ClassVariable].references,
+        3
+    );
+    assert_eq!(plan.content.roles[&ContentRole::Unclassified].references, 1);
+}
+
+fn variable_identity_catalog() -> String {
+    format!("format = 1\n[references]\nclass_variable = ['{ROW}']\nunclassified = ['{PATH}']")
+}
+
+fn variable_identity_recorders(identity: &[u8]) -> [Vec<u8>; 3] {
+    let string = |value| tag("VariableName", "StrProperty", &[0], &fstring(value));
+    let element = [identity, end().as_slice()].concat();
+    [
+        recorder_with_fields(
+            ACTOR,
+            &[
+                struct_tag(
+                    "QuestVariables",
+                    "QuestVariableRecord",
+                    &[string(PATH), end()].concat(),
+                ),
+                struct_tag(
+                    "TextVariables",
+                    "ActorTextVariableRecord",
+                    &[string(ROW), end()].concat(),
+                ),
+            ],
+        ),
+        recorder_with_fields(
+            ACTOR,
+            &[struct_tag(
+                "BoolVariables",
+                "ActorBoolVariableRecord",
+                &element,
+            )],
+        ),
+        recorder_with_fields(
+            ACTOR,
+            &[struct_array(
+                "IntVariables",
+                "ActorIntVariableRecord",
+                &[element],
+            )],
+        ),
+    ]
+}
+
+#[test]
+fn class_variable_identity_rejects_mapped_strings() {
+    assert_variable_identity_refused("StrProperty", &fstring(ROW));
+}
+
+#[test]
+fn class_variable_identity_rejects_integers() {
+    assert_variable_identity_refused("IntProperty", &123_456_789_i32.to_le_bytes());
+}
+
+fn assert_variable_identity_refused(kind: &str, payload: &[u8]) {
+    let root = TempDir::new().unwrap();
+    let source = root.path().join("source.json");
+    let destination = root.path().join("world");
+    let sentinel = destination.join("sentinel");
+    let catalog = root.path().join("catalog.toml");
+    let identity = tag("VariableName", kind, &[0], payload);
+    let bytes = envelope(2, &variable_identity_recorders(&identity));
+    fs::write(&source, &bytes).unwrap();
+    fs::write(&catalog, variable_identity_catalog()).unwrap();
+    fs::create_dir(&destination).unwrap();
+    fs::write(&sentinel, b"prior world").unwrap();
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_icarus-server"));
+    command
+        .current_dir(root.path())
+        .args(["import-save", "--source"])
+        .arg(&source)
+        .arg("--destination")
+        .arg(&destination)
+        .arg("--catalog")
+        .arg(&catalog);
+    let refused = command.output().unwrap();
+    let dry_run = command.arg("--dry-run").output().unwrap();
+    assert!(!refused.status.success());
+    assert!(refused.stdout.is_empty());
+    assert!(dry_run.status.success(), "{:?}", dry_run.stderr);
+    let plan: Value = serde_json::from_slice(&dry_run.stdout).unwrap();
+    let fatal: Value = serde_json::from_slice(&refused.stderr).unwrap();
+    assert_eq!(
+        plan["importable"], false,
+        "{kind} identity made the plan importable"
+    );
+    assert_eq!(plan["world_imported"], false);
+    assert_eq!(plan["recorders"]["typed"], 3);
+    assert_eq!(plan["content"]["name_references"], 0);
+    assert_eq!(plan["content"]["roles"]["class_variable"]["references"], 1);
+    assert_eq!(
+        plan["blockers"],
+        json!([{"blocker": "unexpected_class_variable_field_types", "fields": 2}])
+    );
+    let issues = [1, 2].map(|index| {
+        json!({
+            "recorder_index": index,
+            "field": "content.class_variable",
+            "category": "unexpected_class_variable_field_type"
+        })
+    });
+    assert_eq!(plan["issues"], json!({"issues": issues, "omitted": 0}));
+    assert_eq!(fatal["issues"], plan["issues"]);
+    for stream in [&dry_run.stdout, &dry_run.stderr, &refused.stderr] {
+        let text = String::from_utf8_lossy(stream).to_ascii_lowercase();
+        for private in [ROW, PATH, "VariableName", kind, "123456789"] {
+            assert!(
+                !text.contains(private.to_ascii_lowercase().as_str()),
+                "{text}"
+            );
+        }
+    }
+    assert_eq!(fs::read(&source).unwrap(), bytes);
+    assert_eq!(fs::read(&sentinel).unwrap(), b"prior world");
+    assert_eq!(fs::read_dir(&destination).unwrap().count(), 1);
+}
+
+#[test]
 fn field_issue_report_is_redacted_and_preserves_source_and_destination() {
     let root = TempDir::new().unwrap();
     let source = root.path().join("source.json");
