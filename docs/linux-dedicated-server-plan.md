@@ -129,8 +129,11 @@ In priority order.
    identities (N-035, F-1361). On an authored save, the import planner
    resolved a row from a verified installed identity table. A row outside
    the survey required an authored mapping. The planner refused direct
-   package input and preserved the save and destination (F-1364). All-or-nothing
-   import also needs overrides, native owner and subclass bindings, and
+   package input and preserved the save and destination (F-1364). An authored
+   schema-10 fixture preserved one owner with zero inventory recipes alongside
+   two inventory-bearing owners through autosave and reload. An owner missing
+   a required inventory was rejected before publication (N-042, F-1370).
+   All-or-nothing import also needs overrides, native owner and subclass bindings, and
    coordinates. Publication stays closed (F-660). See the
    [procedures](runbooks/authored-worlds.md) and costs F-926.
 3. Player state F-668/F-643; build ambiguity/time window F-635/F-896/F-685/F-878. Writer unconfirmed after host search (U-040). Authored coverage: checkpoints F-1172, leave F-1188, survival F-1183, bags/Use recovery and transfers F-1200, owner bag projection F-1202, saved location and its restore F-1206/F-1207, and REL-3.0.38 initialization, inventory, modifier and history restoration F-1314 ([operations](runbooks/authored-survival.md)). On REL-3.0.39, native shutdown and loopback rejoin preserve one player’s ID, checkpoint revision, depleted vitals and accepted location; a distinct move persists after correction (F-1336). An authored owner acknowledged a changed bag before shutdown. After the authored pak was projected to an identity catalog and removed, the server reopened the saved inventory from that catalog. The returning owner received the saved counts and weight before its own player record, which it acknowledged (F-1339, F-1352). Stock-client qualification remains open.
