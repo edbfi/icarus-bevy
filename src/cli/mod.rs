@@ -356,10 +356,7 @@ pub fn run_cli() -> std::process::ExitCode {
                 .is_some_and(|value| value.starts_with("--private-leave-proof="))
     });
     let entry_preflight_requested = std::env::args_os().any(|arg| {
-        arg == "--preflight-entry"
-            || arg
-                .to_str()
-                .is_some_and(|value| value.starts_with("--preflight-entry="))
+        arg == "--preflight-entry" || arg.as_encoded_bytes().starts_with(b"--preflight-entry=")
     });
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,

@@ -35,6 +35,17 @@ fn assert_failed_preflight(output: Output, stage: &str) {
 
 #[test]
 fn entry_preflight_cli_redacts_rejected_arguments_and_configuration() {
+    use std::os::unix::ffi::OsStringExt;
+
+    let mut invalid_flag = format!("--preflight-entry={PASSWORD}").into_bytes();
+    invalid_flag.push(0xff);
+    let output = cli()
+        .arg("check-config")
+        .arg(OsString::from_vec(invalid_flag))
+        .output()
+        .unwrap();
+    assert_failed_preflight(output, "arguments");
+
     let output = cli()
         .args(["check-config", "--preflight-entry", "--tick-hz", PASSWORD])
         .output()
