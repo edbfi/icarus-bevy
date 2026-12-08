@@ -284,9 +284,10 @@ To restore owners and their inventories in a committed native schema-10
 world, stop the server so the command can take the store lock. Supply a
 complete `InventoryRestoreBatchV1` request for the expected inventory
 revision, lifecycle sequence and owner incarnations. Both JSON and TOML
-accept up to 64 MiB of input. The TOML reader also limits the document
-to 262,144 lexer tokens before constructing its parse tree. Use JSON
-for batches that exceed that token count.
+accept up to 64 MiB of input. Before constructing a TOML parse tree, the
+command limits it to 262,144 lexer tokens and 8 MiB of syntax. For larger
+files it shortens validated comments and line indentation before applying
+the syntax limit. Use JSON for batches that exceed either TOML limit.
 
 ```bash
 icarus-server restore-native-inventory-owners --data-dir server-data --request restore.json --dry-run

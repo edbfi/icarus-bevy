@@ -20,6 +20,9 @@ pub const MAX_INVENTORY_RESTORE_BYTES: usize = 64 * 1024 * 1024;
 // TOML materializes tokens, parser events and a document before calling the
 // bounded DTO visitors. Count tokens with the same lexer before that allocation.
 const MAX_RESTORE_TOML_TOKENS: usize = 256 * 1024;
+// The locked lexer initially reserves roughly two tokens per seven input
+// bytes. Eight MiB keeps that reservation below the 64 MiB graph allowance.
+const MAX_COMMAND_TOML_SYNTAX_BYTES: usize = 8 * 1024 * 1024;
 const OWNERS: usize = 16_384;
 
 /// Shared bounded sequence reader. The seed rejects the next element before
@@ -313,8 +316,62 @@ pub(crate) fn lifecycle_bytes(batch: &RestoreBatch) -> Result<usize> {
     }
     Ok(bytes)
 }
+fn command_toml_syntax(input: &str) -> Result<std::borrow::Cow<'_, str>> {
+    use std::borrow::Cow;
+    use toml_parser::{Source, lexer::TokenKind};
+
+    let source = Source::new(input);
+    if input.len() <= MAX_COMMAND_TOML_SYNTAX_BYTES {
+        ensure!(
+            source.lex().nth(MAX_RESTORE_TOML_TOKENS).is_none(),
+            "inventory restore TOML token limit"
+        );
+        return Ok(Cow::Borrowed(input));
+    }
+    // Keep every value and delimiter verbatim. Shrink only validated comment
+    // bodies and indentation outside literals. Retain the comment marker and
+    // original newline so the parser still sees the same grammar.
+    let mut syntax = String::new();
+    let mut line_start = true;
+    for (index, token) in source.lex().enumerate() {
+        ensure!(
+            index < MAX_RESTORE_TOML_TOKENS,
+            "inventory restore TOML token limit"
+        );
+        let raw = source
+            .get(token)
+            .context("inventory restore TOML invalid")?;
+        let piece = match token.kind() {
+            TokenKind::Comment => {
+                let mut error = None;
+                raw.decode_comment(&mut error);
+                ensure!(error.is_none(), "inventory restore TOML invalid");
+                "#"
+            }
+            TokenKind::Whitespace if line_start => " ",
+            _ => raw.as_str(),
+        };
+        ensure!(
+            piece.len() <= MAX_COMMAND_TOML_SYNTAX_BYTES - syntax.len(),
+            "inventory restore TOML syntax limit"
+        );
+        syntax.push_str(piece);
+        line_start = token.kind() == TokenKind::Newline;
+    }
+    Ok(Cow::Owned(syntax))
+}
+
 impl InventoryRestoreBatchV1 {
     pub fn parse(input: &str) -> Result<Self> {
+        Self::parse_input(input, false)
+    }
+
+    /// Admit operator input before the TOML decoder reserves its workspace.
+    pub fn parse_command_input(input: &str) -> Result<Self> {
+        Self::parse_input(input, true)
+    }
+
+    fn parse_input(input: &str, bound_toml_workspace: bool) -> Result<Self> {
         ensure!(
             input.len() <= MAX_INVENTORY_RESTORE_BYTES,
             "inventory restore input limit"
@@ -323,14 +380,13 @@ impl InventoryRestoreBatchV1 {
             serde_json::from_str(input)
                 .map_err(|_| anyhow::anyhow!("inventory restore JSON invalid"))?
         } else {
-            ensure!(
-                toml_parser::Source::new(input)
-                    .lex()
-                    .nth(MAX_RESTORE_TOML_TOKENS)
-                    .is_none(),
-                "inventory restore TOML token limit"
-            );
-            toml::from_str(input).map_err(|_| anyhow::anyhow!("inventory restore TOML invalid"))?
+            let syntax = if bound_toml_workspace {
+                command_toml_syntax(input)?
+            } else {
+                std::borrow::Cow::Borrowed(input)
+            };
+            toml::from_str(&syntax)
+                .map_err(|_| anyhow::anyhow!("inventory restore TOML invalid"))?
         };
         value.validate_bounds()?;
         Ok(value)
@@ -736,7 +792,7 @@ mod allocation_tests {
         let mut at_limit = "\n".repeat(MAX_RESTORE_TOML_TOKENS - token_count);
         at_limit.push_str(&toml);
         assert_eq!(
-            InventoryRestoreBatchV1::parse(&at_limit)
+            InventoryRestoreBatchV1::parse_command_input(&at_limit)
                 .unwrap()
                 .request_digest()
                 .unwrap(),
@@ -744,10 +800,47 @@ mod allocation_tests {
         );
         at_limit.insert(0, '\n');
         assert_eq!(
-            InventoryRestoreBatchV1::parse(&at_limit)
+            InventoryRestoreBatchV1::parse_command_input(&at_limit)
                 .unwrap_err()
                 .to_string(),
             "inventory restore TOML token limit"
+        );
+    }
+
+    #[test]
+    fn sparse_toml_at_the_file_limit_keeps_its_values_and_bounds_the_parser_input() {
+        let request = request_with_spare_capacity();
+        let toml = toml::to_string(&request).unwrap();
+        let mut input = String::with_capacity(MAX_INVENTORY_RESTORE_BYTES);
+        input.push('#');
+        input.extend(std::iter::repeat_n(
+            'x',
+            MAX_INVENTORY_RESTORE_BYTES - toml.len() - 3,
+        ));
+        input.push_str("\n ");
+        input.push_str(&toml);
+        assert_eq!(input.len(), MAX_INVENTORY_RESTORE_BYTES);
+        let syntax = command_toml_syntax(&input).unwrap();
+        assert_eq!(syntax, format!("#\n {toml}"));
+        let tokens = toml_parser::Source::new(&syntax).lex().into_vec();
+        let reserved_bytes = tokens.capacity() * size_of::<toml_parser::lexer::Token>();
+        assert!(reserved_bytes < MAX_INVENTORY_GRAPH_BYTES);
+        assert_eq!(
+            InventoryRestoreBatchV1::parse_command_input(&input)
+                .unwrap()
+                .request_digest()
+                .unwrap(),
+            request.request_digest().unwrap()
+        );
+        input.replace_range(1..2, "\0");
+        assert_eq!(
+            command_toml_syntax(&input).unwrap_err().to_string(),
+            "inventory restore TOML invalid"
+        );
+        let value = format!("value = '{}'", "x".repeat(MAX_COMMAND_TOML_SYNTAX_BYTES));
+        assert_eq!(
+            command_toml_syntax(&value).unwrap_err().to_string(),
+            "inventory restore TOML syntax limit"
         );
     }
 

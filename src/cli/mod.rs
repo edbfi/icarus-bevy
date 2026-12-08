@@ -1150,7 +1150,7 @@ fn read_inventory_owner_restore(
     ensure!(length <= limit, "inventory restore input limit");
     let mut input = String::with_capacity(usize::try_from(length)? + 1);
     file.take(limit + 1).read_to_string(&mut input)?;
-    InventoryRestoreBatchV1::parse(&input)
+    InventoryRestoreBatchV1::parse_command_input(&input)
 }
 
 /// Resolve each component through an opened directory so intermediate symlinks
