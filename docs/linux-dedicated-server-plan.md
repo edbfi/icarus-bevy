@@ -116,6 +116,14 @@ In priority order.
    offline run, the server logged its empty-world startup 34.83 seconds
    after the map loaded (F-1377). The same helper received a valid reply
    from a project-authored responder on a local Docker port (M-1941).
+   The operator stopped the server-only trial during travel to Olympus after
+   the verifier interpreted the lobby network driver's shutdown as an engine exit.
+   The earlier offline run logged the same shutdown before Olympus loaded and
+   reported empty-server startup. The stopped server-only trial sent no game-port request
+   (F-1381).
+   In the next server-only run, the same checker started 1.30 seconds after
+   Olympus reported empty-server startup and 37.17 seconds after the map
+   loaded. It received a valid challenge on its one local attempt (F-1382).
    A verified clear-ground spawn and stock-client entry remain open (U-038).
 2. Import U-045/U-025. Restoration remains unproven (F-766/F-916).
    On the 3.0.39 server build 27051353, one dispatch wrapper calls a helper
