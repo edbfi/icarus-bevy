@@ -91,9 +91,36 @@ opens (F-671). `check-config` creates no state.
 
 ## Network sessions (experimental)
 
-Loopback without hosting. Hosting: [example](../../config/server.example.toml),
-fresh storage and reachable UDP ports. `check-config` checks shape, not
-release/controller-file binding, playability or client compatibility.
+Loopback without hosting. Hosting requires fresh storage and reachable UDP
+ports. See the [example configuration](../../config/server.example.toml).
+Plain `check-config` prints the resolved configuration. With the installed
+binary on `PATH`, run the offline check from the server's working directory
+so relative inputs resolve as they will at launch.
+
+```bash
+icarus-server check-config --config server.toml --preflight-entry
+```
+
+For a repository build whose server working directory is the checkout root,
+run the binary under the Cargo guard there.
+
+```bash
+python3 tools/cargo_guard.py --hold-target -- target/release/icarus-server \
+  check-config --config server.toml --preflight-entry
+```
+
+The check prepares the configured network inputs, player entry plans and
+hosting advert when enabled. Inspect `release_build_id` and `catalog_source`
+in the JSON result. On refusal, `stage` identifies where the check failed.
+The server can run with networking or frozen movement release disabled.
+The player entry check requires both and reports `entry_plan` if either is off.
+A malformed value attached to the preflight flag reports `arguments` and
+omits the supplied bytes (F-1360).
+This command exits before opening the world store, binding sockets or
+contacting Steam. At launch the server inspects existing save generations
+and prepares world-dependent replication and clock state. Stock-client
+entry requires a separate connected run (U-038).
+
 `seconds`: 1–86400; bounded auth requests/queues; no compressed/preserved worlds.
 Exit/deadline attempts teardown/final save.
 [Connected-run gates](../gates.md#before-any-original-server-or-client-run) apply,
