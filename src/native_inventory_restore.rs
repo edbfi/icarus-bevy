@@ -332,6 +332,11 @@ fn command_toml_syntax(input: &str) -> Result<std::borrow::Cow<'_, str>> {
     // bodies and indentation outside literals. Retain the comment marker and
     // original newline so the parser still sees the same grammar.
     let mut syntax = String::new();
+    // The lexer consumes the optional initial BOM without yielding a token.
+    // Retain it so a second BOM cannot become the parser's optional first one.
+    if input.starts_with('\u{feff}') {
+        syntax.push('\u{feff}');
+    }
     let mut line_start = true;
     for (index, token) in source.lex().enumerate() {
         ensure!(
@@ -841,6 +846,30 @@ mod allocation_tests {
         assert_eq!(
             command_toml_syntax(&value).unwrap_err().to_string(),
             "inventory restore TOML syntax limit"
+        );
+    }
+
+    #[test]
+    fn large_toml_preserves_the_single_optional_leading_byte_order_mark() {
+        let request = request_with_spare_capacity();
+        let toml = toml::to_string(&request).unwrap();
+        let mut input = format!(
+            "\u{feff}#{}\n{toml}",
+            "x".repeat(MAX_COMMAND_TOML_SYNTAX_BYTES)
+        );
+        assert_eq!(
+            InventoryRestoreBatchV1::parse_command_input(&input)
+                .unwrap()
+                .request_digest()
+                .unwrap(),
+            request.request_digest().unwrap()
+        );
+        input.insert(0, '\u{feff}');
+        assert_eq!(
+            InventoryRestoreBatchV1::parse_command_input(&input)
+                .unwrap_err()
+                .to_string(),
+            "inventory restore TOML invalid"
         );
     }
 
