@@ -3,6 +3,8 @@
 [Gates](../gates.md), F-1175. User plays; empty servers pause.
 Synthetic: time only (F-895).
 
+For the independent server, see the [protected native entry trial](protected-native-entry.md).
+
 ## B: server here
 
 1. Install: a kept build, selected by its manifest record with
