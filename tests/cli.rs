@@ -14,6 +14,16 @@ mod entry_preflight;
 #[path = "pak_writer/mod.rs"]
 mod pak_writer;
 
+#[path = "common/c001_inventory_owners.rs"]
+mod inventory_fixture;
+#[path = "common/c001_scalar_owners.rs"]
+mod scalar;
+#[path = "common/c001_inventory_source.rs"]
+mod source;
+
+#[path = "cli/native_inventory_restore.rs"]
+mod native_inventory_restore;
+
 fn cli() -> Command {
     Command::new(env!("CARGO_BIN_EXE_icarus-server"))
 }

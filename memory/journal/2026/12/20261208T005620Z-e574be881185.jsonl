@@ -1,0 +1,2 @@
+{"created":"2026-12-08T00:56:20Z","format":"icarus-memory-journal","revisions":1,"version":1}
+{"prev":[],"record":{"class":"local-private","date":"2026-12-08","id":"M-1860","kind":"manifest","label":"Large restore TOML BOM case fixity","path":"work/durable-restore-toml-bom-20261208/case-fixity.sha256","sha256":"c6ccd937bc13da99d5b412fc47ce7ed6ff11504ad67db7a8b97d06751b390c97","size":1290,"status":"active","type":"evidence"},"rev":"527aafcdf106f61e230aacf02242d5ee24af57583b07c1efa44fdbc476bef297","sha256":"b2cfaedeed1b925856b573da5b9527f6a5513fac7be8fbc227a8565a42dee990"}
