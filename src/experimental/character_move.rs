@@ -252,6 +252,7 @@ pub fn read_pawn_bunch_moves(
         ensure!(!block.has_rep_layout, "client pawn properties not read");
         let mut reader = block.payload.reader();
         while !reader.at_end() {
+            // Field payloads are bounded by the block. The move decoder caps its own container.
             let field = read_field_header(
                 &mut reader,
                 BP_ICARUS_PLAYER_CHARACTER_SURVIVAL_FIELD_INDEX_BOUND,

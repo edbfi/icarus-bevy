@@ -32,6 +32,7 @@
 //! checkout's `work/` directory.
 use std::{
     collections::{BTreeMap, BTreeSet},
+    ffi::OsString,
     fs::{File, OpenOptions},
     io::{BufRead, BufReader, BufWriter, Read, Write},
     os::unix::fs::OpenOptionsExt,
@@ -117,7 +118,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 #[derive(Parser)]
-struct Options {
+pub(crate) struct Options {
     /// Local probe JSONL capture (reply events by default; datagram events in inbound mode).
     input: PathBuf,
     /// Per-item detail JSONL under this checkout's `work/`, or the primary checkout's `work/` for pawn positions.
@@ -2900,35 +2901,49 @@ fn run_options(options: Options, work_root: &Path) -> Result<Value> {
     )
 }
 
+pub(crate) enum CliParseError {
+    Clap(clap::Error),
+    Redacted {
+        message: &'static str,
+        exit_code: i32,
+    },
+}
+
+pub(crate) fn parse_cli_options(args: Vec<OsString>) -> Result<Options, CliParseError> {
+    let pawn_mode = args.iter().skip(1).any(|arg| {
+        let bytes = arg.as_encoded_bytes();
+        bytes == b"--pawn-position-scope" || bytes.starts_with(b"--pawn-position-scope=")
+    });
+    Options::try_parse_from(args).map_err(|error| {
+        if pawn_mode && error.use_stderr() {
+            CliParseError::Redacted {
+                message: "invalid pawn position arguments; see --help",
+                exit_code: error.exit_code(),
+            }
+        } else {
+            CliParseError::Clap(error)
+        }
+    })
+}
+
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args_os().collect();
     if let Some(code) = selected_visibility_cli::dispatch(&args, &repository_work()) {
         std::process::exit(code);
     }
-    let pawn_mode = args.iter().skip(1).any(|arg| {
-        let bytes = arg.as_encoded_bytes();
-        bytes == b"--pawn-position-scope" || bytes.starts_with(b"--pawn-position-scope=")
-    });
-    let result = Options::try_parse_from(args)
-        .map_err(anyhow::Error::from)
-        .and_then(|options| {
-            let work_root = if options.pawn_position_scope.is_some() {
-                pawn_positions::primary_work(Path::new(env!("CARGO_MANIFEST_DIR")))?
-            } else {
-                repository_work()
-            };
-            run_options(options, &work_root)
-        });
-    if let Err(error) = &result
-        && let Some(error) = error.downcast_ref::<clap::Error>()
-    {
-        if pawn_mode && error.use_stderr() {
-            eprintln!("invalid pawn position arguments; see --help");
-            std::process::exit(error.exit_code());
+    let options = parse_cli_options(args).unwrap_or_else(|error| match error {
+        CliParseError::Clap(error) => error.exit(),
+        CliParseError::Redacted { message, exit_code } => {
+            eprintln!("{message}");
+            std::process::exit(exit_code);
         }
-        error.exit();
-    }
-    let report = result?;
+    });
+    let work_root = if options.pawn_position_scope.is_some() {
+        pawn_positions::primary_work(Path::new(env!("CARGO_MANIFEST_DIR")))?
+    } else {
+        repository_work()
+    };
+    let report = run_options(options, &work_root)?;
     println!("{}", serde_json::to_string_pretty(&report)?);
     Ok(())
 }

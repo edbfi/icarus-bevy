@@ -138,6 +138,9 @@ enum PawnChannel {
     Open,
 }
 
+// Request, challenge, response and acknowledgement precede sequenced data.
+const HANDSHAKE_DATAGRAMS: usize = 4;
+
 enum Handshake {
     Request,
     Challenge,
@@ -497,7 +500,7 @@ pub(super) fn run(options: &Options, work_root: &Path, scope_path: &Path) -> Res
             && scope.capture_epoch_unix_ms > 0
             && (1..MAX_CHANNELS).contains(&scope.pawn_channel)
             && guid_kind(scope.pawn_actor_guid) == GuidKind::Dynamic
-            && scope.open_datagram > 4
+            && scope.open_datagram > HANDSHAKE_DATAGRAMS
             && scope.possession_datagram >= scope.open_datagram
             && scope.last_possessed_datagram > scope.possession_datagram
             && scope.last_possessed_datagram <= limits.max_datagrams

@@ -724,6 +724,62 @@ fn run_inbound_rows(
 }
 
 #[test]
+fn pawn_position_cli_redacts_rejected_arguments_in_both_flag_forms() {
+    use decoder::CliParseError;
+
+    const PRIVATE_VALUE: &str = "authored-private-value";
+    let common = [
+        "capture_decode",
+        "work/authored-input.jsonl",
+        "work/authored-output.jsonl",
+        "--engine-net-version",
+        PRIVATE_VALUE,
+        "--release-profile",
+        "work/authored-profile.toml",
+        "--byte-order",
+        "big",
+    ];
+    let parse = |extra: &[&str]| {
+        decoder::parse_cli_options(
+            common
+                .into_iter()
+                .chain(extra.iter().copied())
+                .map(Into::into)
+                .collect(),
+        )
+    };
+    for scope_args in [
+        &["--pawn-position-scope", "work/authored-scope.json"][..],
+        &["--pawn-position-scope=work/authored-scope.json"][..],
+    ] {
+        let Err(CliParseError::Redacted { message, exit_code }) = parse(scope_args) else {
+            panic!("expected redacted engine network version error")
+        };
+        assert_eq!(message, "invalid pawn position arguments; see --help");
+        assert_eq!(exit_code, 2);
+    }
+    let Err(CliParseError::Clap(error)) = parse(&[]) else {
+        panic!("expected ordinary engine network version error")
+    };
+    assert_eq!(error.kind(), clap::error::ErrorKind::ValueValidation);
+    assert!(error.to_string().contains(PRIVATE_VALUE));
+    let Err(CliParseError::Clap(help)) = decoder::parse_cli_options(
+        [
+            "capture_decode",
+            "--pawn-position-scope=work/authored-scope.json",
+            "--help",
+        ]
+        .into_iter()
+        .map(Into::into)
+        .collect(),
+    ) else {
+        panic!("expected help")
+    };
+    assert_eq!(help.kind(), clap::error::ErrorKind::DisplayHelp);
+    assert_eq!(help.exit_code(), 0);
+}
+
+#[test]
 fn inbound_pawn_positions_observe_only_the_bound_unbased_walking_moves() -> Result<()> {
     use std::{os::unix::fs::PermissionsExt, path::Path};
 
@@ -743,6 +799,18 @@ fn inbound_pawn_positions_observe_only_the_bound_unbased_walking_moves() -> Resu
         session_open::compose_controller_possession_update,
     };
     use sha2::{Digest, Sha256};
+
+    const ACK_ROW: usize = 3;
+    const OPEN_ROW: usize = 4;
+    const INITIAL_RESEND_ROW: usize = 5;
+    const OPEN_FINAL_ROW: usize = 6;
+    const FIRST_CLIENT_DATA_ROW: usize = 7;
+    const POSSESSION_ROW: usize = 8;
+    const POSSESSION_DATAGRAM: usize = POSSESSION_ROW + 1;
+    const OPEN_RESEND_ROW: usize = 9;
+    const FIRST_MOVE_ROW: usize = 10;
+    const RELIABLE_MOVE_ROW: usize = 19;
+    const EXPLICIT_WALKING_ROW: usize = 20;
 
     let profile = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
     let release = ReleaseProfile::load(&profile)?;
@@ -938,7 +1006,7 @@ fn inbound_pawn_positions_observe_only_the_bound_unbased_walking_moves() -> Resu
     let input = root.path().join("datagrams.jsonl");
     let scope = root.path().join("scope.json");
     let output = root.path().join("positions.jsonl");
-    let args_with_profile = |output: &Path, profile: &Path| {
+    let args_with_profile_and_engine = |output: &Path, profile: &Path, engine: u32| {
         vec![
             "capture_decode".into(),
             input.as_os_str().to_owned(),
@@ -948,17 +1016,19 @@ fn inbound_pawn_positions_observe_only_the_bound_unbased_walking_moves() -> Resu
             "--release-profile".into(),
             profile.as_os_str().to_owned(),
             "--engine-net-version".into(),
-            release.engine_network_version.to_string().into(),
+            engine.to_string().into(),
             "--byte-order".into(),
             "big".into(),
         ]
     };
+    let args_with_profile = |output: &Path, profile: &Path| {
+        args_with_profile_and_engine(output, profile, release.engine_network_version)
+    };
     let args = |output: &Path| args_with_profile(output, &profile);
-    let write_capture = |rows: &[Value],
-                         possession_datagram: usize,
-                         bind_digest: bool|
+    let write_bound = |contents: &str,
+                       possession_datagram: usize,
+                       bind_digest: bool|
      -> Result<()> {
-        let contents = json_lines(rows);
         let digest: [u8; 32] = if bind_digest {
             Sha256::digest(contents.as_bytes()).into()
         } else {
@@ -974,14 +1044,17 @@ fn inbound_pawn_positions_observe_only_the_bound_unbased_walking_moves() -> Resu
                 "client": "192.0.2.1:5000", "server": "192.0.2.2:17777",
                 "capture_epoch_unix_ms": 1000, "datagrams_sha256": sha256,
                 "server_build": release.pin.build_id, "pawn_channel": 3, "pawn_actor_guid": 200,
-                "open_datagram": 5, "possession_datagram": possession_datagram,
+                "open_datagram": OPEN_ROW + 1, "possession_datagram": possession_datagram,
                 "last_possessed_datagram": end, "ownership_evidence": "authored controller update",
             }))?,
         )?;
         fs::write(&input, contents)?;
         Ok(())
     };
-    write_capture(&rows, 9, true)?;
+    let write_capture = |rows: &[Value], possession_datagram, bind_digest| {
+        write_bound(&json_lines(rows), possession_datagram, bind_digest)
+    };
+    write_capture(&rows, POSSESSION_DATAGRAM, true)?;
     let summary = decoder::run_cli_in(args(&output), root.path())?;
     assert_eq!(
         summary,
@@ -1009,17 +1082,96 @@ fn inbound_pawn_positions_observe_only_the_bound_unbased_walking_moves() -> Resu
         assert_eq!(fs::metadata(report)?.len(), 0);
         Ok(())
     };
-    write_capture(&rows, 9, false)?;
+    write_capture(&rows, POSSESSION_DATAGRAM, false)?;
     reject("wrong-digest.jsonl", "scoped SHA-256")?;
-    write_capture(&rows, 8, true)?;
+    write_capture(&rows, POSSESSION_DATAGRAM - 1, true)?;
     reject("wrong-possession.jsonl", "possession anchor")?;
 
+    let contents = json_lines(&rows);
+    write_bound(
+        contents.strip_suffix('\n').unwrap(),
+        POSSESSION_DATAGRAM,
+        true,
+    )?;
+    reject(
+        "incomplete-final-line.jsonl",
+        "incomplete datagram JSONL line",
+    )?;
+
+    let mut no_positions = rows.clone();
+    no_positions[FIRST_MOVE_ROW] = inbound_row(500, 16383, vec![])?;
+    no_positions[EXPLICIT_WALKING_ROW] = inbound_row(1500, 9, vec![])?;
+    write_capture(&no_positions, POSSESSION_DATAGRAM, true)?;
+    reject("no-walking.jsonl", "no eligible walking position")?;
+
+    let mismatched_profile = root.path().join("mismatched-pawn.toml");
+    let profile_contents = fs::read_to_string(&profile)?.replacen(
+        "Default__BP_IcarusPlayerCharacterSurvival_C",
+        "Default__AuthoredPawn_C",
+        1,
+    );
+    fs::write(&mismatched_profile, profile_contents)?;
+    assert_eq!(
+        ReleaseProfile::load(&mismatched_profile)?
+            .pawn
+            .unwrap()
+            .archetype[0]
+            .path,
+        "Default__AuthoredPawn_C"
+    );
+    write_capture(&rows, POSSESSION_DATAGRAM, true)?;
+    let refused = root.path().join("refused-binding.jsonl");
+    let binding_error =
+        "profile does not bind the scoped build, survival pawn and engine net version";
+    let reject_before_output = |args, expected| {
+        let error = decoder::run_cli_in(args, root.path()).unwrap_err();
+        assert_eq!(error.to_string(), expected);
+        assert!(!refused.exists());
+    };
+    reject_before_output(
+        args_with_profile_and_engine(&refused, &profile, release.engine_network_version + 1),
+        binding_error,
+    );
+    reject_before_output(
+        args_with_profile(&refused, &mismatched_profile),
+        binding_error,
+    );
+
+    let original_scope: Value = serde_json::from_slice(&fs::read(&scope)?)?;
+    for (field, value, expected) in [
+        (
+            "server_build",
+            json!(release.pin.build_id + 1),
+            binding_error,
+        ),
+        (
+            "unexpected_field",
+            json!(0),
+            "invalid pawn position scope JSON",
+        ),
+        (
+            "datagrams_sha256",
+            json!("z".repeat(64)),
+            "invalid scope datagram SHA-256",
+        ),
+        (
+            "ownership_evidence",
+            json!(" "),
+            "invalid peer epoch, pawn lifetime or ownership evidence binding",
+        ),
+    ] {
+        let mut changed_scope = original_scope.clone();
+        changed_scope[field] = value;
+        fs::write(&scope, serde_json::to_vec(&changed_scope)?)?;
+        reject_before_output(args(&refused), expected);
+    }
+
     let mut unfragmented = rows.clone();
-    unfragmented[4] = s2c(100, 16383, vec![opening.clone()])?;
-    unfragmented[5] = s2c(125, 0, vec![opening.clone()])?;
-    unfragmented[6] = s2c(200, 1, vec![])?;
-    unfragmented[9] = s2c(450, 3, vec![opening.clone()])?;
-    write_capture(&unfragmented, 9, true)?;
+    unfragmented[OPEN_ROW] = s2c(100, 16383, vec![opening.clone()])?;
+    unfragmented[INITIAL_RESEND_ROW] = s2c(125, 0, vec![opening.clone()])?;
+    unfragmented[OPEN_FINAL_ROW] = s2c(200, 1, vec![])?;
+    unfragmented[OPEN_RESEND_ROW] = s2c(450, 3, vec![opening.clone()])?;
+    write_capture(&unfragmented, POSSESSION_DATAGRAM, true)?;
     let whole_output = root.path().join("whole-open.jsonl");
     assert_eq!(
         decoder::run_cli_in(args(&whole_output), root.path())?,
@@ -1035,16 +1187,16 @@ fn inbound_pawn_positions_observe_only_the_bound_unbased_walking_moves() -> Resu
         ..close.clone()
     };
     let write_reused = |capture: &[Value]| -> Result<()> {
-        write_capture(capture, 9, true)?;
+        write_capture(capture, POSSESSION_DATAGRAM, true)?;
         let mut selected: Value = serde_json::from_slice(&fs::read(&scope)?)?;
-        selected["open_datagram"] = json!(7);
+        selected["open_datagram"] = json!(OPEN_FINAL_ROW + 1);
         fs::write(&scope, serde_json::to_vec(&selected)?)?;
         Ok(())
     };
     let mut reused = unfragmented.clone();
-    reused[4] = s2c(100, 16383, vec![actor_open(204, 1021)?])?;
-    reused[5] = s2c(125, 0, vec![earlier_close(1022)])?;
-    reused[6] = s2c(200, 1, vec![opening.clone()])?;
+    reused[OPEN_ROW] = s2c(100, 16383, vec![actor_open(204, 1021)?])?;
+    reused[INITIAL_RESEND_ROW] = s2c(125, 0, vec![earlier_close(1022)])?;
+    reused[OPEN_FINAL_ROW] = s2c(200, 1, vec![opening.clone()])?;
     write_reused(&reused)?;
     let reused_output = root.path().join("reused-channel.jsonl");
     assert_eq!(
@@ -1055,12 +1207,13 @@ fn inbound_pawn_positions_observe_only_the_bound_unbased_walking_moves() -> Resu
 
     // A retransmitted close belongs to the first actor, even after another opens.
     let mut overlapping = reused.clone();
-    overlapping[4] = s2c(
+    overlapping[OPEN_ROW] = s2c(
         100,
         16383,
         vec![actor_open(204, 1020)?, earlier_close(1021)],
     )?;
-    overlapping[5] = s2c(125, 0, vec![actor_open(206, 1022)?, earlier_close(1021)])?;
+    overlapping[INITIAL_RESEND_ROW] =
+        s2c(125, 0, vec![actor_open(206, 1022)?, earlier_close(1021)])?;
     write_reused(&overlapping)?;
     reject(
         "stale-prior-close.jsonl",
@@ -1071,7 +1224,7 @@ fn inbound_pawn_positions_observe_only_the_bound_unbased_walking_moves() -> Resu
     one_bit.write_bit(false);
     let one_bit = Payload::from_writer(one_bit);
     let mut conflicting = rows.clone();
-    conflicting[9] = s2c(
+    conflicting[OPEN_RESEND_ROW] = s2c(
         450,
         3,
         vec![Bunch {
@@ -1079,7 +1232,7 @@ fn inbound_pawn_positions_observe_only_the_bound_unbased_walking_moves() -> Resu
             ..open_final.clone()
         }],
     )?;
-    write_capture(&conflicting, 9, true)?;
+    write_capture(&conflicting, POSSESSION_DATAGRAM, true)?;
     reject(
         "conflicting-continuation.jsonl",
         "ambiguous pawn channel opening",
@@ -1090,7 +1243,7 @@ fn inbound_pawn_positions_observe_only_the_bound_unbased_walking_moves() -> Resu
         payload: Payload::from_writer(BitWriter::new()),
     };
     let mut skipped_reliables = rows.clone();
-    skipped_reliables[9] = s2c(
+    skipped_reliables[OPEN_RESEND_ROW] = s2c(
         450,
         3,
         vec![
@@ -1102,7 +1255,7 @@ fn inbound_pawn_positions_observe_only_the_bound_unbased_walking_moves() -> Resu
             },
         ],
     )?;
-    write_capture(&skipped_reliables, 9, true)?;
+    write_capture(&skipped_reliables, POSSESSION_DATAGRAM, true)?;
     reject(
         "missing-reliable.jsonl",
         "pawn channel reliable sequence gap",
@@ -1113,7 +1266,7 @@ fn inbound_pawn_positions_observe_only_the_bound_unbased_walking_moves() -> Resu
         (
             "bad-whole.jsonl",
             "malformed pawn actor opening",
-            4,
+            OPEN_ROW,
             100,
             16383,
             &opening,
@@ -1121,7 +1274,7 @@ fn inbound_pawn_positions_observe_only_the_bound_unbased_walking_moves() -> Resu
         (
             "bad-export.jsonl",
             "malformed pawn opening export prefix",
-            4,
+            OPEN_ROW,
             100,
             16383,
             open_initial,
@@ -1129,7 +1282,7 @@ fn inbound_pawn_positions_observe_only_the_bound_unbased_walking_moves() -> Resu
         (
             "bad-partial.jsonl",
             "malformed pawn actor opening",
-            6,
+            OPEN_FINAL_ROW,
             200,
             1,
             open_final,
@@ -1143,62 +1296,62 @@ fn inbound_pawn_positions_observe_only_the_bound_unbased_walking_moves() -> Resu
                 ..Bunch::clone(bunch)
             }],
         )?;
-        write_capture(&malformed, 9, true)?;
+        write_capture(&malformed, POSSESSION_DATAGRAM, true)?;
         reject(name, expected)?;
         malformed[index] = rows[index].clone();
     }
 
-    write_capture(&rows, 9, true)?;
+    write_capture(&rows, POSSESSION_DATAGRAM, true)?;
     let mut changed_scope: Value = serde_json::from_slice(&fs::read(&scope)?)?;
     changed_scope["pawn_actor_guid"] = json!(202);
     fs::write(&scope, serde_json::to_vec(&changed_scope)?)?;
     reject("wrong-pawn.jsonl", "scoped dynamic actor")?;
     let mut missing_fragment = rows.clone();
-    missing_fragment[6] = s2c(200, 1, vec![])?;
-    write_capture(&missing_fragment, 9, true)?;
+    missing_fragment[OPEN_FINAL_ROW] = s2c(200, 1, vec![])?;
+    write_capture(&missing_fragment, POSSESSION_DATAGRAM, true)?;
     reject("missing-fragment.jsonl", "possession anchor")?;
 
     let mut missing_ack = rows.clone();
-    missing_ack.remove(3);
-    write_capture(&missing_ack, 9, true)?;
+    missing_ack.remove(ACK_ROW);
+    write_capture(&missing_ack, POSSESSION_DATAGRAM, true)?;
     reject("missing-ack.jsonl", "incomplete stateless handshake prefix")?;
     let mut wrong_ack = rows.clone();
     let wrong = LegacyHandshake {
         cookie: [0; 20],
         ..acknowledgement
     };
-    wrong_ack[3] = handshake_row("server_to_client", 30, encode(&wrong)?);
-    write_capture(&wrong_ack, 9, true)?;
+    wrong_ack[ACK_ROW] = handshake_row("server_to_client", 30, encode(&wrong)?);
+    write_capture(&wrong_ack, POSSESSION_DATAGRAM, true)?;
     reject(
         "wrong-ack.jsonl",
         "stateless handshake direction or contents",
     )?;
     let mut wrong_seed = rows.clone();
-    wrong_seed[4] = s2c(100, 450, vec![open_initial.clone()])?;
-    write_capture(&wrong_seed, 9, true)?;
+    wrong_seed[OPEN_ROW] = s2c(100, 450, vec![open_initial.clone()])?;
+    write_capture(&wrong_seed, POSSESSION_DATAGRAM, true)?;
     reject("wrong-server-seed.jsonl", "packet sequence gap")?;
     let mut missing_first_client = rows.clone();
-    missing_first_client[7] = inbound_row(300, 16383, vec![])?;
-    write_capture(&missing_first_client, 9, true)?;
+    missing_first_client[FIRST_CLIENT_DATA_ROW] = inbound_row(300, 16383, vec![])?;
+    write_capture(&missing_first_client, POSSESSION_DATAGRAM, true)?;
     reject("wrong-client-seed.jsonl", "packet sequence gap")?;
 
     let mut gap = rows.clone();
-    gap.remove(19);
-    write_capture(&gap, 9, true)?;
+    gap.remove(RELIABLE_MOVE_ROW);
+    write_capture(&gap, POSSESSION_DATAGRAM, true)?;
     reject("packet-gap.jsonl", "packet sequence gap")?;
     let mut repeated_open = rows.clone();
-    repeated_open[9] = s2c(450, 3, vec![opening])?;
-    write_capture(&repeated_open, 9, true)?;
+    repeated_open[OPEN_RESEND_ROW] = s2c(450, 3, vec![opening])?;
+    write_capture(&repeated_open, POSSESSION_DATAGRAM, true)?;
     reject("repeated-open.jsonl", "ambiguous pawn channel opening")?;
     let mut closed = rows.clone();
-    closed[9] = s2c(450, 3, vec![close])?;
-    write_capture(&closed, 9, true)?;
+    closed[OPEN_RESEND_ROW] = s2c(450, 3, vec![close])?;
+    write_capture(&closed, POSSESSION_DATAGRAM, true)?;
     reject(
         "early-close.jsonl",
         "pawn or connection closed during observation",
     )?;
 
-    write_capture(&rows, 9, true)?;
+    write_capture(&rows, POSSESSION_DATAGRAM, true)?;
     let fifo = root.path().join("profile.fifo");
     rustix::fs::mkfifoat(rustix::fs::CWD, &fifo, rustix::fs::Mode::RUSR)?;
     let oversized_profile = root.path().join("oversized-profile.toml");
