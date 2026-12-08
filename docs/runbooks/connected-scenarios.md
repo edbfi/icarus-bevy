@@ -110,7 +110,7 @@ The `observed.json` receipt records the map and whether observation ended at
 lobby return, exit or the deadline. Check `log_observation_complete` before
 interpreting an absent marker. A false value means the launcher could not
 establish coverage through the last observation, for example after log
-rotation or a backlog at cutoff. `save-outputs.json` records the resulting
+rotation or a backlog at cutoff (F-1369, N-041). `save-outputs.json` records the resulting
 named JSON by relative path, byte size and hash when present. Authored sessions
 verified the launch settings, deadline receipts and cleanup (F-1368,
 N-040). Stock prospect creation, client entry and save usability await a live trial.
