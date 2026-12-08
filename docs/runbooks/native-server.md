@@ -374,10 +374,28 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   `--catalog FILE`: regular TOML
   ≤4 MiB, `format = 1`, `[references]` lists: `actor_class`,
   `actor_path`, `data_row`, `asset_path`, `world_tile`, `class_variable`,
-  `unclassified`. References map only in listed roles; instance names need no list. `--data-pak PATH` resolves `data_row` case-insensitively against
-  official server tables. After migration, resolve `ProspectDTKey` in
-  `D_ProspectList` or authored `data_row` catalog; `FactionMissionDTKey`/custom-setting
-  rows use `data_row`; format-1 `ProspectMapName` uses `unclassified`.
+  `unclassified`. References map only in listed roles. Instance names
+  need no list.
+  `--installed-data-dir DIR` uses the row identities published by
+  `install-official-data --data-dir DIR`. Both commands accept
+  `--release-profile PATH`, defaulting to `config/release.toml` relative to the
+  current directory. Use the same profile for both. Import verifies the
+  receipt and projection and can run with only those files under `DIR/official`.
+  Replace the old `import-save --data-pak PATH` argument with
+  `--installed-data-dir DIR` or an independently authored `--catalog FILE`.
+  The installer records each surveyed table under `tables` in
+  `DIR/official/row-identities.json`. A null entry means the table was absent.
+  Supply generic rows outside that survey in `[references] data_row`.
+  Generic `data_row` lookup folds ASCII case for installed names.
+  After migration, `ProspectDTKey` uses `D_ProspectList` or an authored
+  `data_row` entry. `FactionMissionDTKey` and custom-setting rows use
+  generic `data_row` lookup. Format-1 `ProspectMapName` uses
+  `unclassified`. The two scoped recorder fields use the matching ordered
+  `D_Quests` or `D_FactionMissions` table. Include an authored `[row_tables]`
+  list for either table when it is absent from the install. When both sources
+  declare a table, the lists must agree in order. Quests fold ASCII case and
+  faction missions match case exactly. A disagreement blocks references to
+  that table.
   A recorded actor transform requires one zero-indexed translation, rotation,
   and scale in any order. The dry run reports malformed shapes as
   `actor.transform` without projecting a pose. An absent transform stays
@@ -393,7 +411,8 @@ Format 2 world scope (F-916):
 Format 2 ([example](../../tests/import_plan.rs)) requires `[world]`; `[references]`: only `data_row`/`asset_path`/
 `unclassified`. Scope actor paths/tiles to root map, variables to classes:
 exact case, ≤1,024 UTF-16 units/ref, ≤4 MiB file. Duplicate definitions/undeclared
-placement classes reject before planning. `data.pak`: no world roles (F-916).
+placement classes reject before planning. Installed identities resolve only
+data rows (F-916).
 A positive plan requires catalog coverage and resolved effective prospect enums.
 Publication stays closed.
 

@@ -11,6 +11,7 @@
 //! only categories and counts.
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
+use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -19,17 +20,19 @@ use crate::experimental::prospect_info::saved_container_positions;
 use crate::experimental::recorders::{
     StagedProspectSaveState, StagedRecorderDecision, StagedRootEnumField, recorder_class_label,
 };
+use crate::experimental::release::ReleaseProfile;
 use crate::experimental::restore_rules::OwnerResolvePolicy;
 use crate::experimental::tagged::{TagKind, TagProfile, is_name, read_framed_header};
 use crate::experimental::typed_value::{Item, Scalar, TypedProperty, TypedTree, Value};
 use crate::import_candidate::DecodedImportCandidate;
+use crate::network::{PROSPECT_LIST_TABLE, RUNTIME_ROW_TABLES, installed_row_catalog};
 use crate::prospect::EnvelopeInspection;
 
 mod container_links;
 mod recorder_rows;
 mod world_catalog;
 pub use container_links::ContainerLinkPlan;
-use recorder_rows::{RecorderRowTable, RecorderRowTablesFile, RecorderRows, ScopedTableIssue};
+use recorder_rows::{RecorderRowTable, RecorderRowTablesFile, RecorderRows};
 use world_catalog::{WorldCatalog, WorldCatalogFile};
 
 /// Base recorder fields: the policy, class and path every class saves, the
@@ -113,19 +116,17 @@ pub const MAX_CATALOG_BYTES: u64 = 4 * 1024 * 1024;
 /// Largest accepted catalog reference, in UTF-16 units.
 pub const MAX_CATALOG_REFERENCE_UNITS: usize = 1024;
 
-/// Independently authored native content the importer can resolve references
-/// against, by role. Empty until native world data exists; every reference
-/// it lacks in the role it is used in blocks import.
+/// Independently authored content and verified installed row identities the
+/// importer can resolve by role. Each unresolved reference blocks import.
 #[derive(Clone, Default)]
 pub struct ContentCatalog {
     /// Flat references that resolve in every role ([`Self::from_references`]).
     any: BTreeSet<Vec<u16>>,
     by_role: BTreeMap<ContentRole, BTreeSet<Vec<u16>>>,
-    /// Row names of the official server's data tables, ASCII-lowercased:
-    /// a [`ContentRole::DataRow`] reference resolves when a table names
-    /// it, compared without case as row names are (F-840).
+    /// Row names from the installed survey, ASCII-lowercased for generic
+    /// [`ContentRole::DataRow`] lookups.
     data_rows: BTreeSet<Vec<u16>>,
-    /// Pak rows from the unique D_ProspectList table only (F-911).
+    /// Installed rows from the unique D_ProspectList table.
     prospect_rows: BTreeSet<Vec<u16>>,
     /// Ordered membership for the two recorder fields with qualified tables.
     recorder_rows: RecorderRows,
@@ -194,7 +195,7 @@ impl ContentCatalog {
     }
 
     /// Flat references that resolve in every role. Recorder fields with a
-    /// qualified table require an ordered declaration or pak table.
+    /// qualified table require an authored or installed ordered list.
     pub fn from_references<'a>(references: impl IntoIterator<Item = &'a str>) -> Self {
         Self {
             any: references
@@ -325,53 +326,35 @@ impl ContentCatalog {
                 .is_none_or(|world| world.references().next().is_none())
     }
 
-    /// Also resolve data-row references against every row of every data
-    /// table in `pak` (F-828, F-840); returns the catalog, the number of
-    /// tables read and of JSON members skipped as non-tables. Each JSON
-    /// member is scanned by its indexed path. Recorder-specific fields also
-    /// require an unambiguous ordered table. Read and parse errors fail the scan.
-    pub fn with_data_tables(
+    /// Use the receipt-verified installation for this release (F-1334). Source
+    /// coverage is limited to the installer's runtime survey. Surveyed
+    /// absence leaves authored mappings available.
+    pub fn with_installed_row_catalog(
         mut self,
-        pak: &mut crate::data_pak::DataPak,
-    ) -> Result<(Self, usize, usize)> {
-        let members: Vec<String> = pak
-            .members()
-            .filter(|member| member.ends_with(".json"))
-            .map(str::to_owned)
-            .collect();
-        let (mut read, mut skipped) = (0, 0);
-        let mut scoped_rows = BTreeMap::new();
-        for member in members {
-            let rows = pak.indexed_member_rows(&member)?;
-            match &rows {
-                Some(rows) => {
-                    read += 1;
-                    self.data_rows.extend(
-                        rows.iter()
-                            .map(|row| fold_case(&row.encode_utf16().collect::<Vec<u16>>())),
-                    );
-                }
-                None => skipped += 1,
+        data_dir: &Path,
+        profile: &ReleaseProfile,
+    ) -> Result<Self> {
+        let installed = installed_row_catalog(data_dir, profile)?;
+        self.data_rows.clear();
+        self.prospect_rows.clear();
+        self.recorder_rows.clear_installed();
+        for &table in RUNTIME_ROW_TABLES {
+            if !installed.has_table(table) {
+                continue;
             }
-            if let Some(table) = RecorderRowTable::for_pak_member(&member) {
-                // A second member with the same suffix makes the table
-                // ambiguous, including when either member has no rows array.
-                scoped_rows
-                    .entry(table)
-                    .and_modify(|rows| *rows = None)
-                    .or_insert(rows);
+            let rows = installed.rows(table)?;
+            let folded = rows
+                .iter()
+                .map(|row| row.encode_utf16().map(ascii_lower_unit).collect::<Vec<_>>());
+            self.data_rows.extend(folded.clone());
+            if table == PROSPECT_LIST_TABLE {
+                self.prospect_rows.extend(folded);
+            }
+            if let Some(scope) = RecorderRowTable::for_table_name(table) {
+                self.recorder_rows.attach(scope, rows);
             }
         }
-        // Use the same suffix lookup and ambiguity rejection as DataTables.
-        if pak.has("D_ProspectList.json") {
-            self.prospect_rows.extend(
-                pak.table_rows(crate::network::PROSPECT_LIST_TABLE)?
-                    .iter()
-                    .map(|row| fold_case(&row.encode_utf16().collect::<Vec<u16>>())),
-            );
-        }
-        self.recorder_rows.attach_pak(scoped_rows);
-        Ok((self, read, skipped))
+        Ok(self)
     }
 
     fn contains_prospect(&self, units: &[u16]) -> bool {
@@ -449,7 +432,7 @@ pub enum ImportBlocker {
     UninterpretedValues { leaves: usize },
     /// Content references the native catalog does not define.
     UnmappedContent { distinct: usize, references: usize },
-    /// Unmapped recorder row references whose authored and pak tables disagree.
+    /// Unmapped recorder row references whose authored and installed tables disagree.
     ConflictingRecorderRowTables { references: usize },
     /// Present scoped recorder row fields that could not be read as names.
     UnexpectedRecorderRowFieldTypes { fields: usize },
@@ -1039,8 +1022,7 @@ pub fn plan_decoded_import(
             let mapped = match row_table {
                 Some(table) => match catalog.recorder_rows.contains(table, &reference) {
                     Ok(mapped) => mapped,
-                    Err(ScopedTableIssue::Unusable) => false,
-                    Err(ScopedTableIssue::Conflicting) => {
+                    Err(_) => {
                         conflicting_recorder_rows += 1;
                         issues.push(
                             Some(recorder_index),
