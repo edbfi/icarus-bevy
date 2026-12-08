@@ -93,6 +93,10 @@ In priority order.
    After both authored pak paths were removed, the fresh-player profile
    generator reproduced the complete recipe bytes and all five movement stat
    row positions from the installed catalog (F-1355).
+   Offline entry preflight accepted an authored hosted configuration using
+   installed rows with both UDP ports occupied. It rejected a damaged catalog
+   receipt, a missing prospect row and an incomplete entry plan before
+   opening world storage (F-1359). Stock-client entry remains open (U-038).
 2. Import U-045/U-025. Restoration remains unproven (F-766/F-916).
    On the 3.0.39 server build 27051353, one dispatch wrapper calls a helper
    that copies 24 bytes into a stack argument. On the modeled normal-return
