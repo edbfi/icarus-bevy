@@ -104,8 +104,10 @@ In priority order.
    from the pinned public server build. Staging just its row projection and
    receipt reproduced the fresh-player recipe generated with the package
    present. Offline hosted preflight passed with the Olympus prospect and
-   no explicit spawn (F-1363). A verified clear-ground spawn and stock-client
-   entry remain open (U-038).
+   no explicit spawn (F-1363). On the first protected reference trial, the official server requested a
+   fresh Olympus outpost but stayed in its lobby through the invitation cutoff.
+   The operator stopped the run before inviting the player (F-1374). A verified
+   clear-ground spawn and stock-client entry remain open (U-038).
 2. Import U-045/U-025. Restoration remains unproven (F-766/F-916).
    On the 3.0.39 server build 27051353, one dispatch wrapper calls a helper
    that copies 24 bytes into a stack argument. On the modeled normal-return
