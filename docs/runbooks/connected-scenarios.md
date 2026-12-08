@@ -36,8 +36,12 @@ For the independent server, see the [protected native entry trial](protected-nat
    prints credentials; stops on departure/save/lobby reload/deadline.
    Registration: Steam `GetServersAtAddress`.
    `connection_method: "direct"` advertises Direct/uses `IpNetDriver` (F-1005).
-   Once the log shows the prospect has started, verify the expected password-protected
-   listing. For a fresh run with `game_port_check`, use the launcher's one-shot
+   Once the log shows the prospect has started, verify the configured join
+   password privately and match the local A2S listing to the public Steam record.
+   In the build 27051353 Olympus trial, A2S showed `L_s=1` and visibility 0,
+   and Steam showed `password=0` (F-1385). Confirm the password prompt on the
+   stock client before submitting. For a fresh run with `game_port_check`, use the
+   launcher's one-shot
    check below. Otherwise use the scoped manual challenge on UDP 17777.
    Keep the invitation on hold until that port answers, even if the listing and
    map log look correct. `capture_image` (`tools/capture.Dockerfile`),
