@@ -1470,6 +1470,7 @@ fn import_cli_prints_the_plan_on_dry_run_and_refuses_otherwise_without_writing()
 
 #[test]
 fn planned_actors_keep_retained_finite_transforms_in_order() {
+    let later_translation = [1.5078125, -0.0, -3.5];
     let source = envelope(
         2,
         &[
@@ -1486,7 +1487,7 @@ fn planned_actors_keep_retained_finite_transforms_in_order() {
             recorder(
                 ACTOR,
                 &Body {
-                    translation: [1.5, 2.5, -3.5],
+                    translation: later_translation,
                     gap: true,
                     ..CLEAN
                 },
@@ -1495,8 +1496,13 @@ fn planned_actors_keep_retained_finite_transforms_in_order() {
     );
     let actors = planned_actors(source.as_slice()).unwrap();
     assert_eq!(actors.len(), 2);
+    assert_eq!(actors[0].source_index, 0);
+    assert_eq!(actors[1].source_index, 3);
     assert_eq!(actors[0].translation, [10.0, -20.0, 30.0]);
-    assert_eq!(actors[1].translation, [1.5, 2.5, -3.5]);
+    assert_eq!(
+        actors[1].translation.map(f32::to_bits),
+        later_translation.map(f32::to_bits)
+    );
     assert_eq!(actors[0].rotation, [0.0, 0.0, 0.0, 1.0]);
     assert_eq!(actors[0].scale, [1.0, 1.0, 1.0]);
     assert_eq!(actors[0].owner_resolution, "find_or_respawn");
