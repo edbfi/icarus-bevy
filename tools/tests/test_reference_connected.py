@@ -20,7 +20,7 @@ from unittest.mock import patch
 from tools import reference_intake
 from tools.run_reference_connected import (CAPTURE_FILE, CAPTURE_FILTER, DIRECT_ENGINE_INI, ENGINE_INI, GAME_PORT, QUERY_PORT, SERVER_LOG,
     ApprovedRun, Arguments, ProspectCreate, capture_launch, observe, prepare_launch, prospect_observation, record_outputs,
-    reserve_run, returned_to_lobby, server_settings, validate_session)
+    reserve_run, returned_to_lobby, server_settings, stop_capped_capture, validate_session)
 from tools.run_reference_offline import Budget, IMAGE, PLAYER_DATA, PROSPECTS, REFERENCE_EXE, SERVER_SETTINGS, digest
 from tools.runtime_types import JsonObject, json_object, parse_json, string_field
 from tools.tests.kept_install_fixtures import FakeRecords, KeptInstall
@@ -573,6 +573,11 @@ class ConnectedTests(unittest.TestCase):
                     self.assertIn(["docker", "rm", "--force", "a" * 64], docker.calls)
 
     def test_sidecar_cleanup_crossing_deadline_preserves_last_observation(self) -> None:
+        for already_in_lobby, timeout in ((False, False), (True, False), (False, True)):
+            with self.subTest(already_in_lobby=already_in_lobby, timeout=timeout):
+                self.check_sidecar_cleanup(already_in_lobby, timeout)
+
+    def check_sidecar_cleanup(self, already_in_lobby: bool, timeout: bool) -> None:
         with tempfile.TemporaryDirectory() as directory:
             fixture = KeptFixture(directory)
             fixture.session.update(capture_image="sha256:" + "a" * 64, capture_max_bytes=1024**2)
@@ -586,6 +591,8 @@ class ConnectedTests(unittest.TestCase):
                 log = run / "home" / SERVER_LOG
                 log.parent.mkdir(parents=True)
                 _ = (run / "home" / reference_intake.MOUNT_RECEIPT).write_text(TOKEN + "\n")
+                if already_in_lobby:
+                    _ = log.write_text("\n".join((WORLD_MAP_LOG, SAVE_LOG, LOBBY_MAP_LOG)))
                 pcap = run / "capture" / CAPTURE_FILE
                 pcap.parent.mkdir()
                 with pcap.open("xb") as stream:
@@ -601,6 +608,8 @@ class ConnectedTests(unittest.TestCase):
                     if label == "capture-":
                         clock[0] += 2
                         _ = log.write_text(WORLD_MAP_LOG)
+                        if timeout:
+                            raise subprocess.TimeoutExpired(["docker", "stop"], 2)
                     return {"removed": True}
 
                 def on_socket(args: Sequence[str], timeout: float = 30, check: bool = True) -> subprocess.CompletedProcess[str]:
@@ -614,12 +623,30 @@ class ConnectedTests(unittest.TestCase):
                       patch("tools.run_reference_connected.available_memory", return_value=4 * 1024**3),
                       patch("tools.run_reference_connected.shutil.disk_usage", new=disk_space),
                       patch("tools.run_reference_connected.time.monotonic", side_effect=lambda: clock[0])):
-                    result = observe(approved, run, NAME, TOKEN, ["docker", "run"])
-                self.assertEqual(result["ended"], "deadline")
-                self.assertIsNone(result["non_lobby_map_loaded"])
-                self.assertIs(json_object(result["capture"])["truncated"], True)
+                    if timeout:
+                        with self.assertRaises(subprocess.TimeoutExpired):
+                            _ = observe(approved, run, NAME, TOKEN, ["docker", "run"])
+                        self.assertFalse((run / "observed.json").exists())
+                    else:
+                        result = observe(approved, run, NAME, TOKEN, ["docker", "run"])
+                        self.assertEqual(result["ended"], "lobby" if already_in_lobby else "deadline")
+                        self.assertEqual(result["non_lobby_map_loaded"], "/Game/Maps/AuthoredWorld" if already_in_lobby else None)
+                        self.assertIs(json_object(result["capture"])["truncated"], True)
                 self.assertEqual([name for name, _ in stops], [NAME + "-capture", NAME])
                 self.assertLess(stops[0][1], stops[1][1])
+
+    def test_capped_capture_retries_only_an_owned_sidecar_still_present(self) -> None:
+        identity = "a" * 64
+        failure = subprocess.TimeoutExpired(["docker", "rm"], 2)
+        with tempfile.TemporaryDirectory() as directory:
+            result = subprocess.CompletedProcess(["docker", "ps"], 0, stdout=identity + "\n")
+            with (patch("tools.run_reference_connected.cleanup_container",
+                        side_effect=[failure, {"removed": True}]) as cleanup,
+                  patch.object(Budget, "run", return_value=result),
+                  self.assertRaises(subprocess.TimeoutExpired) as raised):
+                _ = stop_capped_capture(Path(directory), NAME, TOKEN, identity, Budget(time.monotonic() + 10))
+            self.assertIs(raised.exception, failure)
+            self.assertEqual([call.kwargs["label"] for call in cleanup.call_args_list], ["capture-", "capture-retry-"])
 
     def test_create_observation_records_lobby_end_and_cleans_up_through_local_daemon(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

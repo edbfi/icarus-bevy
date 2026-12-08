@@ -479,6 +479,26 @@ def final_log_tail(log: Path) -> str:
         return tail.decode(errors="replace")
 
 
+def stop_capped_capture(run: Path, name: str, token: str, container: str, budget: Budget) -> JsonObject:
+    """Preserve the first failure and its receipt if removal needs another attempt."""
+    try:
+        return cleanup_container(run, name, token, container, budget, label="capture-")
+    except (Exception, KeyboardInterrupt) as error:
+        # Cleanup may have removed the sidecar before stop or verification raised.
+        # Only retry a still-present exact ID, using the remaining capture budget.
+        if time.monotonic() < budget.deadline:
+            try:
+                remaining = budget.run(["docker", "ps", "--all", "--no-trunc", "--filter",
+                                        f"id={container}", "--format", "{{.ID}}"]).stdout.strip()
+                if remaining == container:
+                    _ = cleanup_container(run, name, token, container, budget, label="capture-retry-")
+                elif remaining:
+                    error.add_note("unexpected container ID during capture cleanup verification")
+            except (Exception, KeyboardInterrupt) as retry_error:
+                error.add_note(f"capture cleanup verification or retry failed: {retry_error}")
+        raise
+
+
 def observe(approved: ApprovedRun, run: Path, name: str, token: str, argv: list[str]) -> JsonObject:
     bound = approved.intake is not None
     if bound:
@@ -558,11 +578,10 @@ def observe(approved: ApprovedRun, run: Path, name: str, token: str, argv: list[
                     if (capture_id is not None and "truncated" not in capture and pcap.is_file()
                             and pcap.stat().st_size >= approved.capture_max_bytes):
                         polling = False
-                        capture.update(cleanup_container(run, capture_name, token, capture_id, capture_cleanup,
-                                                         label="capture-"))
+                        capture.update(stop_capped_capture(run, capture_name, token, capture_id, capture_cleanup))
                         capture["truncated"] = True
                         capture_id = None
-                        if time.monotonic() >= observation.deadline:
+                        if not lobby and time.monotonic() >= observation.deadline:
                             break
                         polling = True
                     if lobby:
@@ -589,7 +608,7 @@ def observe(approved: ApprovedRun, run: Path, name: str, token: str, argv: list[
         try:
             try:
                 # The sidecar shares the server's namespace, so it stops first.
-                if capture_started and "truncated" not in capture:
+                if capture_started and polling and "truncated" not in capture:
                     capture.update(cleanup_container(run, capture_name, token, capture_id, capture_cleanup,
                                                      label="capture-"))
             finally:
