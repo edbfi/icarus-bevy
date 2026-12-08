@@ -39,6 +39,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import selectors
 import shutil
 import signal
 import stat
@@ -46,6 +47,7 @@ import subprocess
 import sys
 import time
 from types import FrameType
+from typing import Literal
 import uuid
 
 if __package__ in (None, ""):
@@ -56,10 +58,15 @@ from tools.install_retention import accepted_pin
 from tools.run_reference_offline import (IMAGE, PLAYER_DATA, PROSPECT_FILE, PROSPECTS, REFERENCE_EXE,
     SERVER_SETTINGS, Budget, approved_intake, available_memory, cleanup_container, digest, guarded_command,
     owned_container, regular_path, scope_bytes, selected_intake, unredirected, validate_scope_text, verified_tree)
-from tools.runtime_types import JsonObject, JsonValue, integer_field, json_object, parse_container_state, parse_json, string_field
+from tools.runtime_types import JsonObject, JsonValue, integer_field, json_object, parse_container_state, parse_json, publishes_loopback_game_port, string_field
 
 GAME_PORT = 17777
 QUERY_PORT = 27015
+GAME_PORT_HELPER = "reference_game_port_check"
+GAME_PORT_ENDPOINT = f"127.0.0.1:{GAME_PORT}"
+GAME_PORT_HELPER_BYTES = 64 * 1024**2
+GAME_PORT_OUTPUT_BYTES = 256
+GAME_PORT_CHECK_SECONDS = 5
 MAX_OBSERVATION_SECONDS = 2700
 CLEANUP_SECONDS = 120
 CAPTURE_IMAGE = re.compile(r"sha256:[0-9a-f]{64}")
@@ -94,6 +101,7 @@ MAP_LOADED = re.compile(
     r"^(?:\[[^\r\n\]]*\][ \t]*)*LogLoad: Took [0-9]+(?:\.[0-9]+)? seconds to LoadMap\((/Game/[A-Za-z0-9_/.]+)\)",
     re.MULTILINE,
 )
+PACKAGE_MAP = re.compile(r"/Game/(?:[A-Za-z0-9_]+/)*[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)?")
 # The publisher's Prospect Names page and launch-parameter example list these identifiers.
 CREATE_PROSPECT_TYPES = frozenset({"Outpost006_Olympus", "OpenWorld_Styx", "Tier1_Forest_Recon_0"})
 WINDOWS_DEVICE_NAME = re.compile(r"(?i:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])")
@@ -139,6 +147,45 @@ class ProspectCreate:
 
 
 @dataclass(frozen=True)
+class GamePortCheck:
+    expected_map: str
+    helper_sha256: str
+
+    @classmethod
+    def parse(cls, value: JsonValue) -> "GamePortCheck":
+        if not isinstance(value, dict) or value.keys() != {"expected_map", "helper_sha256"}:
+            raise ValueError("game_port_check must bind expected_map and helper_sha256")
+        expected_map = string_field(value, "expected_map")
+        helper_sha256 = string_field(value, "helper_sha256")
+        if PACKAGE_MAP.fullmatch(expected_map) is None or expected_map.partition(".")[0] == LOBBY_MAP:
+            raise ValueError("game_port_check.expected_map must be a full non-lobby game map")
+        if re.fullmatch(r"[0-9a-f]{64}", helper_sha256) is None:
+            raise ValueError("game_port_check.helper_sha256 must be 64 lowercase hex characters")
+        return cls(expected_map, helper_sha256)
+
+    def verified_bytes(self, case: Path) -> bytes:
+        raw = reference_intake.read_bounded(case / GAME_PORT_HELPER, GAME_PORT_HELPER_BYTES, "game port helper")
+        if hashlib.sha256(raw).hexdigest() != self.helper_sha256:
+            raise ValueError("game_port_check.helper_sha256 mismatch")
+        return raw
+
+    @contextmanager
+    def executable(self, case: Path) -> Generator[int]:
+        raw = self.verified_bytes(case)
+        # Pin the checked contents even if the case file is replaced or edited in place.
+        fd = os.memfd_create(GAME_PORT_HELPER, os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
+        try:
+            with os.fdopen(os.dup(fd), "wb") as stream:
+                _ = stream.write(raw)
+            os.fchmod(fd, 0o500)
+            _ = fcntl.fcntl(fd, fcntl.F_ADD_SEALS,
+                            fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL)
+            yield fd
+        finally:
+            os.close(fd)
+
+
+@dataclass(frozen=True)
 class ApprovedRun:
     case: Path
     session: JsonObject
@@ -156,6 +203,7 @@ class ApprovedRun:
     capture_max_bytes: int = 0
     direct: bool = False
     intake: reference_intake.Intake | None = None
+    game_port_check: GamePortCheck | None = None
 
     @property
     def prospect_mode(self) -> str:
@@ -273,6 +321,14 @@ def validate_session(root: Path, args: Arguments, now: datetime.datetime,
             "run_timeout_seconds": str(lifetime), "max_runs": str(max_runs),
             "shutdown_if_not_joined_seconds": str(not_joined), "shutdown_if_empty_seconds": str(empty),
         }.items()}
+    game_port_check: GamePortCheck | None = None
+    if "game_port_check" in session:
+        if not isinstance(prospect, ProspectCreate):
+            raise ValueError("game_port_check requires a fresh prospect")
+        game_port_check = GamePortCheck.parse(session["game_port_check"])
+        scope_fields.update({("game_port_check", "status"): "granted",
+                             ("game_port_check", "expected_map"): game_port_check.expected_map,
+                             ("game_port_check", "helper_sha256"): game_port_check.helper_sha256})
     if intake is None or records is None:
         validate_connected_scope(scope)
     else:
@@ -284,9 +340,11 @@ def validate_session(root: Path, args: Arguments, now: datetime.datetime,
         raise ValueError("session timestamps must include timezone offsets")
     if not start <= now < end or now + datetime.timedelta(seconds=lifetime) >= end:
         raise ValueError("session is future, expired or has insufficient approved time")
+    if game_port_check is not None:
+        _ = game_port_check.verified_bytes(case)
     return ApprovedRun(case, session, hashlib.sha256(raw).hexdigest(), reference, prospect, scenario,
                        not_joined, empty, players, observation, lifetime, max_runs, capture_image,
-                       capture_max_bytes, direct, intake)
+                       capture_max_bytes, direct, intake, game_port_check)
 
 
 @contextmanager
@@ -437,6 +495,87 @@ def capture_running(budget: Budget, name: str, token: str, container: str) -> bo
     return parse_container_state(inspected.stdout).running
 
 
+def run_game_port_helper(fd: int, deadline: float) -> int:
+    def remaining() -> float:
+        seconds = deadline - time.monotonic()
+        if seconds <= 0:
+            raise TimeoutError("game port check timed out")
+        return seconds
+
+    _ = remaining()
+    with subprocess.Popen([GAME_PORT_HELPER], executable=f"/proc/self/fd/{fd}", pass_fds=(fd,),
+                          env={"ICARUS_REFERENCE_GAME_PORT_CHECK": "1"}, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as helper:
+        try:
+            if helper.stdout is None:
+                raise RuntimeError("game port helper stdout is unavailable")
+            output = b""
+            with selectors.DefaultSelector() as ready:
+                _ = ready.register(helper.stdout, selectors.EVENT_READ)
+                while len(output) <= GAME_PORT_OUTPUT_BYTES:
+                    if not ready.select(remaining()):
+                        raise TimeoutError("game port check timed out")
+                    chunk = os.read(helper.stdout.fileno(), GAME_PORT_OUTPUT_BYTES + 1 - len(output))
+                    if not chunk:
+                        break
+                    output += chunk
+                else:
+                    raise ValueError("game port helper output exceeds its byte limit")
+            if helper.wait(timeout=remaining()) != 0:
+                raise ValueError("game port helper did not return a challenge")
+        finally:
+            if helper.poll() is None:
+                helper.kill()
+    result = json_object(parse_json(output, unique_keys=True))
+    if result.keys() != {"event", "local_port"} or result.get("event") != "game_port_challenge":
+        raise ValueError("invalid game port helper result")
+    port = integer_field(result, "local_port")
+    if not 1 <= port <= 65535:
+        raise ValueError("invalid game port helper local port")
+    return port
+
+
+def write_game_port_receipt(run: Path, check: GamePortCheck, result: str, *,
+                            started: datetime.datetime | None = None, local_port: int | None = None) -> JsonObject:
+    record: JsonObject = {"time": datetime.datetime.now(datetime.UTC).isoformat(),
+                          "started_utc": started.isoformat() if started is not None else None,
+                          "endpoint": GAME_PORT_ENDPOINT, "expected_map": check.expected_map,
+                          "helper_sha256": check.helper_sha256, "result": result, "local_port": local_port}
+    fd = os.open(run / "game-port-check.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as stream:
+        _ = stream.write(json.dumps(record) + "\n")
+    return record
+
+
+def check_game_port(run: Path, check: GamePortCheck, fd: int, deadline: float,
+                    confirm_active_map: Callable[[], Literal["ready", "world_inactive", "exited", "lobby"]]) -> JsonObject:
+    started = datetime.datetime.now(datetime.UTC)
+    result = "failed"
+    local_port: int | None = None
+    try:
+        helper_deadline = min(deadline, time.monotonic() + GAME_PORT_CHECK_SECONDS)
+        try:
+            local_port = run_game_port_helper(fd, helper_deadline)
+        except TimeoutError:
+            raise
+        except (OSError, ValueError):
+            pass
+        if time.monotonic() >= helper_deadline:
+            result = "timed_out"
+        elif local_port is not None:
+            result = confirm_active_map()
+        if time.monotonic() >= deadline:
+            result = "timed_out"
+    except (TimeoutError, subprocess.TimeoutExpired):
+        result = "timed_out"
+    except KeyboardInterrupt:
+        result = "interrupted"
+        raise
+    finally:
+        record = write_game_port_receipt(run, check, result, started=started, local_port=local_port)
+    return record
+
+
 @dataclass
 class ProspectEvents:
     create: bool
@@ -444,20 +583,25 @@ class ProspectEvents:
     map_loaded: str | None = None
     saving: bool = False
     lobby: bool = False
+    active_map: str | None = None
+    world_left_for_lobby: bool = False
+    shutdown_seen: bool = False
 
     def scan(self, log: str) -> None:
         start = 0
-        if not self.loaded:
-            if self.create:
-                for match in MAP_LOADED.finditer(log):
-                    if match[1].partition(".")[0] != LOBBY_MAP:
-                        self.map_loaded = match[1]
-                        start = match.end()
-                        break
-                self.loaded = self.map_loaded is not None
-            else:
-                start = log.find(PROSPECT_LOADED)
-                self.loaded = start >= 0
+        if self.create:
+            self.shutdown_seen = self.shutdown_seen or SAVING in log
+            for match in MAP_LOADED.finditer(log):
+                self.active_map = match[1]
+                if match[1].partition(".")[0] == LOBBY_MAP:
+                    self.world_left_for_lobby |= self.loaded
+                elif not self.loaded:
+                    self.map_loaded = match[1]
+                    self.loaded = True
+                    start = match.end()
+        elif not self.loaded:
+            start = log.find(PROSPECT_LOADED)
+            self.loaded = start >= 0
         if not self.loaded or self.lobby:
             return
         if not self.saving:
@@ -617,6 +761,30 @@ def observe(approved: ApprovedRun, run: Path, name: str, token: str, argv: list[
     map_reported = False
     polling = True
     cleanup: JsonObject = {}
+    game_port_check = approved.game_port_check
+    game_port_receipt: JsonObject | None = None
+    log = run / "home" / SERVER_LOG
+    mount_receipt = run / "home" / reference_intake.MOUNT_RECEIPT
+    verified = not bound
+
+    loopback_published = False
+
+    def poll_server(server_id: str) -> bool:
+        nonlocal events, verified, loopback_published
+        inspected = observation.run(["docker", "inspect", server_id])
+        _ = owned_container(inspected.stdout, name, token, server_id)
+        if game_port_check is not None:
+            loopback_published = publishes_loopback_game_port(inspected.stdout)
+        if not verified:
+            verified = reference_intake.mount_verified(mount_receipt, token)
+        if verified:
+            events = log_observation.poll(log)
+        return parse_container_state(inspected.stdout).running
+
+    def expected_map_active() -> bool:
+        return (game_port_check is not None and bound and verified and log_observation.complete
+                and loopback_published and not events.shutdown_seen and not events.world_left_for_lobby
+                and game_port_check.expected_map == events.active_map)
 
     def stop_server() -> None:
         cleanup.update(cleanup_container(run, name, token, container, budget))
@@ -632,6 +800,7 @@ def observe(approved: ApprovedRun, run: Path, name: str, token: str, argv: list[
     with ExitStack() as finish:
         _ = finish.callback(signal.signal, signal.SIGINT, previous_int)
         _ = finish.callback(signal.signal, signal.SIGTERM, previous)
+        fd = finish.enter_context(game_port_check.executable(approved.case)) if game_port_check is not None else None
         _ = finish.enter_context(cleanup_on_exit(stop_server))
         _ = finish.enter_context(cleanup_on_exit(stop_capture))
         result = observation.run(argv, cap=45)
@@ -639,6 +808,14 @@ def observe(approved: ApprovedRun, run: Path, name: str, token: str, argv: list[
         if re.fullmatch(r"[0-9a-f]{64}", candidate) is None:
             raise RuntimeError("unexpected container ID")
         container = candidate
+
+        def confirm_active_map() -> Literal["ready", "world_inactive", "exited", "lobby"]:
+            if not poll_server(candidate):
+                return "exited"
+            if events.lobby:
+                return "lobby"
+            return "ready" if expected_map_active() else "world_inactive"
+
         if approved.capture_image is not None:
             capture_argv = capture_launch(approved, run, capture_name, token, container)
             with (approved.case / "commands.jsonl").open("a") as stream:
@@ -655,23 +832,14 @@ def observe(approved: ApprovedRun, run: Path, name: str, token: str, argv: list[
                 if not capture_running(observation, capture_name, token, capture_id) or time.monotonic() > started_by:
                     raise RuntimeError("capture sidecar did not start writing its capture")
                 time.sleep(1)
-        log = run / "home" / SERVER_LOG
-        verified = not bound
-        receipt = run / "home" / reference_intake.MOUNT_RECEIPT
         try:
             with (run / "resource-samples.jsonl").open("x") as samples:
                 while time.monotonic() < observation.deadline:
                     if available_memory() < 3 * 1024**3 or shutil.disk_usage(approved.case).free < 30 * 1024**3:
                         raise RuntimeError("resource floor reached during observation")
-                    inspected = observation.run(["docker", "inspect", container])
-                    _ = owned_container(inspected.stdout, name, token, container)
-                    if not verified:
-                        verified = reference_intake.mount_verified(receipt, token)
-                    if verified:
-                        events = log_observation.poll(log)
                     # A server exit can take the shared namespace and the sidecar
                     # with it; record the exit before judging the sidecar.
-                    if not parse_container_state(inspected.stdout).running:
+                    if not poll_server(container):
                         ended = "exited"
                         break
                     pcap = run / "capture" / CAPTURE_FILE
@@ -687,6 +855,28 @@ def observe(approved: ApprovedRun, run: Path, name: str, token: str, argv: list[
                         if not events.lobby and time.monotonic() >= observation.deadline:
                             break
                         polling = True
+                    elif (game_port_check is not None and fd is not None and game_port_receipt is None
+                          and expected_map_active()):
+                        # The sidecar inspection can outlast the server state just read.
+                        if capture_id is not None and not poll_server(container):
+                            ended = "exited"
+                            break
+                        check_time = time.monotonic()
+                        check_deadline = min(observation.deadline,
+                                             check_time + (end - datetime.datetime.now(datetime.UTC)).total_seconds())
+                        if check_time < check_deadline and expected_map_active():
+                            game_port_receipt = check_game_port(run, game_port_check, fd, check_deadline, confirm_active_map)
+                            check_result = game_port_receipt["result"]
+                            if check_result != "ready":
+                                if check_result == "exited":
+                                    ended = "exited"
+                                elif events.lobby:
+                                    ended = "lobby"
+                                elif time.monotonic() < observation.deadline:
+                                    ended = "game_port_check_failed"
+                                break
+                            if time.monotonic() < check_deadline:
+                                print(json.dumps({"run": str(run), "game_port_ready": True}), flush=True)
                     if events.lobby:
                         ended = "lobby"
                         break
@@ -700,13 +890,17 @@ def observe(approved: ApprovedRun, run: Path, name: str, token: str, argv: list[
         except (TimeoutError, subprocess.TimeoutExpired):
             if not polling or time.monotonic() < observation.deadline:
                 raise
-        if not verified and not reference_intake.mount_verified(receipt, token):
+        if not verified and not reference_intake.mount_verified(mount_receipt, token):
             raise RuntimeError("container did not verify its reference mount before execution")
         if ended == "deadline" and polling:
             events = log_observation.poll(log)
         observations: JsonObject = {"prospect_mode": approved.prospect_mode, "ended": ended,
                                     "log_observation_complete": polling and log_observation.complete,
                                     **events.observations()}
+        if game_port_check is not None:
+            if game_port_receipt is None:
+                game_port_receipt = write_game_port_receipt(run, game_port_check, ended)
+            observations["game_port_check"] = game_port_receipt
         _ = (run / "observed.json").write_text(json.dumps({"seconds": time.monotonic() - start, **observations}) + "\n")
     cleanup.update(observations)
     if capture_started:

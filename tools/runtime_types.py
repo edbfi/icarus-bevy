@@ -98,3 +98,12 @@ def parse_container_state(text: str) -> ContainerState:
     if not isinstance(running, bool):
         raise ValueError("container Running must be a boolean")
     return ContainerState(running, integer_field(state, "ExitCode"))
+
+
+def publishes_loopback_game_port(text: str) -> bool:
+    settings = _container_object(text).get("NetworkSettings")
+    ports = settings.get("Ports") if isinstance(settings, dict) else None
+    bindings = ports.get("17777/udp") if isinstance(ports, dict) else None
+    return isinstance(bindings, list) and any(
+        isinstance(binding, dict) and binding.get("HostIp") in ("127.0.0.1", "0.0.0.0")
+        and binding.get("HostPort") == "17777" for binding in bindings)

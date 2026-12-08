@@ -116,6 +116,41 @@ named JSON by relative path, byte size and hash when present. Authored sessions
 verified the launch settings, deadline receipts and cleanup (F-1368,
 N-040). Stock prospect creation, client entry and save usability await a live trial.
 
+#### Verify the local game port after loading the map
+
+For a scoped fresh-prospect run, build the checker from the reviewed checkout
+and copy it into the private case. Record the source commit with its digest.
+
+```bash
+(
+  set -eu
+  umask 077
+  : "${CASE:?set the absolute case directory}"
+  python3 tools/cargo_guard.py build --release --locked --example reference_game_port_check
+  python3 tools/cargo_guard.py --hold-target -- \
+    install -m 700 target/release/examples/reference_game_port_check "$CASE/reference_game_port_check"
+  sha256sum "$CASE/reference_game_port_check"
+)
+```
+
+In `session.json`, set `game_port_check.expected_map` to the expected full
+map package path and `game_port_check.helper_sha256` to the printed digest.
+Bind those same two values in a `## game_port_check` section of `scope.md`,
+with `status: granted` once the session covers this check. Recompute
+`scope_sha256` after editing the scope.
+
+The checker sends one initial request to the published loopback game port
+(`127.0.0.1:17777`) and waits up to two seconds for a normal challenge.
+It stops before echoing the challenge. Before sharing the password, wait for
+`game_port_ready: true` and verify a successful receipt for the expected map
+in that same, still-active run. The launcher checks the owned container’s
+IPv4 loopback port binding and rejects a world that has started shutdown. The private
+`game-port-check.json` records the helper digest, endpoint, time, result
+and local UDP port when known. A failed attempt ends the observation and
+starts cleanup. Also check the protected
+Steam listing, the local query-port response, and the approved player route.
+The game-port receipt establishes only that the local endpoint answered.
+
 ## A: user PC
 
 `pwsh tools/windows/icarus_scenario.ps1 -Action Setup`
