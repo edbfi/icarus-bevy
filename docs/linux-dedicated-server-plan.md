@@ -118,8 +118,9 @@ In priority order.
    from a project-authored responder on a local Docker port (M-1941).
    The operator stopped the server-only trial during travel to Olympus after
    the verifier interpreted the lobby network driver's shutdown as an engine exit.
-   Replay of the successful offline load showed the same driver shutdown
-   before world startup. The connected run sent no game-port request (F-1380).
+   The earlier offline run logged the same shutdown before Olympus loaded and
+   reported empty-server startup. The connected run sent no game-port request
+   (F-1381).
    A verified clear-ground spawn and stock-client entry remain open (U-038).
 2. Import U-045/U-025. Restoration remains unproven (F-766/F-916).
    On the 3.0.39 server build 27051353, one dispatch wrapper calls a helper
