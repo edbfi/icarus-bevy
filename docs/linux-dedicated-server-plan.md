@@ -117,7 +117,10 @@ In priority order.
    generation. An exact retry kept that generation (F-1356). On authored actor
    Boolean and integer variable records, the native planner accepted name-typed
    identities and reported the recorder index for rejected string and integer
-   identities (N-035, F-1361). All-or-nothing
+   identities (N-035, F-1361). On an authored save, the import planner
+   resolved a row from a verified installed identity table. A row outside
+   the survey required an authored mapping. The planner refused direct
+   package input and preserved the save and destination (F-1364). All-or-nothing
    import also needs overrides, native owner and subclass bindings, and
    coordinates. Publication stays closed (F-660). See the
    [procedures](runbooks/authored-worlds.md) and costs F-926.
