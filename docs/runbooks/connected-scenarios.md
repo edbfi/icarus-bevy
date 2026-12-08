@@ -95,11 +95,12 @@ Allow time for a cold start, readiness checks, the join and closure.
 - shutdown_if_empty_seconds: 30
 ```
 
-For a placement trial with capture disabled, RocketWerkz documented an Escape-menu
-button for copying the player's coordinates in Week 147 (REF-038). Check that the
-pinned client offers the control. Once the player stands still on clear natural
-ground, record the map, build and copied location privately. Confirm the units,
-axes and height reference before using the point for native entry.
+RocketWerkz documented the Escape-menu coordinate button for Week 147 client
+build `15834284` (REF-038). For a placement trial with capture disabled,
+first verify that the pinned client `27051540` still offers that button.
+Once the player stands still on clear natural ground, record the map, build and
+copied location privately. Confirm the units, axes and height reference before
+using the point for native entry.
 
 During an active creation run, a stdout line with `non_lobby_map_loaded`
 signals that the operator can check the expected map, listing and UDP
