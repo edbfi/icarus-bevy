@@ -47,10 +47,11 @@ const OBJECT_NAME: &str = "ObjectFName";
 /// The name field of the actor variable records that `UpdateOwnerVariables`
 /// applies to the owner class's `SaveGame` properties by name (F-817).
 const VARIABLE_NAME: &str = "VariableName";
-/// Those records' struct types (the client's public property statics).
-const ACTOR_VARIABLE_RECORDS: [&str; 5] = [
-    "ActorBoolVariableRecord",
-    "ActorIntVariableRecord",
+/// The authored C001 bool and i32 readers require a NameProperty identity (N-035).
+const ACTOR_VARIABLE_NAME_RECORDS: [&str; 2] =
+    ["ActorBoolVariableRecord", "ActorIntVariableRecord"];
+/// Other actor variable records whose class-variable role is established.
+const OTHER_ACTOR_VARIABLE_RECORDS: [&str; 3] = [
     "ActorNameVariableRecord",
     "ActorTextVariableRecord",
     "LinearColorVariableRecord",
@@ -452,6 +453,8 @@ pub enum ImportBlocker {
     ConflictingRecorderRowTables { references: usize },
     /// Present scoped recorder row fields that could not be read as names.
     UnexpectedRecorderRowFieldTypes { fields: usize },
+    /// Present actor variable identities that could not be read as names.
+    UnexpectedClassVariableFieldTypes { fields: usize },
     /// Actor transforms with a non-finite component.
     NonFiniteTransforms { recorders: usize },
     /// Present actor transforms with an unexpected struct identity or shape.
@@ -476,6 +479,7 @@ pub enum ImportIssueCategory {
     UnmappedContent,
     ConflictingRecorderRowTable,
     UnexpectedRecorderRowFieldType,
+    UnexpectedClassVariableFieldType,
     UnexpectedBaseFieldType,
     NonFiniteTransform,
     MalformedTransform,
@@ -669,8 +673,9 @@ impl ContentRole {
             return *role;
         }
         if name == VARIABLE_NAME
-            && ACTOR_VARIABLE_RECORDS
+            && ACTOR_VARIABLE_NAME_RECORDS
                 .iter()
+                .chain(&OTHER_ACTOR_VARIABLE_RECORDS)
                 .any(|record| enclosing(Some(record)))
         {
             return Self::ClassVariable;
@@ -798,6 +803,7 @@ pub fn plan_decoded_import(
     let mut issues = IssueCollector::default();
     let mut conflicting_recorder_rows = 0;
     let mut unexpected_recorder_row_types = 0;
+    let mut unexpected_class_variable_types = 0;
     let map = staged_import.prospect_map_name.clone();
     if catalog.world.is_some() && map.is_empty() {
         plan.blockers.push(ImportBlocker::MissingWorldMap);
@@ -1011,6 +1017,14 @@ pub fn plan_decoded_import(
                 ImportIssueCategory::UnexpectedRecorderRowFieldType,
             );
         }
+        unexpected_class_variable_types += references.unexpected_class_variable_types;
+        for _ in 0..references.unexpected_class_variable_types {
+            issues.push(
+                Some(recorder_index),
+                ContentRole::ClassVariable.diagnostic_field(),
+                ImportIssueCategory::UnexpectedClassVariableFieldType,
+            );
+        }
         let owner_class = typed
             .tree
             .get(ACTOR_CLASS)
@@ -1101,6 +1115,12 @@ pub fn plan_decoded_import(
         plan.blockers
             .push(ImportBlocker::UnexpectedRecorderRowFieldTypes {
                 fields: unexpected_recorder_row_types,
+            });
+    }
+    if unexpected_class_variable_types > 0 {
+        plan.blockers
+            .push(ImportBlocker::UnexpectedClassVariableFieldTypes {
+                fields: unexpected_class_variable_types,
             });
     }
     if plan.base_fields.unexpected_types > 0 {
@@ -1287,6 +1307,7 @@ struct References {
     row_table: Option<RecorderRowTable>,
     unexpected_row_types: usize,
     unexpected_row_fields: Vec<&'static str>,
+    unexpected_class_variable_types: usize,
     names: usize,
     paths: usize,
     values: Vec<(
@@ -1307,24 +1328,30 @@ impl References {
             let row_table = self
                 .row_table
                 .filter(|table| within.is_none() && is_name(&property.name, table.field()));
-            if let Some(table) = row_table {
-                match &property.value {
-                    Value::Scalar(name @ Scalar::Name(_)) => {
-                        self.scalar(
-                            ContentRole::DataRow,
-                            Some(table),
-                            table.diagnostic_field(),
-                            name,
-                        );
-                    }
-                    _ => {
-                        self.unexpected_row_types += 1;
-                        self.unexpected_row_fields.push(table.diagnostic_field());
-                    }
+            let role = if row_table.is_some() {
+                ContentRole::DataRow
+            } else {
+                ContentRole::of(&property.name, within)
+            };
+            let field =
+                row_table.map_or(role.diagnostic_field(), RecorderRowTable::diagnostic_field);
+            let needs_name = role == ContentRole::ClassVariable
+                && within.is_some_and(|record| {
+                    ACTOR_VARIABLE_NAME_RECORDS
+                        .iter()
+                        .any(|name| is_name(record, name))
+                });
+            if row_table.is_some() || needs_name {
+                if let Value::Scalar(name @ Scalar::Name(_)) = &property.value {
+                    self.scalar(role, row_table, field, name);
+                } else if row_table.is_some() {
+                    self.unexpected_row_types += 1;
+                    self.unexpected_row_fields.push(field);
+                } else {
+                    self.unexpected_class_variable_types += 1;
                 }
             } else {
-                let role = ContentRole::of(&property.name, within);
-                self.value(role, role.diagnostic_field(), &property.value);
+                self.value(role, field, &property.value);
             }
         }
     }
