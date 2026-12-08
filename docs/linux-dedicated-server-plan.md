@@ -126,11 +126,14 @@ In priority order.
    modeled destination for zero. The value-producing call uses a 24-byte slot
    stride on one path. Both exits of its final observed branch leave the
    recorded span. The return value remains unknown (F-1354).
-   Follow both successors of the tail test, both exits of the value-call span
-   and the remaining opaque callees to determine the final argument values.
-   Establish branch feasibility, object identity, aliases, lifetimes,
-   remaining definitions, native element storage, the ABI and the comparator's
-   operands and receiver.
+   The continuation returns the first 64-bit slot value when the
+   argument pair passes the index, field and flag checks. A failed check
+   returns zero. The separate value call returns an existing nonzero slot
+   value or uses an atomic compare-and-exchange to initialize the zero field. Two opaque
+   calls on the small-candidate path must return normally (F-1378).
+   Trace the shared predicate and the removal entry to establish when the
+   pair is copied or resolved again, what the comparator receives, and
+   whether the runtime fields correspond to a saved identity.
    Candidates F-920/F-927/F-929, the older list/base join F-1195 and lifecycle
    findings F-930/F-937/F-940/F-931 guide the remaining work. An authored
    schema-10 restore published owner and inventory changes in one native
