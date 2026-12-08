@@ -124,6 +124,10 @@ In priority order.
    In the next server-only run, the same checker started 1.30 seconds after
    Olympus reported empty-server startup and 37.17 seconds after the map
    loaded. It received a valid challenge on its one local attempt (F-1382).
+   A later protected player trial reached empty startup and answered the local
+   game-port check. Steam registration matched the empty, one-slot Direct listing
+   observed through A2S. The invitation expired with zero recorded login or join
+   requests (F-1384).
    A verified clear-ground spawn and stock-client entry remain open (U-038).
 2. Import U-045/U-025. Restoration remains unproven (F-766/F-916).
    On the 3.0.39 server build 27051353, one dispatch wrapper calls a helper
