@@ -66,7 +66,10 @@ writes the documented `CreateProspect` value into the run's private
 and [prospect names](https://github.com/RocketWerkz/IcarusDedicatedServer/wiki/Prospect-Names).
 
 Add this section to `scope.md` with the exact session values and bind its
-updated hash via `scope_sha256`.
+updated hash via `scope_sha256`. With capture disabled, omit both capture
+fields from the session and record `none` and `0` in the grant. For an
+approved capture, use the exact local image ID and byte limit in both.
+Allow time for a cold start, readiness checks, the join and closure.
 
 ```markdown
 ## create_prospect
@@ -74,6 +77,10 @@ updated hash via `scope_sha256`.
 - authorization_source: <same current instruction as in session>
 - start_utc: <exact session start_utc>
 - end_utc: <exact session end_utc>
+- scenario_id: <exact session scenario_id>
+- connection_method: default
+- capture_image: none
+- capture_max_bytes: 0
 - prospect_type: Outpost006_Olympus
 - difficulty: 3
 - hardcore: false
@@ -86,8 +93,8 @@ updated hash via `scope_sha256`.
 - shutdown_if_empty_seconds: 30
 ```
 
-The launcher reports a completed non-lobby map in the log while observing
-creation. Check the expected map, listing and UDP challenge before the invite.
+During creation the launcher prints `non_lobby_map_loaded` to stdout when
+the server log records a completed world load. Check the expected map, listing and UDP challenge before the invite.
 The `observed.json` receipt records the map and whether observation ended at
 lobby return, exit or the deadline. `save-outputs.json` records the resulting
 named JSON by relative path, byte size and hash when present. The map and file

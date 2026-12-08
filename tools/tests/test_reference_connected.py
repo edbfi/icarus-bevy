@@ -105,6 +105,10 @@ class KeptFixture(Fixture):
         self.session["create_prospect"] = CREATE
         self.scope_base += ("## create_prospect\n- status: granted\n- authorization_source: authored test authorization\n"
                             f"- start_utc: {self.session['start_utc']}\n- end_utc: {self.session['end_utc']}\n"
+                            f"- scenario_id: {self.session['scenario_id']}\n"
+                            f"- connection_method: {self.session.get('connection_method', 'default')}\n"
+                            f"- capture_image: {self.session.get('capture_image', 'none')}\n"
+                            f"- capture_max_bytes: {self.session.get('capture_max_bytes', 0)}\n"
                             "- prospect_type: Outpost006_Olympus\n- difficulty: 3\n- hardcore: false\n- save_name: Test_01\n"
                             "- max_players: 1\n- observation_seconds: 1800\n- run_timeout_seconds: 1920\n- max_runs: 2\n"
                             "- shutdown_if_not_joined_seconds: 900\n- shutdown_if_empty_seconds: 60\n")
@@ -403,6 +407,34 @@ class ConnectedTests(unittest.TestCase):
                   self.assertRaisesRegex(ValueError, "pinned build")):
                 _ = fixture.approve()
 
+    def test_creation_grant_binds_listing_transport_and_capture(self) -> None:
+        image = "sha256:" + "a" * 64
+        capture: JsonObject = {"capture_image": image, "capture_max_bytes": 1024**2}
+        for enabled in (False, True):
+            with self.subTest(enabled=enabled), tempfile.TemporaryDirectory() as directory:
+                fixture = KeptFixture(directory)
+                if enabled:
+                    fixture.session.update(capture)
+                    fixture.session["connection_method"] = "direct"
+                fixture.authorize_create()
+                with patch("tools.run_reference_connected.accepted_pin", return_value=fixture.kept.build_id):
+                    approved = fixture.approve()
+                    self.assertEqual(approved.direct, enabled)
+                    self.assertEqual(approved.capture_image, image if enabled else None)
+                    changes: list[JsonObject] = [
+                        {"scenario_id": "changed"}, {"connection_method": "default" if enabled else "direct"},
+                        {"capture_max_bytes": 2 * 1024**2} if enabled else capture,
+                    ]
+                    for change in changes:
+                        fixture.write(change)
+                        with self.assertRaisesRegex(ValueError, r"create_prospect\."):
+                            _ = fixture.approve()
+                    if enabled:
+                        del fixture.session["capture_image"], fixture.session["capture_max_bytes"]
+                        fixture.write()
+                        with self.assertRaisesRegex(ValueError, r"create_prospect\.capture_image"):
+                            _ = fixture.approve()
+
     def test_create_rejects_mixed_inputs_untyped_settings_and_unsafe_names(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             fixture = KeptFixture(directory)
@@ -513,6 +545,9 @@ class ConnectedTests(unittest.TestCase):
 
                 def on_socket(args: Sequence[str], timeout: float = 30, check: bool = True) -> subprocess.CompletedProcess[str]:
                     if args[3] == "stats":
+                        log = run / "home" / SERVER_LOG
+                        log.parent.mkdir(parents=True, exist_ok=True)
+                        _ = log.write_text("LogLoad: Took 1 seconds to LoadMap(/Game/Maps/Authored)\n")
                         clock[0] += approved.observation_seconds if expired else 1
                         raise subprocess.TimeoutExpired(list(args), timeout)
                     return docker([args[0], *args[3:]], timeout, check)
@@ -531,6 +566,7 @@ class ConnectedTests(unittest.TestCase):
                             self.assertEqual(result["ended"], "deadline")
                             receipt = json_object(parse_json((run / "observed.json").read_text()))
                             self.assertEqual(receipt["ended"], "deadline")
+                            self.assertEqual(receipt["non_lobby_map_loaded"], "/Game/Maps/Authored")
                         else:
                             with self.assertRaises(subprocess.TimeoutExpired):
                                 _ = observe(approved, run, NAME, TOKEN, ["docker", "run"])

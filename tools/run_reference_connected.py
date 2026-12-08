@@ -240,24 +240,6 @@ def validate_session(root: Path, args: Arguments, now: datetime.datetime,
         raise ValueError("server timers or player cap out of bounds")
     if not 1 <= max_runs <= 4:
         raise ValueError("max_runs must be 1..4")
-    scope_fields: dict[tuple[str, str], str] = {}
-    if isinstance(prospect, ProspectCreate):
-        if players != 1:
-            raise ValueError("create_prospect requires max_players=1")
-        scope_fields = {("create_prospect", key): value for key, value in {
-            "status": "granted", "authorization_source": authorization,
-            "start_utc": string_field(session, "start_utc"), "end_utc": string_field(session, "end_utc"),
-            "prospect_type": prospect.prospect_type, "difficulty": str(prospect.difficulty),
-            "hardcore": str(prospect.hardcore).lower(), "save_name": prospect.save_name,
-            "max_players": str(players), "observation_seconds": str(observation),
-            "run_timeout_seconds": str(lifetime), "max_runs": str(max_runs),
-            "shutdown_if_not_joined_seconds": str(not_joined), "shutdown_if_empty_seconds": str(empty),
-        }.items()}
-    if intake is None or records is None:
-        validate_connected_scope(scope)
-    else:
-        approved_intake(intake, scope_bytes(scope, session), session, records, mode="connected",
-                        exact_fields=scope_fields)
     capture_image: str | None = None
     capture_max_bytes = 0
     if ("capture_image" in session) != ("capture_max_bytes" in session):
@@ -275,6 +257,26 @@ def validate_session(root: Path, args: Arguments, now: datetime.datetime,
         if method not in ("default", "direct"):
             raise ValueError("connection_method must be default or direct")
         direct = method == "direct"
+    scope_fields: dict[tuple[str, str], str] = {}
+    if isinstance(prospect, ProspectCreate):
+        if players != 1:
+            raise ValueError("create_prospect requires max_players=1")
+        scope_fields = {("create_prospect", key): value for key, value in {
+            "status": "granted", "authorization_source": authorization, "scenario_id": scenario,
+            "connection_method": "direct" if direct else "default",
+            "capture_image": capture_image or "none", "capture_max_bytes": str(capture_max_bytes),
+            "start_utc": string_field(session, "start_utc"), "end_utc": string_field(session, "end_utc"),
+            "prospect_type": prospect.prospect_type, "difficulty": str(prospect.difficulty),
+            "hardcore": str(prospect.hardcore).lower(), "save_name": prospect.save_name,
+            "max_players": str(players), "observation_seconds": str(observation),
+            "run_timeout_seconds": str(lifetime), "max_runs": str(max_runs),
+            "shutdown_if_not_joined_seconds": str(not_joined), "shutdown_if_empty_seconds": str(empty),
+        }.items()}
+    if intake is None or records is None:
+        validate_connected_scope(scope)
+    else:
+        approved_intake(intake, scope_bytes(scope, session), session, records, mode="connected",
+                        exact_fields=scope_fields)
     start = datetime.datetime.fromisoformat(string_field(session, "start_utc"))
     end = datetime.datetime.fromisoformat(string_field(session, "end_utc"))
     if start.utcoffset() is None or end.utcoffset() is None:
@@ -456,6 +458,27 @@ def prospect_observation(log: str, prospect: Path | ProspectCreate) -> tuple[Jso
     return {"non_lobby_map_loaded": None}, False
 
 
+def final_log_tail(log: Path) -> str:
+    """Read at most the last MiB at the observation deadline, before teardown."""
+    if log.resolve() != log:
+        return ""
+    try:
+        fd = os.open(log, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return ""
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            return ""
+        limit = 1024**2
+        offset = max(0, info.st_size - limit)
+        _ = stream.seek(offset)
+        tail = stream.read(min(info.st_size, limit))
+        if offset:
+            tail = tail.partition(b"\n")[2]
+        return tail.decode(errors="replace")
+
+
 def observe(approved: ApprovedRun, run: Path, name: str, token: str, argv: list[str]) -> JsonObject:
     bound = approved.intake is not None
     if bound:
@@ -531,7 +554,7 @@ def observe(approved: ApprovedRun, run: Path, name: str, token: str, argv: list[
                         raise RuntimeError("capture sidecar stopped during the run")
                     if (capture_id is not None and "truncated" not in capture and pcap.is_file()
                             and pcap.stat().st_size >= approved.capture_max_bytes):
-                        capture.update(cleanup_container(run, capture_name, token, capture_id, observation,
+                        capture.update(cleanup_container(run, capture_name, token, capture_id, budget,
                                                          label="capture-"))
                         capture["truncated"] = True
                         capture_id = None
@@ -550,6 +573,9 @@ def observe(approved: ApprovedRun, run: Path, name: str, token: str, argv: list[
                 raise
         if not verified and not reference_intake.mount_verified(receipt, token):
             raise RuntimeError("container did not verify its reference mount before execution")
+        if (ended == "deadline" and isinstance(approved.prospect, ProspectCreate)
+                and observed["non_lobby_map_loaded"] is None):
+            observed, _ = prospect_observation(final_log_tail(log), approved.prospect)
         observations: JsonObject = {"prospect_mode": approved.prospect_mode, "ended": ended, **observed}
         _ = (run / "observed.json").write_text(json.dumps({"seconds": time.monotonic() - start, **observations}) + "\n")
     finally:
