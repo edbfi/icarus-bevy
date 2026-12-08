@@ -8,6 +8,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "cli/entry_preflight.rs"]
+mod entry_preflight;
+
 #[path = "pak_writer/mod.rs"]
 mod pak_writer;
 
