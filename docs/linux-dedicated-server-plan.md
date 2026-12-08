@@ -126,10 +126,12 @@ In priority order.
    loaded. It received a valid challenge on its one local attempt (F-1382).
    In a later Olympus trial, the official server had a configured join password
    and answered the local game-port check after empty startup. Local A2S reported
-   zero players, one slot, Direct mode, `L_s=1` and visibility 0. The matching
-   public Steam record reported `password=0`. The invitation expired with zero
-   recorded login or join requests. The current client’s password prompt and
-   player-side reachability remain unverified (F-1385).
+   zero players, one slot, Direct mode, `L_s=1` and visibility 0. The public
+   Steam record matched the endpoint, app and server identity and reported
+   `password=0`. The invitation expired with zero accepted connections, login
+   requests, join requests or successful joins in the server log. Listing
+   visibility, reachability and the password prompt on the player's machine
+   remain unverified (F-1385).
    A verified clear-ground spawn and stock-client entry remain open (U-038).
 2. Import U-045/U-025. Restoration remains unproven (F-766/F-916).
    On the 3.0.39 server build 27051353, one dispatch wrapper calls a helper
