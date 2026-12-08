@@ -30,7 +30,7 @@ game UDP listener. Without direct mode the packaged configuration is kept.
 import argparse
 from collections.abc import Callable, Generator
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import datetime
 import fcntl
 import hashlib
@@ -85,12 +85,13 @@ DIRECT_ENGINE_INI = (
 )
 SCENARIO_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,23}")
 SERVER_LOG = Path("Icarus/Saved/Logs/Icarus.log")
+LOG_READ_BYTES = 8 * 1024**2
 PROSPECT_LOADED = "Prospect file loaded"
 SAVING = "Saving and shutting down"
 LOBBY_MAP = "/Game/Maps/DedicatedServerEntry"
 LOBBY_LOADED = f"LoadMap({LOBBY_MAP})"
 MAP_LOADED = re.compile(
-    r"^(?:\[[^\r\n\]]*\]\s*)*LogLoad: Took [0-9]+(?:\.[0-9]+)? seconds to LoadMap\((/Game/[A-Za-z0-9_/.]+)\)",
+    r"^(?:\[[^\r\n\]]*\][ \t]*)*LogLoad: Took [0-9]+(?:\.[0-9]+)? seconds to LoadMap\((/Game/[A-Za-z0-9_/.]+)\)",
     re.MULTILINE,
 )
 # The publisher's Prospect Names page and launch-parameter example list these identifiers.
@@ -436,47 +437,126 @@ def capture_running(budget: Budget, name: str, token: str, container: str) -> bo
     return parse_container_state(inspected.stdout).running
 
 
+@dataclass
+class ProspectEvents:
+    create: bool
+    loaded: bool = False
+    map_loaded: str | None = None
+    saving: bool = False
+    lobby: bool = False
+
+    def scan(self, log: str) -> None:
+        start = 0
+        if not self.loaded:
+            if self.create:
+                for match in MAP_LOADED.finditer(log):
+                    if match[1].partition(".")[0] != LOBBY_MAP:
+                        self.map_loaded = match[1]
+                        start = match.end()
+                        break
+                self.loaded = self.map_loaded is not None
+            else:
+                start = log.find(PROSPECT_LOADED)
+                self.loaded = start >= 0
+        if not self.loaded or self.lobby:
+            return
+        if not self.saving:
+            start = log.find(SAVING, start)
+            self.saving = start >= 0
+        if self.saving:
+            if self.create:
+                self.lobby = any(event[1].partition(".")[0] == LOBBY_MAP for event in MAP_LOADED.finditer(log, start))
+            else:
+                self.lobby = log.find(LOBBY_LOADED, start) >= 0
+
+    def observations(self) -> JsonObject:
+        if self.create:
+            return {"non_lobby_map_loaded": self.map_loaded}
+        return {"prospect_file_loaded": self.loaded}
+
+
 def returned_to_lobby(log: str) -> bool:
     """The prospect loaded, then the server saved and loaded its lobby map."""
-    loaded = log.find(PROSPECT_LOADED)
-    saving = log.find(SAVING, loaded) if loaded >= 0 else -1
-    return saving >= 0 and log.find(LOBBY_LOADED, saving) >= 0
+    events = ProspectEvents(create=False)
+    events.scan(log)
+    return events.lobby
 
 
 def prospect_observation(log: str, prospect: Path | ProspectCreate) -> tuple[JsonObject, bool]:
-    if isinstance(prospect, Path):
-        return {"prospect_file_loaded": PROSPECT_LOADED in log}, returned_to_lobby(log)
-    # A fresh launch may never load a prospect file. Report only completed
-    # non-lobby map loads, independently of listing, client entry and save output.
-    for match in MAP_LOADED.finditer(log):
-        if match[1].partition(".")[0] != LOBBY_MAP:
-            saving = log.find(SAVING, match.end())
-            lobby = saving >= 0 and any(
-                event[1].partition(".")[0] == LOBBY_MAP for event in MAP_LOADED.finditer(log, saving)
-            )
-            return {"non_lobby_map_loaded": match[1]}, lobby
-    return {"non_lobby_map_loaded": None}, False
+    events = ProspectEvents(isinstance(prospect, ProspectCreate))
+    events.scan(log)
+    return events.observations(), events.lobby
 
 
-def final_log_tail(log: Path) -> str:
-    """Read at most the last MiB at the observation deadline, before teardown."""
-    if log.resolve() != log:
-        return ""
+def open_log(log: Path) -> int:
+    """Resolve each component beneath a verified directory descriptor."""
+    if log.anchor != "/" or ".." in log.parts:
+        raise OSError("noncanonical server log path")
+    directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    directory = os.open(log.anchor, directory_flags)
     try:
-        fd = os.open(log, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
-    except FileNotFoundError:
-        return ""
-    with os.fdopen(fd, "rb") as stream:
-        info = os.fstat(stream.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-            return ""
-        limit = 1024**2
-        offset = max(0, info.st_size - limit)
-        _ = stream.seek(offset)
-        tail = stream.read(min(info.st_size, limit))
-        if offset:
-            tail = tail.partition(b"\n")[2]
-        return tail.decode(errors="replace")
+        for part in log.parts[1:-1]:
+            child = os.open(part, directory_flags, dir_fd=directory)
+            os.close(directory)
+            directory = child
+        return os.open(log.name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=directory)
+    finally:
+        os.close(directory)
+
+
+@dataclass
+class LogObservation:
+    events: ProspectEvents
+    identity: tuple[int, int] | None = None
+    offset: int = 0
+    partial: bytes = b""
+    trailing_cr: bool = False
+    stopped: bool = False
+    complete: bool = False
+
+    def poll(self, log: Path) -> ProspectEvents:
+        self.complete = False
+        if self.stopped:
+            return self.events
+        try:
+            fd = open_log(log)
+            try:
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                    return self.events
+                identity = (info.st_dev, info.st_ino)
+                if self.identity not in (None, identity) or info.st_size < self.offset:
+                    self.stopped = True
+                    return self.events
+                length = info.st_size - self.offset
+                data = os.pread(fd, min(length, LOG_READ_BYTES), self.offset)
+            finally:
+                os.close(fd)
+        except OSError:
+            return self.events
+        self.identity = identity
+        self.offset += len(data)
+        complete = len(data) == length
+        if data:
+            trailing_cr = data.endswith(b"\r")
+            if self.trailing_cr:
+                data = data.removeprefix(b"\n")
+            self.trailing_cr = trailing_cr
+            data = data.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+        lines, newline, partial = (self.partial + data).rpartition(b"\n")
+        if newline:
+            self.events.scan(lines.decode(errors="replace"))
+        if len(partial) >= LOG_READ_BYTES:
+            # Keep the authoritative prefix. Skipping a line could hide a transition.
+            self.stopped = True
+            return self.events
+        self.partial = partial
+        self.complete = complete
+        if self.complete and partial:
+            snapshot = replace(self.events)
+            snapshot.scan(partial.decode(errors="replace"))
+            return snapshot
+        return self.events
 
 
 def reconcile_capped_capture(run: Path, name: str, token: str, container: str, budget: Budget) -> None:
@@ -532,7 +612,8 @@ def observe(approved: ApprovedRun, run: Path, name: str, token: str, argv: list[
     capture_started = False
     capture: JsonObject = {}
     ended = "deadline"
-    observed, lobby = prospect_observation("", approved.prospect)
+    log_observation = LogObservation(ProspectEvents(isinstance(approved.prospect, ProspectCreate)))
+    events = log_observation.events
     map_reported = False
     polling = True
     cleanup: JsonObject = {}
@@ -586,8 +667,8 @@ def observe(approved: ApprovedRun, run: Path, name: str, token: str, argv: list[
                     _ = owned_container(inspected.stdout, name, token, container)
                     if not verified:
                         verified = reference_intake.mount_verified(receipt, token)
-                    if verified and log.is_file() and log.resolve() == log and log.stat().st_nlink == 1:
-                        observed, lobby = prospect_observation(log.read_text(errors="replace"), approved.prospect)
+                    if verified:
+                        events = log_observation.poll(log)
                     # A server exit can take the shared namespace and the sidecar
                     # with it; record the exit before judging the sidecar.
                     if not parse_container_state(inspected.stdout).running:
@@ -603,14 +684,14 @@ def observe(approved: ApprovedRun, run: Path, name: str, token: str, argv: list[
                                                          label="capture-"))
                         capture["truncated"] = True
                         capture_id = None
-                        if not lobby and time.monotonic() >= observation.deadline:
+                        if not events.lobby and time.monotonic() >= observation.deadline:
                             break
                         polling = True
-                    if lobby:
+                    if events.lobby:
                         ended = "lobby"
                         break
-                    if not map_reported and observed.get("non_lobby_map_loaded") is not None:
-                        print(json.dumps({"run": str(run), "prospect_mode": approved.prospect_mode, **observed}), flush=True)
+                    if not map_reported and events.map_loaded is not None:
+                        print(json.dumps({"run": str(run), "prospect_mode": approved.prospect_mode, **events.observations()}), flush=True)
                         map_reported = True
                     _ = samples.write(observation.run(["docker", "stats", "--no-stream", "--format",
                                                        "{{json .}}", container]).stdout)
@@ -621,10 +702,11 @@ def observe(approved: ApprovedRun, run: Path, name: str, token: str, argv: list[
                 raise
         if not verified and not reference_intake.mount_verified(receipt, token):
             raise RuntimeError("container did not verify its reference mount before execution")
-        if (ended == "deadline" and polling and isinstance(approved.prospect, ProspectCreate)
-                and observed["non_lobby_map_loaded"] is None):
-            observed, _ = prospect_observation(final_log_tail(log), approved.prospect)
-        observations: JsonObject = {"prospect_mode": approved.prospect_mode, "ended": ended, **observed}
+        if ended == "deadline" and polling:
+            events = log_observation.poll(log)
+        observations: JsonObject = {"prospect_mode": approved.prospect_mode, "ended": ended,
+                                    "log_observation_complete": polling and log_observation.complete,
+                                    **events.observations()}
         _ = (run / "observed.json").write_text(json.dumps({"seconds": time.monotonic() - start, **observations}) + "\n")
     cleanup.update(observations)
     if capture_started:

@@ -19,8 +19,8 @@ from unittest.mock import patch
 
 from tools import reference_intake
 from tools.run_reference_connected import (CAPTURE_FILE, CAPTURE_FILTER, DIRECT_ENGINE_INI, ENGINE_INI, GAME_PORT, QUERY_PORT, SERVER_LOG,
-    ApprovedRun, Arguments, ProspectCreate, capture_launch, observe, prepare_launch, prospect_observation, record_outputs,
-    reserve_run, returned_to_lobby, server_settings, reconcile_capped_capture, validate_session)
+    ApprovedRun, Arguments, LogObservation, ProspectCreate, ProspectEvents, capture_launch, observe, prepare_launch,
+    prospect_observation, reconcile_capped_capture, record_outputs, reserve_run, returned_to_lobby, server_settings, validate_session)
 from tools.run_reference_offline import Budget, IMAGE, PLAYER_DATA, PROSPECTS, REFERENCE_EXE, SERVER_SETTINGS, digest
 from tools.runtime_types import JsonObject, json_object, parse_json, string_field
 from tools.tests.kept_install_fixtures import FakeRecords, KeptInstall
@@ -31,6 +31,7 @@ CREATE: JsonObject = {"prospect_type": "Outpost006_Olympus", "difficulty": 3, "h
 LOBBY_MAP_LOG = "LogLoad: Took 1.0 seconds to LoadMap(/Game/Maps/DedicatedServerEntry)"
 WORLD_MAP_LOG = "[2026.01.01-00.00.00:123][ 10]LogLoad: Took 5.0 seconds to LoadMap(/Game/Maps/AuthoredWorld)"
 SAVE_LOG = "-------  Saving and shutting down  -------"
+PROSPECT_LOAD_LOG = "Prospect file loaded. Loading map..."
 
 
 class Fixture:
@@ -354,7 +355,7 @@ class ConnectedTests(unittest.TestCase):
                 _ = fixture.approve()
 
     def test_lobby_return_needs_load_then_save_then_lobby(self) -> None:
-        load, save, lobby = ("Prospect file loaded. Loading map...", "-------  Saving and shutting down  -------",
+        load, save, lobby = (PROSPECT_LOAD_LOG, SAVE_LOG,
                              "LogLoad: Took 6.4 seconds to LoadMap(/Game/Maps/DedicatedServerEntry)")
         startup_lobby = "LogLoad: Took 1.0 seconds to LoadMap(/Game/Maps/DedicatedServerEntry)"
         self.assertTrue(returned_to_lobby("\n".join([startup_lobby, load, save, lobby])))
@@ -637,6 +638,7 @@ class ConnectedTests(unittest.TestCase):
                         result = observe(approved, run, NAME, TOKEN, ["docker", "run"])
                         self.assertEqual(result["ended"], "lobby" if already_in_lobby else "deadline")
                         self.assertEqual(result["non_lobby_map_loaded"], "/Game/Maps/AuthoredWorld" if already_in_lobby else None)
+                        self.assertIs(result["log_observation_complete"], already_in_lobby)
                         self.assertIs(json_object(result["capture"])["truncated"], True)
                 self.assertEqual([name for name, _ in stops], [NAME + "-capture", NAME])
                 self.assertLess(stops[0][1], stops[1][1])
@@ -652,6 +654,106 @@ class ConnectedTests(unittest.TestCase):
                         reconcile_capped_capture(Path(directory), NAME, TOKEN, identity, Budget(time.monotonic() + 10))
                     self.assertEqual([call.kwargs["label"] for call in cleanup.call_args_list],
                                      ["capture-retry-"] if remaining else [])
+
+    def test_load_observation_records_lobby_or_deadline_and_cleans_up(self) -> None:
+        for ending in ("lobby", "deadline", "expired poll"):
+            with self.subTest(ending=ending):
+                self.check_load_observation(ending)
+
+    def check_load_observation(self, ending: str) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            approved = KeptFixture(directory).approve()
+            docker = DockerFixture(payload=inspection(running=True))
+            clock = [0.0]
+            poll_times: list[float] = []
+
+            with reserve_run(approved, "authored") as run:
+                home = run / "home"
+                log = home / SERVER_LOG
+                log.parent.mkdir(parents=True)
+                mount = home / reference_intake.MOUNT_RECEIPT
+                _ = log.write_text("\n".join((PROSPECT_LOAD_LOG, SAVE_LOG, LOBBY_MAP_LOG, "")))
+
+                def on_socket(args: Sequence[str], timeout: float = 30, check: bool = True) -> subprocess.CompletedProcess[str]:
+                    self.assertEqual(list(args[:3]), ["docker", "--host", f"unix://{reference_intake.DOCKER_SOCKET}"])
+                    if args[3] == "stats":
+                        poll_times.append(clock[0])
+                        if len(poll_times) == 1:
+                            _ = log.write_text("\n".join((LOBBY_MAP_LOG, PROSPECT_LOAD_LOG, "")))
+                            _ = mount.write_text(TOKEN + "\n")
+                        elif ending == "lobby":
+                            with log.open("a") as stream:
+                                for _batch in range(24):
+                                    _ = stream.write("LogWorld: Authored progress\n" * 2048)
+                                _ = stream.write(SAVE_LOG + "\n" + LOBBY_MAP_LOG + "\n")
+                        else:
+                            clock[0] = approved.observation_seconds
+                            if ending == "expired poll":
+                                raise subprocess.TimeoutExpired(list(args), timeout)
+                    return docker([args[0], *args[3:]], timeout, check)
+
+                def advance(seconds: float) -> None:
+                    clock[0] += seconds
+
+                with (patch.object(reference_intake, "verify_local_dockerd") as verify_daemon,
+                      patch("tools.run_reference_offline.command", new=on_socket),
+                      patch("tools.run_reference_connected.available_memory", return_value=4 * 1024**3),
+                      patch("tools.run_reference_connected.shutil.disk_usage", new=disk_space),
+                      patch("tools.run_reference_connected.time.monotonic", side_effect=lambda: clock[0]),
+                      patch("tools.run_reference_connected.time.sleep", new=advance)):
+                    result = observe(approved, run, NAME, TOKEN, ["docker", "run"])
+                verify_daemon.assert_called_once_with()
+                self.assertEqual(poll_times, [0.0, 5.0])
+                self.assertEqual(result["prospect_mode"], "load")
+                self.assertIs(result["prospect_file_loaded"], True)
+                expected_end = "lobby" if ending == "lobby" else "deadline"
+                self.assertEqual(result["ended"], expected_end)
+                self.assertIs(result["log_observation_complete"], True)
+                observations = json_object(parse_json((run / "observed.json").read_text()))
+                self.assertEqual(observations["prospect_mode"], "load")
+                self.assertIs(observations["prospect_file_loaded"], True)
+                self.assertEqual(observations["ended"], expected_end)
+                self.assertIs(observations["log_observation_complete"], True)
+                self.assertIs(json_object(parse_json((run / "cleanup.json").read_text()))["removed"], True)
+                self.assertIn(["docker", "rm", "--force", "a" * 64], docker.calls)
+
+    def test_log_observation_reads_busy_logs_in_bounded_polls(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory).resolve() / "server.log"
+            progress = "LogWorld: Authored progress\n" * 7
+            _ = log.write_text("\n".join((PROSPECT_LOAD_LOG, progress + SAVE_LOG, LOBBY_MAP_LOG, "")))
+            observation = LogObservation(ProspectEvents(create=False))
+            with patch("tools.run_reference_connected.LOG_READ_BYTES", new=128):
+                first = observation.poll(log)
+                self.assertTrue(first.loaded)
+                self.assertFalse(first.lobby)
+                self.assertFalse(observation.complete)
+                second = observation.poll(log)
+                self.assertFalse(second.lobby)
+                self.assertFalse(observation.complete)
+                third = observation.poll(log)
+                self.assertTrue(third.loaded)
+                self.assertTrue(third.lobby)
+                self.assertTrue(observation.complete)
+
+    def test_create_log_observation_handles_cr_and_split_crlf(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory).resolve() / "server.log"
+            for separator in (b"\r", b"\r\n"):
+                with self.subTest(separator=separator):
+                    prefix = separator.join((LOBBY_MAP_LOG.encode(), WORLD_MAP_LOG.encode()))
+                    _ = log.write_bytes(prefix + separator + separator.join((SAVE_LOG.encode(), LOBBY_MAP_LOG.encode())))
+                    observation = LogObservation(ProspectEvents(create=True))
+                    # The first poll ends immediately after the separator's CR.
+                    with patch("tools.run_reference_connected.LOG_READ_BYTES", new=len(prefix) + 1):
+                        world = observation.poll(log)
+                        self.assertEqual(world.map_loaded, "/Game/Maps/AuthoredWorld")
+                        self.assertFalse(world.lobby)
+                        self.assertFalse(observation.complete)
+                        lobby = observation.poll(log)
+                        self.assertEqual(lobby.map_loaded, "/Game/Maps/AuthoredWorld")
+                        self.assertTrue(lobby.lobby)
+                        self.assertTrue(observation.complete)
 
     def test_create_observation_records_lobby_end_and_cleans_up_through_local_daemon(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

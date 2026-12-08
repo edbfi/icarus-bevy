@@ -36,8 +36,10 @@ For the independent server, see the [protected native entry trial](protected-nat
    prints credentials; stops on departure/save/lobby reload/deadline.
    Registration: Steam `GetServersAtAddress`.
    `connection_method: "direct"` advertises Direct/uses `IpNetDriver` (F-1005).
-   Before inviting the player, verify the expected password-protected listing
-   and the UDP 17777 stateless challenge after the prospect starts. `capture_image` (`tools/capture.Dockerfile`),
+   Once the log shows the prospect has started, verify the expected password-protected
+   listing and request a stateless challenge on the game port, UDP 17777.
+   Keep the invitation on hold until that port answers, even if the listing and
+   map log look correct. `capture_image` (`tools/capture.Dockerfile`),
    `capture_max_bytes`: both ports → `capture/game.pcap`;
    `examples/a2s_query`: `127.0.0.1:27015`.
 4. Icarus → world's character → **Join Session** → dedicated servers →
@@ -93,13 +95,22 @@ Allow time for a cold start, readiness checks, the join and closure.
 - shutdown_if_empty_seconds: 30
 ```
 
+For a placement trial with capture disabled, RocketWerkz documented an Escape-menu
+button for copying the player's coordinates in Week 147 (REF-038). Check that the
+pinned client offers the control. Once the player stands still on clear natural
+ground, record the map, build and copied location privately. Confirm the units,
+axes and height reference before using the point for native entry.
+
 During an active creation run, a stdout line with `non_lobby_map_loaded`
 signals that the operator can check the expected map, listing and UDP
 challenge before inviting the player. A map first seen at exit, lobby return
 or the deadline can appear only in the receipt. If stopping a capped capture
 crosses the deadline, the receipt retains the last pre-cleanup observation.
 The `observed.json` receipt records the map and whether observation ended at
-lobby return, exit or the deadline. `save-outputs.json` records the resulting
+lobby return, exit or the deadline. Check `log_observation_complete` before
+interpreting an absent marker. A false value means the launcher could not
+establish coverage through the last observation, for example after log
+rotation or a backlog at cutoff. `save-outputs.json` records the resulting
 named JSON by relative path, byte size and hash when present. Authored sessions
 verified the launch settings, deadline receipts and cleanup (F-1368,
 N-040). Stock prospect creation, client entry and save usability await a live trial.
