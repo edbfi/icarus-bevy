@@ -1797,13 +1797,7 @@ pub struct PawnTables {
 /// holds (inventories and stats only for a pawn with inventories); an
 /// authored profile lacking a table one of them reads is refused here.
 pub fn pawn_tables(mut tables: Option<&mut DataTables>) -> Result<PawnTables> {
-    let mut out = PawnTables {
-        content: pawn_content(tables.as_deref_mut())?,
-        item_rows: None,
-        inventory_restore: None,
-        modifier_restore: None,
-        stat_restore: None,
-    };
+    let mut out = PawnTables::opening(tables.as_deref_mut())?;
     let Some(tables) = tables.filter(|tables| tables.has_table(ITEMS_STATIC_TABLE)) else {
         return Ok(out);
     };
@@ -1840,6 +1834,16 @@ pub fn pawn_tables(mut tables: Option<&mut DataTables>) -> Result<PawnTables> {
 }
 
 impl PawnTables {
+    fn opening(tables: Option<&mut DataTables>) -> Result<Self> {
+        Ok(Self {
+            content: pawn_content(tables)?,
+            item_rows: None,
+            inventory_restore: None,
+            modifier_restore: None,
+            stat_restore: None,
+        })
+    }
+
     /// How many stat pairs the pawn open carries: 0 without tables.
     pub fn stat_count(&self) -> usize {
         self.content
@@ -2033,13 +2037,14 @@ pub fn prepare_session(
     network: &NetworkConfig,
     config: PeerLabConfig,
 ) -> Result<Option<PreparedSession>> {
-    prepare_session_with_catalog(network, config, None)
+    prepare_session_with_catalog(network, config, None, PawnRestore::Legacy)
 }
 
 fn prepare_session_with_catalog(
     network: &NetworkConfig,
     config: PeerLabConfig,
     official: Option<&Path>,
+    pawn_restore: PawnRestore,
 ) -> Result<Option<PreparedSession>> {
     ensure!(
         !network.authored_controller_leave,
@@ -2079,7 +2084,7 @@ fn prepare_session_with_catalog(
         network.player_persistence.is_none(),
         "player persistence requires prepare_run, which prepares the player store"
     );
-    let mut session = prepare_session_inputs(network, config, profile, tables)?;
+    let mut session = prepare_session_inputs(network, config, profile, tables, pawn_restore)?;
     if let Some(session) = &mut session {
         session.installed_catalog = installed_catalog;
     }
@@ -2418,7 +2423,7 @@ pub fn prepare_run_with_tick_hz(
     config: PeerLabConfig,
     tick_hz: u32,
 ) -> Result<(Option<PreparedSession>, Option<PreparedPlayers>)> {
-    prepare_run_with_catalog(network, config, tick_hz, None)
+    prepare_run_with_catalog(network, config, tick_hz, None, PawnRestore::Legacy)
 }
 
 /// Prepare the runtime without binding listeners or writing stores. An
@@ -2432,7 +2437,35 @@ pub fn prepare_run_in_data_dir(
     data_dir: &Path,
 ) -> Result<(Option<PreparedSession>, Option<PreparedPlayers>)> {
     let official = data_dir.join(OFFICIAL_DIR);
-    prepare_run_with_catalog(network, config, tick_hz, Some(official.as_path()))
+    prepare_run_with_catalog(
+        network,
+        config,
+        tick_hz,
+        Some(&official),
+        PawnRestore::Legacy,
+    )
+}
+
+/// Prepare CLI startup or entry preflight. The CLI refuses preserved worlds
+/// when hosting, so those sessions only need the pawn opening tables.
+pub fn prepare_cli_run_in_data_dir(
+    network: &NetworkConfig,
+    config: PeerLabConfig,
+    tick_hz: u32,
+    data_dir: &Path,
+) -> Result<(Option<PreparedSession>, Option<PreparedPlayers>)> {
+    let official = data_dir.join(OFFICIAL_DIR);
+    let pawn_restore = if network.hosting.is_some() {
+        PawnRestore::OpeningOnly
+    } else {
+        PawnRestore::Legacy
+    };
+    prepare_run_with_catalog(network, config, tick_hz, Some(&official), pawn_restore)
+}
+
+enum PawnRestore {
+    Legacy,
+    OpeningOnly,
 }
 
 fn default_installed_catalog<'a>(
@@ -2453,6 +2486,7 @@ fn prepare_run_with_catalog(
     config: PeerLabConfig,
     tick_hz: u32,
     official: Option<&Path>,
+    pawn_restore: PawnRestore,
 ) -> Result<(Option<PreparedSession>, Option<PreparedPlayers>)> {
     ensure!(
         (1..=240).contains(&tick_hz),
@@ -2480,7 +2514,7 @@ fn prepare_run_with_catalog(
     }
     if network.player_persistence.is_none() {
         return Ok((
-            prepare_session_with_catalog(network, config, official)?,
+            prepare_session_with_catalog(network, config, official, pawn_restore)?,
             None,
         ));
     }
@@ -2595,8 +2629,16 @@ fn prepare_run_with_catalog(
         release: profile.pin.clone(),
     };
     let session = if network.enabled {
-        let mut session = prepare_session_inputs(network, config, Some(profile), Some(tables))?
-            .context("player session missing")?;
+        // Checkpoint sessions rejoin from the native registry. They skip
+        // legacy returning-pawn restore when finalising the player.
+        let mut session = prepare_session_inputs(
+            network,
+            config,
+            Some(profile),
+            Some(tables),
+            PawnRestore::OpeningOnly,
+        )?
+        .context("player session missing")?;
         session.installed_catalog = installed_catalog;
         session
             .bound
@@ -2748,6 +2790,7 @@ fn prepare_session_inputs(
     mut config: PeerLabConfig,
     profile: Option<ReleaseProfile>,
     mut tables: Option<DataTables>,
+    pawn_restore: PawnRestore,
 ) -> Result<Option<PreparedSession>> {
     if let Some(profile) = &profile {
         config = config.with_release_profile(profile);
@@ -2826,7 +2869,13 @@ fn prepare_session_inputs(
             .context("compose the pawn open plan")?,
         _ => None,
     }
-    .map(|pawn| anyhow::Ok((pawn, pawn_tables(tables.as_mut())?)))
+    .map(|pawn| {
+        let tables = match pawn_restore {
+            PawnRestore::Legacy => pawn_tables(tables.as_mut())?,
+            PawnRestore::OpeningOnly => PawnTables::opening(tables.as_mut())?,
+        };
+        anyhow::Ok((pawn, tables))
+    })
     .transpose()?;
     // Prepare release plans before acquiring the session socket.
     let player_state = match (&profile, &config.admission) {
@@ -3406,8 +3455,8 @@ mod authored_preparation_tests {
         assert!(prepare(&network).is_err());
     }
 
-    /// The option reaches the lab only through live preparation: after the
-    /// checkpoints and the pawn open it depends on.
+    /// Live preparation opens checkpoints and the pawn before enabling
+    /// projection, even with row identities for unused modifier restore.
     #[test]
     fn inventory_projection_reaches_the_lab_through_live_preparation() {
         use crate::pak_writer::{fresh_join_pak_with, table_json};
@@ -3423,6 +3472,10 @@ mod authored_preparation_tests {
                 (
                     "Prospects/D_ProspectList.json",
                     table_json(&["AuthoredWorkshop"]),
+                ),
+                (
+                    "Modifiers/D_ModifierStates.json",
+                    table_json(&["Overburdened"]),
                 ),
             ]),
         )
