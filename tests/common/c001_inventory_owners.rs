@@ -125,44 +125,52 @@ pub fn fixture() -> Fixture {
     fixture_variant(0)
 }
 pub fn fixture_variant(variant: u8) -> Fixture {
-    let mut scalar = scalar::fixture_variant(variant);
+    fixture_with_empty_owner(variant, false)
+}
+
+pub fn fixture_with_empty_owner(variant: u8, empty_owner: bool) -> Fixture {
+    let mut scalar = scalar::fixture_with_mixed_classes(variant, empty_owner);
     let lifecycle_batch = scalar.initial_batch();
-    let inventory_contracts = CompiledInventoryContractsV1::compile(
-        InventoryContractsV1 {
-            format: 1,
-            native_catalog_id: scalar.catalog.identity().into(),
-            native_map: "map".into(),
-            items: vec![
-                ItemDefinitionV1 {
-                    key: "apple".into(),
-                    stack_limit: 100,
-                },
-                ItemDefinitionV1 {
-                    key: "stone".into(),
-                    stack_limit: 100,
-                },
-            ],
-            classes: vec![InventoryOwnerClassV1 {
-                native_class: "crate".into(),
-                inventories: [("zero", 0, true), ("bag", 2, false)]
-                    .into_iter()
-                    .map(|(key, initial_slots, force)| InventoryDefinitionV1 {
-                        key: key.into(),
-                        initial_slots,
-                        force_add_when_zero: force,
-                        overflow_limit: 4,
-                        slot_rules: (0..3)
-                            .map(|_| SlotRuleV1 {
-                                allowed_items: vec!["stone".into(), "apple".into()],
-                            })
-                            .collect(),
-                    })
-                    .collect(),
-            }],
-        },
-        &scalar.catalog,
-    )
-    .unwrap();
+    let mut inventory_definition = InventoryContractsV1 {
+        format: 1,
+        native_catalog_id: scalar.catalog.identity().into(),
+        native_map: "map".into(),
+        items: vec![
+            ItemDefinitionV1 {
+                key: "apple".into(),
+                stack_limit: 100,
+            },
+            ItemDefinitionV1 {
+                key: "stone".into(),
+                stack_limit: 100,
+            },
+        ],
+        classes: vec![InventoryOwnerClassV1 {
+            native_class: "crate".into(),
+            inventories: [("zero", 0, true), ("bag", 2, false)]
+                .into_iter()
+                .map(|(key, initial_slots, force)| InventoryDefinitionV1 {
+                    key: key.into(),
+                    initial_slots,
+                    force_add_when_zero: force,
+                    overflow_limit: 4,
+                    slot_rules: (0..3)
+                        .map(|_| SlotRuleV1 {
+                            allowed_items: vec!["stone".into(), "apple".into()],
+                        })
+                        .collect(),
+                })
+                .collect(),
+        }],
+    };
+    if empty_owner {
+        inventory_definition.classes.push(InventoryOwnerClassV1 {
+            native_class: "lever".into(),
+            inventories: vec![],
+        });
+    }
+    let inventory_contracts =
+        CompiledInventoryContractsV1::compile(inventory_definition, &scalar.catalog).unwrap();
     let row = vec![0xd804, 74];
     let second = units("AuthoredSecondRow");
     for (i, owner) in scalar.owners.iter_mut().enumerate() {
@@ -178,6 +186,7 @@ pub fn fixture_variant(variant: u8) -> Fixture {
                 ),
                 source::inventory_fields(&units("SourceBag"), &[source::item_fields(&row, 0, 32)]),
             ],
+            1 if empty_owner => vec![],
             // Both explicit empty inventories must still be admitted and covered.
             1 => vec![
                 source::inventory_fields(&units("SourceBag"), &[]),
@@ -223,16 +232,20 @@ pub fn fixture_variant(variant: u8) -> Fixture {
             .rev()
             .map(|b| C001InventoryOwnerBindingV1 {
                 scalar: b.clone(),
-                inventories: vec![
-                    InventorySourceBindingV1 {
-                        source_key: units("SourceZero"),
-                        inventory: "zero".into(),
-                    },
-                    InventorySourceBindingV1 {
-                        source_key: units("SourceBag"),
-                        inventory: "bag".into(),
-                    },
-                ],
+                inventories: if empty_owner && b.owner.native_class == "lever" {
+                    vec![]
+                } else {
+                    vec![
+                        InventorySourceBindingV1 {
+                            source_key: units("SourceZero"),
+                            inventory: "zero".into(),
+                        },
+                        InventorySourceBindingV1 {
+                            source_key: units("SourceBag"),
+                            inventory: "bag".into(),
+                        },
+                    ]
+                },
             })
             .collect(),
     })

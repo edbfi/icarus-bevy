@@ -582,7 +582,7 @@ fn inventories(
     index: usize,
     budget: &mut Budget,
 ) -> SemanticResult<Vec<SourceInventoryV1>> {
-    let array = struct_array(p, &layout.inventories, 1, MAX_INVENTORIES, index)?;
+    let array = struct_array(p, &layout.inventories, 0, MAX_INVENTORIES, index)?;
     let mut inventories: Vec<SourceInventoryV1> = Vec::with_capacity(array.elements().len());
     for element in array.elements() {
         check(

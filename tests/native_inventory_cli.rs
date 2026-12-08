@@ -11,7 +11,7 @@ use icarus_bevy::{
         prepare_c001_inventory_owner_import, publish_new_c001_inventory_owner_import,
     },
     native_import::{SemanticImportCategory, SemanticImportError},
-    native_inventory::{InventoryStateV1, StackV1},
+    native_inventory::{CompiledInventoryContractsV1, InventoryStateV1, StackV1},
     native_lifecycle::RestoreDisposition,
     persistence::SnapshotStore,
     preservation::is_sidecar_name,
@@ -48,6 +48,11 @@ fn write_json(path: &Path, value: &impl serde::Serialize) {
 
 fn inputs(root: &Path) -> fixture::Fixture {
     let fixture = fixture::fixture();
+    write_inputs(root, &fixture);
+    fixture
+}
+
+fn write_inputs(root: &Path, fixture: &fixture::Fixture) {
     fs::write(root.join("source.json"), &fixture.envelope).unwrap();
     write_json(&root.join("catalog.json"), fixture.catalog.definition());
     write_json(&root.join("bindings.json"), fixture.bindings.definition());
@@ -72,7 +77,6 @@ fn inputs(root: &Path) -> fixture::Fixture {
             .unwrap()
             .definition,
     );
-    fixture
 }
 
 fn command(root: &Path, dry_run: bool, relationships: bool) -> Command {
@@ -187,7 +191,14 @@ fn report(output: &Output, fixture: &fixture::Fixture, dry_run: bool) -> Value {
     assert_eq!(report["inspection"]["world_imported"], false);
     assert_eq!(report["inspection"]["gameplay_ready"], false);
     assert_eq!(report["inspection"]["owners"], 3);
-    assert_eq!(report["inspection"]["inventories"], 6);
+    let expected_inventories: usize = fixture
+        .bindings
+        .definition()
+        .owners
+        .iter()
+        .map(|owner| owner.inventories.len())
+        .sum();
+    assert_eq!(report["inspection"]["inventories"], expected_inventories);
     assert_eq!(report["inspection"]["stacks"], 4);
     assert_eq!(report["inspection"]["deferred_stacks"], 1);
     assert_eq!(report["inspection"]["payload_bytes"], fixture.payload.len());
@@ -234,7 +245,7 @@ fn stack(stack: &StackV1, id: u64, item: &str, count: u32) {
     assert_eq!(stack.count, count);
 }
 
-fn complete_state(snapshot: &WorldSnapshot, fixture: &fixture::Fixture) {
+fn complete_state(snapshot: &WorldSnapshot, fixture: &fixture::Fixture, empty_owner: bool) {
     assert_eq!(snapshot.schema_version, 10);
     let state = snapshot.native_inventories.as_ref().unwrap();
     assert_eq!(state.revision, 1);
@@ -248,7 +259,10 @@ fn complete_state(snapshot: &WorldSnapshot, fixture: &fixture::Fixture) {
             .find(|o| o.owner.id == DomainId(id))
             .unwrap();
         assert_eq!(owner.owner.incarnation, incarnation);
-        assert_eq!(owner.inventories.len(), 2);
+        assert_eq!(
+            owner.inventories.len(),
+            if empty_owner && id == 1 { 0 } else { 2 }
+        );
         let actor = snapshot
             .native_world
             .as_ref()
@@ -258,6 +272,14 @@ fn complete_state(snapshot: &WorldSnapshot, fixture: &fixture::Fixture) {
             .find(|a| a.id == DomainId(id))
             .unwrap();
         assert_eq!(actor.variables, scalar::scalar_pair(enabled, uses));
+        assert_eq!(
+            actor.class,
+            if empty_owner && id == 1 {
+                "lever"
+            } else {
+                "crate"
+            }
+        );
         let slot = snapshot
             .native_lifecycle
             .as_ref()
@@ -281,15 +303,18 @@ fn complete_state(snapshot: &WorldSnapshot, fixture: &fixture::Fixture) {
         assert!(bag.slots[1].is_none());
         assert!(bag.overflow.is_empty());
     }
-    for owner in [1, 2] {
-        let zero = inventory(snapshot, owner, "zero");
+    let zero = inventory(snapshot, 2, "zero");
+    assert!(zero.slots.is_empty());
+    assert!(zero.overflow.is_empty());
+    if !empty_owner {
+        let zero = inventory(snapshot, 1, "zero");
         assert!(zero.slots.is_empty());
         assert!(zero.overflow.is_empty());
+        let empty = inventory(snapshot, 1, "bag");
+        assert_eq!(empty.slots.len(), 2);
+        assert!(empty.slots.iter().all(Option::is_none));
+        assert!(empty.overflow.is_empty());
     }
-    let empty = inventory(snapshot, 1, "bag");
-    assert_eq!(empty.slots.len(), 2);
-    assert!(empty.slots.iter().all(Option::is_none));
-    assert!(empty.overflow.is_empty());
     let metadata = snapshot.native_inventory_owner_import.as_ref().unwrap();
     for disposition in [
         RestoreDisposition::Attached,
@@ -331,9 +356,10 @@ fn complete_state(snapshot: &WorldSnapshot, fixture: &fixture::Fixture) {
 #[test]
 fn complete_cli_fixture_dry_run_publication_autosave_and_reload_without_inputs() {
     let _guard = FIXTURE_LOCK.lock().unwrap();
-    for relationships in [false, true] {
+    for (relationships, empty_owner) in [(false, false), (true, false), (true, true)] {
         let root = tempfile::tempdir().unwrap();
-        let fixture = inputs(root.path());
+        let fixture = fixture::fixture_with_empty_owner(0, empty_owner);
+        write_inputs(root.path(), &fixture);
         let mut expected = fixture.snapshot();
         if !relationships {
             expected.native_relationships = None;
@@ -350,7 +376,7 @@ fn complete_cli_fixture_dry_run_publication_autosave_and_reload_without_inputs()
         let path = root.path().join("world");
         let stored = load(&path);
         assert_eq!(stored, expected);
-        complete_state(&stored, &fixture);
+        complete_state(&stored, &fixture, empty_owner);
         assert_eq!(stored.native_relationships, expected.native_relationships);
         let wire: Value =
             serde_json::from_slice(&fs::read(path.join("snapshot-1.json")).unwrap()).unwrap();
@@ -418,7 +444,7 @@ fn complete_cli_fixture_dry_run_publication_autosave_and_reload_without_inputs()
         expected.tick = 61;
         let loaded = load(&path);
         assert_eq!(loaded, expected);
-        complete_state(&loaded, &fixture);
+        complete_state(&loaded, &fixture, empty_owner);
         let manifest: Value =
             serde_json::from_slice(&fs::read(path.join("manifest.json")).unwrap()).unwrap();
         assert!(manifest["current"]["number"].as_u64().unwrap() >= 3);
@@ -440,6 +466,105 @@ fn complete_cli_fixture_dry_run_publication_autosave_and_reload_without_inputs()
         success(&reload, &fixture);
         expected.tick = 62;
         assert_eq!(load(&path), expected);
+    }
+}
+
+#[test]
+fn malformed_or_mismatched_empty_owner_inventory_never_writes() {
+    let _guard = FIXTURE_LOCK.lock().unwrap();
+    const ARRAY: &str = "AuthoredInventories";
+    for invalid in [
+        "absent",
+        "malformed",
+        "descriptor",
+        "source",
+        "unexpected_inventory",
+        "recipe",
+        "missing_binding_field",
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let mut fixture = fixture::fixture_with_empty_owner(0, true);
+        let expected = match invalid {
+            "absent" => {
+                fixture.owners[1].retain(|tag| tag.name != ARRAY);
+                "field inventory.array, recorder Some(1)"
+            }
+            "malformed" => {
+                source::field(&mut fixture.owners[1], ARRAY)
+                    .payload
+                    .truncate(4);
+                "recorder Some(1)"
+            }
+            "descriptor" => {
+                source::replace(
+                    &mut fixture.owners[1],
+                    ARRAY,
+                    source::array(ARRAY, "InventoryElement", "WrongInventoryRecord", &[]),
+                );
+                "field inventory.shared, recorder Some(1)"
+            }
+            "source" => {
+                source::replace(&mut fixture.owners[2], ARRAY, source::inventory_array(&[]));
+                "field c001_inventory_owners.source, recorder Some(2)"
+            }
+            "unexpected_inventory" => {
+                let inventories = source::field(&mut fixture.owners[2], ARRAY).clone();
+                source::replace(&mut fixture.owners[1], ARRAY, inventories);
+                "field c001_inventory_owners.source, recorder Some(1)"
+            }
+            "missing_binding_field" => "inventory bindings JSON invalid",
+            "recipe" => {
+                let mut contracts = fixture.inventory_contracts.definition().clone();
+                let inventories = contracts.classes[0].inventories.clone();
+                assert_eq!(contracts.classes[1].native_class, "lever");
+                contracts.classes[1].inventories = inventories;
+                fixture.inventory_contracts =
+                    CompiledInventoryContractsV1::compile(contracts, &fixture.catalog).unwrap();
+                "field c001_inventory_owners.declarations, recorder None"
+            }
+            _ => unreachable!(),
+        };
+        fixture.rebuild_source();
+        write_inputs(root.path(), &fixture);
+        if invalid == "recipe" {
+            let mut bindings = fixture.bindings.definition().clone();
+            bindings.native_inventory_contract_id = fixture.inventory_contracts.identity().into();
+            write_json(&root.path().join("bindings.json"), &bindings);
+        } else if invalid == "missing_binding_field" {
+            let mut bindings = serde_json::to_value(fixture.bindings.definition()).unwrap();
+            let owner = bindings["owners"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|owner| owner["inventories"].as_array().is_some_and(Vec::is_empty))
+                .unwrap();
+            owner
+                .as_object_mut()
+                .unwrap()
+                .remove("inventories")
+                .unwrap();
+            write_json(&root.path().join("bindings.json"), &bindings);
+        }
+        let inputs_before = files(root.path());
+        let destination = root.path().join("world");
+        for dry_run in [false, true] {
+            let output = execute(&mut command(root.path(), dry_run, true));
+            output_value_free(&output, &fixture);
+            assert!(!output.status.success(), "{invalid}");
+            assert!(output.stdout.is_empty(), "{invalid}");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(stderr.contains(expected), "{invalid}: {stderr}");
+            assert!(!destination.exists(), "{invalid}");
+            assert_eq!(files(root.path()), inputs_before);
+        }
+        fs::create_dir(&destination).unwrap();
+        fs::write(destination.join("sentinel"), SECRET).unwrap();
+        let destination_before = files(&destination);
+        let output = execute(&mut command(root.path(), false, true));
+        output_value_free(&output, &fixture);
+        assert!(!output.status.success(), "{invalid}");
+        assert!(output.stdout.is_empty(), "{invalid}");
+        assert_eq!(files(&destination), destination_before);
     }
 }
 
