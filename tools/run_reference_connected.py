@@ -69,8 +69,14 @@ GAME_PORT_ENDPOINT = f"127.0.0.1:{GAME_PORT}"
 GAME_PORT_HELPER_BYTES = 64 * 1024**2
 GAME_PORT_OUTPUT_BYTES = 256
 GAME_PORT_CHECK_SECONDS = 5
-# Linux 6.3 UAPI flags not exposed by all supported Python builds.
+# Linux UAPI values from linux/memfd.h and linux/fcntl.h. Some Python builds
+# expose the fcntl syscall wrapper without the seal commands or flags.
 MFD_EXEC = 0x0010
+F_ADD_SEALS = 1024 + 9
+F_SEAL_SEAL = 0x0001
+F_SEAL_SHRINK = 0x0002
+F_SEAL_GROW = 0x0004
+F_SEAL_WRITE = 0x0008
 F_SEAL_EXEC = 0x0020
 MAX_OBSERVATION_SECONDS = 2700
 CLEANUP_SECONDS = 120
@@ -180,7 +186,7 @@ class GamePortCheck:
         raw = self.verified_bytes(case)
         # Pin the checked contents even if the case file is replaced or edited in place.
         flags = os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING
-        seals = fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL
+        seals = F_SEAL_WRITE | F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL
         try:
             writable = os.memfd_create(GAME_PORT_HELPER, flags | MFD_EXEC)
             seals |= F_SEAL_EXEC
@@ -195,7 +201,7 @@ class GamePortCheck:
             with os.fdopen(writable, "wb", closefd=False) as stream:
                 _ = stream.write(raw)
             os.fchmod(writable, 0o500)
-            _ = fcntl.fcntl(writable, fcntl.F_ADD_SEALS, seals)
+            _ = fcntl.fcntl(writable, F_ADD_SEALS, seals)
             fd = os.open(f"/proc/self/fd/{writable}", os.O_RDONLY | os.O_CLOEXEC)
         finally:
             os.close(writable)
@@ -345,6 +351,8 @@ def validate_session(root: Path, args: Arguments, now: datetime.datetime,
     if "game_port_check" in session:
         if not isinstance(prospect, ProspectCreate):
             raise ValueError("game_port_check requires a fresh prospect")
+        if not direct:
+            raise ValueError("game_port_check requires connection_method: direct")
         game_port_check = GamePortCheck.parse(session["game_port_check"])
         scope_fields.update({("game_port_check", "status"): "granted",
                              ("game_port_check", "expected_map"): game_port_check.expected_map,
@@ -577,6 +585,7 @@ def check_game_port(run: Path, check: GamePortCheck, fd: int, deadline: float,
         try:
             local_port = run_game_port_helper(fd, helper_deadline)
         except TimeoutError:
+            # Preserve the timeout result because TimeoutError is an OSError.
             raise
         except (OSError, ValueError):
             pass

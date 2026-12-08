@@ -147,16 +147,20 @@ The checker sends one initial request to the published loopback game port
 (`127.0.0.1:17777`) and waits up to two seconds for a normal challenge.
 It stops before echoing the challenge. Before sharing the password, wait for
 `game_port_ready: true` and verify a successful receipt for the expected map
-in that same, still-active run. The launcher checks that the owned container publishes UDP 17777 on an IPv4
+in that same, still-active run. If the check window closes while the launcher
+writes the receipt, the receipt can show `ready` without the launcher emitting
+`game_port_ready: true`.
+
+The launcher checks that the owned container publishes UDP 17777 on an IPv4
 address covering loopback (127.0.0.1 or 0.0.0.0). A world that has started
-shutdown cannot pass the check. The private
-`game-port-check.json` records the helper digest, endpoint, time, result
-and local UDP port when known. If packet capture is enabled, correlate the
-checker traffic by the receipt time and exclude it from player observations.
-Docker can translate the source port. A failed attempt ends the observation and
-starts cleanup. Also check the protected
-Steam listing, the local query-port response, and the approved player route.
-The game-port receipt establishes only that the local endpoint answered.
+shutdown cannot pass the check. The private `game-port-check.json` records the
+helper digest, endpoint, time, result and local UDP port when known. If packet
+capture is enabled, correlate the checker traffic by the receipt time and
+exclude it from player observations. Docker can translate the source port.
+A failed attempt ends the observation and starts cleanup. Also check the
+protected Steam listing, the local query-port response, and the approved
+player route. The game-port receipt establishes only that the local endpoint
+answered.
 
 ## A: user PC
 

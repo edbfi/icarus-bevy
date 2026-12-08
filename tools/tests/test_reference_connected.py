@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 from typing import final, override
 import unittest
 
@@ -22,7 +23,8 @@ from unittest.mock import patch
 
 from tools import reference_intake
 from tools.run_reference_connected import (CAPTURE_FILE, CAPTURE_FILTER, DIRECT_ENGINE_INI, ENGINE_INI,
-    GAME_PORT, GAME_PORT_HELPER, GAME_PORT_OUTPUT_BYTES, MFD_EXEC, QUERY_PORT, SERVER_LOG,
+    F_SEAL_EXEC, F_SEAL_GROW, F_SEAL_SEAL, F_SEAL_SHRINK, F_SEAL_WRITE, GAME_PORT, GAME_PORT_HELPER,
+    GAME_PORT_OUTPUT_BYTES, MFD_EXEC, QUERY_PORT, SERVER_LOG,
     ApprovedRun, Arguments, GamePortCheck, LogObservation, ProspectCreate, ProspectEvents, capture_launch, observe, prepare_launch,
     prospect_observation, reconcile_capped_capture, record_outputs, reserve_run, returned_to_lobby, run_game_port_helper,
     server_settings, validate_session)
@@ -32,6 +34,7 @@ from tools.tests.kept_install_fixtures import FakeRecords, KeptInstall
 from tools.tests.test_reference_offline import NAME, TOKEN, Clock, DockerFixture, disk_space, inspection
 
 ROOT = Path(__file__).resolve().parents[2]
+F_GET_SEALS = 1024 + 10  # linux/fcntl.h
 CREATE: JsonObject = {"prospect_type": "Outpost006_Olympus", "difficulty": 3, "hardcore": False, "save_name": "Test_01"}
 LOBBY_MAP_LOG = "LogLoad: Took 1.0 seconds to LoadMap(/Game/Maps/DedicatedServerEntry)"
 WORLD_MAP_LOG = "[2026.01.01-00.00.00:123][ 10]LogLoad: Took 5.0 seconds to LoadMap(/Game/Maps/AuthoredWorld)"
@@ -485,6 +488,18 @@ class ConnectedTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "duplicate JSON key"):
                     _ = fixture.approve()
 
+    def test_game_port_check_requires_direct_connection(self) -> None:
+        for method in (None, "default"):
+            with self.subTest(method=method), tempfile.TemporaryDirectory() as directory:
+                fixture = KeptFixture(directory)
+                if method is not None:
+                    fixture.session["connection_method"] = method
+                fixture.authorize_create()
+                _ = fixture.authorize_game_port_check()
+                with (patch("tools.run_reference_connected.accepted_pin", return_value=fixture.kept.build_id),
+                      self.assertRaisesRegex(ValueError, "requires connection_method: direct")):
+                    _ = fixture.approve()
+
     def test_game_port_check_requires_an_exact_fresh_prospect_grant(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             fixture = KeptFixture(directory)
@@ -492,6 +507,7 @@ class ConnectedTests(unittest.TestCase):
             fixture.write({"game_port_check": {"expected_map": GAME_PORT_MAP, "helper_sha256": "a" * 64}})
             with self.assertRaisesRegex(ValueError, "requires a fresh prospect"):
                 _ = fixture.approve()
+            fixture.session["connection_method"] = "direct"
             fixture.authorize_create()
             with patch("tools.run_reference_connected.accepted_pin", return_value=fixture.kept.build_id):
                 self.assertIsNone(fixture.approve().game_port_check)
@@ -529,13 +545,19 @@ class ConnectedTests(unittest.TestCase):
             check = fixture.authorize_game_port_check()
             original_create = os.memfd_create
             writable_fds: list[int] = []
+            extra_seals = 0
 
             def tracked_create(name: str, flags: int) -> int:
+                nonlocal extra_seals
                 fd = original_create(name, flags)
+                if flags & MFD_EXEC:
+                    extra_seals = F_SEAL_EXEC
                 writable_fds.append(fd)
                 return fd
 
+            # Model Python builds that expose the syscall wrapper without seal constants.
             with (patch("tools.run_reference_connected.os.memfd_create", new=tracked_create),
+                  patch("tools.run_reference_connected.fcntl", new=SimpleNamespace(fcntl=fcntl.fcntl)),
                   check.executable(fixture.case) as fd):
                 _ = (fixture.case / GAME_PORT_HELPER).write_bytes(b"changed")
                 self.assertEqual(os.pread(fd, len(HELPER_BYTES), 0), HELPER_BYTES)
@@ -544,7 +566,8 @@ class ConnectedTests(unittest.TestCase):
                     _ = os.fstat(writable_fds[0])
                 self.assertEqual(closed.exception.errno, errno.EBADF)
                 self.assertEqual(fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_ACCMODE, os.O_RDONLY)
-                self.assertTrue(fcntl.fcntl(fd, fcntl.F_GET_SEALS) & fcntl.F_SEAL_WRITE)
+                expected_seals = F_SEAL_WRITE | F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL | extra_seals
+                self.assertEqual(fcntl.fcntl(fd, F_GET_SEALS) & expected_seals, expected_seals)
                 with self.assertRaises(OSError) as read_only:
                     _ = os.pwrite(fd, b"changed", 0)
                 self.assertEqual(read_only.exception.errno, errno.EBADF)
@@ -658,6 +681,8 @@ class ConnectedTests(unittest.TestCase):
     def check_game_port_observation(self, directory: str, mode: str, expected: str | None, attempts: int) -> None:
         fixture = KeptFixture(directory)
         fixture.session.update(observation_seconds=60, run_timeout_seconds=180, shutdown_if_not_joined_seconds=60)
+        if expected is not None:
+            fixture.session["connection_method"] = "direct"
         fixture.authorize_create()
         check = fixture.authorize_game_port_check() if expected is not None else None
         with patch("tools.run_reference_connected.accepted_pin", return_value=fixture.kept.build_id):
