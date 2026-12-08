@@ -162,7 +162,10 @@ In priority order.
    package input and preserved the save and destination (F-1364). An authored
    schema-10 fixture preserved one owner with zero inventory recipes alongside
    two inventory-bearing owners through autosave and reload. An owner missing
-   a required inventory was rejected before publication (N-042, F-1370).
+   a required inventory was rejected before publication (N-042, F-1370). On authored input,
+   projected poses kept their original recorder indices across skipped records.
+   A reopened schema-5 fixture matched both owners’ transforms by recorder
+   index and native actor ID despite reversed placement order (F-1386).
    All-or-nothing import also needs overrides, native owner and subclass bindings, and
    coordinates. Publication stays closed (F-660). See the
    [procedures](runbooks/authored-worlds.md) and costs F-926.
