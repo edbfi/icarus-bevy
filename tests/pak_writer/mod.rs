@@ -25,6 +25,30 @@ pub fn official_install_record(
     })
 }
 
+/// Publish an authored fixture and remove the compatibility pak before use.
+#[allow(dead_code)]
+pub fn install_rows_without_pak(
+    data_dir: &std::path::Path,
+    bytes: &[u8],
+    pin: &icarus_bevy::experimental::release::ReleasePin,
+) -> anyhow::Result<serde_json::Value> {
+    use icarus_bevy::network::{OFFICIAL_DATA_PAK, OFFICIAL_DIR, publish_official_row_catalog};
+    use std::fs;
+
+    let official = data_dir.join(OFFICIAL_DIR);
+    fs::create_dir_all(&official)?;
+    let mut staged = tempfile::NamedTempFile::new_in(&official)?;
+    staged.write_all(bytes)?;
+    let record = publish_official_row_catalog(
+        &official,
+        staged.path(),
+        official_install_record(bytes, pin),
+    )?;
+    assert!(!staged.path().exists());
+    fs::remove_file(official.join(OFFICIAL_DATA_PAK))?;
+    Ok(record)
+}
+
 /// Supply the same authored definitions on both sides of a fixture. This is
 /// test-only and must never be used to turn original gameplay data into a profile.
 #[allow(dead_code)]

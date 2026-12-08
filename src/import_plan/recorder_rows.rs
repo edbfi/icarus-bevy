@@ -1,6 +1,6 @@
 //! Row identities and order for the two recorder fields with a qualified table.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Result, ensure};
 use serde::Deserialize;
@@ -49,8 +49,7 @@ impl RecorderRowTable {
         }
     }
 
-    pub(super) fn for_pak_member(path: &str) -> Option<Self> {
-        let name = path.rsplit('/').next()?.strip_suffix(".json")?;
+    pub(super) fn for_table_name(name: &str) -> Option<Self> {
         match name {
             QUESTS_TABLE => Some(Self::Quests),
             FACTION_MISSIONS_TABLE => Some(Self::FactionMissions),
@@ -91,16 +90,12 @@ impl RecorderRowTable {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum ScopedTableIssue {
-    Unusable,
-    Conflicting,
-}
+pub(super) struct ConflictingTable;
 
 #[derive(Clone, Default)]
 pub(super) struct RecorderRows {
     tables: BTreeMap<RecorderRowTable, OrderedRows>,
-    issues: BTreeMap<RecorderRowTable, ScopedTableIssue>,
+    conflicts: BTreeSet<RecorderRowTable>,
 }
 
 #[derive(Clone)]
@@ -154,34 +149,30 @@ impl RecorderRows {
         Ok(compiled)
     }
 
-    /// Present members without one usable ordered row list block only their
-    /// scoped references. Absence leaves the authored table available.
-    pub(super) fn attach_pak(&mut self, tables: BTreeMap<RecorderRowTable, Option<Vec<String>>>) {
-        for (table, names) in tables {
-            let Some(names) = names else {
-                self.issues
-                    .entry(table)
-                    .or_insert(ScopedTableIssue::Unusable);
-                continue;
-            };
-            let names: Vec<Vec<u16>> = names
-                .into_iter()
-                .map(|name| name.encode_utf16().collect())
-                .collect();
-            if let Some(existing) = self.tables.get(&table) {
-                if existing.names.len() != names.len()
-                    || !existing
-                        .names
-                        .iter()
-                        .zip(&names)
-                        .all(|(left, right)| table.same_row_name(left, right))
-                {
-                    self.issues.insert(table, ScopedTableIssue::Conflicting);
-                }
-            } else {
-                self.tables
-                    .insert(table, OrderedRows::new(table, names, false));
+    pub(super) fn clear_installed(&mut self) {
+        self.tables.retain(|_, rows| rows.authored);
+        self.conflicts.clear();
+    }
+
+    /// Reconcile one verified table with its existing ordered declaration.
+    pub(super) fn attach(&mut self, table: RecorderRowTable, rows: &[String]) {
+        let names: Vec<Vec<u16>> = rows
+            .iter()
+            .map(|name| name.encode_utf16().collect())
+            .collect();
+        if let Some(existing) = self.tables.get(&table) {
+            if existing.names.len() != names.len()
+                || !existing
+                    .names
+                    .iter()
+                    .zip(&names)
+                    .all(|(left, right)| table.same_row_name(left, right))
+            {
+                self.conflicts.insert(table);
             }
+        } else {
+            self.tables
+                .insert(table, OrderedRows::new(table, names, false));
         }
     }
 
@@ -189,9 +180,9 @@ impl RecorderRows {
         &self,
         table: RecorderRowTable,
         name: &[u16],
-    ) -> Result<bool, ScopedTableIssue> {
-        if let Some(&issue) = self.issues.get(&table) {
-            return Err(issue);
+    ) -> Result<bool, ConflictingTable> {
+        if self.conflicts.contains(&table) {
+            return Err(ConflictingTable);
         }
         let Some(rows) = self.tables.get(&table) else {
             return Ok(false);

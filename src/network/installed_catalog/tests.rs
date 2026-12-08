@@ -89,8 +89,29 @@ fn explicit_pak_without_install_metadata_needs_only_directory_search_access() {
     assert_eq!(explicit_rows(&official, &profile).unwrap(), ["Unmanaged"]);
 }
 
-fn exclusive(official: &Path) -> fs::File {
-    fs::File::from(lock_official_data(official, FlockOperation::NonBlockingLockExclusive).unwrap())
+fn exclusive(official: &Path) -> OfficialDataLock {
+    lock_official_data(official, FlockOperation::NonBlockingLockExclusive).unwrap()
+}
+
+#[test]
+fn dropping_official_lock_releases_ownership_with_a_duplicate_open() {
+    let official = tempfile::tempdir().unwrap();
+    let path = official.path();
+    for operation in [
+        FlockOperation::NonBlockingLockShared,
+        FlockOperation::NonBlockingLockExclusive,
+    ] {
+        let owner = lock_official_data(path, operation).unwrap();
+        let inherited = owner.file.try_clone().unwrap();
+        assert!(lock_official_data(path, FlockOperation::NonBlockingLockExclusive).is_err());
+        drop(owner);
+
+        let successor = exclusive(path);
+        drop(inherited);
+        assert!(lock_official_data(path, FlockOperation::NonBlockingLockExclusive).is_err());
+        drop(successor);
+        exclusive(path);
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -151,15 +172,15 @@ fn interrupted_publication_preserves_the_receipt_selected_install_until_commit()
             } = stage_install(&official, &staged, new_source.clone()).unwrap();
             let directory = exclusive(&official);
             if stop < Prepared {
-                reserve_only(&official, &directory, digest, stop == Hardlink).unwrap();
+                reserve_only(&official, &directory.file, digest, stop == Hardlink).unwrap();
             } else {
-                begin_publication(&official, &directory, digest)
+                begin_publication(&official, &directory.file, digest)
                     .unwrap()
                     .unwrap();
             }
             if stop >= Projection {
                 publish_official_file(projection, &official.join(OFFICIAL_ROW_CATALOG)).unwrap();
-                directory.sync_all().unwrap();
+                directory.file.sync_all().unwrap();
             }
             if stop >= Pak {
                 fs::rename(&staged, &pak).unwrap();
@@ -167,7 +188,7 @@ fn interrupted_publication_preserves_the_receipt_selected_install_until_commit()
             }
             if stop == Receipt {
                 publish_official_file(receipt, &official.join(OFFICIAL_INSTALL_RECORD)).unwrap();
-                directory.sync_all().unwrap();
+                directory.file.sync_all().unwrap();
             }
             if matches!(stop, Prepared | Receipt)
                 && let Some(kind) = existing
@@ -217,12 +238,12 @@ fn interrupted_publication_preserves_the_receipt_selected_install_until_commit()
                 fs::write(&staged, &other).unwrap();
                 let alternate = stage_install(&official, &staged, other_source.clone()).unwrap();
                 let directory = exclusive(&official);
-                begin_publication(&official, &directory, alternate.digest)
+                begin_publication(&official, &directory.file, alternate.digest)
                     .unwrap()
                     .unwrap();
                 publish_official_file(alternate.projection, &official.join(OFFICIAL_ROW_CATALOG))
                     .unwrap();
-                directory.sync_all().unwrap();
+                directory.file.sync_all().unwrap();
                 drop(directory);
                 old_visible();
                 let directory = exclusive(&official);
@@ -245,7 +266,7 @@ fn interrupted_publication_preserves_the_receipt_selected_install_until_commit()
                         &official.join(OFFICIAL_INSTALL_RECORD),
                     )
                     .unwrap();
-                    directory.sync_all().unwrap();
+                    directory.file.sync_all().unwrap();
                     drop(directory);
                     assert_eq!(installed_rows(&official, &new_profile).unwrap(), ["Other"]);
                     assert_eq!(explicit_rows(&official, &new_profile).unwrap(), ["Other"]);
@@ -457,13 +478,13 @@ fn configured_tables_and_player_preparation_select_the_committed_pak() {
     write_install_record(&other_official, &new_source).unwrap();
     let staged_install = stage_install(&official, &staged, new_source).unwrap();
     let directory = exclusive(&official);
-    let transaction = begin_publication(&official, &directory, staged_install.digest).unwrap();
+    let transaction = begin_publication(&official, &directory.file, staged_install.digest).unwrap();
     publish_official_file(
         staged_install.projection,
         &official.join(OFFICIAL_ROW_CATALOG),
     )
     .unwrap();
-    directory.sync_all().unwrap();
+    directory.file.sync_all().unwrap();
     fs::rename(&staged, &published_pak).unwrap();
     sync_parent(&published_pak).unwrap();
     let while_locked = (tables(&network), prepare(&network, &other_data_dir));
@@ -576,7 +597,7 @@ fn configured_tables_and_player_preparation_select_the_committed_pak() {
         &official.join(OFFICIAL_INSTALL_RECORD),
     )
     .unwrap();
-    directory.sync_all().unwrap();
+    directory.file.sync_all().unwrap();
     drop(directory);
     for network in &old_networks {
         assert!(tables(network).is_err());
@@ -587,7 +608,13 @@ fn configured_tables_and_player_preparation_select_the_committed_pak() {
         assert_eq!(prepare(network, &other_data_dir).unwrap(), 0);
     }
     let directory = exclusive(&official);
-    finish_publication(&official, &directory, transaction, staged_install.digest).unwrap();
+    finish_publication(
+        &official,
+        &directory.file,
+        transaction,
+        staged_install.digest,
+    )
+    .unwrap();
 }
 
 #[test]
@@ -607,7 +634,7 @@ fn committed_backup_cleanup_requires_the_linked_inode_even_for_identical_bytes()
     fs::write(&staged, &replacement).unwrap();
     let staged_install = stage_install(&official, &staged, next).unwrap();
     let directory = exclusive(&official);
-    let transaction = begin_publication(&official, &directory, staged_install.digest).unwrap();
+    let transaction = begin_publication(&official, &directory.file, staged_install.digest).unwrap();
     let marker: serde_json::Value =
         serde_json::from_slice(&fs::read(official.join(INSTALL_TRANSACTION)).unwrap()).unwrap();
     let ownership = &marker["phase"]["publishing"]["backups"]["pak"];
@@ -618,7 +645,7 @@ fn committed_backup_cleanup_requires_the_linked_inode_even_for_identical_bytes()
         &official.join(OFFICIAL_ROW_CATALOG),
     )
     .unwrap();
-    directory.sync_all().unwrap();
+    directory.file.sync_all().unwrap();
     let pak = official.join(OFFICIAL_DATA_PAK);
     fs::rename(&staged, &pak).unwrap();
     sync_parent(&pak).unwrap();
@@ -627,13 +654,21 @@ fn committed_backup_cleanup_requires_the_linked_inode_even_for_identical_bytes()
         &official.join(OFFICIAL_INSTALL_RECORD),
     )
     .unwrap();
-    directory.sync_all().unwrap();
+    directory.file.sync_all().unwrap();
 
     let backup = InstalledCatalogKind::Pak.backup_path(&official);
     let preserved = root.path().join("old-pak");
     fs::rename(&backup, &preserved).unwrap();
     fs::copy(&preserved, &backup).unwrap();
-    assert!(finish_publication(&official, &directory, transaction, staged_install.digest).is_err());
+    assert!(
+        finish_publication(
+            &official,
+            &directory.file,
+            transaction,
+            staged_install.digest
+        )
+        .is_err()
+    );
     assert_eq!(fs::read(&backup).unwrap(), initial);
     drop(directory);
     assert_eq!(explicit_rows(&official, &profile).unwrap(), ["Replacement"]);
@@ -693,11 +728,11 @@ fn identical_receipt_can_repair_a_damaged_or_interrupted_install() {
     fs::write(&staged, &other).unwrap();
     let alternate = stage_install(&official, &staged, other_source).unwrap();
     let directory = exclusive(&official);
-    begin_publication(&official, &directory, alternate.digest)
+    begin_publication(&official, &directory.file, alternate.digest)
         .unwrap()
         .unwrap();
     publish_official_file(alternate.projection, &projection).unwrap();
-    directory.sync_all().unwrap();
+    directory.file.sync_all().unwrap();
     drop(directory);
     assert_eq!(installed_rows(&official, &profile).unwrap(), ["Original"]);
 

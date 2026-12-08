@@ -531,15 +531,6 @@ impl DataPak {
         Self::parse_member_rows(&self.read(suffix)?)
     }
 
-    /// Read row names from an exact mount-relative path listed by `members`.
-    pub(crate) fn indexed_member_rows(&mut self, path: &str) -> Result<Option<Vec<String>>> {
-        let entry = *self
-            .members
-            .get(path)
-            .context("data pak member not found")?;
-        Self::parse_member_rows(&self.read_entry(entry)?)
-    }
-
     fn parse_member_rows(bytes: &[u8]) -> Result<Option<Vec<String>>> {
         #[derive(Deserialize)]
         struct Row {

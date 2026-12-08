@@ -126,7 +126,8 @@ use installed_catalog::{
     InstalledCatalog, installation_present, open_configured_data_pak, open_installed_catalog,
 };
 pub(crate) use installed_catalog::{
-    InstalledCatalogKind, prepare_official_directories, validate_official_profile,
+    InstalledCatalogKind, RUNTIME_ROW_TABLES, prepare_official_directories,
+    validate_official_profile,
 };
 pub use installed_catalog::{
     OFFICIAL_DATA_PAK, OFFICIAL_DIR, OFFICIAL_ROW_CATALOG, OFFICIAL_SERVER_APP_ID,

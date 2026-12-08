@@ -13,7 +13,7 @@ use anyhow::{Context, Result, bail, ensure};
 use bevy::time::TimeUpdateStrategy;
 use clap::{Parser, Subcommand};
 use icarus_bevy::{
-    config::{ConfigOptions, ServerConfig},
+    config::{ConfigOptions, NetworkConfig, ServerConfig},
     experimental::release::ReleaseProfile,
     import_plan::ImportIssueReport,
     leave_runtime_proof::PrivateLeaveProof,
@@ -306,10 +306,10 @@ enum Command {
         data_dir: PathBuf,
     },
     /// Plan a native import of a supplied prospect. `--dry-run` prints the
-    /// plan (counts only); without it the import is refused while the plan has
-    /// blockers. `--catalog` resolves references against a native content
-    /// catalog file (empty without it); `--data-pak` also resolves data-row
-    /// references against the official server's data tables (F-898).
+    /// plan. Without it, the command always refuses publication.
+    /// `--catalog` resolves references against a native content
+    /// catalog file. `--installed-data-dir` adds receipt-verified row
+    /// identities for the selected release.
     /// Catalog format 2 scopes paths/tiles to maps and variables to classes.
     /// Nothing is ever written; the destination is not touched.
     ImportSave {
@@ -321,7 +321,13 @@ enum Command {
         dry_run: bool,
         #[arg(long)]
         catalog: Option<PathBuf>,
+        /// Native server data directory containing the installed row catalog.
         #[arg(long)]
+        installed_data_dir: Option<PathBuf>,
+        /// Pin for the installed row catalog. Defaults to config/release.toml.
+        #[arg(long, requires = "installed_data_dir")]
+        release_profile: Option<PathBuf>,
+        #[arg(long, hide = true)]
         data_pak: Option<PathBuf>,
     },
 }
@@ -1054,25 +1060,31 @@ fn execute(cli: Cli) -> Result<()> {
             source,
             dry_run,
             catalog,
+            installed_data_dir,
+            release_profile,
             data_pak,
             ..
         } => {
             use icarus_bevy::import_plan::{ContentCatalog, plan_import};
+            ensure!(
+                data_pak.is_none(),
+                "import-save no longer accepts --data-pak. Run install-official-data with --data-dir DIR, then use --installed-data-dir DIR with the same --release-profile, or supply an independently authored --catalog"
+            );
             let mut catalog = match catalog {
                 Some(path) => ContentCatalog::load(&path)?,
                 None => ContentCatalog::empty(),
             };
-            if let Some(path) = data_pak {
-                let mut pak = icarus_bevy::data_pak::DataPak::open(&path)
-                    .with_context(|| format!("open --data-pak {}", path.display()))?;
-                let (with_rows, tables, skipped) = catalog
-                    .with_data_tables(&mut pak)
-                    .with_context(|| format!("read --data-pak {}", path.display()))?;
-                catalog = with_rows;
-                eprintln!(
-                    "{}",
-                    json!({"event": "data_tables_loaded", "tables": tables, "skipped_members": skipped})
-                );
+            if let Some(data_dir) = installed_data_dir {
+                let profile = network::release_profile(&NetworkConfig {
+                    release_profile: Some(
+                        release_profile.unwrap_or_else(|| "config/release.toml".into()),
+                    ),
+                    ..NetworkConfig::default()
+                })?
+                .context("missing release profile for installed row identities")?;
+                catalog = catalog
+                    .with_installed_row_catalog(&data_dir, &profile)
+                    .with_context(|| format!("load --installed-data-dir {}", data_dir.display()))?;
             }
             let file = open_regular_source(&source)?;
             let plan = plan_import(file, &catalog)?;

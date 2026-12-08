@@ -1,20 +1,23 @@
 #[path = "pak_writer/mod.rs"]
 mod pak_writer;
 
-use std::{fs, io::Write, process::Command};
+use std::{fs, io::Write, path::Path, process::Command};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use flate2::{Compression, write::ZlibEncoder};
 use icarus_bevy::experimental::prospect_info::saved_container_manager;
 use icarus_bevy::experimental::recorders::{lookup_recorder_ctor_defaults, recorder_class_label};
+use icarus_bevy::experimental::release::ReleaseProfile;
 use icarus_bevy::import_candidate::{CandidateLimits, DecodedImportCandidate};
 use icarus_bevy::import_plan::{
     ContainerLinkPlan, ContentCatalog, ContentRole, ImportBlocker, ImportIssueCategory,
     MAX_IMPORT_ISSUES, RoleCount, plan_decoded_import, plan_import, planned_actors,
     planned_actors_from_candidate,
 };
+use icarus_bevy::network::{OFFICIAL_DIR, OFFICIAL_ROW_CATALOG};
 use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
+use sha2::Sha256;
 use tempfile::TempDir;
 
 const ACTOR: &str = "/Script/Icarus.ActorStateRecorderComponent";
@@ -2725,21 +2728,28 @@ fn import_cli_reports_unresolved_prospect_enums_without_writing_or_disclosing_va
     }
 }
 
-/// A pak whose tables name the item row in another case (F-840).
-fn data_pak(root: &TempDir) -> std::path::PathBuf {
-    let path = root.path().join("data.pak");
-    fs::write(
-        &path,
-        pak_writer::official_pak(&[
-            (
-                "Items/D_SecretItems.json",
-                pak_writer::table_json(&["Other", &ROW.to_ascii_lowercase()]),
-            ),
-            ("DataTableMetadata.json", b"{\"Tables\": []}".to_vec()),
-        ]),
+fn import_release_path() -> &'static Path {
+    Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/config/release.toml"))
+}
+
+fn row_profile() -> ReleaseProfile {
+    ReleaseProfile::load(import_release_path()).unwrap()
+}
+
+fn publish_rows(
+    root: &TempDir,
+    profile: &ReleaseProfile,
+    tables: &[(&str, Vec<u8>)],
+) -> anyhow::Result<Value> {
+    let members: Vec<_> = tables
+        .iter()
+        .map(|(name, rows)| (*name, rows.as_slice(), true))
+        .collect();
+    pak_writer::install_rows_without_pak(
+        root.path(),
+        &pak_writer::write_pak(&members),
+        &profile.pin,
     )
-    .unwrap();
-    path
 }
 
 fn recorder_with_fields(class: &str, fields: &[Vec<u8>]) -> Vec<u8> {
@@ -2757,18 +2767,10 @@ fn quest_row_recorders(quest: &str, mission: &str) -> [Vec<u8>; 2] {
     ]
 }
 
-fn write_row_pak(path: &std::path::Path, tables: &[(&str, Vec<u8>)]) {
-    let members: Vec<_> = tables
-        .iter()
-        .map(|(name, rows)| (*name, rows.as_slice(), true))
-        .collect();
-    fs::write(path, pak_writer::write_pak(&members)).unwrap();
-}
-
 #[test]
 fn recorder_rows_require_their_own_tables_and_keep_per_occurrence_counts() {
     let root = TempDir::new().unwrap();
-    let path = root.path().join("rows.pak");
+    let profile = row_profile();
     let lower = ROW.to_ascii_lowercase();
     let [quest, manager] = quest_row_recorders(ROW, ROW);
     let source = envelope(
@@ -2787,7 +2789,7 @@ fn recorder_rows_require_their_own_tables_and_keep_per_occurrence_counts() {
         (Some(lower.as_str()), Some(lower.as_str()), true, false),
         (Some(lower.as_str()), Some(ROW), true, true),
     ] {
-        let mut members = vec![("Items/D_Unrelated.json", pak_writer::table_json(&[ROW]))];
+        let mut members = vec![("Items/D_ItemsStatic.json", pak_writer::table_json(&[ROW]))];
         if let Some(row) = quest_row {
             members.push(("Quests/D_Quests.json", pak_writer::table_json(&[row])));
         }
@@ -2797,12 +2799,12 @@ fn recorder_rows_require_their_own_tables_and_keep_per_occurrence_counts() {
                 pak_writer::table_json(&[row]),
             ));
         }
-        write_row_pak(&path, &members);
-        let mut pak = icarus_bevy::data_pak::DataPak::open(&path).unwrap();
-        let (catalog, tables, skipped) = ContentCatalog::from_references([ROW])
-            .with_data_tables(&mut pak)
+        // Each case uses a new install so the prior receipt never needs its pak.
+        let install = TempDir::new_in(root.path()).unwrap();
+        publish_rows(&install, &profile, &members).unwrap();
+        let catalog = ContentCatalog::from_references([ROW])
+            .with_installed_row_catalog(install.path(), &profile)
             .unwrap();
-        assert_eq!((tables, skipped), (members.len(), 0));
         let plan = plan_import(source.as_slice(), &catalog).unwrap();
         let unmapped = usize::from(!quest_mapped) + usize::from(!mission_mapped);
         assert_eq!(plan.recorders.retained, 3);
@@ -2959,30 +2961,40 @@ fn recorder_rows_apply_first_match_and_native_index_bounds() {
     use icarus_bevy::experimental::rep_layout::ICARUS_ROW_HANDLE_NONE;
 
     let root = TempDir::new().unwrap();
-    let path = root.path().join("bounds.pak");
+    let profile = row_profile();
     let quest_none = usize::from(ICARUS_ROW_HANDLE_NONE);
     let mission_last = usize::from(u8::MAX);
-    let mut quests = vec!["QuestPadding"; quest_none + 1];
-    quests[quest_none - 1] = "LastQuest";
-    quests[quest_none] = "SentinelQuest";
-    let mut missions = vec!["MissionPadding"; mission_last + 2];
-    missions[mission_last] = "LastMission";
-    missions[mission_last + 1] = "OverflowMission";
+    let mut quests: Vec<_> = (0..=quest_none).map(|i| format!("Q{i}")).collect();
+    quests[quest_none - 1] = "LastQuest".into();
+    quests[quest_none] = "SentinelQuest".into();
+    let mut missions: Vec<_> = (0..=mission_last + 1).map(|i| format!("M{i}")).collect();
+    missions[mission_last] = "LastMission".into();
+    missions[mission_last + 1] = "OverflowMission".into();
     for duplicate_at_limit in [false, true] {
         if duplicate_at_limit {
-            quests[7] = "SentinelQuest";
-            quests[quest_none] = "sentinelquest";
-            missions[7] = "OverflowMission";
+            quests[7] = "SentinelQuest".into();
+            quests[quest_none] = "sentinelquest".into();
         }
-        write_row_pak(
-            &path,
+        let install = TempDir::new_in(root.path()).unwrap();
+        let table = |rows: &[String]| {
+            pak_writer::table_json(&rows.iter().map(String::as_str).collect::<Vec<_>>())
+        };
+        publish_rows(
+            &install,
+            &profile,
             &[
-                ("D_Quests.json", pak_writer::table_json(&quests)),
-                ("D_FactionMissions.json", pak_writer::table_json(&missions)),
+                ("D_Quests.json", table(&quests)),
+                ("D_FactionMissions.json", table(&missions)),
             ],
-        );
-        let mut pak = icarus_bevy::data_pak::DataPak::open(&path).unwrap();
-        let (installed, ..) = ContentCatalog::empty().with_data_tables(&mut pak).unwrap();
+        )
+        .unwrap();
+        let installed = ContentCatalog::empty()
+            .with_installed_row_catalog(install.path(), &profile)
+            .unwrap();
+        if duplicate_at_limit {
+            // Authored lists still preserve first exact match for factions.
+            missions[7] = "OverflowMission".into();
+        }
         let authored = ContentCatalog::parse(&format!(
             "format = 1\n[row_tables]\nD_Quests = {}\nD_FactionMissions = {}\n",
             serde_json::to_string(&quests).unwrap(),
@@ -2990,12 +3002,12 @@ fn recorder_rows_apply_first_match_and_native_index_bounds() {
         ))
         .unwrap();
         let boundary_unmapped = usize::from(!duplicate_at_limit);
-        for catalog in [&authored, &installed] {
+        for (catalog, mission_unmapped) in [(&authored, boundary_unmapped), (&installed, 1)] {
             for (quest, mission, unmapped) in [
-                ("questpadding", "MissionPadding", 0),
+                ("q0", "M0", 0),
                 ("LASTQUEST", "LastMission", 0),
                 ("SentinelQuest", "LastMission", boundary_unmapped),
-                ("LastQuest", "OverflowMission", boundary_unmapped),
+                ("LastQuest", "OverflowMission", mission_unmapped),
             ] {
                 let source = envelope(2, &quest_row_recorders(quest, mission));
                 let plan = plan_import(source.as_slice(), catalog).unwrap();
@@ -3072,143 +3084,56 @@ fn recorder_rows_reject_invalid_authored_declarations() {
 }
 
 #[test]
-fn recorder_rows_unusable_pak_tables_only_block_dependent_occurrences() {
-    let root = TempDir::new().unwrap();
-    let path = root.path().join("ambiguous.pak");
-    let root_row = "RootScopedRow";
-    let other_row = "OtherScopedRow";
-    for (table, other, quest, mission) in [
-        ("D_Quests", "D_FactionMissions.json", ROW, other_row),
-        ("D_FactionMissions", "D_Quests.json", other_row, ROW),
+fn recorder_projection_refuses_ambiguous_or_malformed_surveyed_tables() {
+    let profile = row_profile();
+    for table in [
+        "D_Quests.json",
+        "D_FactionMissions.json",
+        "D_ProspectList.json",
     ] {
-        let scoped = envelope(2, &quest_row_recorders(quest, mission));
-        let declarations = format!(
-            "format = 1\n[row_tables]\nD_Quests = ['{quest}']\nD_FactionMissions = ['{mission}']"
-        );
-        let first = format!("A/{table}.json");
-        let second = format!("B/{table}.json");
-        let root_member = format!("{table}.json");
+        let first = format!("A/{table}");
+        let other = format!("B/{table}");
         let rows = pak_writer::table_json(&[ROW]);
-        let root_rows = pak_writer::table_json(&[root_row]);
-        let non_table = b"{}".to_vec();
-        let generic_rows: &[&str] = &[ROW];
-        let root_and_nested_rows: &[&str] = &[root_row, ROW];
-        for (mut members, counts, expected_rows) in [
-            (
-                vec![
-                    (first.as_str(), non_table.clone()),
-                    ("D_Generic.json", rows.clone()),
-                ],
-                (2, 1),
-                generic_rows,
-            ),
-            (
-                vec![(first.as_str(), rows.clone()), (&second, non_table)],
-                (2, 1),
-                generic_rows,
-            ),
-            (
-                vec![(first.as_str(), rows.clone()), (&second, rows.clone())],
-                (3, 0),
-                generic_rows,
-            ),
+        for (members, reason) in [
+            (vec![(first.as_str(), b"{}".to_vec())], "invalid data table"),
             (
                 vec![
                     (first.as_str(), rows.clone()),
-                    (&root_member, root_rows.clone()),
+                    (other.as_str(), rows.clone()),
                 ],
-                (3, 0),
-                root_and_nested_rows,
+                "data pak member is ambiguous",
+            ),
+            (
+                vec![(table, rows.clone()), (first.as_str(), rows.clone())],
+                "data pak member is ambiguous",
+            ),
+            (
+                vec![(table, pak_writer::table_json(&[ROW, ROW]))],
+                "duplicate row names",
             ),
         ] {
-            members.push((other, pak_writer::table_json(&[other_row])));
-            write_row_pak(&path, &members);
-            for catalog in [
-                ContentCatalog::empty(),
-                ContentCatalog::parse(&declarations).unwrap(),
-            ] {
-                let mut pak = icarus_bevy::data_pak::DataPak::open(&path).unwrap();
-                let (catalog, read, skipped) = catalog.with_data_tables(&mut pak).unwrap();
-                assert_eq!((read, skipped), counts);
-                for row in expected_rows {
-                    let generic = envelope(
-                        2,
-                        &[recorder_with_fields(
-                            ACTOR,
-                            &[name_field("ItemRowName", row)],
-                        )],
-                    );
-                    let plan = plan_import(generic.as_slice(), &catalog).unwrap();
-                    assert_eq!(plan.content.roles[&ContentRole::DataRow].references, 1);
-                    assert!(plan.importable, "generic row {row}");
-                }
-                let plan = plan_import(scoped.as_slice(), &catalog).unwrap();
-                assert_eq!(plan.content.roles[&ContentRole::DataRow].references, 2);
-                assert_eq!(
-                    plan.classes["C019"].unmapped_references,
-                    usize::from(table == "D_Quests")
-                );
-                assert_eq!(
-                    plan.classes["C018"].unmapped_references,
-                    usize::from(table == "D_FactionMissions")
-                );
-                assert_eq!(
-                    plan.blockers,
-                    vec![ImportBlocker::UnmappedContent {
-                        distinct: 1,
-                        references: 1,
-                    }]
-                );
-            }
+            let root = TempDir::new().unwrap();
+            let error = publish_rows(&root, &profile, &members).unwrap_err();
+            assert!(format!("{error:#}").contains(reason), "{error:#}");
+            assert!(!root.path().join(OFFICIAL_DIR).join("install.json").exists());
         }
-
-        let malformed = b"{\"Rows\": [".to_vec();
-        for members in [
-            vec![(first.as_str(), malformed.clone())],
-            vec![(first.as_str(), rows.clone()), (&root_member, malformed)],
-        ] {
-            write_row_pak(&path, &members);
-            let mut pak = icarus_bevy::data_pak::DataPak::open(&path).unwrap();
-            let error = ContentCatalog::empty()
-                .with_data_tables(&mut pak)
-                .unwrap_err();
-            assert!(format!("{error:#}").contains("invalid data table member"));
-        }
-
-        let mut unreadable =
-            pak_writer::write_pak(&[(&root_member, &root_rows, false), (&first, &rows, true)]);
-        // Corrupt the first member's header size while leaving its index intact.
-        unreadable[8] ^= 1;
-        fs::write(&path, unreadable).unwrap();
-        let mut pak = icarus_bevy::data_pak::DataPak::open(&path).unwrap();
-        assert_eq!(
-            pak.read(&root_member).unwrap_err().to_string(),
-            "data pak member is ambiguous"
-        );
-        assert_eq!(
-            pak.member_rows(&root_member).unwrap_err().to_string(),
-            "data pak member is ambiguous"
-        );
-        let error = ContentCatalog::empty()
-            .with_data_tables(&mut pak)
-            .unwrap_err();
-        assert!(format!("{error:#}").contains("pak member header disagrees with the index"));
     }
 }
 
 #[test]
-fn recorder_rows_compare_authored_and_pak_order_using_each_tables_lookup() {
+fn recorder_rows_compare_authored_and_installed_order_using_each_tables_lookup() {
     let root = TempDir::new().unwrap();
-    let path = root.path().join("rows.pak");
-    let rows = pak_writer::table_json(&[ROW, "PrivateOther", ROW]);
-    write_row_pak(
-        &path,
+    let profile = row_profile();
+    let rows = pak_writer::table_json(&[ROW, "PrivateOther", "Third"]);
+    publish_rows(
+        &root,
+        &profile,
         &[
             ("D_Quests.json", rows.clone()),
             ("D_FactionMissions.json", rows),
         ],
-    );
-    let mut pak = icarus_bevy::data_pak::DataPak::open(&path).unwrap();
+    )
+    .unwrap();
     let generic = envelope(
         2,
         &[recorder_with_fields(
@@ -3217,9 +3142,9 @@ fn recorder_rows_compare_authored_and_pak_order_using_each_tables_lookup() {
         )],
     );
     let source = envelope(2, &quest_row_recorders(ROW, ROW));
-    let same = format!("'{ROW}', 'PrivateOther', '{ROW}'");
-    let lower = format!("'{}', 'privateother', '{ROW}'", ROW.to_ascii_lowercase());
-    let reversed_order = format!("'PrivateOther', '{ROW}', '{ROW}'");
+    let same = format!("'{ROW}', 'PrivateOther', 'Third'");
+    let lower = format!("'{}', 'privateother', 'Third'", ROW.to_ascii_lowercase());
+    let reversed_order = format!("'PrivateOther', '{ROW}', 'Third'");
     let shorter = format!("'{ROW}', 'PrivateOther'");
     for (quest, mission, quest_conflicts, mission_conflicts) in [
         (&same, &same, false, false),
@@ -3233,7 +3158,9 @@ fn recorder_rows_compare_authored_and_pak_order_using_each_tables_lookup() {
             "format = 1\n[row_tables]\nD_Quests = [{quest}]\nD_FactionMissions = [{mission}]"
         ))
         .unwrap();
-        let (catalog, ..) = catalog.with_data_tables(&mut pak).unwrap();
+        let catalog = catalog
+            .with_installed_row_catalog(root.path(), &profile)
+            .unwrap();
         assert!(
             plan_import(generic.as_slice(), &catalog)
                 .unwrap()
@@ -3268,27 +3195,17 @@ fn recorder_rows_compare_authored_and_pak_order_using_each_tables_lookup() {
 }
 
 #[test]
-fn recorder_rows_import_cli_checks_pak_or_authored_membership_without_writing() {
+fn recorder_rows_import_cli_checks_installed_or_authored_membership_without_writing() {
     let root = TempDir::new().unwrap();
     let source = root.path().join("source.json");
     let destination = root.path().join("world");
     let sentinel = destination.join("sentinel");
-    let pak = root.path().join("rows.pak");
+    let profile = row_profile();
     let catalog = root.path().join("catalog.toml");
     let bytes = envelope(2, &quest_row_recorders(ROW, ROW));
     fs::write(&source, &bytes).unwrap();
     fs::create_dir(&destination).unwrap();
     fs::write(&sentinel, b"prior world").unwrap();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_icarus-server"));
-    command
-        .args(["import-save", "--dry-run", "--source"])
-        .arg(&source)
-        .arg("--destination")
-        .arg(&destination)
-        .arg("--data-pak")
-        .arg(&pak)
-        .arg("--catalog")
-        .arg(&catalog);
     let flat = format!("format = 1\n[references]\ndata_row = [\"{ROW}\"]\n");
     let authored =
         format!("{flat}[row_tables]\nD_Quests = [\"{ROW}\"]\nD_FactionMissions = [\"{ROW}\"]\n");
@@ -3296,7 +3213,7 @@ fn recorder_rows_import_cli_checks_pak_or_authored_membership_without_writing() 
     for (members, declarations, unmapped, conflicts) in [
         (
             vec![("D_Unrelated.json", pak_writer::table_json(&[ROW]))],
-            &flat,
+            Some(&flat),
             2,
             0,
         ),
@@ -3305,7 +3222,7 @@ fn recorder_rows_import_cli_checks_pak_or_authored_membership_without_writing() 
                 ("D_Quests.json", pak_writer::table_json(&[&lower])),
                 ("D_FactionMissions.json", pak_writer::table_json(&[&lower])),
             ],
-            &flat,
+            Some(&flat),
             1,
             0,
         ),
@@ -3314,13 +3231,13 @@ fn recorder_rows_import_cli_checks_pak_or_authored_membership_without_writing() 
                 ("D_Quests.json", pak_writer::table_json(&[&lower])),
                 ("D_FactionMissions.json", pak_writer::table_json(&[ROW])),
             ],
-            &flat,
+            None,
             0,
             0,
         ),
         (
             vec![("D_Unrelated.json", pak_writer::table_json(&[ROW]))],
-            &authored,
+            Some(&authored),
             0,
             0,
         ),
@@ -3329,13 +3246,27 @@ fn recorder_rows_import_cli_checks_pak_or_authored_membership_without_writing() 
                 ("D_Quests.json", pak_writer::table_json(&[&lower])),
                 ("D_FactionMissions.json", pak_writer::table_json(&[&lower])),
             ],
-            &authored,
+            Some(&authored),
             1,
             1,
         ),
     ] {
-        write_row_pak(&pak, &members);
-        fs::write(&catalog, declarations.as_bytes()).unwrap();
+        let install = TempDir::new_in(root.path()).unwrap();
+        publish_rows(&install, &profile, &members).unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_icarus-server"));
+        command
+            .args(["import-save", "--dry-run", "--source"])
+            .arg(&source)
+            .arg("--destination")
+            .arg(&destination)
+            .arg("--installed-data-dir")
+            .arg(install.path())
+            .arg("--release-profile")
+            .arg(import_release_path());
+        if let Some(declarations) = declarations {
+            fs::write(&catalog, declarations.as_bytes()).unwrap();
+            command.arg("--catalog").arg(&catalog);
+        }
         let output = command.output().unwrap();
         assert!(output.status.success(), "{:?}", output.stderr);
         let report: Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -3710,29 +3641,28 @@ fn field_issue_report_caps_repeated_failures_and_keeps_aggregate_counts() {
 #[test]
 fn table_catalog_counts_distinct_rows_and_authored_overlap() {
     let root = TempDir::new().unwrap();
-    let path = root.path().join("counts.pak");
-    fs::write(
-        &path,
-        pak_writer::write_pak(&[
+    let profile = row_profile();
+    publish_rows(
+        &root,
+        &profile,
+        &[
             (
-                "A/D_Rows.json",
-                pak_writer::table_json(&[ROW, "Other", "CASE"]).as_slice(),
-                false,
+                "Items/D_ItemsStatic.json",
+                pak_writer::table_json(&[ROW, "Other", "CASE"]),
             ),
             (
-                "B/D_Rows.json",
-                pak_writer::table_json(&[&ROW.to_ascii_lowercase(), "Other", "case"]).as_slice(),
-                true,
+                "Stats/D_Stats.json",
+                pak_writer::table_json(&[&ROW.to_ascii_lowercase(), "Other", "case"]),
             ),
-        ]),
+        ],
     )
     .unwrap();
-    let mut pak = icarus_bevy::data_pak::DataPak::open(&path).unwrap();
     let empty = ContentCatalog::empty();
     assert!(empty.is_empty());
     assert_eq!(empty.len(), 0);
-    let (catalog, tables, skipped) = empty.with_data_tables(&mut pak).unwrap();
-    assert_eq!((tables, skipped), (2, 0));
+    let catalog = empty
+        .with_installed_row_catalog(root.path(), &profile)
+        .unwrap();
     assert!(!catalog.is_empty());
     assert_eq!(catalog.len(), 3);
     let source =
@@ -3743,7 +3673,9 @@ fn table_catalog_counts_distinct_rows_and_authored_overlap() {
     assert!(format!("{catalog:?}").contains("references: 3"));
 
     // Repeated attachment and rows shared across tables add no references.
-    let (catalog, ..) = catalog.with_data_tables(&mut pak).unwrap();
+    let catalog = catalog
+        .with_installed_row_catalog(root.path(), &profile)
+        .unwrap();
     assert_eq!(catalog.len(), 3);
 
     for authored in [
@@ -3753,15 +3685,17 @@ fn table_catalog_counts_distinct_rows_and_authored_overlap() {
         ))
         .unwrap(),
     ] {
-        let (catalog, ..) = authored.with_data_tables(&mut pak).unwrap();
+        let catalog = authored
+            .with_installed_row_catalog(root.path(), &profile)
+            .unwrap();
         assert_eq!(catalog.len(), 4);
         assert_eq!(plan_import(source.as_slice(), &catalog).unwrap().catalog_references, 4);
     }
 
     // Case-sensitive authored spellings still count separately. A table row
     // covered by either spelling does not add a third entry.
-    let (catalog, ..) = ContentCatalog::from_references(["Case", "CASE"])
-        .with_data_tables(&mut pak)
+    let catalog = ContentCatalog::from_references(["Case", "CASE"])
+        .with_installed_row_catalog(root.path(), &profile)
         .unwrap();
     assert_eq!(catalog.len(), 4);
     let source =
@@ -3774,125 +3708,227 @@ fn table_catalog_counts_distinct_rows_and_authored_overlap() {
     assert!(!plan.importable);
 }
 
-/// Data-row references resolve against the official server's data tables
-/// without case; other roles do not, and non-table members are skipped.
 #[test]
-fn data_rows_resolve_against_the_official_data_tables() {
+fn import_cli_uses_only_surveyed_identity_rows_and_preserves_input_and_destination() {
     let root = TempDir::new().unwrap();
-    let mut pak = icarus_bevy::data_pak::DataPak::open(&data_pak(&root)).unwrap();
-    let (catalog, tables, skipped) = ContentCatalog::parse(&clean_catalog(""))
-        .unwrap()
-        .with_data_tables(&mut pak)
-        .unwrap();
-    // The authored player tables plus the item table; the metadata member
-    // is skipped as not a table.
-    assert_eq!(tables, pak_writer::player_tables().len() + 1);
-    assert_eq!(skipped, 1);
-    let source = envelope(2, &[recorder(ACTOR, &CLEAN)]);
-    let plan = plan_import(source.as_slice(), &catalog).unwrap();
-    assert!(plan.blockers.is_empty(), "{:?}", plan.blockers);
-    assert!(plan.importable);
-    // Without the actor class listed, the table's row does not resolve it.
-    let (catalog, ..) = ContentCatalog::empty().with_data_tables(&mut pak).unwrap();
-    let plan = plan_import(source.as_slice(), &catalog).unwrap();
-    assert_eq!(
-        plan.content.roles[&ContentRole::DataRow].unmapped_distinct,
-        0
-    );
-    assert_eq!(
-        plan.content.roles[&ContentRole::ActorClass].unmapped_distinct,
-        1
-    );
-}
-
-#[test]
-fn import_cli_resolves_data_rows_against_a_data_pak() {
-    let root = TempDir::new().unwrap();
-    let path = root.path().join("authored.json");
-    fs::write(&path, envelope(2, &[recorder(ACTOR, &CLEAN)])).unwrap();
+    let source = root.path().join("source.json");
+    let destination = root.path().join("world");
+    let sentinel = destination.join("sentinel");
     let catalog = root.path().join("catalog.toml");
-    fs::write(&catalog, clean_catalog("")).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_icarus-server"))
-        .args(["import-save", "--dry-run", "--source"])
-        .arg(&path)
-        .arg("--destination")
-        .arg(root.path().join("world"))
-        .arg("--catalog")
-        .arg(&catalog)
-        .arg("--data-pak")
-        .arg(data_pak(&root))
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{:?}", output.stderr);
-    let plan: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(plan["importable"], true);
-    let record: Value = serde_json::from_slice(
-        output
-            .stderr
-            .split(|byte| *byte == b'\n')
-            .find(|line| !line.is_empty())
-            .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(record["event"], "data_tables_loaded");
-    assert_eq!(record["skipped_members"], 1);
-    // A missing pak fails before planning.
-    let output = Command::new(env!("CARGO_BIN_EXE_icarus-server"))
-        .args(["import-save", "--dry-run", "--source"])
-        .arg(&path)
-        .arg("--destination")
-        .arg(root.path().join("world"))
-        .arg("--data-pak")
-        .arg(root.path().join("missing.pak"))
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("--data-pak"));
-}
-
-/// A JSON member that does not parse, or two tables sharing a file name,
-/// fail instead of being skipped: every member is read by its full path.
-#[test]
-fn unreadable_data_table_members_fail_and_shared_names_both_load() {
-    let root = TempDir::new().unwrap();
-    let path = root.path().join("broken.pak");
-    fs::write(
-        &path,
-        pak_writer::write_pak(&[("Items/D_Broken.json", b"{\"Rows\": [".as_slice(), false)]),
-    )
-    .unwrap();
-    let mut pak = icarus_bevy::data_pak::DataPak::open(&path).unwrap();
-    assert!(ContentCatalog::empty().with_data_tables(&mut pak).is_err());
-    let path = root.path().join("shared.pak");
-    fs::write(
-        &path,
-        pak_writer::write_pak(&[
-            (
-                "A/D_Same.json",
-                pak_writer::table_json(&["Other"]).as_slice(),
-                false,
-            ),
-            (
-                "B/D_Same.json",
-                pak_writer::table_json(&[ROW]).as_slice(),
-                true,
-            ),
-        ]),
-    )
-    .unwrap();
-    let mut pak = icarus_bevy::data_pak::DataPak::open(&path).unwrap();
-    let (catalog, tables, skipped) = ContentCatalog::empty().with_data_tables(&mut pak).unwrap();
-    assert_eq!((tables, skipped), (2, 0));
-    let plan = plan_import(envelope(2, &[recorder(ACTOR, &CLEAN)]).as_slice(), &catalog).unwrap();
-    assert_eq!(
-        plan.content.roles[&ContentRole::DataRow].unmapped_distinct,
-        0
+    let prospect = "FixtureProspect";
+    let unsurveyed = "FixtureUnsurveyed";
+    let bytes = envelope_with_prospect_keys(
+        2,
+        &[
+            recorder(ACTOR, &CLEAN),
+            recorder_with_fields(ACTOR, &[name_field("ItemRowName", unsurveyed)]),
+        ],
+        Some(prospect),
+        None,
     );
+    fs::write(&source, &bytes).unwrap();
+    fs::create_dir(&destination).unwrap();
+    fs::write(&sentinel, b"prior world").unwrap();
+    let mut receipt = publish_rows(
+        &root,
+        &row_profile(),
+        &[
+            (
+                "Items/D_ItemsStatic.json",
+                pak_writer::table_json(&[&ROW.to_ascii_lowercase()]),
+            ),
+            (
+                "Prospects/D_ProspectList.json",
+                pak_writer::table_json(&[&prospect.to_ascii_lowercase()]),
+            ),
+            ("D_Unsurveyed.json", pak_writer::table_json(&[unsurveyed])),
+            (
+                "D_Unrelated.json",
+                b"malformed JSON outside the survey".to_vec(),
+            ),
+        ],
+    )
+    .unwrap();
+    let official = root.path().join(OFFICIAL_DIR);
+    let artifact = official.join(OFFICIAL_ROW_CATALOG);
+    let mut projection: Value = serde_json::from_slice(&fs::read(&artifact).unwrap()).unwrap();
+    assert!(projection["tables"].get("D_Unsurveyed").is_none());
+    // Even a well-formed extra table in a digest-matching artifact cannot
+    // extend the installer's survey.
+    projection["tables"]["D_Unsurveyed"] = json!([unsurveyed]);
+    rewrite_row_projection(&artifact, &projection, &mut receipt);
+
+    let run = |installed: bool, args: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_icarus-server"));
+        command
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .args(["import-save", "--source"])
+            .arg(&source)
+            .arg("--destination")
+            .arg(&destination)
+            .arg("--catalog")
+            .arg(&catalog)
+            .args(args);
+        if installed {
+            // Exercise the default release profile as well as the explicit
+            // profile used by the scoped-row CLI test.
+            command.arg("--installed-data-dir").arg(root.path());
+        }
+        let output = command.output().unwrap();
+        for stream in [&output.stdout, &output.stderr] {
+            let text = String::from_utf8_lossy(stream);
+            assert!(!text.contains(ROW) && !text.contains(unsurveyed) && !text.contains(prospect));
+        }
+        assert_eq!(fs::read(&source).unwrap(), bytes);
+        assert_eq!(fs::read(&sentinel).unwrap(), b"prior world");
+        assert_eq!(fs::read_dir(&destination).unwrap().count(), 1);
+        output
+    };
+    let plan = |installed| {
+        let output = run(installed, &["--dry-run"]);
+        assert!(output.status.success(), "{:?}", output.stderr);
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["world_imported"], false);
+        report
+    };
+    fs::write(&catalog, clean_catalog("")).unwrap();
+    assert_eq!(plan(false)["content"]["unmapped_references"], 3);
+    let partial = plan(true);
+    assert_eq!(partial["importable"], false);
+    assert_eq!(
+        partial["blockers"],
+        json!([{"blocker": "unmapped_content", "distinct": 1, "references": 1}])
+    );
+
+    fs::write(
+        &catalog,
+        clean_catalog(&format!("data_row = ['{unsurveyed}']\n")),
+    )
+    .unwrap();
+    let installed = plan(true);
+    assert_eq!(installed["importable"], true);
+    let refused = run(true, &[]);
+    assert!(!refused.status.success());
+    assert!(refused.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("no files were written"));
+
+    fs::write(
+        &catalog,
+        clean_catalog(&format!(
+            "data_row = ['{unsurveyed}', '{ROW}', '{prospect}']\n"
+        )),
+    )
+    .unwrap();
+    assert_eq!(plan(false), installed);
+
+    let legacy = run(false, &["--dry-run", "--data-pak", "never-open-this.pak"]);
+    assert!(!legacy.status.success());
+    assert!(legacy.stdout.is_empty());
+    let error = String::from_utf8_lossy(&legacy.stderr);
+    for guidance in [
+        "--data-pak",
+        "install-official-data",
+        "--installed-data-dir",
+        "--catalog",
+    ] {
+        assert!(error.contains(guidance), "{error}");
+    }
+    assert!(!error.contains("never-open-this.pak"), "{error}");
+}
+
+fn rewrite_row_projection(artifact: &Path, projection: &Value, receipt: &mut Value) {
+    let bytes = serde_json::to_vec(projection).unwrap();
+    receipt["catalog"]["size"] = json!(bytes.len());
+    receipt["catalog"]["sha256"] = json!(icarus_bevy::steam_fetch::hex(&Sha256::digest(&bytes)));
+    fs::write(artifact, bytes).unwrap();
+    fs::write(
+        artifact.with_file_name("install.json"),
+        serde_json::to_vec(receipt).unwrap(),
+    )
+    .unwrap();
 }
 
 #[test]
-fn prospect_pak_resolution_requires_the_prospect_table_for_every_occurrence() {
+fn import_cli_refuses_unverified_installed_rows_before_planning() {
     let root = TempDir::new().unwrap();
+    let profile = row_profile();
+    let source = root.path().join("source.json");
+    let destination = root.path().join("missing-world");
+    let bytes = envelope(2, &quest_row_recorders(ROW, ROW));
+    fs::write(&source, &bytes).unwrap();
+    let mut receipt = publish_rows(
+        &root,
+        &profile,
+        &[("D_Quests.json", pak_writer::table_json(&[ROW]))],
+    )
+    .unwrap();
+    let official = root.path().join(OFFICIAL_DIR);
+    let receipt_path = official.join("install.json");
+    let artifact = official.join(OFFICIAL_ROW_CATALOG);
+    let original = fs::read(&artifact).unwrap();
+    let receipt_bytes = fs::read(&receipt_path).unwrap();
+
+    let rejects = |reason: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_icarus-server"))
+            .args(["import-save", "--dry-run", "--source"])
+            .arg(&source)
+            .arg("--destination")
+            .arg(&destination)
+            .arg("--installed-data-dir")
+            .arg(root.path())
+            .arg("--release-profile")
+            .arg(import_release_path())
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains(reason) && !error.contains(ROW), "{error}");
+        assert_eq!(fs::read(&source).unwrap(), bytes);
+        assert!(!destination.exists());
+    };
+
+    let lock = fs::File::open(&official).unwrap();
+    rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive).unwrap();
+    rejects("lock official data directory");
+    lock.unlock().unwrap();
+    drop(lock);
+
+    fs::remove_file(&receipt_path).unwrap();
+    rejects("read official data install record");
+    fs::write(&receipt_path, b"{").unwrap();
+    rejects("official data install record");
+    let mut stale = receipt.clone();
+    stale["build_id"] = json!(profile.pin.build_id - 1);
+    fs::write(&receipt_path, serde_json::to_vec(&stale).unwrap()).unwrap();
+    rejects("does not match release build");
+    stale = receipt.clone();
+    stale.as_object_mut().unwrap().remove("catalog");
+    fs::write(&receipt_path, serde_json::to_vec(&stale).unwrap()).unwrap();
+    rejects("has no row catalog; refresh with install-official-data");
+    fs::write(&receipt_path, &receipt_bytes).unwrap();
+
+    fs::remove_file(&artifact).unwrap();
+    rejects("open row identity catalog");
+    let mut changed = original.clone();
+    changed[0] = b'[';
+    fs::write(&artifact, changed).unwrap();
+    rejects("SHA-256 differs from its receipt");
+    let mut projection: Value = serde_json::from_slice(&original).unwrap();
+    projection["tables"]
+        .as_object_mut()
+        .unwrap()
+        .remove("D_Quests");
+    rewrite_row_projection(&artifact, &projection, &mut receipt);
+    rejects("lacks surveyed table D_Quests");
+    projection["tables"]["D_Quests"] = json!([{"Name": ROW, "Value": 123}]);
+    rewrite_row_projection(&artifact, &projection, &mut receipt);
+    rejects("row identity catalog JSON");
+}
+
+#[test]
+fn installed_prospect_resolution_requires_its_table_for_every_occurrence() {
+    let profile = row_profile();
     let body = [
         tag("ItemStaticData", "NameProperty", &[0], &fstring(ROW)),
         end(),
@@ -3900,17 +3936,18 @@ fn prospect_pak_resolution_requires_the_prospect_table_for_every_occurrence() {
     ]
     .concat();
     for prospect_table in [false, true] {
-        let path = root.path().join("prospect.pak");
-        let mut members = vec![("Items/D_Unrelated.json", pak_writer::table_json(&[ROW]))];
+        let root = TempDir::new().unwrap();
+        let mut members = vec![("Items/D_ItemsStatic.json", pak_writer::table_json(&[ROW]))];
         if prospect_table {
             members.push((
                 "Prospects/D_ProspectList.json",
                 pak_writer::table_json(&[&ROW.to_ascii_lowercase()]),
             ));
         }
-        fs::write(&path, pak_writer::official_pak(&members)).unwrap();
-        let mut pak = icarus_bevy::data_pak::DataPak::open(&path).unwrap();
-        let (catalog, ..) = ContentCatalog::empty().with_data_tables(&mut pak).unwrap();
+        publish_rows(&root, &profile, &members).unwrap();
+        let catalog = ContentCatalog::empty()
+            .with_installed_row_catalog(root.path(), &profile)
+            .unwrap();
         for version in [1, 2] {
             let source = envelope_with_prospect_keys(
                 version,
@@ -3960,7 +3997,9 @@ fn prospect_pak_resolution_requires_the_prospect_table_for_every_occurrence() {
             let explicit =
                 ContentCatalog::parse(&format!("format = 1\n[references]\n{role} = [\"{ROW}\"]\n"))
                     .unwrap();
-            let (explicit, ..) = explicit.with_data_tables(&mut pak).unwrap();
+            let explicit = explicit
+                .with_installed_row_catalog(root.path(), &profile)
+                .unwrap();
             let source =
                 envelope_with_prospect_keys(2, &[recorder_bytes(ACTOR, &body)], Some(ROW), None);
             assert_eq!(
@@ -3970,29 +4009,13 @@ fn prospect_pak_resolution_requires_the_prospect_table_for_every_occurrence() {
                 prospect_table || role == "data_row"
             );
         }
-        let (any, ..) = ContentCatalog::from_references([ROW])
-            .with_data_tables(&mut pak)
+        let any = ContentCatalog::from_references([ROW])
+            .with_installed_row_catalog(root.path(), &profile)
             .unwrap();
         let source =
             envelope_with_prospect_keys(2, &[recorder_bytes(ACTOR, &body)], Some(ROW), None);
         assert!(plan_import(source.as_slice(), &any).unwrap().importable);
     }
-}
-
-#[test]
-fn ambiguous_prospect_tables_fail_instead_of_unioning_their_rows() {
-    let root = TempDir::new().unwrap();
-    let path = root.path().join("ambiguous.pak");
-    fs::write(
-        &path,
-        pak_writer::official_pak(&[
-            ("A/D_ProspectList.json", pak_writer::table_json(&[ROW])),
-            ("B/D_ProspectList.json", pak_writer::table_json(&["Other"])),
-        ]),
-    )
-    .unwrap();
-    let mut pak = icarus_bevy::data_pak::DataPak::open(&path).unwrap();
-    assert!(ContentCatalog::empty().with_data_tables(&mut pak).is_err());
 }
 
 #[test]
@@ -4127,14 +4150,16 @@ fn root_content_aggregates_occurrences_and_roles_with_recorders() {
 #[test]
 fn generic_root_rows_cannot_overwrite_an_unmapped_prospect_occurrence() {
     let root = TempDir::new().unwrap();
-    let path = root.path().join("root-rows.pak");
-    fs::write(
-        &path,
-        pak_writer::official_pak(&[("Items/D_Unrelated.json", pak_writer::table_json(&[ROW]))]),
+    let profile = row_profile();
+    publish_rows(
+        &root,
+        &profile,
+        &[("Items/D_ItemsStatic.json", pak_writer::table_json(&[ROW]))],
     )
     .unwrap();
-    let mut pak = icarus_bevy::data_pak::DataPak::open(&path).unwrap();
-    let (catalog, ..) = ContentCatalog::empty().with_data_tables(&mut pak).unwrap();
+    let catalog = ContentCatalog::empty()
+        .with_installed_row_catalog(root.path(), &profile)
+        .unwrap();
     let body = [
         tag("ItemStaticData", "NameProperty", &[0], &fstring(ROW)),
         end(),
@@ -4438,19 +4463,19 @@ fn scoped_catalog_rejects_legacy_world_role_bypasses() {
 #[test]
 fn installed_rows_cannot_resolve_scoped_world_references() {
     let root = TempDir::new().unwrap();
-    let path = root.path().join("rows.pak");
-    fs::write(
-        &path,
-        pak_writer::official_pak(&[(
-            "D_Authored.json",
+    let profile = row_profile();
+    publish_rows(
+        &root,
+        &profile,
+        &[(
+            "D_ItemsStatic.json",
             pak_writer::table_json(&["PrivateMissingClass"]),
-        )]),
+        )],
     )
     .unwrap();
-    let mut pak = icarus_bevy::data_pak::DataPak::open(&path).unwrap();
-    let (catalog, ..) = ContentCatalog::parse(SCOPED_CATALOG)
+    let catalog = ContentCatalog::parse(SCOPED_CATALOG)
         .unwrap()
-        .with_data_tables(&mut pak)
+        .with_installed_row_catalog(root.path(), &profile)
         .unwrap();
     let source = envelope_with_root_content(
         2,
