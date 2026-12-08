@@ -1027,30 +1027,45 @@ fn inbound_pawn_positions_observe_only_the_bound_unbased_walking_moves() -> Resu
     );
     assert_eq!(fs::read(whole_output)?, fs::read(&output)?);
 
+    let earlier_close = |sequence| Bunch {
+        header: BunchHeader {
+            reliable_sequence_raw: Some(sequence),
+            ..close.header.clone()
+        },
+        ..close.clone()
+    };
+    let write_reused = |capture: &[Value]| -> Result<()> {
+        write_capture(capture, 9, true)?;
+        let mut selected: Value = serde_json::from_slice(&fs::read(&scope)?)?;
+        selected["open_datagram"] = json!(7);
+        fs::write(&scope, serde_json::to_vec(&selected)?)?;
+        Ok(())
+    };
     let mut reused = unfragmented.clone();
     reused[4] = s2c(100, 16383, vec![actor_open(204, 1021)?])?;
-    reused[5] = s2c(
-        125,
-        0,
-        vec![Bunch {
-            header: BunchHeader {
-                reliable_sequence_raw: Some(1022),
-                ..close.header.clone()
-            },
-            ..close.clone()
-        }],
-    )?;
+    reused[5] = s2c(125, 0, vec![earlier_close(1022)])?;
     reused[6] = s2c(200, 1, vec![opening.clone()])?;
-    write_capture(&reused, 9, true)?;
-    let mut reuse_scope: Value = serde_json::from_slice(&fs::read(&scope)?)?;
-    reuse_scope["open_datagram"] = json!(7);
-    fs::write(&scope, serde_json::to_vec(&reuse_scope)?)?;
+    write_reused(&reused)?;
     let reused_output = root.path().join("reused-channel.jsonl");
     assert_eq!(
         decoder::run_cli_in(args(&reused_output), root.path())?,
         summary
     );
     assert_eq!(fs::read(reused_output)?, fs::read(&output)?);
+
+    // A retransmitted close belongs to the first actor, even after another opens.
+    let mut overlapping = reused.clone();
+    overlapping[4] = s2c(
+        100,
+        16383,
+        vec![actor_open(204, 1020)?, earlier_close(1021)],
+    )?;
+    overlapping[5] = s2c(125, 0, vec![actor_open(206, 1022)?, earlier_close(1021)])?;
+    write_reused(&overlapping)?;
+    reject(
+        "stale-prior-close.jsonl",
+        "previous pawn channel lifetime still open",
+    )?;
 
     let mut one_bit = BitWriter::new();
     one_bit.write_bit(false);
@@ -1068,6 +1083,29 @@ fn inbound_pawn_positions_observe_only_the_bound_unbased_walking_moves() -> Resu
     reject(
         "conflicting-continuation.jsonl",
         "ambiguous pawn channel opening",
+    )?;
+
+    let ordinary = |sequence| Bunch {
+        header: header(Some(sequence)),
+        payload: Payload::from_writer(BitWriter::new()),
+    };
+    let mut skipped_reliables = rows.clone();
+    skipped_reliables[9] = s2c(
+        450,
+        3,
+        vec![
+            ordinary(500),
+            ordinary(600),
+            Bunch {
+                payload: one_bit.clone(),
+                ..open_final.clone()
+            },
+        ],
+    )?;
+    write_capture(&skipped_reliables, 9, true)?;
+    reject(
+        "missing-reliable.jsonl",
+        "pawn channel reliable sequence gap",
     )?;
 
     let mut malformed = rows.clone();

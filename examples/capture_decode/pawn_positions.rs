@@ -1,5 +1,6 @@
 //! Offline walking observations from one scoped peer's timed UDP datagrams.
 use std::{
+    collections::VecDeque,
     ffi::OsStr,
     fs::{self, File},
     io::{Read, Write},
@@ -20,7 +21,8 @@ use icarus_bevy::experimental::{
     release::ENGINE_NETWORK_VERSION,
     rep_layout::RepLayoutCodec,
     sequencing::{
-        PartialBunchReassembler, PartialReceive, SEQUENCE_MASK, reconstruct_reliable_sequence,
+        PartialBunchReassembler, PartialReceive, RELIABLE_HALF_RANGE, SEQUENCE_MASK,
+        reconstruct_reliable_sequence,
     },
     session_open::ACTOR_CHANNEL_NAME_INDEX,
 };
@@ -187,8 +189,7 @@ struct Decoder<'a> {
     channel: PawnChannel,
     prior_channel_open: bool,
     opening: PartialBunchReassembler,
-    opening_fragments: Vec<Bunch>,
-    last_server_reliable: Option<u32>,
+    server_reliables: VecDeque<Bunch>,
     possession_anchor_seen: bool,
     observation_end_seen: bool,
     selected_bunches: usize,
@@ -226,6 +227,13 @@ impl Decoder<'_> {
             let channel = bunch.header.channel_index;
             let selected_index = channel == self.scope.pawn_channel;
             let in_lifetime = ordinal >= self.scope.open_datagram;
+            if selected_index
+                && receiver == Receiver::Client
+                && bunch.header.reliable
+                && self.server_resend(&bunch)?
+            {
+                continue;
+            }
             ensure!(
                 !bunch.header.close || (channel != 0 && !(selected_index && in_lifetime)),
                 "pawn or connection closed during observation"
@@ -266,6 +274,36 @@ impl Decoder<'_> {
         Ok(())
     }
 
+    /// Classify each server reliable on this channel before applying lifetime
+    /// transitions. A 10-bit sequence distinguishes only half a cycle of history.
+    fn server_resend(&mut self, bunch: &Bunch) -> Result<bool> {
+        let raw = bunch
+            .header
+            .reliable_sequence_raw
+            .context("missing pawn reliable sequence")?;
+        if let Some(last) = self
+            .server_reliables
+            .back()
+            .and_then(|b| b.header.reliable_sequence_raw)
+        {
+            let distance = reconstruct_reliable_sequence(raw, last)? - i64::from(last);
+            if distance <= 0 {
+                let age = usize::try_from(-distance)?;
+                ensure!(
+                    self.server_reliables.iter().rev().nth(age) == Some(bunch),
+                    "unexpected or ambiguous pawn channel opening or reliable retransmission"
+                );
+                return Ok(true);
+            }
+            ensure!(distance == 1, "pawn channel reliable sequence gap");
+        }
+        if self.server_reliables.len() == RELIABLE_HALF_RANGE as usize {
+            self.server_reliables.pop_front();
+        }
+        self.server_reliables.push_back(bunch.clone());
+        Ok(false)
+    }
+
     fn selected(
         &mut self,
         ordinal: usize,
@@ -274,25 +312,6 @@ impl Decoder<'_> {
         bunch: Bunch,
     ) -> Result<()> {
         let header = &bunch.header;
-        if receiver == Receiver::Client && header.reliable {
-            let raw = header
-                .reliable_sequence_raw
-                .context("missing pawn reliable sequence")?;
-            let last = self.last_server_reliable.unwrap_or(raw);
-            let sequence = reconstruct_reliable_sequence(raw, last)?;
-            if let Some(first) = self.opening_fragments.first()
-                && let Some(start) = first.header.reliable_sequence_raw
-                && let Ok(index) = usize::try_from(sequence - i64::from(start))
-                && let Some(original) = self.opening_fragments.get(index)
-            {
-                ensure!(
-                    original == &bunch,
-                    "unexpected or ambiguous pawn channel opening retransmission"
-                );
-                return Ok(());
-            }
-            self.last_server_reliable = Some(u32::try_from(sequence.max(i64::from(last)))?);
-        }
         if header.open {
             ensure!(
                 self.channel == PawnChannel::Unopened
@@ -306,7 +325,6 @@ impl Decoder<'_> {
             );
             if !header.partial {
                 self.check_actor_open(&bunch)?;
-                self.opening_fragments.push(bunch);
                 self.channel = PawnChannel::Open;
                 return Ok(());
             }
@@ -365,7 +383,6 @@ impl Decoder<'_> {
                 Some(self.limits.max_partial_bytes),
             )
             .map_err(|_| anyhow::anyhow!("malformed pawn opening fragments"))?;
-        self.opening_fragments.push(bunch);
         self.channel = match result {
             PartialReceive::Incomplete { .. } => PawnChannel::Opening(sequence),
             PartialReceive::Complete { bunch, .. } => {
@@ -536,8 +553,7 @@ pub(super) fn run(options: &Options, work_root: &Path, scope_path: &Path) -> Res
         channel: PawnChannel::Unopened,
         prior_channel_open: false,
         opening: PartialBunchReassembler::new(),
-        opening_fragments: Vec::new(),
-        last_server_reliable: None,
+        server_reliables: VecDeque::new(),
         possession_anchor_seen: false,
         observation_end_seen: false,
         selected_bunches: 0,

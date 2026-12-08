@@ -134,8 +134,10 @@ python3 tools/cargo_guard.py --hold-target -- timeout 60s target/debug/examples/
 The decoder requires one unretransmitted stateless request, challenge, echo and ACK.
 It checks the existing no-magic framing and contiguous packet sequences from
 the cookie-derived seeds in both directions through the cutoff. It verifies
-the dynamic spawn and its export and fragment framing, accepts identical
-reliable opening retransmissions, checks the S2C possession packet anchor,
+the dynamic spawn and its export and fragment framing. New server reliable
+bunches on the selected channel must be consecutive across channel lifetimes.
+The decoder ignores identical retransmissions within the reliable sequence
+window and rejects conflicting or unobserved copies. It checks the S2C possession packet anchor,
 and refuses a different opening or a channel close during observation. The
 entire JSONL is bounded and hashed. Packets beyond the cutoff are outside the
 transport checks. The peer selection, clock, class and field mapping, and
