@@ -88,6 +88,74 @@ design), `lost_reliable`, `lost_new_shape`, `lost_interval`, `oversize`,
 `incomplete`. Alarm on `lost_to_cap > 0` (their sum), live; sampling and
 reconnects never raise it or `incomplete`. `connection_seen` and `shape_seen` show gaps.
 
+### Offline reference pawn positions
+
+Use the field export and [`capture_rows_to_jsonl.py`](connected-scenarios.md#intake)
+for the exact IPv4 peer pair as seen at the capture point. Preserve both
+directions from the initial stateless request through the end of the connection
+observation. The importer keeps relative milliseconds since the first selected
+frame and omits the endpoints and absolute epoch. Record the two importer
+endpoints, the first selected `frame.time_epoch` rounded down to Unix
+milliseconds, and SHA-256 of the completed datagram JSONL in the case. The
+stitched `unix_ms` can be 1 ms earlier than flooring the packet epoch just once.
+Include that rounding in the clock tolerance. Verify
+capture completeness and that the pair belongs to one connection epoch.
+
+Independently identify the survival pawn's S2C actor opening and the controller
+possession that binds it to the observed player. Confirm the channel stays
+possessed through the observation cutoff. Record the evidence in the private
+case and create `pawn-position-scope.json` under that case with these fields:
+
+| Field | Value |
+| --- | --- |
+| `client`, `server` | Exact IPv4 and port strings used by the importer |
+| `capture_epoch_unix_ms` | First selected frame's Unix milliseconds |
+| `datagrams_sha256` | 64 hex digits for the exact datagram JSONL bytes |
+| `server_build` | Build ID matching the explicit release profile |
+| `pawn_channel`, `pawn_actor_guid` | Verified survival pawn channel index and dynamic actor NetGUID from its S2C spawn |
+| `open_datagram`, `possession_datagram` | One-based datagram ordinals in the importer output for the S2C open and independently identified possession |
+| `last_possessed_datagram` | Inclusive ordinal of a framed data packet through which observation and ownership are bound |
+| `ownership_evidence` | Private case's receipt reference for this pawn and possession interval |
+
+Use the explicit case-qualified release profile, engine version, and negotiated
+byte order. Keep the scope, input, and new report inside the private case under
+the primary checkout's `work/`. For a build from a linked worktree, use the
+absolute case path in `CASE`.
+
+```bash
+umask 077
+python3 tools/cargo_guard.py build --locked --example capture_decode
+python3 tools/cargo_guard.py --hold-target -- timeout 60s target/debug/examples/capture_decode \
+  "$CASE/datagrams.jsonl" "$CASE/pawn-positions.jsonl" \
+  --pawn-position-scope "$CASE/pawn-position-scope.json" \
+  --release-profile "$PROFILE" --engine-net-version 17 --byte-order "$BYTE_ORDER"
+```
+
+The decoder requires one unretransmitted stateless request, challenge, echo and ACK.
+It checks the existing no-magic framing and contiguous packet sequences from
+the cookie-derived seeds in both directions through the cutoff. It verifies
+the dynamic spawn and its export and fragment framing. New server reliable
+bunches on the selected channel must be consecutive across channel lifetimes.
+The decoder ignores identical retransmissions within the reliable sequence
+window and rejects conflicting or unobserved copies. It checks the S2C possession packet anchor,
+and refuses a different opening or a channel close during observation. The
+entire JSONL is bounded and hashed. Packets beyond the cutoff are outside the
+transport checks. The peer selection, clock, class and field mapping, and
+possession semantics are operator evidence. Use a successful invocation and
+confirm the capture itself was complete.
+
+A refusal can leave an empty private report. Use a fresh output name for a retry.
+
+The mode-0600 detail rows give `datagram`, `elapsed_ms`, `unix_ms`,
+`move_timestamp`, and `position_cm` as `[X, Y, Z]` with Z up. Only the new move
+from one strictly framed actor field 39 in a whole unreliable pawn bunch
+qualifies (F-1105, F-1127). Its timestamp must be finite and nonnegative. It
+must report unbased walking, with no bone and either implicit or explicit
+walking mode. The report gives client-reported positions. Confirm a consistent
+set of samples against the owner's time-marked standing report, clock tolerance,
+landmark and prospect before treating the location as a placement candidate.
+A stock capture has yet to qualify this path for the pinned reference release.
+
 ### Offline selected RPC82 replay
 
 Checkout root; existing parents, new report. Copy the complete frozen profile
