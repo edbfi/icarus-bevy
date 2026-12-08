@@ -280,6 +280,28 @@ and revision expectations under one lifecycle sequence/completion; no pose-only
 restore. Replacement conserves targeted stack-ID/item/count multisets; bound
 inventories must be unchanged. Scalar/pose/foundation edits preserve inventories.
 
+To restore owners and their inventories in a committed native schema-10
+world, stop the server so the command can take the store lock. Supply a
+complete `InventoryRestoreBatchV1` request for the expected inventory
+revision, lifecycle sequence and owner incarnations. Both JSON and TOML
+accept up to 64 MiB of input. Before constructing a TOML parse tree, the
+command limits it to 262,144 lexer tokens and 8 MiB of syntax. For larger
+files it shortens validated comments and line indentation before applying
+the syntax limit (F-1357). TOML accepts one optional leading UTF-8 byte
+order mark (F-1358). Use JSON for batches that exceed either TOML limit.
+
+```bash
+icarus-server restore-native-inventory-owners --data-dir server-data --request restore.json --dry-run
+icarus-server restore-native-inventory-owners --data-dir server-data --request restore.json
+```
+
+The dry run checks the whole batch without publishing a generation. A
+successful restore publishes the owner and inventory state together. If a
+save reports uncertain publication, retry the same request. When the restore
+is already present, the command synchronizes the store directory and keeps
+the same generation (F-1356). Keep the request under a filename the
+snapshot store does not manage, such as a separate `restore.json`.
+
 Schema 10 embeds contracts, contents/allocator/revisions/consumed totals,
 lifecycle and immutable initial provenance/source; optional relationships.
 Reload never resurrects consumed stacks. Limits: 16,384 owners, 1,024 item

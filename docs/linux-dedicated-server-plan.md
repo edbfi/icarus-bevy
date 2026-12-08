@@ -108,7 +108,9 @@ In priority order.
    remaining definitions, native element storage, the ABI and the comparator's
    operands and receiver.
    Candidates F-920/F-927/F-929, the older list/base join F-1195 and lifecycle
-   findings F-930/F-937/F-940/F-931 guide the remaining work. All-or-nothing
+   findings F-930/F-937/F-940/F-931 guide the remaining work. An authored
+   schema-10 restore published owner and inventory changes in one native
+   generation. An exact retry kept that generation (F-1356). All-or-nothing
    import also needs overrides, native owner and subclass bindings, and
    coordinates. Publication stays closed (F-660). See the
    [procedures](runbooks/authored-worlds.md) and costs F-926.

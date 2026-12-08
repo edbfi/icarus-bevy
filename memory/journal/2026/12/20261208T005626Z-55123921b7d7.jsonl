@@ -1,0 +1,2 @@
+{"created":"2026-12-08T00:56:26Z","format":"icarus-memory-journal","revisions":1,"version":1}
+{"prev":[],"record":{"class":"local-private","date":"2026-12-08","id":"M-1861","kind":"report","label":"Large restore TOML BOM measured scope","path":"work/durable-restore-toml-bom-20261208/closeout.md","sha256":"0a573834ac5ea89035e7bdfebf8af9c31f2121a60c04facc735c279ad9860792","size":961,"status":"active","type":"evidence"},"rev":"670d4416e37c24eade75252c0e92efc527d1dd90372dca557c599940b9e3d55b","sha256":"21d870b996d5a4d937ab769995c931a1f1278fa1ee65eb445e4d84bee2dfcdd8"}
