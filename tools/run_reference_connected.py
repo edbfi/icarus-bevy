@@ -32,7 +32,9 @@ from collections.abc import Callable, Generator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 import datetime
+import errno
 import fcntl
+from functools import partial
 import hashlib
 import json
 import os
@@ -67,6 +69,9 @@ GAME_PORT_ENDPOINT = f"127.0.0.1:{GAME_PORT}"
 GAME_PORT_HELPER_BYTES = 64 * 1024**2
 GAME_PORT_OUTPUT_BYTES = 256
 GAME_PORT_CHECK_SECONDS = 5
+# Linux 6.3 UAPI flags not exposed by all supported Python builds.
+MFD_EXEC = 0x0010
+F_SEAL_EXEC = 0x0020
 MAX_OBSERVATION_SECONDS = 2700
 CLEANUP_SECONDS = 120
 CAPTURE_IMAGE = re.compile(r"sha256:[0-9a-f]{64}")
@@ -97,10 +102,11 @@ PROSPECT_LOADED = "Prospect file loaded"
 SAVING = "Saving and shutting down"
 LOBBY_MAP = "/Game/Maps/DedicatedServerEntry"
 LOBBY_LOADED = f"LoadMap({LOBBY_MAP})"
-MAP_LOADED = re.compile(
-    r"^(?:\[[^\r\n\]]*\][ \t]*)*LogLoad: Took [0-9]+(?:\.[0-9]+)? seconds to LoadMap\((/Game/[A-Za-z0-9_/.]+)\)",
-    re.MULTILINE,
-)
+MAP_LOG_PREFIX = r"^(?:\[[^\r\n\]]*\][ \t]*)*LogLoad: "
+MAP_LOAD_COMPLETION = r"Took [0-9]+(?:\.[0-9]+)? seconds to LoadMap\((/Game/[A-Za-z0-9_/.]+)\)"
+MAP_LOADED = re.compile(MAP_LOG_PREFIX + MAP_LOAD_COMPLETION, re.MULTILINE)
+# LoadMap logs the travel URL before teardown, then the package when the load finishes.
+MAP_TRANSITION = re.compile(MAP_LOG_PREFIX + r"(?:LoadMap:(?=[ \t]|$)|" + MAP_LOAD_COMPLETION + ")", re.MULTILINE)
 PACKAGE_MAP = re.compile(r"/Game/(?:[A-Za-z0-9_]+/)*[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)?")
 # The publisher's Prospect Names page and launch-parameter example list these identifiers.
 CREATE_PROSPECT_TYPES = frozenset({"Outpost006_Olympus", "OpenWorld_Styx", "Tier1_Forest_Recon_0"})
@@ -173,13 +179,27 @@ class GamePortCheck:
     def executable(self, case: Path) -> Generator[int]:
         raw = self.verified_bytes(case)
         # Pin the checked contents even if the case file is replaced or edited in place.
-        fd = os.memfd_create(GAME_PORT_HELPER, os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
+        flags = os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING
+        seals = fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL
         try:
-            with os.fdopen(os.dup(fd), "wb") as stream:
+            writable = os.memfd_create(GAME_PORT_HELPER, flags | MFD_EXEC)
+            seals |= F_SEAL_EXEC
+        except OSError as error:
+            if error.errno != errno.EINVAL:
+                raise
+            writable = os.memfd_create(GAME_PORT_HELPER, flags)
+        try:
+            # EINVAL also covered no-exec enforcement on early kernels with MFD_EXEC.
+            if not os.fstat(writable).st_mode & stat.S_IXUSR:
+                raise PermissionError("game port helper needs an executable memory file")
+            with os.fdopen(writable, "wb", closefd=False) as stream:
                 _ = stream.write(raw)
-            os.fchmod(fd, 0o500)
-            _ = fcntl.fcntl(fd, fcntl.F_ADD_SEALS,
-                            fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL)
+            os.fchmod(writable, 0o500)
+            _ = fcntl.fcntl(writable, fcntl.F_ADD_SEALS, seals)
+            fd = os.open(f"/proc/self/fd/{writable}", os.O_RDONLY | os.O_CLOEXEC)
+        finally:
+            os.close(writable)
+        try:
             yield fd
         finally:
             os.close(fd)
@@ -586,17 +606,27 @@ class ProspectEvents:
     active_map: str | None = None
     world_left_for_lobby: bool = False
     shutdown_seen: bool = False
+    track_map_activity: bool = False
+    completed_load: int = 0
 
     def scan(self, log: str) -> None:
         start = 0
         if self.create:
-            self.shutdown_seen = self.shutdown_seen or SAVING in log
-            for match in MAP_LOADED.finditer(log):
-                self.active_map = match[1]
-                if match[1].partition(".")[0] == LOBBY_MAP:
+            if self.track_map_activity:
+                self.shutdown_seen |= SAVING in log
+            pattern = MAP_TRANSITION if self.track_map_activity else MAP_LOADED
+            for match in pattern.finditer(log):
+                map_name = match[1]
+                if self.track_map_activity:
+                    self.active_map = map_name
+                if map_name is None:
+                    continue
+                if self.track_map_activity:
+                    self.completed_load += 1
+                if map_name.partition(".")[0] == LOBBY_MAP:
                     self.world_left_for_lobby |= self.loaded
                 elif not self.loaded:
-                    self.map_loaded = match[1]
+                    self.map_loaded = map_name
                     self.loaded = True
                     start = match.end()
         elif not self.loaded:
@@ -756,12 +786,13 @@ def observe(approved: ApprovedRun, run: Path, name: str, token: str, argv: list[
     capture_started = False
     capture: JsonObject = {}
     ended = "deadline"
-    log_observation = LogObservation(ProspectEvents(isinstance(approved.prospect, ProspectCreate)))
+    game_port_check = approved.game_port_check
+    log_observation = LogObservation(ProspectEvents(isinstance(approved.prospect, ProspectCreate),
+                                                    track_map_activity=game_port_check is not None))
     events = log_observation.events
     map_reported = False
     polling = True
     cleanup: JsonObject = {}
-    game_port_check = approved.game_port_check
     game_port_receipt: JsonObject | None = None
     log = run / "home" / SERVER_LOG
     mount_receipt = run / "home" / reference_intake.MOUNT_RECEIPT
@@ -781,10 +812,12 @@ def observe(approved: ApprovedRun, run: Path, name: str, token: str, argv: list[
             events = log_observation.poll(log)
         return parse_container_state(inspected.stdout).running
 
-    def expected_map_active() -> bool:
-        return (game_port_check is not None and bound and verified and log_observation.complete
+    def active_expected_load() -> int | None:
+        if (game_port_check is not None and bound and verified and log_observation.complete
                 and loopback_published and not events.shutdown_seen and not events.world_left_for_lobby
-                and game_port_check.expected_map == events.active_map)
+                and game_port_check.expected_map == events.active_map):
+            return events.completed_load
+        return None
 
     def stop_server() -> None:
         cleanup.update(cleanup_container(run, name, token, container, budget))
@@ -809,12 +842,12 @@ def observe(approved: ApprovedRun, run: Path, name: str, token: str, argv: list[
             raise RuntimeError("unexpected container ID")
         container = candidate
 
-        def confirm_active_map() -> Literal["ready", "world_inactive", "exited", "lobby"]:
+        def confirm_active_map(completed_load: int) -> Literal["ready", "world_inactive", "exited", "lobby"]:
             if not poll_server(candidate):
                 return "exited"
             if events.lobby:
                 return "lobby"
-            return "ready" if expected_map_active() else "world_inactive"
+            return "ready" if active_expected_load() == completed_load else "world_inactive"
 
         if approved.capture_image is not None:
             capture_argv = capture_launch(approved, run, capture_name, token, container)
@@ -856,7 +889,7 @@ def observe(approved: ApprovedRun, run: Path, name: str, token: str, argv: list[
                             break
                         polling = True
                     elif (game_port_check is not None and fd is not None and game_port_receipt is None
-                          and expected_map_active()):
+                          and active_expected_load() is not None):
                         # The sidecar inspection can outlast the server state just read.
                         if capture_id is not None and not poll_server(container):
                             ended = "exited"
@@ -864,8 +897,10 @@ def observe(approved: ApprovedRun, run: Path, name: str, token: str, argv: list[
                         check_time = time.monotonic()
                         check_deadline = min(observation.deadline,
                                              check_time + (end - datetime.datetime.now(datetime.UTC)).total_seconds())
-                        if check_time < check_deadline and expected_map_active():
-                            game_port_receipt = check_game_port(run, game_port_check, fd, check_deadline, confirm_active_map)
+                        completed_load = active_expected_load()
+                        if check_time < check_deadline and completed_load is not None:
+                            game_port_receipt = check_game_port(run, game_port_check, fd, check_deadline,
+                                                               partial(confirm_active_map, completed_load))
                             check_result = game_port_receipt["result"]
                             if check_result != "ready":
                                 if check_result == "exited":

@@ -37,7 +37,8 @@ For the independent server, see the [protected native entry trial](protected-nat
    Registration: Steam `GetServersAtAddress`.
    `connection_method: "direct"` advertises Direct/uses `IpNetDriver` (F-1005).
    Once the log shows the prospect has started, verify the expected password-protected
-   listing and request a stateless challenge on the game port, UDP 17777.
+   listing. For a fresh run with `game_port_check`, use the launcher's one-shot
+   check below. Otherwise use the scoped manual challenge on UDP 17777.
    Keep the invitation on hold until that port answers, even if the listing and
    map log look correct. `capture_image` (`tools/capture.Dockerfile`),
    `capture_max_bytes`: both ports → `capture/game.pcap`;
@@ -55,7 +56,7 @@ the session and scope intake bindings. Replace both save input fields in the
 session with `create_prospect` and set `max_players` to `1`.
 
 ```json
-{"create_prospect": {"prospect_type": "Outpost006_Olympus", "difficulty": 3, "hardcore": false, "save_name": "Calibration01"}}
+{"connection_method": "direct", "create_prospect": {"prospect_type": "Outpost006_Olympus", "difficulty": 3, "hardcore": false, "save_name": "Calibration01"}}
 ```
 
 The launcher accepts `Outpost006_Olympus`, `OpenWorld_Styx` and
@@ -80,7 +81,7 @@ Allow time for a cold start, readiness checks, the join and closure.
 - start_utc: <exact session start_utc>
 - end_utc: <exact session end_utc>
 - scenario_id: <exact session scenario_id>
-- connection_method: default
+- connection_method: direct
 - capture_image: none
 - capture_max_bytes: 0
 - prospect_type: Outpost006_Olympus
@@ -103,8 +104,9 @@ copied location privately. Confirm the units, axes and height reference before
 using the point for native entry.
 
 During an active creation run, a stdout line with `non_lobby_map_loaded`
-signals that the operator can check the expected map, listing and UDP
-challenge before inviting the player. A map first seen at exit, lobby return
+signals that the operator can check the expected map and listing. When
+`game_port_check` is enabled, wait for the launcher's readiness result
+before inviting the player. A second probe is unnecessary. A map first seen at exit, lobby return
 or the deadline can appear only in the receipt. If stopping a capped capture
 crosses the deadline, the receipt retains the last pre-cleanup observation.
 The `observed.json` receipt records the map and whether observation ended at
@@ -129,10 +131,12 @@ and copy it into the private case. Record the source commit with its digest.
   python3 tools/cargo_guard.py build --release --locked --example reference_game_port_check
   python3 tools/cargo_guard.py --hold-target -- \
     install -m 700 target/release/examples/reference_game_port_check "$CASE/reference_game_port_check"
+  git rev-parse HEAD
   sha256sum "$CASE/reference_game_port_check"
 )
 ```
 
+Use `connection_method: direct` in the session and its matching creation grant.
 In `session.json`, set `game_port_check.expected_map` to the expected full
 map package path and `game_port_check.helper_sha256` to the printed digest.
 Bind those same two values in a `## game_port_check` section of `scope.md`,
@@ -143,10 +147,13 @@ The checker sends one initial request to the published loopback game port
 (`127.0.0.1:17777`) and waits up to two seconds for a normal challenge.
 It stops before echoing the challenge. Before sharing the password, wait for
 `game_port_ready: true` and verify a successful receipt for the expected map
-in that same, still-active run. The launcher checks the owned container’s
-IPv4 loopback port binding and rejects a world that has started shutdown. The private
+in that same, still-active run. The launcher checks that the owned container publishes UDP 17777 on an IPv4
+address covering loopback (127.0.0.1 or 0.0.0.0). A world that has started
+shutdown cannot pass the check. The private
 `game-port-check.json` records the helper digest, endpoint, time, result
-and local UDP port when known. A failed attempt ends the observation and
+and local UDP port when known. If packet capture is enabled, correlate the
+checker traffic by the receipt time and exclude it from player observations.
+Docker can translate the source port. A failed attempt ends the observation and
 starts cleanup. Also check the protected
 Steam listing, the local query-port response, and the approved player route.
 The game-port receipt establishes only that the local endpoint answered.
