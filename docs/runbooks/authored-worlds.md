@@ -287,7 +287,7 @@ revision, lifecycle sequence and owner incarnations. Both JSON and TOML
 accept up to 64 MiB of input. Before constructing a TOML parse tree, the
 command limits it to 262,144 lexer tokens and 8 MiB of syntax. For larger
 files it shortens validated comments and line indentation before applying
-the syntax limit. Use JSON for batches that exceed either TOML limit.
+the syntax limit (F-1357). Use JSON for batches that exceed either TOML limit.
 
 ```bash
 icarus-server restore-native-inventory-owners --data-dir server-data --request restore.json --dry-run
