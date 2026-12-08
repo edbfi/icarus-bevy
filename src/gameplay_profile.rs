@@ -19,11 +19,11 @@ use crate::pawn_stats::{REPLICATED_FIELD, STATS_TABLE};
 /// The authored gameplay schema `DataTables::runtime` reads.
 pub const SCHEMA_VERSION: u32 = 2;
 
-/// The tables startup and a fresh join (with no starting inventories) read
-/// as objects, so a profile must supply them: the first four always, the
-/// quests and modifier states whenever the pak holds them (startup reads
-/// them only then). A loaded world's or a returning player's restore reads
-/// more.
+/// The tables the generator includes for a fresh player with no starting
+/// inventories. The first four are required. When the catalog contains them,
+/// it also includes quests for startup and modifier states for legacy pawn
+/// restore. Fresh hosted CLI and native checkpoint sessions can omit modifier
+/// states from their authored profiles.
 pub const FRESH_JOIN_TABLES: [&str; 6] = [
     FACTION_MISSIONS_TABLE,
     STATS_TABLE,

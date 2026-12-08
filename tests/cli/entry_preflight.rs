@@ -74,20 +74,39 @@ fn entry_preflight_cli_checks_catalog_only_host_without_opening_state_or_listene
     let official = data_dir.join(network::OFFICIAL_DIR);
     fs::create_dir_all(&official).unwrap();
     let staged = directory.path().join("staged.pak");
-    let bytes = pak_writer::fresh_join_pak_with(&[(
-        "Prospects/D_ProspectList.json",
-        pak_writer::table_json(&["AuthoredWorkshop"]),
-    )]);
+    let bytes = pak_writer::fresh_join_pak_with(&[
+        (
+            "Prospects/D_ProspectList.json",
+            pak_writer::table_json(&["AuthoredWorkshop"]),
+        ),
+        (
+            "Items/D_ItemsStatic.json",
+            pak_writer::table_json(&["AuthoredWater"]),
+        ),
+        (
+            "Modifiers/D_ModifierStates.json",
+            pak_writer::table_json(&["Overburdened"]),
+        ),
+    ]);
     fs::write(&staged, &bytes).unwrap();
     let release_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
     let release = ReleaseProfile::load(&release_path).unwrap();
     let gameplay = directory.path().join("gameplay.json");
-    let recipe = fresh_player_profile(
+    let mut recipe = fresh_player_profile(
         &mut DataPak::open(&staged).unwrap(),
         &FreshPlayerValues::default(),
     )
     .unwrap();
-    fs::write(&gameplay, serde_json::to_vec(&recipe).unwrap()).unwrap();
+    let write_gameplay = |recipe: &Value| {
+        fs::write(&gameplay, serde_json::to_vec(recipe).unwrap()).unwrap();
+    };
+    let modifier_values = recipe["tables"]
+        .as_object_mut()
+        .unwrap()
+        .remove(network::MODIFIER_STATES_TABLE)
+        .unwrap();
+    assert_eq!(modifier_values, json!([]));
+    write_gameplay(&recipe);
     network::publish_official_row_catalog(
         &official,
         &staged,
@@ -110,7 +129,7 @@ fn entry_preflight_cli_checks_catalog_only_host_without_opening_state_or_listene
             max_players: 1,
             release_profile: Some(release_path),
             installed_row_catalog: true,
-            authored_gameplay: Some(gameplay),
+            authored_gameplay: Some(gameplay.clone()),
             authored_world: Some(AuthoredWorldBootstrap {
                 seed: 42,
                 seed_initialised: true,
@@ -177,6 +196,37 @@ fn entry_preflight_cli_checks_catalog_only_host_without_opening_state_or_listene
         })
     );
     assert_eq!(fs::read(&receipt_path).unwrap(), initial_receipt);
+
+    // Independent library callers may install legacy returning characters.
+    // They still need modifier values when the catalog contains the table.
+    let prepare_legacy = || {
+        network::prepare_run_in_data_dir(
+            &config.network,
+            network::peer_lab_config(&config.network),
+            config.tick_hz,
+            &config.data_dir,
+        )
+    };
+    let error = prepare_legacy().err().unwrap();
+    assert!(
+        format!("{error:#}").contains("missing authored gameplay table D_ModifierStates"),
+        "{error:#}"
+    );
+    let mut complete = recipe.clone();
+    complete["tables"][network::MODIFIER_STATES_TABLE] = modifier_values;
+    write_gameplay(&complete);
+    assert!(prepare_legacy().is_ok());
+
+    // Startup still requires the authored inventory declaration.
+    let mut incomplete = recipe.clone();
+    incomplete["tables"]
+        .as_object_mut()
+        .unwrap()
+        .remove(network::INVENTORY_TABLE)
+        .unwrap();
+    write_gameplay(&incomplete);
+    assert_failed_preflight(check(&config), "inputs");
+    write_gameplay(&recipe);
 
     config.network.server_frozen_movement_release = false;
     assert_failed_preflight(check(&config), "entry_plan");

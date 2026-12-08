@@ -1603,7 +1603,7 @@ fn prepare_entry_inputs(
     Option<network::PreparedSession>,
     Option<network::PreparedPlayers>,
 )> {
-    network::prepare_run_in_data_dir(
+    network::prepare_cli_run_in_data_dir(
         &config.network,
         network::peer_lab_config(&config.network),
         config.tick_hz,
@@ -1830,6 +1830,7 @@ fn run(
             );
         }
     }
+    // Hosted CLI preparation skips legacy pawn restore tables because this guard rejects preserved worlds.
     ensure!(
         config.network.hosting.is_none() || snapshot.preserved_prospect.is_none(),
         "hosting preserved worlds require a qualified saved-map binding; only fresh authored hosting is supported"

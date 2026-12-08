@@ -4,7 +4,7 @@
 //! `authored_controller_leave`, consumption and, in one scenario,
 //! `player_inventory_projection`), driven as `icarus-server run` drives
 //! them: an authored configuration file, `ConfigOptions::resolve`,
-//! `network::prepare_run_in_data_dir`, the Bevy app with its installed
+//! the checkpoint preparation shared with the CLI, the Bevy app with its installed
 //! systems, the run loop's save passes against the durable store, `run`'s
 //! shutdown (admission stop, bridge drain, teardown, final save), and a
 //! second start that reads everything back from the data directory.
@@ -151,10 +151,15 @@ impl Inputs {
 
     /// [`Self::new`], with `network.begin_timeout_seconds` when `begin` is set.
     fn with_begin_timeout(bag: bool, begin: Option<Duration>) -> Self {
-        Self::with_release(bag, begin, &ReleaseProfile::fixture_path("3.0.36"))
+        Self::with_release(bag, begin, &ReleaseProfile::fixture_path("3.0.36"), &[])
     }
 
-    fn with_release(bag: bool, begin: Option<Duration>, release: &Path) -> Self {
+    fn with_release(
+        bag: bool,
+        begin: Option<Duration>,
+        release: &Path,
+        extra_tables: &[(&str, Vec<u8>)],
+    ) -> Self {
         use crate::pak_writer::{fresh_join_pak_with, table_json};
         let release_profile = ReleaseProfile::load(release).unwrap();
         let leave = release_profile.controller_leave_plan().unwrap();
@@ -171,6 +176,7 @@ impl Inputs {
                 table_json(&["ItemZero", "AuthoredWater", "AuthoredRation"]),
             ));
         }
+        extra.extend_from_slice(extra_tables);
         let pak = path("authored.pak");
         std::fs::write(&pak, fresh_join_pak_with(&extra)).unwrap();
         let gameplay = path("authored-gameplay.json");
@@ -2245,7 +2251,7 @@ fn rehearsal_fresh_checkpoint_consumption_through_own_record_ack() {
 #[test]
 fn current_release_checkpoint_restores_after_restart_and_rejoin() {
     let release = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
-    let inputs = Inputs::with_release(false, None, &release);
+    let inputs = Inputs::with_release(false, None, &release, &[]);
     assert_eq!(inputs.network_version, 3_722_109_934, "REL-3.0.39");
     assert!(inputs.leave.is_none());
     let key = PlayerKey::new(ACCOUNT, SLOT).unwrap();
@@ -2414,7 +2420,25 @@ fn current_release_acknowledged_bag_change_survives_catalog_only_rejoin() {
 
 fn check_current_release_bag_rejoin(catalog_only: bool) {
     let release = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
-    let inputs = Inputs::with_release(true, None, &release);
+    // Include the row identities that make ordinary preparation try to build
+    // legacy inventory, modifier and stat restore tables.
+    let restore_tables = [
+        ("Inventory/D_InventoryID.json", "Backpack"),
+        ("Items/D_Decayable.json", "AuthoredDecayable"),
+        ("Items/D_Equippable.json", "AuthoredEquippable"),
+        ("Items/D_Armour.json", "AuthoredArmour"),
+        ("Items/D_ArmourSets.json", "AuthoredArmourSet"),
+        ("Items/D_ArmourSetBonus.json", "AuthoredArmourBonus"),
+        ("Items/D_Alterations.json", "AuthoredAlteration"),
+        ("Modifiers/D_ModifierStates.json", "Overburdened"),
+    ]
+    .map(|(path, name)| (path, crate::pak_writer::table_json(&[name])));
+    let extra_tables = if catalog_only {
+        &restore_tables[..]
+    } else {
+        &[]
+    };
+    let inputs = Inputs::with_release(true, None, &release, extra_tables);
     let pin = ReleaseProfile::load(&release).unwrap().pin;
     assert_eq!(pin.build_id, 27_051_353, "REL-3.0.39");
     assert_eq!(inputs.network_version, 3_722_109_934, "REL-3.0.39");
@@ -2426,6 +2450,34 @@ fn check_current_release_bag_rejoin(catalog_only: bool) {
     let mut config = Server::resolve_config(&inputs.config);
     assert!(!config.network.installed_row_catalog);
     assert!(config.network.data_pak.as_ref().unwrap().is_file());
+    if catalog_only {
+        use serde_json::json;
+        // The pawn opens an authored base inventory before the projected bag.
+        // The recipe only supplies values needed by the native checkpoint.
+        let gameplay = config.network.authored_gameplay.as_ref().unwrap();
+        let mut recipe: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(gameplay).unwrap()).unwrap();
+        recipe["tables"]
+            .as_object_mut()
+            .unwrap()
+            .remove(network::MODIFIER_STATES_TABLE)
+            .expect("generated profile includes the surveyed modifier table");
+        recipe["tables"]["D_Inventory"][0]["Inventories"] = json!([{"RowName": "Bag"}]);
+        recipe["tables"]["D_InventoryInfo"] = json!([{
+            "Name": "Bag",
+            "InventoryID": {"Value": "Backpack"},
+            "StartingSlots": 1,
+            "SlotTemplate": {"RowName": "Any"}
+        }]);
+        std::fs::write(gameplay, serde_json::to_vec(&recipe).unwrap()).unwrap();
+
+        let mut tables = network::data_tables(&config.network).unwrap().unwrap();
+        let error = network::pawn_tables(Some(&mut tables)).err().unwrap();
+        assert!(
+            format!("{error:#}").contains("missing authored gameplay table D_Decayable"),
+            "{error:#}"
+        );
+    }
     let mut server = Server::start(&inputs.config);
     assert!(!server.reopened);
     let mut client = enter(&mut server, &inputs, limit);
@@ -2575,6 +2627,14 @@ fn check_current_release_bag_rejoin(catalog_only: bool) {
         Server::start(&inputs.config)
     };
     assert!(server.reopened);
+    if catalog_only {
+        let (_, _, content) = server.lab().pawn_open.as_ref().unwrap();
+        let [base, projected] = content.inventories.as_slice() else {
+            panic!("expected the base inventory followed by the projected bag");
+        };
+        assert_eq!((base.info_row, projected.info_row), (2, 0));
+        assert_eq!(base.slots.items, [InventorySlot::empty(1, 0)]);
+    }
     assert_eq!(server.stored(key), Some(before_shutdown));
     assert_eq!(
         server.registry().inventory_snapshot(),
