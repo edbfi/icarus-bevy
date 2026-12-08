@@ -815,30 +815,33 @@ fn inbound_pawn_positions_observe_only_the_bound_unbased_walking_moves() -> Resu
         timestamp: -1.0,
         ..challenge
     };
-    let opening = Bunch {
-        header: BunchHeader {
-            control: true,
-            open: true,
-            ..header(Some(1023))
-        },
-        payload: encode_actor_bunch_body(
-            &ActorBunchBody {
-                spawn: Some(SpawnRecord {
-                    actor: NetGuidRef::plain(200),
-                    dynamic: Some(DynamicSpawn {
-                        archetype: NetGuidRef::plain(201),
-                        level: Some(NetGuidRef::plain(203)),
-                        location: None,
-                        rotation: None,
-                        scale: None,
-                        velocity: None,
-                    }),
-                }),
-                blocks: Vec::new(),
+    let actor_open = |guid, sequence| -> Result<Bunch> {
+        Ok(Bunch {
+            header: BunchHeader {
+                control: true,
+                open: true,
+                ..header(Some(sequence))
             },
-            &codec.actor,
-        )?,
+            payload: encode_actor_bunch_body(
+                &ActorBunchBody {
+                    spawn: Some(SpawnRecord {
+                        actor: NetGuidRef::plain(guid),
+                        dynamic: Some(DynamicSpawn {
+                            archetype: NetGuidRef::plain(201),
+                            level: Some(NetGuidRef::plain(203)),
+                            location: None,
+                            rotation: None,
+                            scale: None,
+                            velocity: None,
+                        }),
+                    }),
+                    blocks: Vec::new(),
+                },
+                &codec.actor,
+            )?,
+        })
     };
+    let opening = actor_open(200, 1023)?;
     let mut export = BitWriter::new();
     let archetype = NetGuidRef {
         guid: 201,
@@ -903,7 +906,7 @@ fn inbound_pawn_positions_observe_only_the_bound_unbased_walking_moves() -> Resu
         s2c(200, 1, vec![open_final.clone()])?,
         inbound_row(300, 16382, vec![good.clone()])?, // Before the possession anchor.
         s2c(400, 2, vec![possession])?,
-        s2c(450, 3, vec![open_initial.clone()])?,
+        s2c(450, 3, vec![open_initial.clone(), open_final.clone()])?,
     ];
     let movements = [
         good.clone(),
@@ -1024,9 +1027,49 @@ fn inbound_pawn_positions_observe_only_the_bound_unbased_walking_moves() -> Resu
     );
     assert_eq!(fs::read(whole_output)?, fs::read(&output)?);
 
+    let mut reused = unfragmented.clone();
+    reused[4] = s2c(100, 16383, vec![actor_open(204, 1021)?])?;
+    reused[5] = s2c(
+        125,
+        0,
+        vec![Bunch {
+            header: BunchHeader {
+                reliable_sequence_raw: Some(1022),
+                ..close.header.clone()
+            },
+            ..close.clone()
+        }],
+    )?;
+    reused[6] = s2c(200, 1, vec![opening.clone()])?;
+    write_capture(&reused, 9, true)?;
+    let mut reuse_scope: Value = serde_json::from_slice(&fs::read(&scope)?)?;
+    reuse_scope["open_datagram"] = json!(7);
+    fs::write(&scope, serde_json::to_vec(&reuse_scope)?)?;
+    let reused_output = root.path().join("reused-channel.jsonl");
+    assert_eq!(
+        decoder::run_cli_in(args(&reused_output), root.path())?,
+        summary
+    );
+    assert_eq!(fs::read(reused_output)?, fs::read(&output)?);
+
     let mut one_bit = BitWriter::new();
     one_bit.write_bit(false);
     let one_bit = Payload::from_writer(one_bit);
+    let mut conflicting = rows.clone();
+    conflicting[9] = s2c(
+        450,
+        3,
+        vec![Bunch {
+            payload: one_bit.clone(),
+            ..open_final.clone()
+        }],
+    )?;
+    write_capture(&conflicting, 9, true)?;
+    reject(
+        "conflicting-continuation.jsonl",
+        "ambiguous pawn channel opening",
+    )?;
+
     let mut malformed = rows.clone();
     for (name, expected, index, ms, seq, bunch) in [
         (

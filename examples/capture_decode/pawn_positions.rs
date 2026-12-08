@@ -19,7 +19,9 @@ use icarus_bevy::experimental::{
     packet_lab::client_cookie_seeds,
     release::ENGINE_NETWORK_VERSION,
     rep_layout::RepLayoutCodec,
-    sequencing::{PartialBunchReassembler, PartialReceive, SEQUENCE_MASK},
+    sequencing::{
+        PartialBunchReassembler, PartialReceive, SEQUENCE_MASK, reconstruct_reliable_sequence,
+    },
     session_open::ACTOR_CHANNEL_NAME_INDEX,
 };
 use icarus_bevy::{config::NetworkConfig, network::release_profile};
@@ -183,8 +185,10 @@ struct Decoder<'a> {
     codec: RepLayoutCodec,
     handshake: Handshake,
     channel: PawnChannel,
+    prior_channel_open: bool,
     opening: PartialBunchReassembler,
     opening_fragments: Vec<Bunch>,
+    last_server_reliable: Option<u32>,
     possession_anchor_seen: bool,
     observation_end_seen: bool,
     selected_bunches: usize,
@@ -220,12 +224,27 @@ impl Decoder<'_> {
         let carries_bunch = !packet.bunches.is_empty();
         for bunch in packet.bunches {
             let channel = bunch.header.channel_index;
+            let selected_index = channel == self.scope.pawn_channel;
+            let in_lifetime = ordinal >= self.scope.open_datagram;
             ensure!(
-                !bunch.header.close || (channel != 0 && channel != self.scope.pawn_channel),
+                !bunch.header.close || (channel != 0 && !(selected_index && in_lifetime)),
                 "pawn or connection closed during observation"
             );
-            if channel == self.scope.pawn_channel {
-                self.selected(ordinal, ms, receiver, bunch)?;
+            if selected_index {
+                if in_lifetime {
+                    ensure!(
+                        !self.prior_channel_open,
+                        "previous pawn channel lifetime still open"
+                    );
+                    self.selected(ordinal, ms, receiver, bunch)?;
+                } else if receiver == Receiver::Client {
+                    if bunch.header.open {
+                        self.prior_channel_open = true;
+                    }
+                    if bunch.header.close {
+                        self.prior_channel_open = false;
+                    }
+                }
             }
         }
         if ordinal == self.scope.possession_datagram {
@@ -255,11 +274,24 @@ impl Decoder<'_> {
         bunch: Bunch,
     ) -> Result<()> {
         let header = &bunch.header;
-        if receiver == Receiver::Client
-            && header.reliable
-            && self.opening_fragments.contains(&bunch)
-        {
-            return Ok(());
+        if receiver == Receiver::Client && header.reliable {
+            let raw = header
+                .reliable_sequence_raw
+                .context("missing pawn reliable sequence")?;
+            let last = self.last_server_reliable.unwrap_or(raw);
+            let sequence = reconstruct_reliable_sequence(raw, last)?;
+            if let Some(first) = self.opening_fragments.first()
+                && let Some(start) = first.header.reliable_sequence_raw
+                && let Ok(index) = usize::try_from(sequence - i64::from(start))
+                && let Some(original) = self.opening_fragments.get(index)
+            {
+                ensure!(
+                    original == &bunch,
+                    "unexpected or ambiguous pawn channel opening retransmission"
+                );
+                return Ok(());
+            }
+            self.last_server_reliable = Some(u32::try_from(sequence.max(i64::from(last)))?);
         }
         if header.open {
             ensure!(
@@ -338,7 +370,6 @@ impl Decoder<'_> {
             PartialReceive::Incomplete { .. } => PawnChannel::Opening(sequence),
             PartialReceive::Complete { bunch, .. } => {
                 self.check_actor_open(&bunch)?;
-                self.opening_fragments.truncate(1);
                 PawnChannel::Open
             }
             _ => bail!("incomplete pawn opening"),
@@ -458,7 +489,11 @@ pub(super) fn run(options: &Options, work_root: &Path, scope_path: &Path) -> Res
         "invalid peer epoch, pawn lifetime or ownership evidence binding"
     );
     ensure!(
-        scope.datagrams_sha256.len() == 64,
+        scope.datagrams_sha256.len() == 64
+            && scope
+                .datagrams_sha256
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit()),
         "invalid scope datagram SHA-256"
     );
     let input_digest: [u8; 32] = decode_hex(&scope.datagrams_sha256)?
@@ -499,8 +534,10 @@ pub(super) fn run(options: &Options, work_root: &Path, scope_path: &Path) -> Res
         codec: move_response_codec(engine, order),
         handshake: Handshake::Request,
         channel: PawnChannel::Unopened,
+        prior_channel_open: false,
         opening: PartialBunchReassembler::new(),
         opening_fragments: Vec::new(),
+        last_server_reliable: None,
         possession_anchor_seen: false,
         observation_end_seen: false,
         selected_bunches: 0,
@@ -526,6 +563,7 @@ pub(super) fn run(options: &Options, work_root: &Path, scope_path: &Path) -> Res
         "no eligible walking position in bound observation"
     );
     output.write_all(&decoder.report)?;
+    output.sync_all()?;
     Ok(json!({
         "mode": "pawn_positions", "positions": decoder.positions,
         "selected_bunches": decoder.selected_bunches,

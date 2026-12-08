@@ -120,7 +120,7 @@ use sha2::{Digest, Sha256};
 struct Options {
     /// Local probe JSONL capture (reply events by default; datagram events in inbound mode).
     input: PathBuf,
-    /// Per-item detail JSONL; must lie under this checkout's `work/`.
+    /// Per-item detail JSONL under this checkout's `work/`, or the primary checkout's `work/` for pawn positions.
     detail: PathBuf,
     /// Also record decoded actor and sub-object values on this channel,
     /// including arrival times and sub-object GUIDs in the private detail.
@@ -2905,6 +2905,10 @@ fn main() -> Result<()> {
     if let Some(code) = selected_visibility_cli::dispatch(&args, &repository_work()) {
         std::process::exit(code);
     }
+    let pawn_mode = args.iter().skip(1).any(|arg| {
+        let bytes = arg.as_encoded_bytes();
+        bytes == b"--pawn-position-scope" || bytes.starts_with(b"--pawn-position-scope=")
+    });
     let result = Options::try_parse_from(args)
         .map_err(anyhow::Error::from)
         .and_then(|options| {
@@ -2918,6 +2922,10 @@ fn main() -> Result<()> {
     if let Err(error) = &result
         && let Some(error) = error.downcast_ref::<clap::Error>()
     {
+        if pawn_mode && error.use_stderr() {
+            eprintln!("invalid pawn position arguments; see --help");
+            std::process::exit(error.exit_code());
+        }
         error.exit();
     }
     let report = result?;

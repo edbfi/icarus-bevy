@@ -131,7 +131,7 @@ python3 tools/cargo_guard.py --hold-target -- timeout 60s target/debug/examples/
   --release-profile "$PROFILE" --engine-net-version 17 --byte-order "$BYTE_ORDER"
 ```
 
-The decoder requires the short stateless request, challenge, echo and ACK.
+The decoder requires one unretransmitted stateless request, challenge, echo and ACK.
 It checks the existing no-magic framing and contiguous packet sequences from
 the cookie-derived seeds in both directions through the cutoff. It verifies
 the dynamic spawn and its export and fragment framing, accepts identical
@@ -141,6 +141,8 @@ entire JSONL is bounded and hashed. Packets beyond the cutoff are outside the
 transport checks. The peer selection, clock, class and field mapping, and
 possession semantics are operator evidence. Use a successful invocation and
 confirm the capture itself was complete.
+
+A refusal can leave an empty private report. Use a fresh output name for a retry.
 
 The mode-0600 detail rows give `datagram`, `elapsed_ms`, `unix_ms`,
 `move_timestamp`, and `position_cm` as `[X, Y, Z]` with Z up. Only the new move
