@@ -108,7 +108,7 @@ impl Generation {
     }
 
     fn filename(&self) -> String {
-        format!("snapshot-{}.json", self.number)
+        generation_filename(self.number)
     }
 }
 
@@ -1282,20 +1282,63 @@ impl SnapshotStore {
         sync_directory(&self.root)
     }
 
-    /// Reject a request opened in the store under a name that publication or
-    /// retention can replace or remove.
-    pub fn check_external_input_path(&self, parent: &File, name: &std::ffi::OsStr) -> Result<()> {
-        use std::os::unix::fs::MetadataExt;
+    /// Identify a request in the store that publication or retention could
+    /// replace or remove, using filesystem identity as well as entry spelling.
+    pub fn input_overlaps_managed_files(
+        &self,
+        parent: &File,
+        name: &std::ffi::OsStr,
+        input: &File,
+    ) -> Result<bool> {
+        use std::{
+            io::ErrorKind,
+            os::unix::fs::{DirEntryExt, MetadataExt},
+        };
 
-        if managed_store_name(&name.to_string_lossy()) {
-            let root = self.root.metadata()?;
-            let parent = parent.metadata()?;
-            ensure!(
-                (parent.dev(), parent.ino()) != (root.dev(), root.ino()),
-                "input overlaps managed snapshot store files"
-            );
+        let root = self.root.metadata()?;
+        let parent = parent.metadata()?;
+        if (parent.dev(), parent.ino()) != (root.dev(), root.ino()) {
+            return Ok(false);
         }
-        Ok(())
+        if managed_store_name(&name.to_string_lossy()) {
+            return Ok(true);
+        }
+
+        let input = input.metadata()?;
+        let matches_input = |path: &Path| -> Result<bool> {
+            match path.symlink_metadata() {
+                Ok(metadata) => Ok((metadata.dev(), metadata.ino()) == (input.dev(), input.ino())),
+                Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+                Err(error) => Err(error.into()),
+            }
+        };
+        // Use the writer's actual destination spelling. A case-insensitive
+        // directory may resolve it to an entry which the cleanup scan would
+        // not classify as a generation by its enumerated spelling.
+        let next_name = self
+            .manifest()?
+            .map_or(Some(1), |manifest| manifest.current.number.checked_add(1))
+            .map(generation_filename);
+        for name in next_name
+            .as_deref()
+            .into_iter()
+            .chain(["manifest.json", "server.lock"])
+        {
+            if matches_input(&self.root.join(name))? {
+                return Ok(true);
+            }
+        }
+        if input.dev() == root.dev() {
+            for entry in self.root.read_dir()? {
+                let entry = entry?;
+                if entry.ino() == input.ino()
+                    && managed_store_name(&entry.file_name().to_string_lossy())
+                {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
 
     fn manifest(&self) -> Result<Option<Manifest>> {
@@ -2589,6 +2632,10 @@ fn sync_directory(path: &Path) -> Result<()> {
 
 /// Prefix of this server's unpublished temporaries; cleanup removes only these.
 const TEMPORARY_PREFIX: &str = ".snapshot-write-";
+
+fn generation_filename(number: u64) -> String {
+    format!("snapshot-{number}.json")
+}
 
 fn generation_number(name: &str) -> Option<u64> {
     name.strip_prefix("snapshot-")?

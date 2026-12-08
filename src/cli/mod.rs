@@ -706,11 +706,17 @@ fn execute(cli: Cli) -> Result<()> {
             let mut store = SnapshotStore::open_existing(&data_dir).map_err(|_| {
                 anyhow::anyhow!("open existing native inventory owner store failed")
             })?;
-            store
-                .check_external_input_path(&request_directory, request_name)
+            let overlaps = store
+                .input_overlaps_managed_files(&request_directory, request_name, &request_file)
                 .map_err(|_| {
-                    anyhow::anyhow!("native inventory owner restore request overlaps managed snapshot store files")
+                    anyhow::anyhow!(
+                        "inspect native inventory owner restore request location failed"
+                    )
                 })?;
+            ensure!(
+                !overlaps,
+                "native inventory owner restore request overlaps managed snapshot store files"
+            );
             let request = read_inventory_owner_restore(request_file)
                 .map_err(|_| anyhow::anyhow!("native inventory owner restore request invalid"))?;
             let loaded = store
@@ -1158,10 +1164,12 @@ fn open_native_action_request(
 ) -> Result<(std::fs::File, std::fs::File)> {
     use rustix::fs::{Mode, OFlags, open, openat};
 
-    let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let shared_flags = OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let directory_flags = shared_flags | OFlags::PATH | OFlags::DIRECTORY;
+    let file_flags = shared_flags | OFlags::RDONLY | OFlags::NONBLOCK;
     let mut directory = open(
         if source.is_absolute() { "/" } else { "." },
-        flags | OFlags::DIRECTORY,
+        directory_flags,
         Mode::empty(),
     )
     .map_err(|_| anyhow::anyhow!("open {kind} request directory failed"))?;
@@ -1182,11 +1190,7 @@ fn open_native_action_request(
         let handle = openat(
             &directory,
             component.as_os_str(),
-            if last {
-                flags
-            } else {
-                flags | OFlags::DIRECTORY
-            },
+            if last { file_flags } else { directory_flags },
             Mode::empty(),
         )
         .map_err(|_| anyhow::anyhow!("open native {kind} request failed"))?;

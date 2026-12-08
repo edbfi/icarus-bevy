@@ -1,4 +1,7 @@
-use std::{collections::BTreeMap, ffi::OsString, fs, path::Path, process::Output};
+use std::{
+    collections::BTreeMap, ffi::OsString, fs, os::unix::fs::MetadataExt, path::Path,
+    process::Output,
+};
 
 use icarus_bevy::{
     native_inventory_restore::{InventoryRestoreBatchV1, prepare_inventory_owner_restore},
@@ -280,6 +283,17 @@ fn durable_inventory_restore_cli_refuses_requests_aliasing_the_next_generation()
     let reserved = data_dir.join(format!("snapshot-{}.json", seed.generation + 1));
     write_request(&reserved, &request);
     let request_bytes = fs::read(&reserved).unwrap();
+    let case_alias = data_dir.join(format!("Snapshot-{}.json", seed.generation + 1));
+    // Exercise one file identity under both names even on a case-sensitive filesystem.
+    if !case_alias.exists() {
+        fs::hard_link(&reserved, &case_alias).unwrap();
+    }
+    let publication_metadata = fs::metadata(&reserved).unwrap();
+    let alias_metadata = fs::metadata(&case_alias).unwrap();
+    assert_eq!(
+        (publication_metadata.dev(), publication_metadata.ino()),
+        (alias_metadata.dev(), alias_metadata.ino())
+    );
     let original_files = store_files(&data_dir);
 
     let alias = directory.path().join("external-request.json");
@@ -287,6 +301,10 @@ fn durable_inventory_restore_cli_refuses_requests_aliasing_the_next_generation()
     for (request_path, reason) in [
         (
             &reserved,
+            "native inventory owner restore request overlaps managed snapshot store files",
+        ),
+        (
+            &case_alias,
             "native inventory owner restore request overlaps managed snapshot store files",
         ),
         (&alias, "native inventory owner restore request invalid"),
