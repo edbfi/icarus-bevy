@@ -8,7 +8,7 @@ use icarus_bevy::{
     native_player_inventory::*,
     native_player_runtime::{
         CheckpointWriter, LeavePhase, PlayerRegistry, activate_player,
-        apply_player_inventory_action,
+        apply_player_inventory_action, edit_player_checkpoint,
     },
     native_players::{PlayerCheckpoint, PlayerContext, PlayerInputs, PlayerKey, PlayerSnapshot},
     persistence::SnapshotStore,
@@ -325,6 +325,113 @@ fn sparse_reservations_once_only_issuance_detach_restart_and_operations() {
     apply(&mut app, 2, 11, &req);
     assert!(endpoint(&snapshot(&mut app), b, 1).stack_id.get() > retired.get());
     assert_eq!(bag(&snapshot(&mut app), a).consumed[0].count, 8);
+}
+
+#[test]
+fn current_release_distinct_accounts_restore_their_own_checkpoint_and_bag() {
+    use super::native_players::reopen_after_worker_drop;
+    use icarus_bevy::{
+        config::NetworkConfig,
+        experimental::release::ReleaseProfile,
+        network::{self, PreparedPlayers},
+    };
+
+    let release = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
+    let players = PreparedPlayers {
+        context: context(),
+        initial_vitals: checkpoint().vitals,
+        inventory: Some(CompiledPlayerInventoryRecipe::compile(recipe()).unwrap()),
+        inventory_mode: PlayerInventoryMode::LocalV1,
+        release: ReleaseProfile::load(&release).unwrap().pin,
+    };
+    let config = ServerConfig {
+        network: NetworkConfig {
+            max_players: 1,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let start = |state: &WorldSnapshot| {
+        let mut app = build_app(&config, state).unwrap();
+        network::install_player_registry(app.world_mut(), Some(&players), &config.network).unwrap();
+        app
+    };
+    let mut app = start(&network::fresh_player_snapshot(Some(&players)));
+    let saved = [
+        (1, [400., 500., 600.], 37, 2),
+        (2, [-700., 800., 900.], 73, 5),
+    ]
+    .map(|(account, location_cm, health, amount)| {
+        let id = attach(&mut app, account, account);
+        let mut next = checkpoint();
+        next.location_cm = location_cm;
+        next.vitals.health = health;
+        edit_player_checkpoint(app.world_mut(), key(account), account, 1, next).unwrap();
+
+        let request = consume(&snapshot(&mut app), id, amount);
+        assert_eq!(
+            apply(&mut app, account, account, &request),
+            InventoryActionOutcomeV1::Applied
+        );
+        assert!(
+            app.world_mut()
+                .resource_mut::<PlayerRegistry>()
+                .detach(account)
+        );
+        (account, id, next, 8 - amount)
+    });
+    assert_ne!(saved[0].1, saved[1].1);
+    let expected = snapshot(&mut app);
+    let dir = tempfile::tempdir().unwrap();
+    let mut writer = CheckpointWriter::spawn(SnapshotStore::open(dir.path()).unwrap()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    writer.submit_before(app.world_mut(), deadline).unwrap();
+    let receipt = writer
+        .finish_before(app.world_mut(), deadline)
+        .unwrap()
+        .unwrap();
+    drop(writer);
+    drop(app);
+
+    let store = reopen_after_worker_drop(dir.path());
+    let mut loaded = store.load().unwrap().unwrap();
+    assert_eq!(loaded.selected_generation, receipt.generation);
+    assert!(!loaded.recovered_previous);
+    assert_eq!(loaded.snapshot, expected);
+    assert_eq!(
+        network::open_player_snapshot(&mut loaded.snapshot, Some(&players)).unwrap(),
+        Some(players.release.clone())
+    );
+
+    let mut reopened = start(&loaded.snapshot);
+    let expected_players = expected.native_players.as_ref().unwrap();
+    for (epoch, (account, id, checkpoint, count)) in
+        [10, 11].into_iter().zip(saved.into_iter().rev())
+    {
+        let restored_id = attach(&mut reopened, account, epoch);
+        let restored = reopened
+            .world()
+            .resource::<PlayerRegistry>()
+            .projection(epoch)
+            .unwrap();
+        assert_eq!(restored_id, id);
+        assert_eq!(restored.checkpoint, checkpoint);
+        assert_eq!(Some(restored), expected_players.projection(key(account)));
+        let state = snapshot(&mut reopened);
+        let restored_bag = bag(&state, restored_id);
+        assert_eq!(restored_bag, bag(&expected, id));
+        assert_eq!(
+            restored_bag.inventories[0].slots[0].as_ref().unwrap().count,
+            count
+        );
+        assert!(
+            reopened
+                .world_mut()
+                .resource_mut::<PlayerRegistry>()
+                .detach(epoch)
+        );
+    }
+    assert_eq!(snapshot(&mut reopened), expected);
 }
 
 #[test]
