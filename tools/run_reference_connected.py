@@ -494,6 +494,8 @@ def observe(approved: ApprovedRun, run: Path, name: str, token: str, argv: list[
         raise ValueError("session has insufficient approved time at launch")
     budget = Budget(start + min(approved.lifetime_seconds, remaining), local_docker=bound)
     observation = Budget(start + approved.observation_seconds, local_docker=bound)
+    # The capture always stops first. Reserve half the cleanup window for the server.
+    capture_cleanup = Budget(budget.deadline - CLEANUP_SECONDS / 2, local_docker=bound)
 
     def interrupted(_signum: int, _frame: FrameType | None) -> None:
         raise KeyboardInterrupt("connected observation interrupted")
@@ -508,6 +510,7 @@ def observe(approved: ApprovedRun, run: Path, name: str, token: str, argv: list[
     ended = "deadline"
     observed, lobby = prospect_observation("", approved.prospect)
     map_reported = False
+    polling = True
     try:
         result = observation.run(argv, cap=45)
         candidate = result.stdout.strip()
@@ -554,10 +557,14 @@ def observe(approved: ApprovedRun, run: Path, name: str, token: str, argv: list[
                         raise RuntimeError("capture sidecar stopped during the run")
                     if (capture_id is not None and "truncated" not in capture and pcap.is_file()
                             and pcap.stat().st_size >= approved.capture_max_bytes):
-                        capture.update(cleanup_container(run, capture_name, token, capture_id, budget,
+                        polling = False
+                        capture.update(cleanup_container(run, capture_name, token, capture_id, capture_cleanup,
                                                          label="capture-"))
                         capture["truncated"] = True
                         capture_id = None
+                        if time.monotonic() >= observation.deadline:
+                            break
+                        polling = True
                     if lobby:
                         ended = "lobby"
                         break
@@ -569,11 +576,11 @@ def observe(approved: ApprovedRun, run: Path, name: str, token: str, argv: list[
                     samples.flush()
                     time.sleep(min(5, max(0, observation.deadline - time.monotonic())))
         except (TimeoutError, subprocess.TimeoutExpired):
-            if time.monotonic() < observation.deadline:
+            if not polling or time.monotonic() < observation.deadline:
                 raise
         if not verified and not reference_intake.mount_verified(receipt, token):
             raise RuntimeError("container did not verify its reference mount before execution")
-        if (ended == "deadline" and isinstance(approved.prospect, ProspectCreate)
+        if (ended == "deadline" and polling and isinstance(approved.prospect, ProspectCreate)
                 and observed["non_lobby_map_loaded"] is None):
             observed, _ = prospect_observation(final_log_tail(log), approved.prospect)
         observations: JsonObject = {"prospect_mode": approved.prospect_mode, "ended": ended, **observed}
@@ -583,7 +590,7 @@ def observe(approved: ApprovedRun, run: Path, name: str, token: str, argv: list[
             try:
                 # The sidecar shares the server's namespace, so it stops first.
                 if capture_started and "truncated" not in capture:
-                    capture.update(cleanup_container(run, capture_name, token, capture_id, budget,
+                    capture.update(cleanup_container(run, capture_name, token, capture_id, capture_cleanup,
                                                      label="capture-"))
             finally:
                 cleanup = cleanup_container(run, name, token, container, budget)

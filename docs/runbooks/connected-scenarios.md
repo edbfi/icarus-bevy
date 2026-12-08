@@ -93,8 +93,11 @@ Allow time for a cold start, readiness checks, the join and closure.
 - shutdown_if_empty_seconds: 30
 ```
 
-During creation the launcher prints `non_lobby_map_loaded` to stdout when
-the server log records a completed world load. Check the expected map, listing and UDP challenge before the invite.
+During an active creation run, a stdout line with `non_lobby_map_loaded`
+signals that the operator can check the expected map, listing and UDP
+challenge before inviting the player. A map first seen at exit, lobby return
+or the deadline can appear only in the receipt. If stopping a capped capture
+crosses the deadline, the receipt retains the last pre-cleanup observation.
 The `observed.json` receipt records the map and whether observation ended at
 lobby return, exit or the deadline. `save-outputs.json` records the resulting
 named JSON by relative path, byte size and hash when present. The map and file

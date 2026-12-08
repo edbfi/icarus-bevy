@@ -18,10 +18,10 @@ import unittest
 from unittest.mock import patch
 
 from tools import reference_intake
-from tools.run_reference_connected import (CAPTURE_FILTER, DIRECT_ENGINE_INI, ENGINE_INI, GAME_PORT, QUERY_PORT, SERVER_LOG,
+from tools.run_reference_connected import (CAPTURE_FILE, CAPTURE_FILTER, DIRECT_ENGINE_INI, ENGINE_INI, GAME_PORT, QUERY_PORT, SERVER_LOG,
     ApprovedRun, Arguments, ProspectCreate, capture_launch, observe, prepare_launch, prospect_observation, record_outputs,
     reserve_run, returned_to_lobby, server_settings, validate_session)
-from tools.run_reference_offline import IMAGE, PLAYER_DATA, PROSPECTS, REFERENCE_EXE, SERVER_SETTINGS, digest
+from tools.run_reference_offline import Budget, IMAGE, PLAYER_DATA, PROSPECTS, REFERENCE_EXE, SERVER_SETTINGS, digest
 from tools.runtime_types import JsonObject, json_object, parse_json, string_field
 from tools.tests.kept_install_fixtures import FakeRecords, KeptInstall
 from tools.tests.test_reference_offline import NAME, TOKEN, DockerFixture, disk_space, inspection
@@ -571,6 +571,55 @@ class ConnectedTests(unittest.TestCase):
                             with self.assertRaises(subprocess.TimeoutExpired):
                                 _ = observe(approved, run, NAME, TOKEN, ["docker", "run"])
                     self.assertIn(["docker", "rm", "--force", "a" * 64], docker.calls)
+
+    def test_sidecar_cleanup_crossing_deadline_preserves_last_observation(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = KeptFixture(directory)
+            fixture.session.update(capture_image="sha256:" + "a" * 64, capture_max_bytes=1024**2)
+            fixture.authorize_create()
+            with patch("tools.run_reference_connected.accepted_pin", return_value=fixture.kept.build_id):
+                approved = fixture.approve()
+            docker = DockerFixture(payload=inspection(running=True))
+            clock = [0.0]
+            stops: list[tuple[str, float]] = []
+            with reserve_run(approved, "authored") as run:
+                log = run / "home" / SERVER_LOG
+                log.parent.mkdir(parents=True)
+                _ = (run / "home" / reference_intake.MOUNT_RECEIPT).write_text(TOKEN + "\n")
+                pcap = run / "capture" / CAPTURE_FILE
+                pcap.parent.mkdir()
+                with pcap.open("xb") as stream:
+                    _ = stream.truncate(approved.capture_max_bytes)
+
+                def capture_running(*_args: object) -> bool:
+                    clock[0] = approved.observation_seconds - 1
+                    return True
+
+                def cleanup(_run: Path, name: str, _token: str, _container: str | None,
+                            budget: Budget, label: str = "") -> JsonObject:
+                    stops.append((name, budget.deadline))
+                    if label == "capture-":
+                        clock[0] += 2
+                        _ = log.write_text(WORLD_MAP_LOG)
+                    return {"removed": True}
+
+                def on_socket(args: Sequence[str], timeout: float = 30, check: bool = True) -> subprocess.CompletedProcess[str]:
+                    return docker([args[0], *args[3:]], timeout, check)
+
+                with (patch.object(reference_intake, "verify_local_dockerd"),
+                      patch("tools.run_reference_offline.command", new=on_socket),
+                      patch("tools.run_reference_connected.capture_launch", return_value=["docker", "run"]),
+                      patch("tools.run_reference_connected.capture_running", new=capture_running),
+                      patch("tools.run_reference_connected.cleanup_container", new=cleanup),
+                      patch("tools.run_reference_connected.available_memory", return_value=4 * 1024**3),
+                      patch("tools.run_reference_connected.shutil.disk_usage", new=disk_space),
+                      patch("tools.run_reference_connected.time.monotonic", side_effect=lambda: clock[0])):
+                    result = observe(approved, run, NAME, TOKEN, ["docker", "run"])
+                self.assertEqual(result["ended"], "deadline")
+                self.assertIsNone(result["non_lobby_map_loaded"])
+                self.assertIs(json_object(result["capture"])["truncated"], True)
+                self.assertEqual([name for name, _ in stops], [NAME + "-capture", NAME])
+                self.assertLess(stops[0][1], stops[1][1])
 
     def test_create_observation_records_lobby_end_and_cleans_up_through_local_daemon(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
