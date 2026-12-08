@@ -125,12 +125,23 @@ In priority order.
    prefix of the continuation's tail target tests the field at offset 4 of the
    modeled destination for zero. The value-producing call uses a 24-byte slot
    stride on one path. Both exits of its final observed branch leave the
-   recorded span. The return value remains unknown (F-1354).
-   Follow both successors of the tail test, both exits of the value-call span
-   and the remaining opaque callees to determine the final argument values.
-   Establish branch feasibility, object identity, aliases, lifetimes,
-   remaining definitions, native element storage, the ABI and the comparator's
-   operands and receiver.
+   recorded span (F-1354). A follow-up traced those exits and both paths of
+   the tail test (F-1379). The tail returns zero if the second destination
+   field or the resolved slot address is zero, or if an index, field-equality
+   or flag check fails. Passing all checks returns the first 64-bit slot
+   value, which can itself be zero. On the below-bound path the separate
+   value call returns the slot's existing nonzero field at offset 16, the
+   candidate it successfully installs there, or the value observed when the
+   atomic compare-and-exchange fails. For signed candidates at or below 1,000,
+   reaching that exchange assumes both opaque calls return normally and
+   preserve registers according to the calling convention. On the modeled
+   non-null path, the row-writing helper stores the result at destination
+   offset 4 (F-1344). Both operations use the same static table fields.
+   Whether they select the same slot is open.
+   Trace the shared predicate and the removal entry to establish when the
+   pair is copied or resolved again, what the comparator receives, and
+   whether the runtime fields correspond to a saved identity. Branch
+   feasibility, aliases, lifetimes, element storage and the ABI remain open.
    Candidates F-920/F-927/F-929, the older list/base join F-1195 and lifecycle
    findings F-930/F-937/F-940/F-931 guide the remaining work. An authored
    schema-10 restore published owner and inventory changes in one native
