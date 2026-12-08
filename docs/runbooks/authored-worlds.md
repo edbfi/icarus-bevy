@@ -254,8 +254,11 @@ binding mode `c001_authored_inventory_owners_v1`: scalars plus authored item/inv
 stack limits/capacities/eligibility; saved rows select exact bindings, never
 packaged meanings. Pin source/catalog/lifecycle/scalar/inventory IDs and nested
 array/struct/field names. UTF-16 limits: 1,023 header content units plus
-terminator, 1,024 payload units. Every owner/inventory, even empty, is
-required; unsupported final records reject all.
+terminator, 1,024 payload units. Every owner and every declared inventory
+requires an explicit source record, including inventories with no stacks.
+An owner whose authored class has zero inventory recipes supplies an explicit
+zero-element inventory array with the declared shared header and an empty
+per-owner inventory binding. Unsupported final records reject the whole fixture.
 
 D01: location `0..=255`, nonempty static row, one `ItemableStack` dynamic
 property (index 7), positive bounded count; explicitly empty additional stats,

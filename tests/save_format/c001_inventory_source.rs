@@ -505,7 +505,7 @@ fn transform_child_names_types_and_struct_identities_require_canonical_headers()
 
 #[test]
 fn semantic_counts_fail_before_struct_array_framing() {
-    for count in [-1_i32, 0, 9, 4097, i32::MAX] {
+    for count in [-1_i32, 9, 4097, i32::MAX] {
         let mut tag = inventory_array(&[]);
         tag.payload = count.to_le_bytes().to_vec();
         let e = reject(&owner_fields(tag));
@@ -536,6 +536,19 @@ fn semantic_counts_fail_before_struct_array_framing() {
         field(&mut item, "DynamicData").payload = count.to_le_bytes().to_vec();
         assert_eq!(reject(&one_item(item)).field, "inventory.count");
     }
+}
+
+#[test]
+fn zero_inventories_require_the_canonical_shared_descriptor() {
+    let empty = inventory_array(&[]);
+    let owner = parse(&owner_fields(empty.clone())).unwrap();
+    assert!(owner.inventories.is_empty());
+
+    let mut missing_header = empty;
+    missing_header.payload.truncate(4);
+    let error = reject(&owner_fields(missing_header));
+    assert_eq!(error.field, "inventory.array");
+    assert_eq!(error.category, SemanticImportCategory::Header);
 }
 
 #[test]
