@@ -314,29 +314,45 @@ pub fn fixture() -> Fixture {
     fixture_variant(0)
 }
 pub fn fixture_variant(variant: u8) -> Fixture {
+    fixture_with_mixed_classes(variant, false)
+}
+
+pub fn fixture_with_mixed_classes(variant: u8, mixed_classes: bool) -> Fixture {
     let placements = ["alpha", "middle", "zulu"];
+    let classes = if mixed_classes {
+        ["lever", "crate", "crate"]
+    } else {
+        ["crate"; 3]
+    };
+    let mut class_keys = vec!["crate"];
+    if mixed_classes {
+        class_keys.push("lever");
+    }
     let catalog = Arc::new(
         CompiledNativeCatalog::compile(NativeCatalogDefinition {
             native_format: 1,
             frame: NativeFrame::RightHandedZUpMeters,
-            classes: vec![NativeClassDefinition {
-                key: "crate".into(),
-                kind: NativeClassKind::SpatialObjectV1,
-                local_bounds: Aabb3 {
-                    min: [-0.5; 3],
-                    max: [0.5; 3],
-                },
-                variables: vec![
-                    VariableDefinition {
-                        key: "enabled".into(),
-                        default: NativeValue::Bool(true),
+            classes: class_keys
+                .iter()
+                .map(|key| NativeClassDefinition {
+                    key: (*key).into(),
+                    kind: NativeClassKind::SpatialObjectV1,
+                    local_bounds: Aabb3 {
+                        min: [-0.5; 3],
+                        max: [0.5; 3],
                     },
-                    VariableDefinition {
-                        key: "remaining_uses".into(),
-                        default: NativeValue::I32(5),
-                    },
-                ],
-            }],
+                    variables: vec![
+                        VariableDefinition {
+                            key: "enabled".into(),
+                            default: NativeValue::Bool(true),
+                        },
+                        VariableDefinition {
+                            key: "remaining_uses".into(),
+                            default: NativeValue::I32(5),
+                        },
+                    ],
+                })
+                .collect(),
             maps: vec![NativeMapDefinition {
                 key: "map".into(),
                 tiles: vec![NativeTileDefinition {
@@ -348,9 +364,10 @@ pub fn fixture_variant(variant: u8) -> Fixture {
                 }],
                 placements: placements
                     .iter()
-                    .map(|key| NativePlacement {
+                    .zip(classes)
+                    .map(|(key, class)| NativePlacement {
                         key: (*key).into(),
-                        class: "crate".into(),
+                        class: class.into(),
                         tile: "tile".into(),
                         transform: NativeTransform::default(),
                         initial_values: vec![NativeVariableValue {
@@ -484,11 +501,14 @@ pub fn fixture_variant(variant: u8) -> Fixture {
             format: 1,
             native_catalog_id: catalog.identity().into(),
             native_map: "map".into(),
-            classes: vec![ScalarOwnerClassV1 {
-                native_class: "crate".into(),
-                authored_max: 9,
-                callback: ScalarOwnerCallback::RecomputeUseAvailabilityV1,
-            }],
+            classes: class_keys
+                .iter()
+                .map(|key| ScalarOwnerClassV1 {
+                    native_class: (*key).into(),
+                    authored_max: 9,
+                    callback: ScalarOwnerCallback::RecomputeUseAvailabilityV1,
+                })
+                .collect(),
         },
         &catalog,
     )
@@ -529,7 +549,7 @@ pub fn fixture_variant(variant: u8) -> Fixture {
                     source_object_name: units(&format!("SourceObject{source}")),
                     source_icarus_guid: 700 + source as i32,
                     native_placement: placements[i].into(),
-                    native_class: "crate".into(),
+                    native_class: classes[i].into(),
                     native_owner_name: units(names[i]),
                     native_recorder_guid: 100 + source as i32,
                     create_if_missing: true,

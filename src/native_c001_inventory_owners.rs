@@ -508,10 +508,6 @@ impl C001InventoryOwnerBindingsV1 {
                 "inventory duplicate owner mapping"
             );
             b.vector(&o.inventories, 8)?;
-            ensure!(
-                !o.inventories.is_empty(),
-                "inventory source declaration coverage missing"
-            );
             instances = instances
                 .checked_add(o.inventories.len())
                 .filter(|n| *n <= 65_536)
@@ -872,6 +868,8 @@ fn declarations(
             .context("inventory class contract missing")?;
         let wanted: BTreeSet<_> = class.inventories.iter().map(|v| v.key.as_str()).collect();
         let supplied: BTreeSet<_> = o.inventories.iter().map(|v| v.inventory.as_str()).collect();
+        // A class with no inventory recipes still needs a source owner and
+        // an explicit, canonically framed empty inventory array.
         ensure!(
             wanted == supplied && supplied.len() == o.inventories.len(),
             "inventory declared key coverage incomplete"
