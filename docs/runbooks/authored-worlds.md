@@ -294,7 +294,7 @@ The dry run checks the whole batch without publishing a generation. A
 successful restore publishes the owner and inventory state together. If a
 save reports uncertain publication, retry the same request. When the restore
 is already present, the command synchronizes the store directory and keeps
-the same generation. Keep the request under a filename the snapshot store
+the same generation (F-1356). Keep the request under a filename the snapshot store
 does not manage, such as a separate `restore.json`.
 
 Schema 10 embeds contracts, contents/allocator/revisions/consumed totals,
