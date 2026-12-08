@@ -1051,6 +1051,263 @@ fn actual_offline_runner_creates_reopens_and_refuses_unconfigured_player_store()
 }
 
 #[test]
+fn offline_cli_restart_preserves_two_players_and_their_bags() {
+    use icarus_bevy::{
+        native_inventory::InventoryActionOutcomeV1,
+        native_player_inventory::{
+            PlayerInventoryActionV1, PlayerInventoryRequestV1, PlayerStackEndpointV1,
+        },
+        native_player_runtime::{activate_player, apply_player_inventory_action},
+        native_players::PlayerProjection,
+        persistence::SaveReceipt,
+        simulation::SNAPSHOT_SCHEMA_PLAYER_INVENTORY,
+    };
+    use serde_json::json;
+
+    let (directory, mut network_config) = inputs();
+    network_config.player_inventory =
+        Some(release_toml().with_file_name("player-inventory-consumables.example.json"));
+    network_config.max_players = 1;
+    let config = ServerConfig {
+        data_dir: directory.path().join("runner-state"),
+        network: network_config,
+        ..Default::default()
+    };
+    let config_path = directory.path().join("runner.toml");
+    fs::write(&config_path, toml::to_string(&config).unwrap()).unwrap();
+    let (session, prepared) = network::prepare_cli_run_in_data_dir(
+        &config.network,
+        network::peer_lab_config(&config.network),
+        config.tick_hz,
+        &config.data_dir,
+    )
+    .unwrap();
+    assert!(session.is_none());
+    let prepared = prepared.unwrap();
+
+    let start_app = |snapshot: &WorldSnapshot| {
+        let mut app = build_app(&config, snapshot).unwrap();
+        network::install_player_registry(app.world_mut(), Some(&prepared), &config.network)
+            .unwrap();
+        app
+    };
+    let consume = |snapshot: &WorldSnapshot, player: PlayerProjection, amount| {
+        let bag = snapshot
+            .player_inventory
+            .as_ref()
+            .unwrap()
+            .bag(player.player_id)
+            .unwrap();
+        PlayerInventoryRequestV1 {
+            player_id: player.player_id,
+            expected_player_revision: player.revision,
+            expected_bag_revision: bag.revision,
+            action: PlayerInventoryActionV1::Consume {
+                source: PlayerStackEndpointV1 {
+                    owner: bag.owner,
+                    inventory: "bag".into(),
+                    stack_id: bag.inventories[0].slots[0].as_ref().unwrap().id,
+                },
+                amount,
+            },
+        }
+    };
+
+    let (seeded, mut players) = {
+        let mut app = start_app(&network::fresh_player_snapshot(Some(&prepared)));
+        let players = [
+            (1, [400., 500., 600.], 37, None),
+            (2, [-700., 800., 900.], 73, Some(1)),
+        ]
+        .map(|(epoch, location_cm, health, amount)| {
+            let key = PlayerKey::new(9000 + epoch, 0).unwrap();
+            let mut vitals = prepared.initial_vitals;
+            vitals.health = health;
+            let checkpoint = PlayerCheckpoint {
+                location_cm,
+                vitals,
+            };
+            app.world_mut()
+                .resource_mut::<PlayerRegistry>()
+                .reserve(key, epoch, checkpoint)
+                .unwrap();
+            let mut player = activate_player(app.world_mut(), epoch).unwrap();
+            assert!(player.is_new);
+            assert_eq!(player.checkpoint, checkpoint);
+            if let Some(amount) = amount {
+                let request = consume(&capture(app.world_mut()).unwrap(), player, amount);
+                assert_eq!(
+                    apply_player_inventory_action(app.world_mut(), key, epoch, &request).unwrap(),
+                    InventoryActionOutcomeV1::Applied
+                );
+                player.revision += 1;
+            }
+            assert!(
+                app.world_mut()
+                    .resource_mut::<PlayerRegistry>()
+                    .detach(epoch)
+            );
+            (
+                key,
+                PlayerProjection {
+                    is_new: false,
+                    ..player
+                },
+            )
+        });
+        (capture(app.world_mut()).unwrap(), players)
+    };
+    let [(first_key, first_player), (second_key, second_player)] = players;
+    assert_ne!(first_player.player_id, second_player.player_id);
+    for (key, player, count) in [(first_key, first_player, 3), (second_key, second_player, 2)] {
+        assert_eq!(
+            seeded.native_players.as_ref().unwrap().projection(key),
+            Some(player)
+        );
+        let bag = seeded
+            .player_inventory
+            .as_ref()
+            .unwrap()
+            .bag(player.player_id)
+            .unwrap();
+        assert_eq!(bag.inventories[0].slots[0].as_ref().unwrap().count, count);
+    }
+    let seeded_receipt = SnapshotStore::open(&config.data_dir)
+        .unwrap()
+        .save_new(&seeded)
+        .unwrap();
+
+    let load_committed = |receipt: &SaveReceipt| {
+        let store = SnapshotStore::open_existing(&config.data_dir).unwrap();
+        let loaded = store.load().unwrap().unwrap();
+        assert!(!loaded.recovered_previous);
+        assert_eq!(loaded.selected_generation, receipt.generation);
+        assert_eq!(loaded.snapshot.tick, receipt.tick);
+        // Persisted checkpoints index their stored row names. Reopen against
+        // the installed row order before comparing with the live projections.
+        let mut snapshot = loaded.snapshot;
+        assert_eq!(
+            network::open_player_snapshot(&mut snapshot, Some(&prepared)).unwrap(),
+            Some(prepared.release.clone())
+        );
+        snapshot
+    };
+    let run = |before: &SaveReceipt, mut expected: WorldSnapshot| {
+        let mut server = RunningServer::spawn(
+            Command::new(env!("CARGO_BIN_EXE_icarus-server"))
+                .arg("run")
+                .arg("--config")
+                .arg(&config_path)
+                .args(["--compressed", "--max-ticks", "3"]),
+        );
+        let reopened = server.event("player_store_reopened");
+        assert_eq!(reopened["last_written_build_id"], prepared.release.build_id);
+        assert_eq!(reopened["build_id"], prepared.release.build_id);
+        let started = server.event("started");
+        assert_eq!(started["tick"], before.tick);
+        assert_eq!(started["native_schema"], SNAPSHOT_SCHEMA_PLAYER_INVENTORY);
+        assert_eq!(started["network_enabled"], false);
+        let committed = server.event("save_committed");
+        let receipt = SaveReceipt {
+            generation: committed["generation"].as_u64().unwrap(),
+            tick: committed["tick"].as_u64().unwrap(),
+        };
+        assert_eq!(receipt.generation, before.generation + 1);
+        assert_eq!(receipt.tick, before.tick + 3);
+        assert_eq!(server.event("stopped")["tick"], receipt.tick);
+        assert!(server.wait_exit().success());
+        server.drain();
+        assert!(
+            !server
+                .seen
+                .iter()
+                .any(|line| line.contains("recovered_previous_generation"))
+        );
+        let loaded = load_committed(&receipt);
+        expected.tick = receipt.tick;
+        assert_eq!(loaded, expected);
+        (receipt, loaded)
+    };
+
+    let (first_receipt, first_state) = run(&seeded_receipt, seeded);
+
+    // Both previous and current generations have the same tick after this edit.
+    // Only the current generation has the new bag and revisions.
+    let request = directory.path().join("consume.json");
+    fs::write(
+        &request,
+        serde_json::to_vec(&consume(&first_state, second_player, 1)).unwrap(),
+    )
+    .unwrap();
+    let result_path = directory.path().join("consume-result.json");
+    let mut inventory_command = RunningServer::spawn_with_stdout(
+        Command::new(env!("CARGO_BIN_EXE_icarus-server"))
+            .arg("apply-player-inventory")
+            .arg("--data-dir")
+            .arg(&config.data_dir)
+            .arg("--request")
+            .arg(request),
+        Stdio::from(fs::File::create(&result_path).unwrap()),
+    );
+    let status = inventory_command.wait_exit();
+    inventory_command.drain();
+    assert!(status.success(), "{:?}", inventory_command.seen);
+    let result: Value = serde_json::from_slice(&fs::read(result_path).unwrap()).unwrap();
+    let edited_receipt = SaveReceipt {
+        generation: first_receipt.generation + 1,
+        tick: first_receipt.tick,
+    };
+    assert_eq!(result["event"], "player_inventory_result");
+    assert_eq!(result["outcome"], json!(InventoryActionOutcomeV1::Applied));
+    assert_eq!(result["receipt"], json!(&edited_receipt));
+
+    players[1].1.revision += 1;
+    let mut expected_inventory = first_state.player_inventory.unwrap();
+    let inventory = expected_inventory.as_v1_mut().unwrap();
+    inventory.revision += 1;
+    let bag = inventory
+        .bags
+        .iter_mut()
+        .find(|bag| bag.owner.player_id == second_player.player_id)
+        .unwrap();
+    bag.revision += 1;
+    bag.inventories[0].slots[0].as_mut().unwrap().count = 1;
+    bag.consumed[0].count = 2;
+    let edited = load_committed(&edited_receipt);
+    assert_eq!(edited.player_inventory.as_ref(), Some(&expected_inventory));
+    for (key, player) in players {
+        assert_eq!(
+            edited.native_players.as_ref().unwrap().projection(key),
+            Some(player)
+        );
+    }
+
+    let (_, loaded) = run(&edited_receipt, edited);
+    // Reattach only after both offline server processes have exited.
+    let mut app = start_app(&loaded);
+    let fresh_checkpoint = PlayerCheckpoint {
+        location_cm: [0.; 3],
+        vitals: prepared.initial_vitals,
+    };
+    for (epoch, (key, player)) in [10, 11].into_iter().zip(players.into_iter().rev()) {
+        let reserved = app
+            .world_mut()
+            .resource_mut::<PlayerRegistry>()
+            .reserve(key, epoch, fresh_checkpoint)
+            .unwrap();
+        assert_eq!(reserved, player);
+        assert_eq!(activate_player(app.world_mut(), epoch).unwrap(), player);
+        assert!(app.world().resource::<PlayerRegistry>().is_activated(epoch));
+        assert_eq!(capture(app.world_mut()).unwrap(), loaded);
+        assert!(
+            app.world_mut()
+                .resource_mut::<PlayerRegistry>()
+                .detach(epoch)
+        );
+    }
+}
+
+#[test]
 fn actual_offline_runner_refuses_release_bound_store_and_leaves_it_untouched() {
     use sha2::{Digest, Sha256};
     let (directory, network_config) = inputs();
