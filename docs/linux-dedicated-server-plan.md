@@ -109,8 +109,11 @@ In priority order.
    The operator stopped the run before inviting the player (F-1374).
    With networking disabled, the same official build loaded Olympus from a
    disposable copy of a previously supplied save, saved its working copy and
-   returned to the lobby (F-1375). A verified clear-ground spawn and
-   stock-client entry remain open (U-038).
+   returned to the lobby (F-1375). The protected saved-world trial also reached
+   Olympus. The local game-port check failed even though the world driver logged
+   a listener on UDP 17777. The operator stopped before inviting the player
+   (F-1376). A verified clear-ground spawn and stock-client entry remain
+   open (U-038).
 2. Import U-045/U-025. Restoration remains unproven (F-766/F-916).
    On the 3.0.39 server build 27051353, one dispatch wrapper calls a helper
    that copies 24 bytes into a stack argument. On the modeled normal-return
