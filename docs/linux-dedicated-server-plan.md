@@ -112,8 +112,11 @@ In priority order.
    returned to the lobby (F-1375). The protected saved-world trial also reached
    Olympus. The local game-port check failed even though the world driver logged
    a listener on UDP 17777. The operator stopped before inviting the player
-   (F-1376). A verified clear-ground spawn and stock-client entry remain
-   open (U-038).
+   (F-1376). The check began 0.87 seconds after the map loaded. In the
+   offline run, the server logged its empty-world startup 34.83 seconds
+   after the map loaded (F-1377). The same helper received a valid reply
+   from a project-authored responder on a local Docker port (M-1941).
+   A verified clear-ground spawn and stock-client entry remain open (U-038).
 2. Import U-045/U-025. Restoration remains unproven (F-766/F-916).
    On the 3.0.39 server build 27051353, one dispatch wrapper calls a helper
    that copies 24 bytes into a stack argument. On the modeled normal-return
