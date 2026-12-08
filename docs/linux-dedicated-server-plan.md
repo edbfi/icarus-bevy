@@ -90,6 +90,9 @@ changes, citing the records that justify it.
 In priority order.
 
 1. Data F-828/F-829/F-831/F-832/F-993; saved rows F-861/F-866. On the 3.0.39 profile, native startup verifies the installed row catalog and refuses stale receipts before opening a listener (F-1334, authored fixtures). With the source pak removed, the projected catalog produced the same fresh-pawn payload and the sole authored peer acknowledged its player record (F-1337, F-1338). Empty clocks F-1271/F-1272; native opt-in pause F-1286 (off by default, 3.0.37 behaviour unobserved). Crop key comparison F-1274; gameplay fidelity open. No client dependency or packaged values.
+   After both authored pak paths were removed, the fresh-player profile
+   generator reproduced the complete recipe bytes and all five movement stat
+   row positions from the installed catalog (F-1355).
 2. Import U-045/U-025. Restoration remains unproven (F-766/F-916).
    On the 3.0.39 server build 27051353, one dispatch wrapper calls a helper
    that copies 24 bytes into a stack argument. On the modeled normal-return

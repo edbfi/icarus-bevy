@@ -461,18 +461,18 @@ pub(super) fn open_installed_catalog(
     validate_official_profile(profile)?;
     let _lock = lock_official_data(official, FlockOperation::NonBlockingLockShared)?;
     let (record, receipt) = read_installed_receipt(official, Some(&profile.pin))?;
-    let kind = if record.catalog.is_some() {
-        InstalledCatalogKind::Rows
-    } else {
-        InstalledCatalogKind::Pak
-    };
-    let previous = previous_catalog_path(official, receipt, kind)?;
+    ensure!(
+        !projection_required || record.catalog.is_some(),
+        "official data install record has no row catalog; refresh with install-official-data"
+    );
     if let Some(catalog) = &record.catalog {
         ensure!(
             catalog.file == OFFICIAL_ROW_CATALOG,
             "installed row catalog file does not match {OFFICIAL_ROW_CATALOG}"
         );
-        let path = previous.unwrap_or_else(|| kind.public_path(official));
+        let kind = InstalledCatalogKind::Rows;
+        let path = previous_catalog_path(official, receipt, kind)?
+            .unwrap_or_else(|| kind.public_path(official));
         return ProtocolRowCatalog::load(
             &path,
             (catalog.size, &catalog.sha256),
@@ -482,9 +482,10 @@ pub(super) fn open_installed_catalog(
         .map(InstalledCatalog::Rows)
         .with_context(|| format!("verify installed row catalog {}", path.display()));
     }
+    let kind = InstalledCatalogKind::Pak;
+    let previous = previous_catalog_path(official, receipt, kind)?;
     ensure!(
-        !projection_required
-            && (previous.is_some() || !path_present(&official.join(OFFICIAL_ROW_CATALOG))?),
+        previous.is_some() || !path_present(&official.join(OFFICIAL_ROW_CATALOG))?,
         "official data install record has no row catalog; refresh with install-official-data"
     );
     let path = previous.unwrap_or_else(|| kind.public_path(official));
