@@ -100,8 +100,9 @@ or the deadline can appear only in the receipt. If stopping a capped capture
 crosses the deadline, the receipt retains the last pre-cleanup observation.
 The `observed.json` receipt records the map and whether observation ended at
 lobby return, exit or the deadline. `save-outputs.json` records the resulting
-named JSON by relative path, byte size and hash when present. The map and file
-observations leave stock-client entry and save usability untested.
+named JSON by relative path, byte size and hash when present. Authored sessions
+verified the launch settings, deadline receipts and cleanup (F-1368,
+N-040). Stock prospect creation, client entry and save usability await a live trial.
 
 ## A: user PC
 
