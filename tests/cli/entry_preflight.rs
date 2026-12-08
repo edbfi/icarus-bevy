@@ -46,6 +46,10 @@ fn entry_preflight_cli_redacts_rejected_arguments_and_configuration() {
         .unwrap();
     assert_failed_preflight(output, "arguments");
 
+    let output = cli().args(["run", "--preflight-entry"]).output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("unexpected argument"));
+
     let output = cli()
         .args(["check-config", "--preflight-entry", "--tick-hz", PASSWORD])
         .output()

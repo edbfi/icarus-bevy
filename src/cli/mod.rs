@@ -355,9 +355,11 @@ pub fn run_cli() -> std::process::ExitCode {
                 .to_str()
                 .is_some_and(|value| value.starts_with("--private-leave-proof="))
     });
-    let entry_preflight_requested = std::env::args_os().any(|arg| {
-        arg == "--preflight-entry" || arg.as_encoded_bytes().starts_with(b"--preflight-entry=")
-    });
+    let mut args = std::env::args_os().skip(1);
+    let entry_preflight_requested = args.next().is_some_and(|command| command == "check-config")
+        && args.any(|arg| {
+            arg == "--preflight-entry" || arg.as_encoded_bytes().starts_with(b"--preflight-entry=")
+        });
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(error)

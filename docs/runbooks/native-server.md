@@ -93,9 +93,16 @@ opens (F-671). `check-config` creates no state.
 
 Loopback without hosting. Hosting requires fresh storage and reachable UDP
 ports. See the [example configuration](../../config/server.example.toml).
-Plain `check-config` prints the resolved configuration. To check a prepared
-entry configuration offline, run the following from the server's working
-directory, using its configuration file.
+Plain `check-config` prints the resolved configuration. With the installed
+binary on `PATH`, run the offline check from the server's working directory
+so relative inputs resolve as they will at launch.
+
+```bash
+icarus-server check-config --config server.toml --preflight-entry
+```
+
+For a repository build whose server working directory is the checkout root,
+run the binary under the Cargo guard there.
 
 ```bash
 python3 tools/cargo_guard.py --hold-target -- target/release/icarus-server \
@@ -108,7 +115,9 @@ in the JSON result. On refusal, `stage` identifies where the check failed.
 A malformed value attached to the preflight flag reports `arguments` and
 omits the supplied bytes (F-1360).
 This command exits before opening the world store, binding sockets or
-contacting Steam. Stock-client entry requires a separate connected run (U-038).
+contacting Steam. At launch the server inspects existing save generations
+and prepares world-dependent replication and clock state. Stock-client
+entry requires a separate connected run (U-038).
 
 `seconds`: 1–86400; bounded auth requests/queues; no compressed/preserved worlds.
 Exit/deadline attempts teardown/final save.
