@@ -1058,9 +1058,9 @@ fn offline_cli_restart_preserves_two_players_and_their_bags() {
             PlayerInventoryActionV1, PlayerInventoryRequestV1, PlayerStackEndpointV1,
         },
         native_player_runtime::{activate_player, apply_player_inventory_action},
-        native_players::PlayerProjection,
+        native_players::{PlayerProjection, PlayerSnapshot},
         persistence::SaveReceipt,
-        simulation::SNAPSHOT_SCHEMA_PLAYER_INVENTORY,
+        simulation::{DomainId, EntityRecord, Position, SNAPSHOT_SCHEMA_PLAYER_INVENTORY},
     };
     use serde_json::json;
 
@@ -1113,8 +1113,14 @@ fn offline_cli_restart_preserves_two_players_and_their_bags() {
         }
     };
 
-    let (seeded, mut players) = {
-        let mut app = start_app(&network::fresh_player_snapshot(Some(&prepared)));
+    let inert_entity = EntityRecord {
+        id: DomainId(42),
+        position: Position([1., 2., 3.]),
+    };
+    let (seeded, mut players, unused_player_id) = {
+        let mut initial = network::fresh_player_snapshot(Some(&prepared));
+        initial.entities.push(inert_entity.clone());
+        let mut app = start_app(&initial);
         let players = [
             (1, [400., 500., 600.], 37, None),
             (2, [-700., 800., 900.], 73, Some(1)),
@@ -1155,21 +1161,32 @@ fn offline_cli_restart_preserves_two_players_and_their_bags() {
                 },
             )
         });
-        (capture(app.world_mut()).unwrap(), players)
+        // A canceled reservation consumes an ID without adding a player or bag.
+        let unused_player_id = {
+            let mut registry = app.world_mut().resource_mut::<PlayerRegistry>();
+            let key = PlayerKey::new(9003, 0).unwrap();
+            let pending = registry.reserve(key, 3, players[0].1.checkpoint).unwrap();
+            assert!(pending.is_new);
+            assert!(registry.cancel(3));
+            pending.player_id
+        };
+        (capture(app.world_mut()).unwrap(), players, unused_player_id)
     };
     let [(first_key, first_player), (second_key, second_player)] = players;
     assert_ne!(first_player.player_id, second_player.player_id);
+    assert_eq!(seeded.entities.as_slice(), &[inert_entity]);
+    let stored_players = seeded.native_players.as_ref().unwrap();
+    assert_eq!(stored_players.len(), 2);
+    let stored_high_water = serde_json::to_value(stored_players).unwrap()["high_water"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(stored_high_water, unused_player_id);
+    assert!(stored_high_water > first_player.player_id.max(second_player.player_id));
+    let stored_inventory = seeded.player_inventory.as_ref().unwrap();
+    assert!(stored_inventory.bag(unused_player_id).is_none());
     for (key, player, count) in [(first_key, first_player, 3), (second_key, second_player, 2)] {
-        assert_eq!(
-            seeded.native_players.as_ref().unwrap().projection(key),
-            Some(player)
-        );
-        let bag = seeded
-            .player_inventory
-            .as_ref()
-            .unwrap()
-            .bag(player.player_id)
-            .unwrap();
+        assert_eq!(stored_players.projection(key), Some(player));
+        let bag = stored_inventory.bag(player.player_id).unwrap();
         assert_eq!(bag.inventories[0].slots[0].as_ref().unwrap().count, count);
     }
     let seeded_receipt = SnapshotStore::open(&config.data_dir)
@@ -1231,14 +1248,59 @@ fn offline_cli_restart_preserves_two_players_and_their_bags() {
 
     let (first_receipt, first_state) = run(&seeded_receipt, seeded);
 
-    // Both previous and current generations have the same tick after this edit.
-    // Only the current generation has the new bag and revisions.
-    let request = directory.path().join("consume.json");
-    fs::write(
-        &request,
-        serde_json::to_vec(&consume(&first_state, second_player, 1)).unwrap(),
-    )
-    .unwrap();
+    let read_manifest = || -> Value {
+        serde_json::from_slice(&fs::read(config.data_dir.join("manifest.json")).unwrap()).unwrap()
+    };
+    let prior_generation = read_manifest()["current"].clone();
+    assert_eq!(prior_generation["number"], first_receipt.generation);
+    let prior_path = config
+        .data_dir
+        .join(format!("snapshot-{}.json", first_receipt.generation));
+    let prior_bytes = fs::read(&prior_path).unwrap();
+
+    let request = consume(&first_state, second_player, 1);
+    let mut expected = first_state;
+    players[1].1.revision += 1;
+    let player_revision = players[1].1.revision;
+    // Change only the selected player's revision in the serialized section so
+    // the expected snapshot also retains the original player ID high-water mark.
+    let mut expected_players =
+        serde_json::to_value(expected.native_players.take().unwrap()).unwrap();
+    let record = expected_players["records"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|record| record["id"] == second_player.player_id)
+        .unwrap();
+    record["revision"] = json!(player_revision);
+    let mut expected_players: PlayerSnapshot = serde_json::from_value(expected_players).unwrap();
+    assert_eq!(
+        expected_players
+            .open(&prepared.context, &prepared.release)
+            .unwrap(),
+        Some(prepared.release.clone())
+    );
+    expected.native_players = Some(expected_players);
+    let inventory = expected
+        .player_inventory
+        .as_mut()
+        .unwrap()
+        .as_v1_mut()
+        .unwrap();
+    inventory.revision += 1;
+    let inventory_revision = inventory.revision;
+    let bag = inventory
+        .bags
+        .iter_mut()
+        .find(|bag| bag.owner.player_id == second_player.player_id)
+        .unwrap();
+    bag.revision += 1;
+    let bag_revision = bag.revision;
+    bag.inventories[0].slots[0].as_mut().unwrap().count = 1;
+    bag.consumed[0].count = 2;
+
+    let request_path = directory.path().join("consume.json");
+    fs::write(&request_path, serde_json::to_vec(&request).unwrap()).unwrap();
     let result_path = directory.path().join("consume-result.json");
     let mut inventory_command = RunningServer::spawn_with_stdout(
         Command::new(env!("CARGO_BIN_EXE_icarus-server"))
@@ -1246,7 +1308,7 @@ fn offline_cli_restart_preserves_two_players_and_their_bags() {
             .arg("--data-dir")
             .arg(&config.data_dir)
             .arg("--request")
-            .arg(request),
+            .arg(request_path),
         Stdio::from(fs::File::create(&result_path).unwrap()),
     );
     let status = inventory_command.wait_exit();
@@ -1259,30 +1321,19 @@ fn offline_cli_restart_preserves_two_players_and_their_bags() {
     };
     assert_eq!(result["event"], "player_inventory_result");
     assert_eq!(result["outcome"], json!(InventoryActionOutcomeV1::Applied));
+    assert_eq!(result["dry_run"], false);
+    assert_eq!(result["published"], true);
+    assert_eq!(result["player_revision"], player_revision);
+    assert_eq!(result["bag_revision"], bag_revision);
+    assert_eq!(result["inventory_revision"], inventory_revision);
     assert_eq!(result["receipt"], json!(&edited_receipt));
 
-    players[1].1.revision += 1;
-    let mut expected_inventory = first_state.player_inventory.unwrap();
-    let inventory = expected_inventory.as_v1_mut().unwrap();
-    inventory.revision += 1;
-    let bag = inventory
-        .bags
-        .iter_mut()
-        .find(|bag| bag.owner.player_id == second_player.player_id)
-        .unwrap();
-    bag.revision += 1;
-    bag.inventories[0].slots[0].as_mut().unwrap().count = 1;
-    bag.consumed[0].count = 2;
-    let edited = load_committed(&edited_receipt);
-    assert_eq!(edited.player_inventory.as_ref(), Some(&expected_inventory));
-    for (key, player) in players {
-        assert_eq!(
-            edited.native_players.as_ref().unwrap().projection(key),
-            Some(player)
-        );
-    }
+    // The restart must distinguish two intact generations with the same tick.
+    assert_eq!(read_manifest()["previous"], prior_generation);
+    assert_eq!(fs::read(prior_path).unwrap(), prior_bytes);
+    assert_eq!(load_committed(&edited_receipt), expected);
 
-    let (_, loaded) = run(&edited_receipt, edited);
+    let (_, loaded) = run(&edited_receipt, expected);
     // Reattach only after both offline server processes have exited.
     let mut app = start_app(&loaded);
     let fresh_checkpoint = PlayerCheckpoint {
@@ -1305,6 +1356,7 @@ fn offline_cli_restart_preserves_two_players_and_their_bags() {
                 .detach(epoch)
         );
     }
+    assert_eq!(capture(app.world_mut()).unwrap(), loaded);
 }
 
 #[test]
