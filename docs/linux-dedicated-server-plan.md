@@ -193,6 +193,11 @@ In priority order.
    would be consumed by snapshot cleanup and preserved their bytes. With
    matching bytes behind a sidecar symlink, schema 3 published its own
    regular file and reopened generation one (N-046, F-1392).
+   On authored Linux fixtures, the inert, owner and scalar-owner commands
+   accepted dry runs and refused publication when an explicit declaration
+   resolved to the managed manifest. Source bytes and destination entries
+   stayed intact. All 61 tests passed across seven native CLI targets.
+   Case folding was unavailable and remains untested (F-1394).
    All-or-nothing import also needs overrides, native owner and subclass bindings, and
    coordinates. Publication stays closed (F-660). See the
    [procedures](runbooks/authored-worlds.md) and costs F-926.
