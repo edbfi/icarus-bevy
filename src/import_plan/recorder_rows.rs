@@ -1,4 +1,4 @@
-//! Row identities and order for the two recorder fields with a qualified table.
+//! Row identities and order for recorder fields with a dedicated table.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -7,7 +7,8 @@ use serde::Deserialize;
 
 use crate::data_pak::MAX_TABLE_ROWS;
 use crate::experimental::rep_layout::ICARUS_ROW_HANDLE_NONE;
-use crate::network::{FACTION_MISSIONS_TABLE, QUESTS_TABLE};
+use crate::experimental::tagged::is_name;
+use crate::network::{FACTION_MISSIONS_TABLE, ITEMS_STATIC_TABLE, QUESTS_TABLE};
 
 use super::{MAX_CATALOG_REFERENCE_UNITS, ascii_lower_unit, fold_case};
 
@@ -18,19 +19,25 @@ pub(super) struct RecorderRowTablesFile {
     quests: Option<Vec<String>>,
     #[serde(rename = "D_FactionMissions")]
     faction_missions: Option<Vec<String>>,
+    #[serde(rename = "D_ItemsStatic")]
+    items_static: Option<Vec<String>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum RecorderRowTable {
     Quests,
     FactionMissions,
+    ItemsStatic,
 }
 
 impl RecorderRowTable {
-    pub(super) fn for_recorder(class: &str) -> Option<Self> {
-        match class {
+    pub(super) fn for_recorder(class_label: &str, class_units: &[u16]) -> Option<Self> {
+        match class_label {
             "C019" => Some(Self::Quests),
             "C018" => Some(Self::FactionMissions),
+            "C026" if is_name(class_units, "/Script/Icarus.PlayerStateRecorderComponent") => {
+                Some(Self::ItemsStatic)
+            }
             _ => None,
         }
     }
@@ -39,6 +46,7 @@ impl RecorderRowTable {
         match self {
             Self::Quests => "QuestName",
             Self::FactionMissions => "FactionMissionName",
+            Self::ItemsStatic => "CosmeticArmourOverrides",
         }
     }
 
@@ -46,6 +54,7 @@ impl RecorderRowTable {
         match self {
             Self::Quests => "row.quests",
             Self::FactionMissions => "row.faction_missions",
+            Self::ItemsStatic => "row.cosmetic_armour_overrides",
         }
     }
 
@@ -53,6 +62,7 @@ impl RecorderRowTable {
         match name {
             QUESTS_TABLE => Some(Self::Quests),
             FACTION_MISSIONS_TABLE => Some(Self::FactionMissions),
+            ITEMS_STATIC_TABLE => Some(Self::ItemsStatic),
             _ => None,
         }
     }
@@ -61,19 +71,20 @@ impl RecorderRowTable {
         match self {
             Self::Quests => QUESTS_TABLE,
             Self::FactionMissions => FACTION_MISSIONS_TABLE,
+            Self::ItemsStatic => ITEMS_STATIC_TABLE,
         }
     }
 
     fn row_key(self, name: &[u16]) -> Vec<u16> {
         match self {
-            Self::Quests => fold_case(name),
+            Self::Quests | Self::ItemsStatic => fold_case(name),
             Self::FactionMissions => name.to_vec(),
         }
     }
 
     fn same_row_name(self, left: &[u16], right: &[u16]) -> bool {
         match self {
-            Self::Quests => left
+            Self::Quests | Self::ItemsStatic => left
                 .iter()
                 .copied()
                 .map(ascii_lower_unit)
@@ -84,7 +95,7 @@ impl RecorderRowTable {
 
     fn index_fits(self, index: usize) -> bool {
         match self {
-            Self::Quests => index < usize::from(ICARUS_ROW_HANDLE_NONE),
+            Self::Quests | Self::ItemsStatic => index < usize::from(ICARUS_ROW_HANDLE_NONE),
             Self::FactionMissions => u8::try_from(index).is_ok(),
         }
     }
@@ -125,6 +136,7 @@ impl RecorderRows {
         for (table, names) in [
             (RecorderRowTable::Quests, tables.quests),
             (RecorderRowTable::FactionMissions, tables.faction_missions),
+            (RecorderRowTable::ItemsStatic, tables.items_static),
         ] {
             let Some(names) = names else { continue };
             let table_name = table.name();
@@ -194,6 +206,12 @@ impl RecorderRows {
             RecorderRowTable::FactionMissions => {
                 String::from_utf16_lossy(name).encode_utf16().collect()
             }
+            // Match the native pawn restore lookup. Historical restore
+            // evidence is scoped to 3.0.32 (F-1063).
+            RecorderRowTable::ItemsStatic => String::from_utf16_lossy(name)
+                .encode_utf16()
+                .map(ascii_lower_unit)
+                .collect(),
         };
         Ok(rows
             .first_indices

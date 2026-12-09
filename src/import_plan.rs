@@ -22,7 +22,9 @@ use crate::experimental::recorders::{
 };
 use crate::experimental::release::ReleaseProfile;
 use crate::experimental::restore_rules::OwnerResolvePolicy;
-use crate::experimental::tagged::{TagKind, TagProfile, is_name, read_framed_header};
+use crate::experimental::tagged::{
+    MAX_HEADER_STRING_UNITS, TagKind, TagProfile, is_name, read_framed_header,
+};
 use crate::experimental::typed_value::{Item, Scalar, TypedProperty, TypedTree, Value};
 use crate::import_candidate::DecodedImportCandidate;
 use crate::network::{PROSPECT_LIST_TABLE, RUNTIME_ROW_TABLES, installed_row_catalog};
@@ -128,7 +130,7 @@ pub struct ContentCatalog {
     data_rows: BTreeSet<Vec<u16>>,
     /// Installed rows from the unique D_ProspectList table.
     prospect_rows: BTreeSet<Vec<u16>>,
-    /// Ordered membership for the two recorder fields with qualified tables.
+    /// Ordered membership for recorder fields with dedicated tables.
     recorder_rows: RecorderRows,
     /// Format-2 declarations resolve world references in their owning context.
     world: Option<WorldCatalog>,
@@ -434,7 +436,7 @@ pub enum ImportBlocker {
     UnmappedContent { distinct: usize, references: usize },
     /// Unmapped recorder row references whose authored and installed tables disagree.
     ConflictingRecorderRowTables { references: usize },
-    /// Present scoped recorder row fields that could not be read as names.
+    /// Present scoped recorder row fields with unexpected name or array framing.
     UnexpectedRecorderRowFieldTypes { fields: usize },
     /// Present actor variable identities that could not be read as names.
     UnexpectedClassVariableFieldTypes { fields: usize },
@@ -695,7 +697,8 @@ pub struct RoleCount {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct ContentPlan {
-    /// Non-empty name values other than `None`.
+    /// Saved name occurrences. Includes empty and `None` cosmetic armour
+    /// override entries, which are excluded in other fields.
     pub name_references: usize,
     /// String values naming a `/Game/` or `/Script/` package path.
     /// Excludes classified string references without a package prefix.
@@ -888,7 +891,7 @@ pub fn plan_decoded_import(
         // identity remains in the candidate even when it is unregistered.
         let label = recorder_class_label(recorder.class_units())
             .unwrap_or_else(|| "unregistered".to_owned());
-        let row_table = RecorderRowTable::for_recorder(&label);
+        let row_table = RecorderRowTable::for_recorder(&label, recorder.class_units());
         let class_plan = plan.classes.entry(label).or_default();
         if !decision.retained {
             plan.recorders.dropped_by_validate += 1;
@@ -997,7 +1000,7 @@ pub fn plan_decoded_import(
             ..References::default()
         };
         references.tree(&typed.tree, None);
-        unexpected_recorder_row_types += references.unexpected_row_types;
+        unexpected_recorder_row_types += references.unexpected_row_fields.len();
         for field in &references.unexpected_row_fields {
             issues.push(
                 Some(recorder_index),
@@ -1299,7 +1302,6 @@ pub fn actor_transform(tree: &TypedTree) -> Option<[f32; 10]> {
 #[derive(Default)]
 struct References {
     row_table: Option<RecorderRowTable>,
-    unexpected_row_types: usize,
     unexpected_row_fields: Vec<&'static str>,
     unexpected_class_variable_types: usize,
     names: usize,
@@ -1318,35 +1320,57 @@ impl References {
     fn tree(&mut self, tree: &TypedTree, within: Option<&[u16]>) {
         for property in &tree.properties {
             // Staging enforces unique top-level names and index zero. Match
-            // the same exact name and scalar as TypedTree::get and Fields::name.
-            let row_table = self
+            // the exact top-level field for this recorder's dedicated table.
+            if let Some(table) = self
                 .row_table
-                .filter(|table| within.is_none() && is_name(&property.name, table.field()));
-            let role = if row_table.is_some() {
-                ContentRole::DataRow
-            } else {
-                ContentRole::of(&property.name, within)
-            };
-            let field =
-                row_table.map_or(role.diagnostic_field(), RecorderRowTable::diagnostic_field);
+                .filter(|table| within.is_none() && is_name(&property.name, table.field()))
+            {
+                self.recorder_row(table, &property.value);
+                continue;
+            }
+            let role = ContentRole::of(&property.name, within);
+            let field = role.diagnostic_field();
             let needs_name = role == ContentRole::ClassVariable
                 && within.is_some_and(|record| {
                     ACTOR_VARIABLE_NAME_RECORDS
                         .iter()
                         .any(|name| is_name(record, name))
                 });
-            if row_table.is_some() || needs_name {
+            if needs_name {
                 if let Value::Scalar(name @ Scalar::Name(_)) = &property.value {
-                    self.scalar(role, row_table, field, name);
-                } else if row_table.is_some() {
-                    self.unexpected_row_types += 1;
-                    self.unexpected_row_fields.push(field);
+                    self.scalar(role, None, field, name);
                 } else {
                     self.unexpected_class_variable_types += 1;
                 }
             } else {
                 self.value(role, field, &property.value);
             }
+        }
+    }
+
+    fn recorder_row(&mut self, table: RecorderRowTable, value: &Value) {
+        let field = table.diagnostic_field();
+        match (table, value) {
+            (
+                RecorderRowTable::ItemsStatic,
+                Value::ScalarArray {
+                    inner: TagKind::Name,
+                    items,
+                },
+            ) if items.iter().all(|item| {
+                // The native reader's string limit includes the terminator.
+                matches!(item, Scalar::Name(units) if units.len() < MAX_HEADER_STRING_UNITS)
+            }) =>
+            {
+                for item in items {
+                    self.scalar(ContentRole::DataRow, Some(table), field, item);
+                }
+            }
+            (
+                RecorderRowTable::Quests | RecorderRowTable::FactionMissions,
+                Value::Scalar(name @ Scalar::Name(_)),
+            ) => self.scalar(ContentRole::DataRow, Some(table), field, name),
+            _ => self.unexpected_row_fields.push(field),
         }
     }
 
@@ -1402,7 +1426,10 @@ impl References {
         scalar: &Scalar,
     ) {
         match scalar {
-            Scalar::Name(units) if !units.is_empty() && !is_none(units) => {
+            Scalar::Name(units)
+                if row_table == Some(RecorderRowTable::ItemsStatic)
+                    || (!units.is_empty() && !is_none(units)) =>
+            {
                 self.names += 1;
                 self.values.push((role, row_table, field, units.clone()));
             }

@@ -28,6 +28,7 @@ const CONTAINER_DATA: &str = "SavedInventoryContainerData";
 const CONTAINER_LIST: &str = "SavedInventoryContainers";
 const QUEST_MANAGER: &str = "/Script/Icarus.IcarusQuestManagerRecorderComponent";
 const QUEST: &str = "/Script/Icarus.IcarusQuestRecorderComponent";
+const COSMETIC_OVERRIDES: &str = "CosmeticArmourOverrides";
 const ROW: &str = "SecretRow_7";
 const PATH: &str = "/Game/Secret/Path.Secret_C";
 
@@ -905,21 +906,23 @@ fn link_prospect(version: i32, recorders: &[Vec<u8>]) -> Vec<u8> {
 }
 
 fn character_with_inventories(class: &str, version: i32, inventories: Vec<u8>) -> Vec<u8> {
-    recorder_fields(
-        class,
-        &[
-            int_tag("PlayerStateRecorderVersion", version),
-            struct_tag(
-                "PlayerCharacterID",
-                "PlayerCharacterID",
-                &struct_element(&[
-                    tag("PlayerID", "StrProperty", &[0], &fstring(LINK_PLAYER)),
-                    int_tag("ChrSlot", 3),
-                ]),
-            ),
-            inventories,
-        ],
-    )
+    character_with_fields(class, version, vec![inventories])
+}
+
+fn character_with_fields(class: &str, version: i32, fields: Vec<Vec<u8>>) -> Vec<u8> {
+    let mut component = vec![
+        int_tag("PlayerStateRecorderVersion", version),
+        struct_tag(
+            "PlayerCharacterID",
+            "PlayerCharacterID",
+            &struct_element(&[
+                tag("PlayerID", "StrProperty", &[0], &fstring(LINK_PLAYER)),
+                int_tag("ChrSlot", 3),
+            ]),
+        ),
+    ];
+    component.extend(fields);
+    recorder_fields(class, &component)
 }
 
 fn character_inventories(items: &[Vec<u8>]) -> Vec<u8> {
@@ -2770,6 +2773,279 @@ fn recorder_with_fields(class: &str, fields: &[Vec<u8>]) -> Vec<u8> {
 
 fn name_field(field: &str, value: &str) -> Vec<u8> {
     tag(field, "NameProperty", &[0], &fstring(value))
+}
+
+fn cosmetic_overrides(inner: &str, names: &[&str]) -> Vec<u8> {
+    let mut payload = i32::try_from(names.len()).unwrap().to_le_bytes().to_vec();
+    for name in names {
+        payload.extend(fstring(name));
+    }
+    tag(
+        COSMETIC_OVERRIDES,
+        "ArrayProperty",
+        &[fstring(inner), vec![0]].concat(),
+        &payload,
+    )
+}
+
+#[test]
+fn cosmetic_item_rows_import_cli_requires_the_ordered_item_table() {
+    const ITEM: &str = "PrivateAuthoredCosmetic";
+
+    let root = TempDir::new().unwrap();
+    let source = root.path().join("source.json");
+    let destination = root.path().join("world");
+    let sentinel = destination.join("sentinel");
+    let catalog = root.path().join("catalog.toml");
+    let profile = row_profile();
+    let bytes = link_prospect(
+        2,
+        &[character_with_fields(
+            CHARACTER,
+            1,
+            vec![cosmetic_overrides("NameProperty", &[ITEM, ITEM])],
+        )],
+    );
+    fs::write(&source, &bytes).unwrap();
+    fs::create_dir(&destination).unwrap();
+    fs::write(&sentinel, b"prior world").unwrap();
+
+    let unrelated = TempDir::new_in(root.path()).unwrap();
+    publish_rows(
+        &unrelated,
+        &profile,
+        &[("D_Quests.json", pak_writer::table_json(&[ITEM]))],
+    )
+    .unwrap();
+    let installed = TempDir::new_in(root.path()).unwrap();
+    let lower = ITEM.to_ascii_lowercase();
+    publish_rows(
+        &installed,
+        &profile,
+        &[(
+            "D_ItemsStatic.json",
+            pak_writer::table_json(&[&lower, "AuthoredOtherItem"]),
+        )],
+    )
+    .unwrap();
+    let flat =
+        format!("format = 1\n[references]\ndata_row = ['{ITEM}']\nunclassified = ['{ITEM}']\n");
+    let authored = format!("{flat}[row_tables]\nD_ItemsStatic = ['{ITEM}', 'AuthoredOtherItem']\n");
+    let reversed = format!("{flat}[row_tables]\nD_ItemsStatic = ['AuthoredOtherItem', '{ITEM}']\n");
+
+    for (install, declaration, unmapped, conflicts) in [
+        (Some(&unrelated), Some(&flat), 2, 0),
+        (None, Some(&authored), 0, 0),
+        (Some(&installed), None, 0, 0),
+        (Some(&installed), Some(&authored), 0, 0),
+        (Some(&installed), Some(&reversed), 2, 2),
+    ] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_icarus-server"));
+        command
+            .args(["import-save", "--dry-run", "--source"])
+            .arg(&source)
+            .arg("--destination")
+            .arg(&destination);
+        if let Some(install) = install {
+            command
+                .arg("--installed-data-dir")
+                .arg(install.path())
+                .arg("--release-profile")
+                .arg(import_release_path());
+        }
+        if let Some(declaration) = declaration {
+            fs::write(&catalog, declaration).unwrap();
+            command.arg("--catalog").arg(&catalog);
+        }
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{:?}", output.stderr);
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["recorders"]["typed"], 1, "{report}");
+        assert_eq!(report["importable"], unmapped == 0, "{report}");
+        assert_eq!(report["world_imported"], false);
+        assert_eq!(report["content"]["distinct"], 1);
+        assert_eq!(report["content"]["name_references"], 2);
+        assert_eq!(report["content"]["unmapped_references"], unmapped);
+        assert_eq!(report["content"]["roles"]["data_row"]["references"], 2);
+        let mut blockers = Vec::new();
+        if unmapped > 0 {
+            blockers.push(
+                json!({"blocker": "unmapped_content", "distinct": 1, "references": unmapped}),
+            );
+        }
+        if conflicts > 0 {
+            blockers.push(
+                json!({"blocker": "conflicting_recorder_row_tables", "references": conflicts}),
+            );
+        }
+        assert_eq!(report["blockers"], json!(blockers));
+        let issues = report["issues"]["issues"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        assert_eq!(issues.len(), unmapped + conflicts);
+        for (category, count) in [
+            ("unmapped_content", unmapped),
+            ("conflicting_recorder_row_table", conflicts),
+        ] {
+            assert_eq!(
+                issues
+                    .iter()
+                    .filter(|issue| {
+                        issue["category"] == category
+                            && issue["field"] == "row.cosmetic_armour_overrides"
+                    })
+                    .count(),
+                count
+            );
+        }
+        for stream in [&output.stdout, &output.stderr] {
+            let text = String::from_utf8_lossy(stream).to_ascii_lowercase();
+            for private in [
+                ITEM,
+                "AuthoredOtherItem",
+                COSMETIC_OVERRIDES,
+                CHARACTER,
+                LINK_PLAYER,
+                "AuthoredLinkProspect",
+            ] {
+                assert!(!text.contains(&private.to_ascii_lowercase()));
+            }
+        }
+        assert_eq!(fs::read(&source).unwrap(), bytes);
+        assert_eq!(fs::read(&sentinel).unwrap(), b"prior world");
+        assert_eq!(fs::read_dir(&destination).unwrap().count(), 1);
+    }
+}
+
+#[test]
+fn cosmetic_item_rows_distinguish_absence_and_exact_field_shape() {
+    let catalog = ContentCatalog::parse(
+        "format = 1\n[references]\nunclassified = ['AuthoredLookalike']\n[row_tables]\nD_ItemsStatic = ['none']\n",
+    )
+    .unwrap();
+    for (fields, references, unmapped) in [
+        (vec![], 0, 0),
+        (vec![cosmetic_overrides("NameProperty", &[])], 0, 0),
+        (
+            vec![cosmetic_overrides("NameProperty", &["None", "none"])],
+            2,
+            0,
+        ),
+        (
+            vec![cosmetic_overrides("NameProperty", &["None", ""])],
+            2,
+            1,
+        ),
+    ] {
+        let source = link_prospect(2, &[character_with_fields(CHARACTER, 1, fields)]);
+        let plan = plan_import(source.as_slice(), &catalog).unwrap();
+        assert_eq!(plan.recorders.typed, 1);
+        assert_eq!(plan.content.name_references, references);
+        assert_eq!(plan.content.unmapped_references, unmapped);
+        assert_eq!(plan.importable, unmapped == 0, "{:?}", plan.blockers);
+        assert_eq!(
+            plan.content
+                .roles
+                .get(&ContentRole::DataRow)
+                .map_or(0, |count| count.references),
+            references
+        );
+    }
+
+    let no_table = link_prospect(
+        2,
+        &[character_with_fields(
+            CHARACTER,
+            1,
+            vec![cosmetic_overrides("NameProperty", &["None"])],
+        )],
+    );
+    let plan = plan_import(no_table.as_slice(), &ContentCatalog::empty()).unwrap();
+    assert_eq!(plan.content.name_references, 1);
+    assert_eq!(plan.content.unmapped_references, 1);
+    assert!(!plan.importable);
+
+    let lookalike = cosmetic_overrides("NameProperty", &["AuthoredLookalike"]);
+    let source = link_prospect(
+        2,
+        &[
+            recorder_with_fields(ACTOR, std::slice::from_ref(&lookalike)),
+            character_with_fields(
+                CHARACTER,
+                1,
+                vec![struct_tag(
+                    "Other",
+                    "AuthoredRecord",
+                    &[lookalike, end()].concat(),
+                )],
+            ),
+        ],
+    );
+    let plan = plan_import(source.as_slice(), &catalog).unwrap();
+    assert_eq!(plan.recorders.typed, 2);
+    assert!(plan.importable, "{:?}", plan.blockers);
+    assert_eq!(plan.content.roles[&ContentRole::Unclassified].references, 2);
+    assert!(!plan.content.roles.contains_key(&ContentRole::DataRow));
+
+    for wrong_field in [
+        name_field(COSMETIC_OVERRIDES, "AuthoredLookalike"),
+        cosmetic_overrides("StrProperty", &["AuthoredLookalike"]),
+    ] {
+        let source = link_prospect(2, &[character_with_fields(CHARACTER, 1, vec![wrong_field])]);
+        let plan = plan_import(source.as_slice(), &catalog).unwrap();
+        assert_eq!(plan.recorders.typed, 1);
+        assert_eq!(plan.content.name_references, 0);
+        assert_eq!(
+            plan.blockers,
+            vec![ImportBlocker::UnexpectedRecorderRowFieldTypes { fields: 1 }]
+        );
+        let [issue] = plan.issues.issues.as_slice() else {
+            panic!("expected one field issue");
+        };
+        assert_eq!(issue.recorder_index, Some(0));
+        assert_eq!(issue.field, "row.cosmetic_armour_overrides");
+        assert_eq!(
+            issue.category,
+            ImportIssueCategory::UnexpectedRecorderRowFieldType
+        );
+        assert!(!plan.importable);
+    }
+}
+
+#[test]
+fn cosmetic_item_rows_use_the_first_ascii_match_and_reject_the_native_sentinel() {
+    let sentinel = usize::from(u16::MAX);
+    let mut rows: Vec<_> = (0..=sentinel)
+        .map(|index| format!("AuthoredItem{index}"))
+        .collect();
+    rows[sentinel - 1] = "LastAuthoredItem".into();
+    rows[sentinel] = "SentinelAuthoredItem".into();
+    for duplicate in [false, true] {
+        if duplicate {
+            rows[0] = "sentinelauthoreditem".into();
+        }
+        let catalog = ContentCatalog::parse(&format!(
+            "format = 1\n[row_tables]\nD_ItemsStatic = {}\n",
+            serde_json::to_string(&rows).unwrap()
+        ))
+        .unwrap();
+        let source = link_prospect(
+            2,
+            &[character_with_fields(
+                CHARACTER,
+                1,
+                vec![cosmetic_overrides(
+                    "NameProperty",
+                    &["LASTAUTHOREDITEM", "SENTINELAUTHOREDITEM"],
+                )],
+            )],
+        );
+        let plan = plan_import(source.as_slice(), &catalog).unwrap();
+        assert_eq!(plan.content.roles[&ContentRole::DataRow].references, 2);
+        assert_eq!(plan.content.unmapped_references, usize::from(!duplicate));
+        assert_eq!(plan.importable, duplicate, "{:?}", plan.blockers);
+    }
 }
 
 fn quest_row_recorders(quest: &str, mission: &str) -> [Vec<u8>; 2] {
