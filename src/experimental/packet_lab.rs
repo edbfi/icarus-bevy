@@ -49,7 +49,7 @@
 //! in ack history, permitting retransmission when space becomes available.
 //! Summaries and `Debug` output carry kinds, counts and lengths only: never
 //! payload bytes, token or string contents, numeric message fields or cookies.
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
@@ -488,7 +488,7 @@ struct ControlBatch {
 struct ControlCloses {
     reason: Option<u32>,
     other_seen: bool,
-    orderly_delivered: bool,
+    delivered_orderly_sequences: BTreeSet<u32>,
     queued_orderly_delivered: bool,
 }
 
@@ -966,7 +966,7 @@ impl LabPeer {
         self.fail_on_error(acked)?;
         summary.queued_reliable = self.control.queued_len();
         summary.delivered = messages.iter().map(DeliveredSummary::of).collect();
-        let orderly_control_close = if closes.orderly_delivered {
+        let orderly_control_close = if !closes.delivered_orderly_sequences.is_empty() {
             OrderlyControlClose::Delivered {
                 was_queued: closes.queued_orderly_delivered,
                 valid: actors_accepted && !closes.other_seen,
@@ -1204,11 +1204,17 @@ impl LabPeer {
                 continue;
             };
             let orderly = bunch.batch.orderly_close;
+            let previous_sequence = self.control.in_reliable();
             let orderly_close = match self.control.receive_reliable(raw, bunch.batch)? {
                 ReliableReceive::Delivered(batches) => {
                     for (index, batch) in batches.into_iter().enumerate() {
-                        closes.orderly_delivered |= batch.orderly_close;
-                        closes.queued_orderly_delivered |= index > 0 && batch.orderly_close;
+                        if batch.orderly_close {
+                            // Delivered batches are contiguous above the prior watermark.
+                            closes
+                                .delivered_orderly_sequences
+                                .insert(previous_sequence + 1 + index as u32);
+                            closes.queued_orderly_delivered |= index > 0;
+                        }
                         self.inspect_delivered_batch(&batch.messages);
                         messages.extend(batch.messages);
                     }
@@ -1217,11 +1223,15 @@ impl LabPeer {
                 ReliableReceive::Queued => orderly,
                 ReliableReceive::Duplicate => {
                     summary.duplicate_reliable += 1;
+                    let sequence =
+                        super::sequencing::reconstruct_reliable_sequence(raw, previous_sequence)?;
                     orderly
-                        && self
+                        && (self
                             .control
                             .queued_receive(raw)
                             .is_some_and(|pending| pending.orderly_close)
+                            || u32::try_from(sequence)
+                                .is_ok_and(|seq| closes.delivered_orderly_sequences.contains(&seq)))
                 }
             };
             closes.other_seen |= bunch.close && !orderly_close;

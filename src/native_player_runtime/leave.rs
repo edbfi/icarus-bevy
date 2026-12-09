@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 const MAX_LEAVES: usize = 64;
 const MAX_ATTEMPT: Duration = Duration::from_secs(60);
+const CLOSE_WRITE_RETRY_INTERVAL: Duration = Duration::from_secs(5);
 
 /// Process-local aggregate transitions and current obligations. No player
 /// identity, checkpoint contents or per-player revision is exposed or saved.
@@ -332,7 +333,11 @@ impl PlayerRegistry {
     /// time, independent of simulation ticks or the periodic autosave deadline.
     pub fn checkpoint_save_needed(&mut self, now: Instant) -> bool {
         self.expire_leaves(now);
-        self.orderly_close_save.is_some()
+        let close_due = self.orderly_close_save.is_some()
+            && self.close_write_failed_at.is_none_or(|failed| {
+                now.saturating_duration_since(failed) >= CLOSE_WRITE_RETRY_INTERVAL
+            });
+        close_due
             || self
                 .leaves
                 .values()
@@ -424,12 +429,15 @@ impl Submission {
             return;
         };
         registry.expire_leaves(now);
-        if result.is_ok()
-            && let (Some(included), Some(pending)) =
-                (&self.orderly_close_save, &registry.orderly_close_save)
-            && std::sync::Arc::ptr_eq(included, pending)
+        if let (Some(included), Some(pending)) =
+            (&self.orderly_close_save, &registry.orderly_close_save)
         {
-            registry.orderly_close_save = None;
+            let saved_latest = result.is_ok() && std::sync::Arc::ptr_eq(included, pending);
+            // A newer close shares the retry delay on a failing store.
+            registry.close_write_failed_at = result.is_err().then_some(now);
+            if saved_latest {
+                registry.orderly_close_save = None;
+            }
         }
         for included in self.leaves {
             if let Some(op) = registry.leaves.get_mut(&included.key)

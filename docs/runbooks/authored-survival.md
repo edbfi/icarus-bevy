@@ -89,7 +89,8 @@ joined player with an active checkpoint also gets a save when the server
 receives an orderly reliable control close, even between those intervals.
 An eligible close requests a snapshot even if a periodic checkpoint already
 holds the position in memory. The writer runs while an empty world is paused.
-The position is durable once the writer commits the snapshot containing it.
+After a failed close write, the server waits five seconds before requesting
+another close write. The position is durable once its snapshot commits.
 Location saves require the pawn's position to descend from the stored one
 (new checkpoint, pawn opened there, or relocation applied). Otherwise the stored
 location is kept. `network.checkpoint_location_correction` (default false; needs

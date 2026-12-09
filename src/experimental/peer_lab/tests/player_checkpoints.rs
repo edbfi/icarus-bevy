@@ -3957,7 +3957,7 @@ fn client_close_waits_for_reliable_gap_and_saves_once() {
         &mut lab,
         &join._socket,
         &mut join._client,
-        vec![close],
+        vec![close.clone()],
         after_close_arrival,
     );
     lab.save_locations(&mut world, after_close_arrival, false);
@@ -3971,7 +3971,7 @@ fn client_close_waits_for_reliable_gap_and_saves_once() {
         &mut lab,
         &join._socket,
         &mut join._client,
-        vec![missing],
+        vec![missing, close],
         after_gap_filled,
     );
     assert!(!lab.peers.contains_key(&join.address));
