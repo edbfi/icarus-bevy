@@ -109,9 +109,9 @@ In priority order.
    session (N-047, F-1393). With both loopback ports occupied, the production
    CLI reported the game bind error first. With only the query port occupied,
    the CLI reported the query bind error. The test rebound the game port
-   after the CLI exited. Neither failure published a generation (F-1395). On the first protected reference trial,
-   the official server requested a fresh Olympus outpost but stayed in its
-   lobby through the invitation cutoff.
+   after the CLI exited. Neither failure published a generation (F-1395).
+   On the first protected reference trial, the official server requested a
+   fresh Olympus outpost but stayed in its lobby through the invitation cutoff.
    The operator stopped the run before inviting the player (F-1374).
    With networking disabled, the same official build loaded Olympus from a
    disposable copy of a previously supplied save, saved its working copy and
