@@ -1423,6 +1423,8 @@ fn is_package_path(units: &[u16]) -> bool {
 /// supplied-save values, so it deliberately implements neither `Debug` nor
 /// `Serialize`; callers report aggregates only.
 pub struct PlannedActor {
+    /// Zero-based index in the source recorder list, including skipped recorders.
+    pub source_index: usize,
     /// Class pseudonym (`C001..C038`, `N001..N027`).
     pub class_label: String,
     /// How restore finds the owner; see [`ActorPlan::owner_resolution`].
@@ -1472,6 +1474,7 @@ pub fn planned_actors_from_candidate(
         let label = recorder_class_label(recorder.class_units())
             .context("staged recorder class is not registered")?;
         actors.push(PlannedActor {
+            source_index: recorder.source_index(),
             class_label: label,
             owner_resolution: owner_resolution(decision),
             translation: [parts[0], parts[1], parts[2]],

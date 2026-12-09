@@ -170,7 +170,19 @@ In priority order.
    package input and preserved the save and destination (F-1364). An authored
    schema-10 fixture preserved one owner with zero inventory recipes alongside
    two inventory-bearing owners through autosave and reload. An owner missing
-   a required inventory was rejected before publication (N-042, F-1370).
+   a required inventory was rejected before publication (N-042, F-1370). On authored input,
+   projected poses kept their original recorder indices across skipped records.
+   A reopened schema-5 fixture matched both owners’ transforms by recorder
+   index and native actor ID despite reversed placement order (F-1386).
+   Four read-only native plans typed all 2,743 retained recorders in one
+   supplied Olympus save and all 2,742 in its resave from official build
+   27051353. The cause of the count difference is unknown. Adding the pinned
+   public server's row catalog reduced distinct unmapped names from 3,772 to
+   3,211 in the supplied save and from 3,770 to 3,208 in the resave (M-1966).
+   A name can occur in multiple roles. For the resave, the catalog mapped 563
+   of 699 distinct data-row names. All 2,742 distinct actor paths and 190
+   distinct actor classes remained unmapped. All four plans blocked import.
+   Semantic fidelity remains unverified (F-1388).
    All-or-nothing import also needs overrides, native owner and subclass bindings, and
    coordinates. Publication stays closed (F-660). See the
    [procedures](runbooks/authored-worlds.md) and costs F-926.
