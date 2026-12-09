@@ -334,24 +334,149 @@ fn server_bounded(root: &Path, args: &[&std::ffi::OsStr]) -> Output {
     child.0.take().unwrap().wait_with_output().unwrap()
 }
 
+fn preserve_bounded(root: &Path, source: &Path, world: &Path) -> Output {
+    server_bounded(
+        root,
+        &[
+            "preserve-save".as_ref(),
+            "--source".as_ref(),
+            source.as_os_str(),
+            "--data-dir".as_ref(),
+            world.as_os_str(),
+        ],
+    )
+}
+
+#[test]
+fn source_preservation_refuses_managed_names_before_creating_a_store() {
+    let bytes = authored_envelope();
+    let sidecar = format!("preserved-{}.bin", "0".repeat(64));
+    for (name, through_links) in [
+        (".snapshot-write-authored-input", false),
+        (sidecar.as_str(), false),
+        (".snapshot-write-authored-input", true),
+        ("manifest.json", true),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let world = root.join("world");
+        fs::create_dir(&world).unwrap();
+        let managed = world.join(name);
+        if name == "manifest.json" {
+            let ordinary = root.join("authored.json");
+            fs::write(&ordinary, &bytes).unwrap();
+            symlink("../authored.json", &managed).unwrap();
+        } else {
+            fs::write(&managed, &bytes).unwrap();
+        }
+        let source = if through_links {
+            symlink(Path::new("world").join(name), root.join("source-target")).unwrap();
+            symlink("source-target", root.join("source.json")).unwrap();
+            root.join("source.json")
+        } else {
+            managed.clone()
+        };
+        let before = inventory(&world);
+
+        let output = preserve_bounded(root, &source, &world);
+        let input_preserved = fs::read(&source).is_ok_and(|actual| actual == bytes);
+        let store_unchanged = inventory(&world) == before;
+
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "input_preserved={input_preserved}, store_unchanged={store_unchanged}"
+        );
+        assert!(output.stdout.is_empty());
+        let fatal: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(fatal["event"], "fatal");
+        let error = fatal["error"].as_str().unwrap();
+        assert!(
+            error.contains("publication input overlaps managed snapshot store files"),
+            "{error}"
+        );
+        for private in [MARKER, name, "source-target", root.to_str().unwrap()] {
+            assert!(!error.contains(private));
+        }
+        assert!(input_preserved);
+        assert!(store_unchanged);
+        if through_links {
+            assert_eq!(fs::read_link(&source).unwrap(), Path::new("source-target"));
+            assert_eq!(
+                fs::read_link(root.join("source-target")).unwrap(),
+                Path::new("world").join(name)
+            );
+        }
+    }
+}
+
+#[test]
+fn source_preservation_accepts_ordinary_sources_and_safe_aliases() {
+    use icarus_bevy::persistence::SnapshotStore;
+
+    let bytes = authored_envelope();
+    for route in ["sibling", "symlink", "hard_link"] {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let world = root.join("world");
+        fs::create_dir(&world).unwrap();
+        let sibling = world.join("authored.json");
+        let alias = root.join("source.json");
+        let source = match route {
+            "sibling" => {
+                fs::write(&sibling, &bytes).unwrap();
+                sibling
+            }
+            "symlink" => {
+                fs::write(&sibling, &bytes).unwrap();
+                symlink("world/authored.json", &alias).unwrap();
+                alias
+            }
+            "hard_link" => {
+                let stale = world.join(".snapshot-write-authored-input");
+                fs::write(&stale, &bytes).unwrap();
+                fs::hard_link(&stale, &alias).unwrap();
+                alias
+            }
+            _ => unreachable!(),
+        };
+
+        let output = preserve_bounded(root, &source, &world);
+
+        assert!(output.status.success(), "{route}: {:?}", output.stderr);
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["event"], "preserved_world_created");
+        assert_eq!(report["world_imported"], false);
+        assert_eq!(fs::read(&source).unwrap(), bytes);
+        if route == "symlink" {
+            assert_eq!(
+                fs::read_link(&source).unwrap(),
+                Path::new("world/authored.json")
+            );
+            fs::remove_file(world.join("authored.json")).unwrap();
+        }
+        if route == "hard_link" {
+            assert!(!world.join(".snapshot-write-authored-input").exists());
+        }
+        fs::remove_file(&source).unwrap();
+        let loaded = SnapshotStore::open_existing(&world)
+            .unwrap()
+            .load()
+            .unwrap()
+            .unwrap();
+        assert_eq!(loaded.selected_generation, 1);
+        assert_eq!(loaded.snapshot.schema_version, 3);
+        assert!(loaded.snapshot.preserved_prospect.is_some());
+    }
+}
+
 #[test]
 fn preserve_save_seeds_a_new_world_that_runs_and_never_overwrites() {
     let directory = tempfile::tempdir().unwrap();
     let source = directory.path().join("authored.json");
     fs::write(&source, authored_envelope()).unwrap();
     let world = directory.path().join("world");
-    let preserve = |root: &Path| {
-        server_bounded(
-            root,
-            &[
-                "preserve-save".as_ref(),
-                "--source".as_ref(),
-                source.as_os_str(),
-                "--data-dir".as_ref(),
-                world.as_os_str(),
-            ],
-        )
-    };
+    let preserve = |root: &Path| preserve_bounded(root, &source, &world);
     let output = preserve(directory.path());
     assert!(output.status.success(), "{:?}", output.stderr);
     assert!(!String::from_utf8_lossy(&output.stdout).contains(MARKER));

@@ -838,16 +838,21 @@ fn execute(cli: Cli) -> Result<()> {
                 },
                 native_world::CompiledNativeCatalog,
             };
+            let inputs = [catalog.as_path(), bindings.as_path()]
+                .into_iter()
+                .chain(relationships.as_deref());
             let catalog = Arc::new(CompiledNativeCatalog::load(&catalog)?);
             let bindings = CompiledC001InertBindings::load(&bindings)?;
-            let candidate = DecodedImportCandidate::decode(open_regular_source(&source)?)?;
+            let source_file = open_regular_source(&source)?;
+            let candidate = DecodedImportCandidate::decode(&source_file)?;
             let prepared = prepare_c001_inert_import(&candidate, Arc::clone(&catalog), &bindings)?;
             let related = relationships
+                .as_deref()
                 .map(|path| {
                     use icarus_bevy::native_relationships::{
                         CompiledNativeRelationships, prepare_relationship_world,
                     };
-                    let declarations = CompiledNativeRelationships::load(&path, &catalog)?;
+                    let declarations = CompiledNativeRelationships::load(path, &catalog)?;
                     prepare_relationship_world(prepared.snapshot().clone(), &declarations)
                 })
                 .transpose()?;
@@ -865,6 +870,15 @@ fn execute(cli: Cli) -> Result<()> {
                     "world_imported": false, "gameplay_ready": false})
                 );
             } else {
+                let snapshot = related
+                    .as_ref()
+                    .map_or(prepared.snapshot(), |r| r.snapshot());
+                SnapshotStore::ensure_initial_inputs_preserved(
+                    &data_dir,
+                    snapshot,
+                    (&source, &source_file),
+                    inputs,
+                )?;
                 let receipt = if let Some(related) = related {
                     icarus_bevy::native_relationships::publish_new_relationship_world(
                         related, &data_dir,
@@ -900,20 +914,24 @@ fn execute(cli: Cli) -> Result<()> {
                 native_relationships::{CompiledNativeRelationships, prepare_relationship_world},
                 native_world::{CompiledNativeCatalog, prepare_authored_world},
             };
+            let inputs = [catalog.as_path(), lifecycle.as_path(), bindings.as_path()]
+                .into_iter()
+                .chain(relationships.as_deref());
             let catalog = Arc::new(CompiledNativeCatalog::load(&catalog)?);
             let bindings = CompiledC001OwnerBindings::load(&bindings)?;
             let mut base =
                 prepare_authored_world(Arc::clone(&catalog), &bindings.definition().native_map)?
                     .initial_snapshot();
-            if let Some(path) = relationships {
-                let declarations = CompiledNativeRelationships::load(&path, &catalog)?;
+            if let Some(path) = relationships.as_deref() {
+                let declarations = CompiledNativeRelationships::load(path, &catalog)?;
                 base = prepare_relationship_world(base, &declarations)?
                     .snapshot()
                     .clone();
             }
             let declarations = CompiledNativeLifecycle::load(&lifecycle, &catalog)?;
             let base = prepare_lifecycle_world(base, &declarations)?.into_snapshot();
-            let candidate = DecodedImportCandidate::decode(open_regular_source(&source)?)?;
+            let source_file = open_regular_source(&source)?;
+            let candidate = DecodedImportCandidate::decode(&source_file)?;
             let prepared = prepare_c001_owner_import(&candidate, base, &bindings)?;
             let inspection = prepared.inspection();
             let schema_version = prepared.snapshot().schema_version;
@@ -925,6 +943,12 @@ fn execute(cli: Cli) -> Result<()> {
                     "world_imported": false, "gameplay_ready": false})
                 );
             } else {
+                SnapshotStore::ensure_initial_inputs_preserved(
+                    &data_dir,
+                    prepared.snapshot(),
+                    (&source, &source_file),
+                    inputs,
+                )?;
                 let receipt = publish_new_c001_owner_import(prepared, &data_dir)?;
                 println!(
                     "{}",
@@ -956,21 +980,30 @@ fn execute(cli: Cli) -> Result<()> {
                 native_scalar_owners::CompiledScalarOwnerContracts,
                 native_world::{CompiledNativeCatalog, prepare_authored_world},
             };
+            let inputs = [
+                catalog.as_path(),
+                lifecycle.as_path(),
+                contracts.as_path(),
+                bindings.as_path(),
+            ]
+            .into_iter()
+            .chain(relationships.as_deref());
             let catalog = Arc::new(CompiledNativeCatalog::load(&catalog)?);
             let bindings = CompiledC001ScalarOwnerBindings::load(&bindings)?;
             let contracts = CompiledScalarOwnerContracts::load(&contracts, &catalog)?;
             let mut base =
                 prepare_authored_world(Arc::clone(&catalog), &bindings.definition().native_map)?
                     .initial_snapshot();
-            if let Some(path) = relationships {
-                let declarations = CompiledNativeRelationships::load(&path, &catalog)?;
+            if let Some(path) = relationships.as_deref() {
+                let declarations = CompiledNativeRelationships::load(path, &catalog)?;
                 base = prepare_relationship_world(base, &declarations)?
                     .snapshot()
                     .clone();
             }
             let declarations = CompiledNativeLifecycle::load(&lifecycle, &catalog)?;
             let base = prepare_lifecycle_world(base, &declarations)?.into_snapshot();
-            let candidate = DecodedImportCandidate::decode(open_regular_source(&source)?)?;
+            let source_file = open_regular_source(&source)?;
+            let candidate = DecodedImportCandidate::decode(&source_file)?;
             let prepared =
                 prepare_c001_scalar_owner_import(&candidate, base, &bindings, &contracts)?;
             let inspection = serde_json::to_value(prepared.inspection())?;
@@ -982,6 +1015,12 @@ fn execute(cli: Cli) -> Result<()> {
                     "inspection":inspection,"schema_version":schema_version,"world_imported":false,"gameplay_ready":false})
                 );
             } else {
+                SnapshotStore::ensure_initial_inputs_preserved(
+                    &data_dir,
+                    prepared.snapshot(),
+                    (&source, &source_file),
+                    inputs,
+                )?;
                 let receipt = publish_new_c001_scalar_owner_import(prepared, &data_dir)?;
                 println!(
                     "{}",
@@ -1014,6 +1053,15 @@ fn execute(cli: Cli) -> Result<()> {
                 native_scalar_owners::CompiledScalarOwnerContracts,
                 native_world::{CompiledNativeCatalog, prepare_authored_world},
             };
+            let inputs = [
+                catalog.as_path(),
+                lifecycle.as_path(),
+                scalar_contracts.as_path(),
+                inventory_contracts.as_path(),
+                bindings.as_path(),
+            ]
+            .into_iter()
+            .chain(relationships.as_deref());
             let catalog = Arc::new(CompiledNativeCatalog::load(&catalog)?);
             let bindings = CompiledC001InventoryOwnerBindings::load(&bindings)?;
             let scalar = CompiledScalarOwnerContracts::load(&scalar_contracts, &catalog)?;
@@ -1021,15 +1069,16 @@ fn execute(cli: Cli) -> Result<()> {
             let mut base =
                 prepare_authored_world(Arc::clone(&catalog), &bindings.definition().native_map)?
                     .initial_snapshot();
-            if let Some(path) = relationships {
-                let declarations = CompiledNativeRelationships::load(&path, &catalog)?;
+            if let Some(path) = relationships.as_deref() {
+                let declarations = CompiledNativeRelationships::load(path, &catalog)?;
                 base = prepare_relationship_world(base, &declarations)?
                     .snapshot()
                     .clone();
             }
             let lifecycle = CompiledNativeLifecycle::load(&lifecycle, &catalog)?;
             let base = prepare_lifecycle_world(base, &lifecycle)?.into_snapshot();
-            let candidate = DecodedImportCandidate::decode(open_regular_source(&source)?)?;
+            let source_file = open_regular_source(&source)?;
+            let candidate = DecodedImportCandidate::decode(&source_file)?;
             let prepared = prepare_c001_inventory_owner_import(
                 &candidate, base, &bindings, &scalar, &inventory,
             )?;
@@ -1042,6 +1091,12 @@ fn execute(cli: Cli) -> Result<()> {
                     "inspection":inspection,"schema_version":schema_version,"world_imported":false,"gameplay_ready":false})
                 );
             } else {
+                SnapshotStore::ensure_initial_inputs_preserved(
+                    &data_dir,
+                    prepared.snapshot(),
+                    (&source, &source_file),
+                    inputs,
+                )?;
                 let receipt = publish_new_c001_inventory_owner_import(prepared, &data_dir)?;
                 println!(
                     "{}",
@@ -1052,8 +1107,7 @@ fn execute(cli: Cli) -> Result<()> {
             Ok(())
         }
         Command::PreserveSave { source, data_dir } => {
-            let file = open_regular_source(&source)?;
-            println!("{}", preserve_save(file, &data_dir)?);
+            println!("{}", preserve_save(&source, &data_dir)?);
             Ok(())
         }
         Command::ImportSave {
@@ -1300,20 +1354,30 @@ fn read_native_action_request<T: serde::de::DeserializeOwned>(
 
 /// Preserve a supplied envelope into a fresh native world at tick 0. The
 /// directory may exist but must hold no committed world.
-fn preserve_save(file: std::fs::File, data_dir: &std::path::Path) -> Result<serde_json::Value> {
+fn preserve_save(
+    source: &std::path::Path,
+    data_dir: &std::path::Path,
+) -> Result<serde_json::Value> {
     use icarus_bevy::{
         preservation::PreserveLimits,
         simulation::{SNAPSHOT_SCHEMA_REFERENCED, WorldSnapshot},
     };
 
-    let preserved = icarus_bevy::prospect::preserve(file, PreserveLimits::default())?;
+    let source_file = open_regular_source(source)?;
+    let preserved = icarus_bevy::prospect::preserve(&source_file, PreserveLimits::default())?;
     let summary = serde_json::to_value(preserved.preserved.summary())?;
-    let mut store = SnapshotStore::open(data_dir)?;
     let snapshot = WorldSnapshot {
         schema_version: SNAPSHOT_SCHEMA_REFERENCED,
         preserved_prospect: Some(std::sync::Arc::new(preserved.preserved)),
         ..WorldSnapshot::default()
     };
+    SnapshotStore::ensure_initial_inputs_preserved(
+        data_dir,
+        &snapshot,
+        (source, &source_file),
+        std::iter::empty(),
+    )?;
+    let mut store = SnapshotStore::open(data_dir)?;
     let receipt = store.save_new(&snapshot)?;
     Ok(json!({
         "event": "preserved_world_created",

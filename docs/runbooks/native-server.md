@@ -366,7 +366,9 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   gap counts by reason/class pseudonym (F-766).
 - `--preserve-check`: temporary schema-3 save/reload; sizes/timings/memory (F-567, F-873).
 - `preserve-save --source … --data-dir …`: fresh tick-0 world, preserved
-  prospect only; existing world rejects.
+  prospect only. An existing world is refused. Publication also refuses a
+  source path that relies on a managed store entry, including through a
+  symbolic link.
 - `import-save --source … --destination … --dry-run`: print import plan;
   without `--dry-run` refuse writes (F-898). If the rejected plan includes
   `issues`, the fatal JSON on stderr includes the same fields and omitted
