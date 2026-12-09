@@ -205,6 +205,10 @@ fn exact(units: &[u16], expected: &str) -> bool {
     units.iter().copied().eq(expected.encode_utf16())
 }
 
+pub(crate) fn is_inert_c001_class(units: &[u16]) -> bool {
+    exact(units, C001)
+}
+
 /// Count serialized bytes without allocating an unbounded serialization buffer.
 fn serialized_bound(value: &impl Serialize, limit: usize) -> Result<usize> {
     struct Counter {
@@ -757,7 +761,7 @@ pub fn prepare_c001_inert_import(
         let index = recorder.source_index();
         let at = Some(index);
         require(
-            exact(recorder.class_units(), C001),
+            is_inert_c001_class(recorder.class_units()),
             at,
             "ComponentClassName",
             Unsupported,

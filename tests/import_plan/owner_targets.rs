@@ -727,10 +727,17 @@ fn normal_import_prepares_only_qualified_sparse_c001_owners() {
     let native_text = format!("{two_owners}[[maps]]{foreign_map}");
     let native = CompiledNativeCatalog::parse(&native_text).unwrap();
     let content = content(native.identity());
+    let mut direct_fields = first();
     let first = inert_owner(first(), 8.125, 1.0);
     let dropped = recorder_fields(NO_RECORDER, &second());
     let valid = inert_owner(second(), 2.0, 1.0);
     let invalid = inert_owner(second(), 2.0, 0.0);
+    direct_fields.push(struct_tag(
+        "Record",
+        "FLODRecorderRecord",
+        &[int_tag("NumTiles", 0), end()].concat(),
+    ));
+    let direct = recorder_fields("/Script/Icarus.FLODRecorderComponent", &direct_fields);
     let cap = icarus_bevy::import_plan::MAX_IMPORT_ISSUES;
     let mut saturated = vec![recorder_fields(NO_RECORDER, &[]); cap];
     saturated.extend([first.clone(), invalid.clone()]);
@@ -751,6 +758,10 @@ fn normal_import_prepares_only_qualified_sparse_c001_owners() {
         (
             vec![first.clone(), valid, first],
             Some((2, "owner.identity")),
+        ),
+        (
+            vec![recorder_fields(NO_RECORDER, &[]), direct],
+            Some((1, "ComponentClassName")),
         ),
         (saturated, Some((cap + 1, "ActorTransform"))),
     ] {
@@ -776,6 +787,11 @@ fn normal_import_prepares_only_qualified_sparse_c001_owners() {
             })));
             let fatal: Value = serde_json::from_slice(&refused.stderr).unwrap();
             assert_eq!(fatal["issues"], report["issues"]);
+            if field == "ComponentClassName" {
+                assert!(report["blockers"].as_array().unwrap().contains(&json!({
+                    "blocker": "c001_inert_preparation", "category": "unsupported"
+                })));
+            }
             if index > cap {
                 assert_eq!(report["issues"]["issues"].as_array().unwrap().len(), cap);
                 assert_eq!(report["issues"]["omitted"], 1);

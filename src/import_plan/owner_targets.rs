@@ -23,7 +23,7 @@ use crate::{
         AuthoredCoordinatesV1, C001_INERT_METADATA_FORMAT, C001InertAdapter, C001InertBindingsV1,
         C001InertInspection, C001PlacementBindingV1, CompiledC001InertBindings,
         SemanticImportCategory, SemanticImportError, c001_source::header_valid,
-        prepare_c001_inert_import,
+        is_inert_c001_class, prepare_c001_inert_import,
     },
     native_world::{
         CompiledNativeCatalog, MAX_NATIVE_PLACEMENTS, placement_domain_id, validate_key,
@@ -202,6 +202,13 @@ fn prepare_verified(
         .filter(|r| r.decision().retained)
     {
         let index = Some(recorder.source_index());
+        if !is_inert_c001_class(recorder.class_units()) {
+            return Err(error(
+                index,
+                "ComponentClassName",
+                SemanticImportCategory::Unsupported,
+            ));
+        }
         let link = links
             .next()
             .filter(|link| link.recorder_index == recorder.source_index())
