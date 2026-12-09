@@ -196,6 +196,16 @@ In priority order.
    schemas 5 and 6 reopened without the input files and kept the owners’
    original ordinals and actor IDs. The schema-6 world retained its declared
    foundation link (F-1401).
+   For schema 10, the earlier executable refused an authored sparse input at
+   owner coverage. The revised executable published the same input and kept
+   ordinals 0, 2 and 3 bound to native IDs 3, 1 and 2, four stacks, and the
+   complete source sidecar through source-free reopen. Focused tests recovered
+   the same state from an intermediate autosave and refused checksum-valid
+   edits that retargeted a binding to a dropped or already-bound ordinal
+   (F-1403, F-1404). The revised executable also reopened the earlier dense
+   generation and saved the next generation with only tick changed (F-1405).
+   A targeted schema-10 restore moved one stack without changing its ID or
+   count and retained the edit after a request-free restart (F-1406).
    Four read-only native plans typed all 2,743 retained recorders in one
    supplied Olympus save and all 2,742 in its resave from official build
    27051353. The cause of the count difference is unknown. Adding the pinned
