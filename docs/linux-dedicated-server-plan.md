@@ -180,6 +180,10 @@ In priority order.
    projected poses kept their original recorder indices across skipped records.
    A reopened schema-5 fixture matched both owners’ transforms by recorder
    index and native actor ID despite reversed placement order (F-1386).
+   On authored input with a dropped recorder between two retained owners,
+   schemas 5 and 6 reopened without the input files and kept the owners’
+   original ordinals and actor IDs. The schema-6 world retained its declared
+   foundation link (F-1401).
    Four read-only native plans typed all 2,743 retained recorders in one
    supplied Olympus save and all 2,742 in its resave from official build
    27051353. The cause of the count difference is unknown. Adding the pinned

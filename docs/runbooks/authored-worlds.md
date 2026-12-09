@@ -44,11 +44,17 @@ cargo run --locked -- create-c001-inert-fixture --source authored.json \
   --catalog authored.toml --bindings bindings.json --data-dir work/inert-world --dry-run
 ```
 
-Schema 4 fixes topology; `update_native_actor` validates edits. Schema 5 binds
-source map/class/path/object-name units and positive GUIDs to placements/classes
-once and fully interprets exact current C001 recorders; source identities/bytes
-stay immutable, poses mutate, output reports counts/categories (F-927). No
-variables, extra state, spawning, stitching or nonneutral prospect behavior.
+Schema 4 fixes topology. `update_native_actor` validates edits. Schema 5
+requires an exact binding to a unique placement and its class for every
+staging-retained C001, using source map/class/path/object-name units and
+positive GUIDs (F-927). Unsupported retained records or decisions reject
+the fixture. Staging-dropped records stay byte-for-byte in the preserved
+payload. They can leave gaps in the original zero-based recorder ordinals
+stored in the metadata. Reopening checks those ordinals against the preserved
+payload and allows native pose edits. The inspection counts all source
+recorders and reports retained bindings and placements separately.
+Supported owners are inert spatial objects with neutral prospect settings.
+Variables, extra state, spawning and stitching are rejected.
 
 ## Foundation relationships
 
