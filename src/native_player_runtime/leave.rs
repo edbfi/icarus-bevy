@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     persistence::{SaveReceipt, SaveWorker, SaveWorkerDisconnected, SnapshotStore},
-    simulation::{WorldSnapshot, capture},
+    simulation::{IncompleteDomainEntity, WorldSnapshot, capture},
 };
 use anyhow::{Result, ensure};
 use std::time::{Duration, Instant};
@@ -334,7 +334,7 @@ impl PlayerRegistry {
     pub fn checkpoint_save_needed(&mut self, now: Instant) -> bool {
         self.expire_leaves(now);
         let close_due = self.orderly_close_save.is_some()
-            && self.close_write_failed_at.is_none_or(|failed| {
+            && self.close_save_failed_at.is_none_or(|failed| {
                 now.saturating_duration_since(failed) >= CLOSE_WRITE_RETRY_INTERVAL
             });
         close_due
@@ -434,7 +434,7 @@ impl Submission {
         {
             let saved_latest = result.is_ok() && std::sync::Arc::ptr_eq(included, pending);
             // A newer close shares the retry delay on a failing store.
-            registry.close_write_failed_at = result.is_err().then_some(now);
+            registry.close_save_failed_at = result.is_err().then_some(now);
             if saved_latest {
                 registry.orderly_close_save = None;
             }
@@ -517,6 +517,10 @@ impl CheckpointWriter {
             Ok(prepared) => prepared,
             Err(error) => {
                 if let Some(mut registry) = world.get_resource_mut::<PlayerRegistry>() {
+                    if error.is::<IncompleteDomainEntity>() && registry.orderly_close_save.is_some()
+                    {
+                        registry.close_save_failed_at = Some(Instant::now());
+                    }
                     registry.fail_pending(LeaveFailure::Capture);
                 }
                 return Err(error);

@@ -20,7 +20,9 @@ use icarus_bevy::{
     native_player_runtime::CheckpointWriter,
     network,
     persistence::{SaveReceipt, SaveWorkerDisconnected, SnapshotStore},
-    simulation::{RunClock, SimulationClock, TickMetrics, build_app, capture},
+    simulation::{
+        IncompleteDomainEntity, RunClock, SimulationClock, TickMetrics, build_app, capture,
+    },
 };
 use serde_json::json;
 
@@ -1531,7 +1533,8 @@ fn saved(receipt: SaveReceipt, submitted: Option<Instant>) -> Result<()> {
 const RECOVERY_POINT_SECONDS: u64 = 60;
 
 /// Autosave bookkeeping shared by the loop and a compressed run's wait.
-struct Autosave {
+pub(crate) struct Autosave {
+    last_request: Duration,
     submitted: Option<Instant>,
     last_commit: Option<Duration>,
     durable_tick: u64,
@@ -1541,6 +1544,82 @@ struct Autosave {
 }
 
 impl Autosave {
+    pub(crate) fn new(start_tick: u64, private_proof: bool) -> Self {
+        Self {
+            last_request: Duration::ZERO,
+            submitted: None,
+            last_commit: None,
+            durable_tick: start_tick,
+            recovery_point_overrun: false,
+            failures: 0,
+            private_proof,
+        }
+    }
+
+    pub(crate) fn run_due(
+        &mut self,
+        writer: &mut CheckpointWriter,
+        world: &mut bevy::prelude::World,
+        clock: &RunClock,
+        interval: Duration,
+        stopping: &AtomicBool,
+    ) -> Result<()> {
+        let tick = world.resource::<SimulationClock>().tick;
+        let now = clock.elapsed(tick);
+        let checkpoint_due = world
+            .get_resource_mut::<icarus_bevy::native_player_runtime::PlayerRegistry>()
+            .is_some_and(|mut registry| registry.checkpoint_save_needed(Instant::now()));
+        let periodic_due = now.saturating_sub(self.last_request) >= interval;
+        if !checkpoint_due && !periodic_due {
+            return Ok(());
+        }
+        // Compressed time advances only with simulation ticks. Await an in-flight
+        // write on a periodic boundary so the compressed run keeps its cadence.
+        while clock.compressed
+            && periodic_due
+            && writer.is_busy()
+            && !self.observe(writer.poll(world), now)?
+        {
+            if stopping.load(Ordering::SeqCst) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        if stopping.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        // An ACK from the compressed wait can rearm the alarm before the next tick.
+        if clock.compressed {
+            self.report_recovery_point(tick, RECOVERY_POINT_SECONDS * u64::from(clock.tick_hz))?;
+        }
+        if writer.is_busy() {
+            return Ok(());
+        }
+        match writer.submit(world) {
+            Ok(()) => self.submitted = Some(Instant::now()),
+            Err(error) if error.is::<IncompleteDomainEntity>() && !self.private_proof => {
+                self.report_failure(error)?;
+            }
+            // Writer transport, queue invariants, capture contracts, and private
+            // proof failures must still reach the runner's fatal error path.
+            Err(error) => return Err(error),
+        }
+        // Count a refused capture as an attempt for the periodic interval.
+        // The writer backs off any pending close request on its monotonic clock.
+        self.last_request = clock.elapsed(tick);
+        Ok(())
+    }
+
+    fn report_failure(&mut self, error: anyhow::Error) -> Result<()> {
+        self.submitted = None;
+        self.failures += 1;
+        write_run_record(
+            json!({"event": "save_failed", "error": if self.private_proof {
+            "private proof save failed".to_owned()
+        } else { format!("{error:#}") }}),
+        )
+    }
+
     /// Reports one poll result; only a lost worker is fatal.
     fn observe(&mut self, polled: Result<Option<SaveReceipt>>, now: Duration) -> Result<bool> {
         match polled {
@@ -1555,13 +1634,7 @@ impl Autosave {
                 if error.is::<SaveWorkerDisconnected>() {
                     return Err(error.context("stop simulation after terminal save-worker failure"));
                 }
-                self.submitted = None;
-                self.failures += 1;
-                write_run_record(
-                    json!({"event": "save_failed", "error": if self.private_proof {
-                    "private proof save failed".to_owned()
-                } else { format!("{error:#}") }}),
-                )?;
+                self.report_failure(error)?;
                 Ok(true)
             }
         }
@@ -2103,16 +2176,8 @@ fn run(
         start_tick,
         tick_hz: config.tick_hz,
     };
-    let mut last_save_request = Duration::ZERO;
     let mut last_status = Duration::ZERO;
-    let mut autosave = Autosave {
-        submitted: None,
-        last_commit: None,
-        durable_tick: start_tick,
-        recovery_point_overrun: false,
-        failures: 0,
-        private_proof: proof.is_some(),
-    };
+    let mut autosave = Autosave::new(start_tick, proof.is_some());
     let mut clamped_frames = 0_u64;
     let mut previous_frame = Instant::now();
     let mut proof_ready_reported = false;
@@ -2230,41 +2295,16 @@ fn run(
                 network::stop_admission(app.world_mut());
                 break;
             }
-            let checkpoint_due = app
-                .world_mut()
-                .get_resource_mut::<icarus_bevy::native_player_runtime::PlayerRegistry>()
-                .is_some_and(|mut registry| registry.checkpoint_save_needed(Instant::now()));
-            let periodic_due = now.saturating_sub(last_save_request)
-                >= Duration::from_secs(config.autosave_seconds);
-            if checkpoint_due || periodic_due {
-                // A compressed run keeps every autosave by awaiting the one in
-                // flight; a stop request leaves the wait for the bounded shutdown.
-                while compressed
-                    && periodic_due
-                    && writer.is_busy()
-                    && !autosave.observe(writer.poll(app.world_mut()), now)?
-                {
-                    if stopping.load(Ordering::SeqCst) {
-                        break;
-                    }
-                    thread::sleep(Duration::from_millis(1));
-                }
-                if stopping.load(Ordering::SeqCst) {
-                    network::stop_admission(app.world_mut());
-                    break;
-                }
-                // A compressed wait may observe an ACK after the normal poll.
-                // Re-evaluate here so that an ACK at or below the limit rearms
-                // the episode before the next simulation update.
-                if compressed {
-                    autosave.report_recovery_point(tick, recovery_point_limit_ticks)?;
-                }
-                if !writer.is_busy() {
-                    writer.submit(app.world_mut())?;
-                    // The interval runs from submission, after capture.
-                    last_save_request = clock.elapsed(tick);
-                    autosave.submitted = Some(Instant::now());
-                }
+            autosave.run_due(
+                &mut writer,
+                app.world_mut(),
+                &clock,
+                Duration::from_secs(config.autosave_seconds),
+                &stopping,
+            )?;
+            if stopping.load(Ordering::SeqCst) {
+                network::stop_admission(app.world_mut());
+                break;
             }
             if now.saturating_sub(last_status)
                 >= Duration::from_secs(config.status_interval_seconds)
@@ -2396,14 +2436,7 @@ mod autosave_tests {
 
     #[test]
     fn only_a_receipt_within_the_limit_rearms_the_recovery_point_alarm() {
-        let mut autosave = Autosave {
-            submitted: None,
-            last_commit: None,
-            durable_tick: 10,
-            recovery_point_overrun: false,
-            failures: 0,
-            private_proof: false,
-        };
+        let mut autosave = Autosave::new(10, false);
         let now = Duration::from_secs(100);
         assert!(autosave.entered_recovery_point_overrun(90, 60));
         autosave

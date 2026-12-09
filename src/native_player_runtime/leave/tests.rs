@@ -333,7 +333,7 @@ fn client_close_save_request_survives_storage_failure_and_newer_edit() {
         .unwrap();
     assert_eq!(failure.unwrap_err().to_string(), "publish snapshot file");
     let mut registry = app.world_mut().resource_mut::<PlayerRegistry>();
-    let failed = registry.close_write_failed_at.unwrap();
+    let failed = registry.close_save_failed_at.unwrap();
     let retry = failed + CLOSE_WRITE_RETRY_INTERVAL;
     assert!(!registry.checkpoint_save_needed(failed));
     registry.request_orderly_close_save();

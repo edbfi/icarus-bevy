@@ -1171,6 +1171,23 @@ fn finish_tick(
     }
 }
 
+#[derive(Debug)]
+pub(crate) struct IncompleteDomainEntity {
+    id: u64,
+}
+
+impl std::fmt::Display for IncompleteDomainEntity {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "domain entity {} lacks required Position",
+            self.id
+        )
+    }
+}
+
+impl std::error::Error for IncompleteDomainEntity {}
+
 pub fn capture(world: &mut World) -> Result<WorldSnapshot> {
     crate::network::authored_clock_runtime_health(world)?;
     crate::native_player_runtime::consumption_runtime_health(world)?;
@@ -1317,9 +1334,7 @@ pub fn capture(world: &mut World) -> Result<WorldSnapshot> {
     // Missing required data is an incomplete world, not a despawn to persist.
     let mut entities = Vec::new();
     for (id, position) in world.query::<(&DomainId, Option<&Position>)>().iter(world) {
-        let position = anyhow::Context::with_context(position, || {
-            format!("domain entity {} lacks required Position", id.0)
-        })?;
+        let position = position.ok_or(IncompleteDomainEntity { id: id.0 })?;
         entities.push(EntityRecord {
             id: *id,
             position: *position,
