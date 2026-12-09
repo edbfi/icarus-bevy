@@ -197,7 +197,9 @@ In priority order.
    accepted dry runs and refused publication when an explicit declaration
    resolved to the managed manifest. Source bytes and destination entries
    stayed intact. All 61 tests passed across seven native CLI targets.
-   Case folding was unavailable and remains untested (F-1394).
+   The native generation-name check constructed the expected lookup number
+   with an intervening Unicode character in the authored unit test. The
+   filesystem did not support case folding (F-1394, F-1396).
    All-or-nothing import also needs overrides, native owner and subclass bindings, and
    coordinates. Publication stays closed (F-660). See the
    [procedures](runbooks/authored-worlds.md) and costs F-926.
