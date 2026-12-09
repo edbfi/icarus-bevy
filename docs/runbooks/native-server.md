@@ -394,12 +394,18 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   After migration, `ProspectDTKey` uses `D_ProspectList` or an authored
   `data_row` entry. `FactionMissionDTKey` and custom-setting rows use
   generic `data_row` lookup. Format-1 `ProspectMapName` uses
-  `unclassified`. The two scoped recorder fields use the matching ordered
-  `D_Quests` or `D_FactionMissions` table. Include an authored `[row_tables]`
-  list for either table when it is absent from the install. When both sources
-  declare a table, the lists must agree in order. Quests fold ASCII case and
-  faction missions match case exactly. A disagreement blocks references to
-  that table.
+  `unclassified`. Scoped recorder fields use their own ordered tables,
+  `D_Quests` for quest names, `D_FactionMissions` for faction mission names
+  and `D_ItemsStatic` for C026 cosmetic armour overrides. Include an authored
+  `[row_tables]` list when a scoped table is absent from the install. When
+  both sources declare a table, the lists must agree in order under its
+  lookup rule. Quests and cosmetic armour fold ASCII case. Faction missions
+  match case exactly. A disagreement blocks references to that table.
+  Cosmetic armour overrides require `ArrayProperty<NameProperty>`. The
+  planner checks each entry for a first matching item row at index 0 through
+  65,534. An empty array contributes zero references. An empty name is
+  unresolved. A literal `None` resolves if the item table has that row.
+  The diagnostic field is `row.cosmetic_armour_overrides`.
   A recorded actor transform requires one zero-indexed translation, rotation,
   and scale in any order. The dry run reports malformed shapes as
   `actor.transform` without projecting a pose. An absent transform stays

@@ -185,6 +185,10 @@ In priority order.
    Semantic fidelity remains unverified (F-1388).
    On authored fixtures the planner counted every unmapped occurrence by role,
    including repeats beyond the 4,096 field diagnostics (F-1389).
+   On an authored character save, the dry run required each cosmetic armour
+   override to resolve in the ordered item table. Two repeated overrides that
+   the baseline accepted through a flat catalog both blocked import when the
+   matching row belonged to an unrelated table (N-045, F-1391).
    All-or-nothing import also needs overrides, native owner and subclass bindings, and
    coordinates. Publication stays closed (F-660). See the
    [procedures](runbooks/authored-worlds.md) and costs F-926.
