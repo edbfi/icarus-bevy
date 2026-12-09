@@ -2508,15 +2508,11 @@ impl SnapshotStore {
     ) -> Result<()> {
         let name = reference.sidecar_name();
         let path = self.root.join(&name);
-        let existing = match sidecar_contents_match(&path, reference) {
-            Err(error)
-                if error
-                    .downcast_ref::<std::io::Error>()
-                    .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
-            {
-                false
-            }
-            outcome => outcome?,
+        let existing = match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.is_file() => sidecar_contents_match(&path, reference)?,
+            Ok(_) => false,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => return Err(error.into()),
         };
         if existing {
             // An earlier process may have exited before its data or entry
@@ -2625,6 +2621,15 @@ const TEMPORARY_PREFIX: &str = ".snapshot-write-";
 
 fn ensure_no_orphan_generations(root: &Path) -> Result<()> {
     // A stranded sidecar alone references nothing and is not a world.
+    // Check exactly what a first publication would replace, including when
+    // the filesystem resolves that name to a differently spelled entry.
+    match root.join(generation_filename(1)).symlink_metadata() {
+        Ok(_) => {
+            anyhow::bail!("manifest missing with existing snapshots; manual recovery required")
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
     for entry in fs::read_dir(root)? {
         let name = entry?.file_name();
         ensure!(

@@ -504,7 +504,7 @@ fn source_preservation_accepts_missing_destination_and_replaces_stale_sidecar_li
         .unwrap();
     let sidecar_bytes = fs::read(new_world.join(&sidecar)).unwrap();
     let target = root.join("unrelated.txt");
-    fs::write(&target, b"stale sidecar target").unwrap();
+    fs::write(&target, &sidecar_bytes).unwrap();
     let world = root.join("stale-world");
     fs::create_dir(&world).unwrap();
     let stale = world.join(sidecar);
@@ -514,7 +514,7 @@ fn source_preservation_accepts_missing_destination_and_replaces_stale_sidecar_li
 
     assert!(output.status.success(), "{:?}", output.stderr);
     assert_eq!(fs::read(&source).unwrap(), bytes);
-    assert_eq!(fs::read(&target).unwrap(), b"stale sidecar target");
+    assert_eq!(fs::read(&target).unwrap(), sidecar_bytes);
     assert!(fs::symlink_metadata(&stale).unwrap().is_file());
     assert_eq!(fs::read(&stale).unwrap(), sidecar_bytes);
     let loaded = SnapshotStore::open_existing(&world)

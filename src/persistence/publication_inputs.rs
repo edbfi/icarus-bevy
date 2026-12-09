@@ -6,6 +6,7 @@ use std::{
     ffi::{OsStr, OsString},
     fs::{self, File},
     io::ErrorKind,
+    os::fd::AsRawFd,
     os::unix::ffi::OsStrExt,
     path::{Component, Path, PathBuf},
 };
@@ -148,9 +149,16 @@ fn initial_input_overlap<'a>(
             lock_is_link = metadata.file_type().is_symlink();
         }
         manifest_exists |= name == "manifest.json";
+        // A case-folding directory may store another spelling. Only an exact
+        // directory entry seen by input_alias_overlaps can prove that it is
+        // independent of a same-inode input. Without procfs, stay conservative.
+        let entry_name = fs::read_link(format!("/proc/self/fd/{}", output.as_raw_fd()))
+            .ok()
+            .and_then(|path| path.file_name().map(OsStr::to_owned))
+            .unwrap_or_else(|| name.into());
         outputs.insert(Entry {
             identity: file_identity(&metadata),
-            name: name.into(),
+            name: entry_name,
         });
     }
     let mut in_root_inputs = BTreeSet::new();
