@@ -37,7 +37,9 @@ mod owner_targets;
 mod recorder_rows;
 mod world_catalog;
 pub use container_links::ContainerLinkPlan;
-pub use owner_targets::{NativeOwnerLink, NativeOwnerTarget, NativeOwnerTargetPlan};
+pub use owner_targets::{
+    C001PreparationPlan, NativeOwnerLink, NativeOwnerTarget, NativeOwnerTargetPlan,
+};
 use recorder_rows::{RecorderRowTable, RecorderRowTablesFile, RecorderRows};
 use world_catalog::{WorldCatalog, WorldCatalogFile};
 
@@ -475,6 +477,9 @@ pub enum ImportBlocker {
     NativeOwnerTargetContext,
     /// Retained actor recorders without an unambiguous placement association.
     UnresolvedNativeOwnerTargets { recorders: usize },
+    C001InertPreparation {
+        category: crate::native_import::SemanticImportCategory,
+    },
 }
 
 /// Fixed categories for redacted field-level diagnostics. Values and source
@@ -505,6 +510,7 @@ pub enum ImportIssueCategory {
     ConflictingNativeOwnerPlacement,
     UnsupportedNativeOwnerPolicy,
     UnresolvedNativeOwnerTarget,
+    C001InertPreparation,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -777,6 +783,9 @@ pub struct ImportPlan {
     /// Verified fixed placements for the opt-in format-2 owner bindings.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native_owner_targets: Option<NativeOwnerTargetPlan>,
+    /// In-memory preparation for a selected map with an authored C001 contract.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub c001_inert_preparation: Option<C001PreparationPlan>,
     pub content: ContentPlan,
     /// Per class pseudonym.
     pub classes: BTreeMap<String, ClassPlan>,
@@ -784,8 +793,8 @@ pub struct ImportPlan {
     /// Redacted field-level reasons for the blockers and dropped records.
     #[serde(skip_serializing_if = "ImportIssueReport::is_empty")]
     pub issues: ImportIssueReport,
-    /// This planning pass has no blockers. This is not semantic preparation
-    /// or authorization to publish native world records; no writer exists.
+    /// This planning pass, including opted-in preparation, has no blockers.
+    /// Whole-save publication is still unavailable.
     pub importable: bool,
     pub world_imported: bool,
 }
@@ -821,6 +830,7 @@ pub fn plan_decoded_import(
         container_positions: None,
         character_container_links: None,
         native_owner_targets: None,
+        c001_inert_preparation: None,
         content: ContentPlan::default(),
         classes: BTreeMap::new(),
         blockers: Vec::new(),
@@ -1194,13 +1204,26 @@ pub fn plan_decoded_import(
         && (world.native_owner_bindings(&map).is_some()
             || (catalog.native_world.is_some() && !world.contains_map(&map)))
     {
-        plan.native_owner_targets = Some(owner_targets::assess(
+        let bindings = world.native_owner_bindings(&map);
+        let targets = owner_targets::assess(
             candidate,
-            world.native_owner_bindings(&map),
+            bindings,
             catalog.native_world.as_deref(),
             &mut plan.blockers,
             &mut issues,
-        )?);
+        )?;
+        if let Some(bindings) = bindings {
+            plan.c001_inert_preparation = owner_targets::prepare(
+                candidate,
+                &map,
+                bindings,
+                catalog.native_world.as_ref(),
+                &targets,
+                &mut plan.blockers,
+                &mut issues,
+            );
+        }
+        plan.native_owner_targets = Some(targets);
     }
     plan.issues = issues.report;
     plan.importable = plan.blockers.is_empty();

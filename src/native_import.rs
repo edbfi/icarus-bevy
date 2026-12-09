@@ -185,7 +185,7 @@ impl fmt::Debug for CompiledC001InertBindings {
     }
 }
 
-fn digest_valid(value: &str) -> bool {
+pub(crate) fn digest_valid(value: &str) -> bool {
     value.len() == 64
         && value
             .bytes()

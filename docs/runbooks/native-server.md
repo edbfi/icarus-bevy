@@ -491,6 +491,35 @@ the compiled catalog's exact key order. The report omits names, paths and
 poses. A verified link identifies a fixed placement and leaves owner
 incarnation, subclass restore, and publication unresolved.
 
+#### Prepare inert C001 placements
+
+For an independently authored source, add a `prepare` table inside the
+selected format-2 map's `native` binding. Keep the existing actor declarations.
+Use the same `import-save --dry-run` invocation.
+
+```toml
+[world.maps.native.prepare]
+adapter = "c001_inert_placement_v1"
+expected_payload_sha256 = "<lowercase SHA-256 of the decompressed prospect payload>"
+coordinates = "right_handed_z_up_meters_quat_xyzw_world_space"
+```
+
+This table can follow a `[world.maps.native]` table with the existing
+`catalog_id` and `map` keys. If you use an inline `native = { ... }` table,
+put `prepare = { ... }` inside it. The coordinate convention is an authored
+assertion about the pinned payload. The adapter requires one retained,
+supported C001 recorder per native placement and applies the saved transforms
+in memory after validating the owners and poses. Repeated owner observations
+can pass target verification and still fail preparation.
+
+`c001_inert_preparation.status` reports `blocked_by_plan`, `rejected`, or
+`prepared`. A prepared report includes only aggregate inspection counts
+and byte lengths. Rejections include a semantic category in `blockers` and
+the redacted field and original recorder ordinal in `issues`. Read the
+owner links separately for the IDs and original ordinals. Omitting `prepare`
+keeps the existing coverage-only report. Whole-save requirements remain open
+and `import-save` refuses publication.
+
 `DecodedImportCandidate::decode`: plan/preserve, ≤256 MiB charged bytes/
 1,048,576 typed elements; release typing scratch. Exhaustion rejects all,
 including dropped records; RSS unbounded (F-920).
