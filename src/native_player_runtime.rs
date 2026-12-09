@@ -29,6 +29,8 @@ pub struct PlayerRegistry {
     epoch_high_water: u64,
     leaves: BTreeMap<PlayerKey, leave::LeaveOperation>,
     writer_failed: bool,
+    orderly_close_save: Option<std::sync::Arc<()>>,
+    close_write_failed_at: Option<std::time::Instant>,
     leave_counts: PlayerLeaveCounts,
     private_leave_proof: Option<crate::leave_runtime_proof::PrivateLeaveProof>,
 }
@@ -64,6 +66,8 @@ impl PlayerRegistry {
             epoch_high_water: 0,
             leaves: BTreeMap::new(),
             writer_failed: false,
+            orderly_close_save: None,
+            close_write_failed_at: None,
             leave_counts: PlayerLeaveCounts::default(),
             private_leave_proof: None,
         })

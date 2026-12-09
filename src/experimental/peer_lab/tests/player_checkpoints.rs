@@ -3751,6 +3751,337 @@ fn stored_checkpoint(world: &bevy::prelude::World) -> crate::native_players::Pla
         .unwrap()
 }
 
+/// Compare the complete checkpoint and count the writes attributable to the close.
+fn assert_close_location(
+    lab: &PeerLab,
+    world: &bevy::prelude::World,
+    mut expected: crate::native_players::PlayerProjection,
+    saved: bool,
+) {
+    if saved {
+        expected.checkpoint.location_cm = [110.0, 200.0, 300.0];
+        expected.revision += 1;
+    }
+    assert_eq!(stored_checkpoint(world), expected);
+    assert_eq!(lab.stats.checkpoint_saved_locations.saved, u64::from(saved));
+}
+
+#[test]
+fn client_close_does_not_checkpoint_after_auth_loss() {
+    use super::move_acks::authored_move;
+    for (outcome, expires_at, backend_fails) in [
+        (None, u64::MAX, false), // A healthy session saves the same movement.
+        (Some(AuthOutcome::Revoked), u64::MAX, false),
+        (Some(AuthOutcome::Expired), u64::MAX, false),
+        (None, 0, false), // The ticket expired even if End preempted the callback.
+        (None, u64::MAX, true), // The backend failed after the peer was removed.
+    ] {
+        let mut lab = saving_lab(false);
+        let mut world = registry_world(registry());
+        let mut join = stock_join(&mut lab, &mut world.resource_mut::<PlayerRegistry>(), 1, 24);
+        let (auth, backend) = AuthClient::test_bridge(8);
+        lab.authenticator = Some(auth);
+        lab.peers
+            .get_mut(&join.address)
+            .unwrap()
+            .auth_ticket_expires_at = Some(expires_at);
+
+        let start = Instant::now();
+        lab.save_locations(&mut world, start, false);
+        let before = stored_checkpoint(&world);
+        move_now(
+            &mut lab,
+            &join._socket,
+            &mut join._client,
+            Some(authored_move(4.0, [110.0, 200.0, 300.0], Some(1))),
+            start,
+        );
+        assert_eq!(
+            lab.peers[&join.address].pawn_moves.location.unwrap().0,
+            [110.0, 200.0, 300.0]
+        );
+
+        let close = client_close_bunch(&lab.peers[&join.address].peer, CLOSE_REASON_DESTROYED);
+        deliver_bunches_and_reply(
+            &mut lab,
+            &join._socket,
+            &mut join._client,
+            |_| true,
+            vec![close],
+        );
+        assert_eq!(lab.session_counts().closed_by_client, 1);
+        assert!(!lab.peers.contains_key(&join.address));
+        assert_eq!(backend.ended_requests(), [1]);
+
+        if let Some(outcome) = outcome {
+            backend
+                .event(crate::steam_auth::AuthEvent {
+                    request_id: 1,
+                    outcome,
+                })
+                .unwrap();
+        } else if backend_fails {
+            backend.fail();
+        }
+        lab.save_locations(&mut world, start + Duration::from_secs(1), false);
+        let eligible = outcome.is_none() && expires_at != 0 && !backend_fails;
+        assert_close_location(&lab, &world, before, eligible);
+        assert!(
+            world
+                .resource::<PlayerRegistry>()
+                .active_epochs()
+                .is_empty()
+        );
+    }
+}
+
+#[test]
+fn client_close_does_not_checkpoint_when_disabled_or_not_orderly() {
+    use super::super::super::{packet::Name, session_open::ACTOR_CHANNEL_NAME_INDEX};
+    use super::move_acks::{authored_move, unreliable_bunch};
+    for (enabled, reason, reliable, gap, refuse_actor) in [
+        (true, CLOSE_REASON_DESTROYED, true, false, false),
+        (false, CLOSE_REASON_DESTROYED, true, false, false),
+        (false, CLOSE_REASON_DESTROYED, true, true, false),
+        (true, 14, true, false, false),
+        (true, CLOSE_REASON_DESTROYED, false, false, false),
+        (true, CLOSE_REASON_DESTROYED, true, false, true),
+    ] {
+        let mut lab = if enabled {
+            saving_lab(false)
+        } else {
+            located_lab()
+        };
+        let mut world = registry_world(registry());
+        let mut join = stock_join(&mut lab, &mut world.resource_mut::<PlayerRegistry>(), 1, 24);
+        let (auth, _backend) = AuthClient::test_bridge(8);
+        lab.authenticator = Some(auth);
+        lab.peers
+            .get_mut(&join.address)
+            .unwrap()
+            .auth_ticket_expires_at = Some(u64::MAX);
+        let before = stored_checkpoint(&world);
+        let start = Instant::now();
+        lab.save_locations(&mut world, start, false);
+        move_now(
+            &mut lab,
+            &join._socket,
+            &mut join._client,
+            Some(authored_move(4.0, [110.0, 200.0, 300.0], Some(1))),
+            start,
+        );
+        assert_eq!(
+            lab.peers[&join.address].pawn_moves.location.unwrap().0,
+            [110.0, 200.0, 300.0]
+        );
+
+        let peer = &mut lab.peers.get_mut(&join.address).unwrap().peer;
+        let mut close = client_close_bunch(peer, reason);
+        if gap {
+            close.header.reliable_sequence_raw =
+                Some(wire_reliable_sequence(peer.control_in_reliable() + 2));
+        } else if !reliable {
+            close.header.reliable = false;
+            close.header.reliable_sequence_raw = None;
+            close.header.channel_name = None;
+        }
+        let mut bunches = vec![close];
+        if refuse_actor {
+            let channel = peer.free_actor_channel(1).unwrap();
+            peer.exhaust_actor_receive_counter_for_test(channel);
+            let mut actor = unreliable_bunch(channel, Payload::from_writer(BitWriter::new()));
+            actor.header.reliable = true;
+            actor.header.reliable_sequence_raw = Some(1);
+            actor.header.channel_name = Some(Name::Hardcoded(ACTOR_CHANNEL_NAME_INDEX));
+            bunches.push(actor);
+        }
+        deliver_bunches_and_reply(
+            &mut lab,
+            &join._socket,
+            &mut join._client,
+            |_| true,
+            bunches,
+        );
+        assert_eq!(lab.session_counts().closed_by_client, 1);
+        assert!(!lab.peers.contains_key(&join.address));
+        assert_eq!(
+            lab.stats.actor_bunch_drop_reasons.reliable_queue_refusal,
+            u64::from(refuse_actor),
+        );
+        lab.save_locations(&mut world, start + Duration::from_secs(1), false);
+        lab.bridge_player_checkpoints(&mut world.resource_mut::<PlayerRegistry>());
+        let eligible =
+            enabled && reason == CLOSE_REASON_DESTROYED && reliable && !gap && !refuse_actor;
+        assert_close_location(&lab, &world, before, eligible);
+    }
+}
+
+#[test]
+fn client_close_waits_for_reliable_gap_and_saves_once() {
+    use super::super::super::packet::{PacketConfig, Receiver, read_packet};
+    use super::move_acks::{authored_move, send_at};
+
+    let mut lab = saving_lab(false);
+    let mut world = registry_world(registry());
+    let mut join = stock_join(&mut lab, &mut world.resource_mut::<PlayerRegistry>(), 1, 24);
+    let (auth, backend) = AuthClient::test_bridge(8);
+    lab.authenticator = Some(auth);
+    lab.peers
+        .get_mut(&join.address)
+        .unwrap()
+        .auth_ticket_expires_at = Some(u64::MAX);
+
+    let start = Instant::now();
+    lab.save_locations(&mut world, start, false);
+    let before = stored_checkpoint(&world);
+    let move_location = [110.0, 200.0, 300.0];
+    let location = move_location.map(f64::from);
+    move_now(
+        &mut lab,
+        &join._socket,
+        &mut join._client,
+        Some(authored_move(4.0, move_location, Some(1))),
+        start,
+    );
+    let entry = &lab.peers[&join.address];
+    assert_eq!(entry.pawn_moves.location.unwrap().0, location);
+    assert_ne!(before.checkpoint.location_cm, location);
+
+    let mut missing = client_close_bunch(&entry.peer, CLOSE_REASON_DESTROYED);
+    missing.header.control = false;
+    missing.header.close = false;
+    missing.header.close_reason = None;
+    let mut close = client_close_bunch(&entry.peer, CLOSE_REASON_DESTROYED);
+    let last_reliable = entry.peer.control_in_reliable();
+    close.header.reliable_sequence_raw = Some(wire_reliable_sequence(last_reliable + 2));
+
+    let packet_id = join._client.out_packet_id();
+    let after_close_arrival = start + Duration::from_secs(1);
+    send_at(
+        &mut lab,
+        &join._socket,
+        &mut join._client,
+        vec![close.clone()],
+        after_close_arrival,
+    );
+    assert_eq!(
+        lab.peers[&join.address].peer.control_in_reliable(),
+        last_reliable
+    );
+    assert_eq!(lab.session_counts().closed_by_client, 0);
+
+    // A repeat of the queued reliable bunch cannot detach or save early.
+    send_at(
+        &mut lab,
+        &join._socket,
+        &mut join._client,
+        vec![close.clone()],
+        after_close_arrival,
+    );
+    lab.save_locations(&mut world, after_close_arrival, false);
+    assert_eq!(stored_checkpoint(&world), before);
+    assert!(lab.peers.contains_key(&join.address));
+    assert!(backend.ended_requests().is_empty());
+
+    let after_gap_filled = start + Duration::from_secs(2);
+    let gap_packet_id = join._client.out_packet_id();
+    send_at(
+        &mut lab,
+        &join._socket,
+        &mut join._client,
+        vec![missing, close],
+        after_gap_filled,
+    );
+    assert!(!lab.peers.contains_key(&join.address));
+    assert_eq!(lab.session_counts().closed_by_client, 1);
+    assert_eq!(backend.ended_requests(), [1]);
+
+    // The usual end-of-poll ACK pass did not run between these packets.
+    let mut bytes = [0; 2048];
+    let length = join._socket.recv(&mut bytes).unwrap();
+    let packet = read_packet(
+        &bytes[..length],
+        &PacketConfig {
+            receiver: Receiver::Client,
+            ..lab.config.packet.packet
+        },
+    )
+    .unwrap();
+    let ack = join._client.receive(&packet.header).unwrap().unwrap();
+    for id in [packet_id, gap_packet_id] {
+        assert!(
+            ack.notifications
+                .iter()
+                .any(|notification| { notification.packet_id == id && notification.delivered })
+        );
+    }
+
+    lab.save_locations(&mut world, after_gap_filled, false);
+    let after = stored_checkpoint(&world);
+    assert_eq!(after.checkpoint.location_cm, location);
+    assert_eq!(after.revision, before.revision + 1);
+    assert!(
+        world
+            .resource::<PlayerRegistry>()
+            .active_epochs()
+            .is_empty()
+    );
+
+    lab.save_locations(&mut world, after_gap_filled, true);
+    assert_eq!(stored_checkpoint(&world), after);
+    assert_eq!(
+        lab.session_counts()
+            .checkpoint_saved_locations
+            .unwrap()
+            .saved,
+        1
+    );
+}
+
+#[test]
+fn client_close_does_not_checkpoint_an_unapplied_return_location() {
+    let mut lab = saving_lab(false);
+    let mut world = registry_world(registry());
+    let mut join = returning_join(&mut lab, &mut world, [5_000.0, 5_000.0, 600.0]);
+    let (auth, _backend) = AuthClient::test_bridge(8);
+    lab.authenticator = Some(auth);
+    lab.peers
+        .get_mut(&join.address)
+        .unwrap()
+        .auth_ticket_expires_at = Some(u64::MAX);
+    let before = stored_checkpoint(&world);
+    let start = Instant::now();
+    lab.save_locations(&mut world, start, false);
+    moves_near_spawn(&mut lab, &mut join, start, 1);
+    assert!(lab.peers[&join.address].pawn_moves.location.is_some());
+    assert!(!lab.peers[&join.address].pawn_moves.saves_location);
+
+    let close = client_close_bunch(&lab.peers[&join.address].peer, CLOSE_REASON_DESTROYED);
+    deliver_bunches_and_reply(
+        &mut lab,
+        &join._socket,
+        &mut join._client,
+        |_| true,
+        vec![close],
+    );
+    lab.save_locations(&mut world, start + Duration::from_secs(1), false);
+    assert_eq!(lab.session_counts().closed_by_client, 1);
+    assert_eq!(
+        lab.session_counts()
+            .checkpoint_saved_locations
+            .unwrap()
+            .withheld,
+        1
+    );
+    assert_eq!(stored_checkpoint(&world), before);
+    assert!(
+        world
+            .resource::<PlayerRegistry>()
+            .active_epochs()
+            .is_empty()
+    );
+}
+
 /// Accepted moves near the second spawn point, 150 ms apart from `start`.
 fn moves_near_spawn(lab: &mut PeerLab, join: &mut StockJoin, start: Instant, count: u16) {
     use super::move_acks::authored_move;
