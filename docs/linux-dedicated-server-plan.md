@@ -183,6 +183,8 @@ In priority order.
    of 699 distinct data-row names. All 2,742 distinct actor paths and 190
    distinct actor classes remained unmapped. All four plans blocked import.
    Semantic fidelity remains unverified (F-1388).
+   On authored fixtures the planner counted every unmapped occurrence by role,
+   including repeats beyond the 4,096 field diagnostics (F-1389).
    All-or-nothing import also needs overrides, native owner and subclass bindings, and
    coordinates. Publication stays closed (F-660). See the
    [procedures](runbooks/authored-worlds.md) and costs F-926.
