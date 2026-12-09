@@ -1179,6 +1179,30 @@ fn a_peer_without_a_bound_checkpoint_receives_no_bag() {
 }
 
 #[test]
+fn active_inventory_player_stays_attached_when_world_capture_fails() {
+    use crate::simulation::DomainId;
+
+    for transfers in [false, true] {
+        let mut lab = projected_lab(true);
+        let mut app = inventory_world(transfers);
+        let session = join(&mut lab, &mut app, 1, ACCOUNT);
+        let epoch = session.epoch(&lab);
+        assert!(app.world().resource::<PlayerRegistry>().is_activated(epoch));
+        let before = capture(app.world_mut()).unwrap();
+
+        // An incomplete world entity prevents full snapshot capture.
+        let incomplete = app.world_mut().spawn(DomainId(42)).id();
+        assert!(capture(app.world_mut()).is_err());
+        bridge(&mut lab, &mut app);
+
+        assert!(lab.has_peer(session.address));
+        assert!(app.world().resource::<PlayerRegistry>().is_activated(epoch));
+        app.world_mut().despawn(incomplete);
+        assert_eq!(capture(app.world_mut()).unwrap(), before);
+    }
+}
+
+#[test]
 fn restart_and_rejoin_project_the_retained_bag() {
     for early in [true, false] {
         let mut lab = projected_lab(early);
