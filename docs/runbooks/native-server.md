@@ -433,6 +433,60 @@ data rows (F-916).
 A positive plan requires catalog coverage and resolved effective prospect enums.
 Publication stays closed.
 
+#### Verify native owner placements
+
+Supply `--native-world-catalog FILE` with `--catalog FILE` to check explicit
+owner targets against the same independently authored catalog used by
+[`create-native-world`](authored-worlds.md#spatial-worlds-and-inert-source-fixtures).
+Add the `native` entries to the existing format-2 map and actor declarations.
+
+```bash
+icarus-server import-save --source prospect.json --destination native-store \
+  --catalog import.toml --native-world-catalog authored.toml --dry-run
+```
+
+```toml
+format = 2
+[[world.classes]]
+name = "SourceActorClass"
+
+[[world.maps]]
+name = "SourceMap"
+native = { catalog_id = "<canonical native catalog SHA-256>", map = "workshop" }
+
+[[world.maps.actors]]
+path = "/Game/Example/Actor"
+class = "SourceActorClass"
+native = { object_name = "SourceObject", icarus_guid = 123, class = "marker", placement = "marker_a" }
+```
+
+The pin is `CompiledNativeCatalog::identity()`, the lowercase SHA-256 of the
+compiled canonical definition. To see the digest before setting the pin, run
+the dry run with 64 zeroes for `catalog_id`. The report shows the supplied
+catalog's digest with a mismatch blocker and no links. The source map, exact
+top-level `ActorClassName` (`NameProperty`), `ActorPathName` (`StrProperty`),
+`ObjectFName` (`NameProperty`) and positive `IcarusActorGUID` (`IntProperty`)
+must agree. Source names compare the UTF-16 units of their TOML strings.
+Identities containing unpaired surrogates stay unresolved. Every retained
+actor recorder needs a binding in the selected source map. Effective find-only
+and find-or-respawn policies can target an
+authored placement. Respawn-only, manual, skip-default and stitching decisions
+remain blocked in this placement resolver. Dropped records are skipped and
+repeated exact owner observations can point to the same placement. Each map
+allows up to 16,384 owner bindings within the catalog's file limit. Competing
+source paths or GUIDs and shared target placements block all involved links.
+Exact class and path coverage still appears under `content.roles` and cannot
+clear any owner-target blocker. Omitting the native catalog blocks a map that declares native targets. Other
+source maps keep their existing behavior unless the caller supplies the native
+catalog explicitly.
+
+`native_owner_targets.links` gives the original zero-based `recorder_index`,
+effective policy and verified `target.domain_id`. The catalog digest and
+zero-based `native_map_index` identify the scope of the IDs. The map index uses
+the compiled catalog's exact key order. The report omits names, paths and
+poses. A verified link identifies a fixed placement and leaves owner
+incarnation, subclass restore, and publication unresolved.
+
 `DecodedImportCandidate::decode`: plan/preserve, ≤256 MiB charged bytes/
 1,048,576 typed elements; release typing scratch. Exhaustion rejects all,
 including dropped records; RSS unbounded (F-920).

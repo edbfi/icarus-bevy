@@ -321,6 +321,9 @@ enum Command {
         dry_run: bool,
         #[arg(long)]
         catalog: Option<PathBuf>,
+        /// Independently authored native world catalog for format-2 owner bindings.
+        #[arg(long, requires = "catalog")]
+        native_world_catalog: Option<PathBuf>,
         /// Native server data directory containing the installed row catalog.
         #[arg(long)]
         installed_data_dir: Option<PathBuf>,
@@ -1114,6 +1117,7 @@ fn execute(cli: Cli) -> Result<()> {
             source,
             dry_run,
             catalog,
+            native_world_catalog,
             installed_data_dir,
             release_profile,
             data_pak,
@@ -1128,6 +1132,10 @@ fn execute(cli: Cli) -> Result<()> {
                 Some(path) => ContentCatalog::load(&path)?,
                 None => ContentCatalog::empty(),
             };
+            if let Some(path) = native_world_catalog {
+                use icarus_bevy::native_world::CompiledNativeCatalog;
+                catalog = catalog.with_native_world_catalog(CompiledNativeCatalog::load(&path)?)?;
+            }
             if let Some(data_dir) = installed_data_dir {
                 let profile = network::release_profile(&NetworkConfig {
                     release_profile: Some(

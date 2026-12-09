@@ -158,7 +158,7 @@ pub(crate) fn validate_root(root: &StagedRootValues) -> SemanticResult<()> {
 
 /// Check the original header, including index and both kinds of GUID extension.
 /// Values and encoded names are never formatted into an error.
-fn header_valid(header: &[u8], kind: TagKind) -> bool {
+pub(crate) fn header_valid(header: &[u8], kind: TagKind) -> bool {
     fn string_end(bytes: &[u8], offset: &mut usize) -> Option<()> {
         let value = decode_string(bytes.get(*offset..)?, ByteOrder::Little).ok()?;
         *offset = offset.checked_add(value.consumed)?;

@@ -1,3 +1,5 @@
+#[path = "import_plan/owner_targets.rs"]
+mod owner_targets;
 #[path = "pak_writer/mod.rs"]
 mod pak_writer;
 

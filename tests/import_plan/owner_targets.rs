@@ -1,0 +1,647 @@
+use std::{process::Output, sync::Arc};
+
+use icarus_bevy::native_world::{CompiledNativeCatalog, prepare_authored_world};
+use icarus_bevy::simulation::DomainId;
+
+use super::*;
+
+const MAP: &str = "PrivateSourceMap";
+const CLASS: &str = "PrivateSourceClass";
+const FIRST_PATH: &str = "/Game/Private/First";
+const SECOND_PATH: &str = "/Game/Private/Second";
+const FIRST_NAME: &str = "PrivateFirstOwner";
+const SECOND_NAME: &str = "PrivateSecondOwner";
+const NATIVE: &str = r#"
+native_format = 1
+frame = "right_handed_z_up_meters"
+[[classes]]
+key = "NativeMarker"
+kind = "spatial_object_v1"
+local_bounds = { min = [-1.0, -1.0, -1.0], max = [1.0, 1.0, 1.0] }
+variables = []
+[[classes]]
+key = "NativeSign"
+kind = "spatial_object_v1"
+local_bounds = { min = [-1.0, -1.0, -1.0], max = [1.0, 1.0, 1.0] }
+variables = []
+[[maps]]
+key = "NativeWorkshop"
+[[maps.tiles]]
+key = "yard"
+bounds = { min = [-20.0, -20.0, -20.0], max = [20.0, 20.0, 20.0] }
+[[maps.placements]]
+key = "zulu"
+class = "NativeMarker"
+tile = "yard"
+transform = { translation = [8.125, 0.0, 0.0], rotation = [0.0, 0.0, 0.0, 1.0], scale = [1.0, 1.0, 1.0] }
+[[maps.placements]]
+key = "alpha"
+class = "NativeSign"
+tile = "yard"
+transform = { translation = [2.0, 0.0, 0.0], rotation = [0.0, 0.0, 0.0, 1.0], scale = [1.0, 1.0, 1.0] }
+[[maps.placements]]
+key = "unobserved"
+class = "NativeSign"
+tile = "yard"
+transform = { translation = [3.0, 0.0, 0.0], rotation = [0.0, 0.0, 0.0, 1.0], scale = [1.0, 1.0, 1.0] }
+[[maps]]
+key = "ForeignWorkshop"
+[[maps.tiles]]
+key = "yard"
+bounds = { min = [-20.0, -20.0, -20.0], max = [20.0, 20.0, 20.0] }
+[[maps.placements]]
+key = "foreign"
+class = "NativeSign"
+tile = "yard"
+transform = { translation = [5.0, 0.0, 0.0], rotation = [0.0, 0.0, 0.0, 1.0], scale = [1.0, 1.0, 1.0] }
+"#;
+
+fn content(catalog_id: &str) -> String {
+    format!(
+        r#"
+format = 2
+[[world.classes]]
+name = '{CLASS}'
+[[world.maps]]
+name = '{MAP}'
+native = {{ catalog_id = '{catalog_id}', map = 'NativeWorkshop' }}
+[[world.maps.actors]]
+path = '{FIRST_PATH}'
+class = '{CLASS}'
+native = {{ object_name = '{FIRST_NAME}', icarus_guid = 701, class = 'NativeMarker', placement = 'zulu' }}
+[[world.maps.actors]]
+path = '{SECOND_PATH}'
+class = '{CLASS}'
+native = {{ object_name = '{SECOND_NAME}', icarus_guid = 902, class = 'NativeSign', placement = 'alpha' }}
+"#
+    )
+}
+
+fn identity(path: &str, name: &str, guid: i32, policy: u8) -> Vec<Vec<u8>> {
+    vec![
+        name_field("ActorClassName", CLASS),
+        tag("ActorPathName", "StrProperty", &[0], &fstring(path)),
+        name_field("ObjectFName", name),
+        int_tag("IcarusActorGUID", guid),
+        tag(
+            "OwnerResolvePolicy",
+            "ByteProperty",
+            &[fstring("None"), vec![0]].concat(),
+            &[policy],
+        ),
+    ]
+}
+
+fn first() -> Vec<Vec<u8>> {
+    identity(FIRST_PATH, FIRST_NAME, 701, 0)
+}
+
+fn second() -> Vec<Vec<u8>> {
+    identity(SECOND_PATH, SECOND_NAME, 902, 2)
+}
+
+fn prospect(map: &str, recorders: &[Vec<u8>]) -> Vec<u8> {
+    envelope_with_root_content(2, recorders, None, None, Some(map), None, &[])
+}
+
+struct Fixture(TempDir);
+
+impl Fixture {
+    fn new() -> Self {
+        let directory = TempDir::new().unwrap();
+        let destination = directory.path().join("PrivateDestination");
+        fs::create_dir(&destination).unwrap();
+        fs::write(destination.join("sentinel"), b"prior state").unwrap();
+        Self(directory)
+    }
+
+    fn run(&self, source: &[u8], content: &str, native: Option<&str>, dry_run: bool) -> Output {
+        let root = self.0.path();
+        let source_path = root.join("PrivateSource.json");
+        let content_path = root.join("PrivateContent.toml");
+        let native_path = root.join("PrivateNative.toml");
+        let destination = root.join("PrivateDestination");
+        fs::write(&source_path, source).unwrap();
+        fs::write(&content_path, content).unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_icarus-server"));
+        command
+            .arg("import-save")
+            .arg("--source")
+            .arg(&source_path)
+            .arg("--destination")
+            .arg(&destination)
+            .arg("--catalog")
+            .arg(&content_path);
+        if let Some(native) = native {
+            fs::write(&native_path, native).unwrap();
+            command.arg("--native-world-catalog").arg(&native_path);
+        }
+        if dry_run {
+            command.arg("--dry-run");
+        }
+        let output = command.output().unwrap();
+        assert_eq!(fs::read(&source_path).unwrap(), source);
+        assert_eq!(fs::read(&content_path).unwrap(), content.as_bytes());
+        if let Some(native) = native {
+            assert_eq!(fs::read(&native_path).unwrap(), native.as_bytes());
+        }
+        assert_eq!(
+            fs::read(destination.join("sentinel")).unwrap(),
+            b"prior state"
+        );
+        assert_eq!(fs::read_dir(&destination).unwrap().count(), 1);
+        for bytes in [&output.stdout, &output.stderr] {
+            let text = std::str::from_utf8(bytes).unwrap();
+            for private in ["Private", "NativeWorkshop", "NativeMarker", "zulu", "8.125"] {
+                assert!(!text.contains(private), "private value leaked");
+            }
+            assert!(!text.contains(root.to_str().unwrap()));
+        }
+        output
+    }
+
+    fn plan(&self, source: &[u8], content: &str, native: Option<&str>) -> Value {
+        let output = self.run(source, content, native, true);
+        assert!(output.status.success(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["world_imported"], false);
+        report
+    }
+}
+
+fn assert_issue(report: &Value, recorder: Option<usize>, category: &str) {
+    assert!(
+        report["issues"]["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|issue| {
+                issue["recorder_index"] == json!(recorder) && issue["category"] == category
+            }),
+        "missing {category} for {recorder:?}"
+    );
+}
+
+#[test]
+fn sparse_and_repeated_ordinals_link_to_compiled_native_domain_ids() {
+    let fixture = Fixture::new();
+    let native = CompiledNativeCatalog::parse(NATIVE).unwrap();
+    let content = content(native.identity());
+    let source = prospect(
+        MAP,
+        &[
+            recorder_fields(NO_RECORDER, &first()),
+            recorder_fields(ACTOR, &first()),
+            recorder_fields(NO_RECORDER, &second()),
+            recorder_fields(ACTOR, &second()),
+            recorder_fields(ACTOR, &first()),
+        ],
+    );
+    let prepared = prepare_authored_world(Arc::new(native.clone()), "NativeWorkshop").unwrap();
+    let [alpha, unobserved, zulu] = prepared.snapshot().actors.as_slice() else {
+        panic!("expected three independently authored placements");
+    };
+    assert_eq!(alpha.id, DomainId(1));
+    assert_eq!(unobserved.id, DomainId(2));
+    assert_eq!(zulu.id, DomainId(3));
+    let report = fixture.plan(&source, &content, Some(NATIVE));
+    assert_eq!(report["importable"], true);
+    assert_eq!(report["recorders"]["dropped_by_validate"], 2);
+    assert_eq!(
+        report["native_owner_targets"],
+        json!({
+            "catalog_id": native.identity(),
+            "native_map_index": 1,
+            "unresolved_recorders": 0,
+            "links": [
+                {"recorder_index": 1, "owner_policy": "find_only", "target": {"domain_id": zulu.id}},
+                {"recorder_index": 3, "owner_policy": "find_or_respawn", "target": {"domain_id": alpha.id}},
+                {"recorder_index": 4, "owner_policy": "find_only", "target": {"domain_id": zulu.id}},
+            ]
+        })
+    );
+
+    let candidate = DecodedImportCandidate::decode(source.as_slice()).unwrap();
+    let catalog = ContentCatalog::parse(&content)
+        .unwrap()
+        .with_native_world_catalog(native)
+        .unwrap();
+    let plan = plan_decoded_import(&candidate, &catalog).unwrap();
+    let links = plan.native_owner_targets.unwrap().links;
+    assert_eq!(links[0].target.map, prepared.snapshot().map);
+    assert_eq!(links[0].target.placement, zulu.placement);
+    assert_eq!(links[0].target.class, zulu.class);
+    assert_eq!(links[0].target.domain_id, zulu.id);
+    assert_eq!(links[1].target.class, alpha.class);
+    assert_eq!(links[0].target, links[2].target);
+    assert!(!format!("{links:?}").contains("NativeWorkshop"));
+
+    let refused = fixture.run(&source, &content, Some(NATIVE), false);
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("writing is not implemented"));
+}
+
+#[test]
+fn owner_bindings_check_context_without_changing_legacy_plans() {
+    let fixture = Fixture::new();
+    let native = CompiledNativeCatalog::parse(NATIVE).unwrap();
+    let content = content(native.identity());
+    let source = prospect(MAP, &[recorder_fields(ACTOR, &first())]);
+    let legacy: String = content
+        .lines()
+        .filter(|line| !line.starts_with("native ="))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let report = fixture.plan(&source, &legacy, None);
+    assert_eq!(report["importable"], true);
+    assert!(report.get("native_owner_targets").is_none());
+
+    let (_, legacy_map) = legacy.split_once("[[world.maps]]").unwrap();
+    let mixed = format!(
+        "{content}\n[[world.maps]]{}",
+        legacy_map.replace(MAP, "PrivateLegacyMap")
+    );
+    let legacy_source = prospect("PrivateLegacyMap", &[recorder_fields(ACTOR, &first())]);
+    let legacy_plan = fixture.plan(&legacy_source, &mixed, None);
+    assert_eq!(legacy_plan["importable"], true);
+    assert!(legacy_plan.get("native_owner_targets").is_none());
+    let explicit = fixture.plan(&legacy_source, &mixed, Some(NATIVE));
+    assert_issue(&explicit, None, "missing_native_owner_map_binding");
+
+    let stale = NATIVE.replace("8.125", "8.375");
+    let updated = CompiledNativeCatalog::parse(&stale).unwrap();
+    let discovery = fixture.plan(&source, &content, Some(&stale));
+    assert_eq!(
+        discovery["native_owner_targets"]["catalog_id"],
+        updated.identity()
+    );
+    assert!(discovery["native_owner_targets"]["native_map_index"].is_null());
+    let unknown_map = content.replace("NativeWorkshop", "UnknownWorkshop");
+    let foreign_source = prospect("PrivateOtherMap", &[recorder_fields(ACTOR, &first())]);
+    for (source, content, native, issue) in [
+        (&source, &content, None, "missing_native_owner_catalog"),
+        (
+            &source,
+            &content,
+            Some(stale.as_str()),
+            "native_owner_catalog_mismatch",
+        ),
+        (
+            &source,
+            &unknown_map,
+            Some(NATIVE),
+            "unresolved_native_owner_map",
+        ),
+        (
+            &foreign_source,
+            &content,
+            Some(NATIVE),
+            "missing_native_owner_map_binding",
+        ),
+    ] {
+        let report = fixture.plan(source, content, native);
+        assert_eq!(report["importable"], false);
+        assert_eq!(report["native_owner_targets"]["links"], json!([]));
+        assert_eq!(report["native_owner_targets"]["unresolved_recorders"], 1);
+        assert_issue(&report, None, issue);
+    }
+}
+
+#[test]
+fn owner_binding_conflicts_withhold_every_affected_link() {
+    let fixture = Fixture::new();
+    let native = CompiledNativeCatalog::parse(NATIVE).unwrap();
+    let content = content(native.identity());
+    let first = first();
+    let second = second();
+    let source = prospect(
+        MAP,
+        &[
+            recorder_fields(ACTOR, &first),
+            recorder_fields(ACTOR, &second),
+        ],
+    );
+    for (catalog, issue) in [
+        (
+            content.replace("placement = 'alpha'", "placement = 'zulu'"),
+            "conflicting_native_owner_placement",
+        ),
+        (
+            content.replace("icarus_guid = 902", "icarus_guid = 701"),
+            "conflicting_native_owner_identity",
+        ),
+    ] {
+        let report = fixture.plan(&source, &catalog, Some(NATIVE));
+        assert_eq!(report["importable"], false);
+        assert_eq!(report["content"]["unmapped_references"], 0);
+        assert_eq!(report["native_owner_targets"]["links"], json!([]));
+        assert_eq!(
+            report["blockers"],
+            json!([{"blocker": "unresolved_native_owner_targets", "recorders": 2}])
+        );
+        assert_issue(&report, Some(0), issue);
+        assert_issue(&report, Some(1), issue);
+    }
+    let wide_path = [
+        (-i32::try_from(FIRST_PATH.len() + 1).unwrap())
+            .to_le_bytes()
+            .to_vec(),
+        FIRST_PATH
+            .encode_utf16()
+            .chain([0])
+            .flat_map(u16::to_le_bytes)
+            .collect(),
+    ]
+    .concat();
+    for competing in [
+        identity(FIRST_PATH, FIRST_NAME, 999, 0),
+        identity(FIRST_PATH, SECOND_NAME, 701, 0),
+        identity("/Game/Private/Alternate", FIRST_NAME, 701, 0),
+        vec![first[1].clone(), first[3].clone()],
+        vec![name_field("ActorPathName", FIRST_PATH)],
+        vec![tag(
+            "ActorPathName",
+            "ByteProperty",
+            &[fstring("PrivateEnum"), vec![0]].concat(),
+            &fstring(FIRST_PATH),
+        )],
+        vec![tag("ActorPathName", "StrProperty", &[0], &wide_path)],
+        vec![tag(
+            "IcarusActorGUID",
+            "UInt32Property",
+            &[0],
+            &701u32.to_le_bytes(),
+        )],
+        vec![tag(
+            "IcarusActorGUID",
+            "Int64Property",
+            &[0],
+            &701i64.to_le_bytes(),
+        )],
+    ] {
+        let source = prospect(
+            MAP,
+            &[
+                recorder_fields(ACTOR, &first),
+                recorder_fields(ACTOR, &competing),
+                recorder_fields(ACTOR, &second),
+            ],
+        );
+        let report = fixture.plan(&source, &content, Some(NATIVE));
+        let links = report["native_owner_targets"]["links"].as_array().unwrap();
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0]["recorder_index"], 2);
+        assert_eq!(report["native_owner_targets"]["unresolved_recorders"], 2);
+        assert_issue(&report, Some(0), "conflicting_native_owner_identity");
+    }
+    for (descriptor, expected_ordinals) in [("None", vec![2]), ("PrivateEnum", vec![0, 2])] {
+        let byte_guid = tag(
+            "IcarusActorGUID",
+            "ByteProperty",
+            &[fstring(descriptor), vec![0]].concat(),
+            &[42],
+        );
+        let source = prospect(
+            MAP,
+            &[
+                recorder_fields(ACTOR, &identity(FIRST_PATH, FIRST_NAME, 42, 0)),
+                recorder_fields(ACTOR, &[byte_guid]),
+                recorder_fields(ACTOR, &second),
+            ],
+        );
+        let report = fixture.plan(
+            &source,
+            &content.replace("icarus_guid = 701", "icarus_guid = 42"),
+            Some(NATIVE),
+        );
+        let linked: Vec<_> = report["native_owner_targets"]["links"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|link| link["recorder_index"].as_u64().unwrap())
+            .collect();
+        assert_eq!(linked, expected_ordinals);
+        assert_issue(&report, Some(1), "invalid_native_owner_identity");
+    }
+}
+
+#[test]
+fn malformed_explicit_policy_withholds_otherwise_exact_competing_links() {
+    let fixture = Fixture::new();
+    let content = content(CompiledNativeCatalog::parse(NATIVE).unwrap().identity());
+    let extension = [vec![1], vec![7; 16]].concat();
+    for malformed in [
+        tag(
+            "OwnerResolvePolicy",
+            "ByteProperty",
+            &[fstring("None"), extension.clone()].concat(),
+            &[0],
+        ),
+        tag(
+            "OwnerResolvePolicy",
+            "ByteProperty",
+            &[fstring("WrongEnum"), vec![0]].concat(),
+            &[0],
+        ),
+        tag(
+            "bSkipDefaultOwnerResolution",
+            "BoolProperty",
+            &[vec![0], extension].concat(),
+            &[],
+        ),
+    ] {
+        let mut competing = first();
+        competing.pop();
+        competing.push(malformed);
+        let source = prospect(
+            MAP,
+            &[
+                recorder_fields(ACTOR, &first()),
+                recorder_fields(ACTOR, &competing),
+                recorder_fields(ACTOR, &second()),
+            ],
+        );
+        let report = fixture.plan(&source, &content, Some(NATIVE));
+        let links = report["native_owner_targets"]["links"].as_array().unwrap();
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0]["recorder_index"], 2);
+        assert_issue(&report, Some(0), "conflicting_native_owner_identity");
+        assert_issue(&report, Some(1), "invalid_native_owner_identity");
+    }
+}
+
+#[test]
+fn owner_bindings_refuse_wrong_targets_policies_and_top_level_identity() {
+    let fixture = Fixture::new();
+    let native = CompiledNativeCatalog::parse(NATIVE).unwrap();
+    let content = content(native.identity());
+    let source = prospect(MAP, &[recorder_fields(ACTOR, &second())]);
+    for (catalog, issue) in [
+        (
+            content.replace("placement = 'alpha'", "placement = 'unknown'"),
+            "unresolved_native_owner_target",
+        ),
+        (
+            content.replace("placement = 'alpha'", "placement = 'foreign'"),
+            "unresolved_native_owner_target",
+        ),
+        (
+            content.replace(
+                "class = 'NativeSign', placement = 'alpha'",
+                "class = 'NativeMarker', placement = 'alpha'",
+            ),
+            "unresolved_native_owner_target",
+        ),
+        (
+            content
+                .lines()
+                .filter(|line| !line.contains("icarus_guid = 902"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            "missing_native_owner_binding",
+        ),
+    ] {
+        let report = fixture.plan(&source, &catalog, Some(NATIVE));
+        assert_eq!(report["importable"], false);
+        assert_eq!(report["content"]["unmapped_references"], 0);
+        assert_eq!(report["native_owner_targets"]["links"], json!([]));
+        assert_issue(&report, Some(0), issue);
+        let refused = fixture.run(&source, &catalog, Some(NATIVE), false);
+        assert!(!refused.status.success());
+        let fatal: Value = serde_json::from_slice(&refused.stderr).unwrap();
+        assert_eq!(fatal["issues"], report["issues"]);
+    }
+
+    let mut skipped = second();
+    skipped.push(tag(
+        "bSkipDefaultOwnerResolution",
+        "BoolProperty",
+        &[1, 0],
+        &[],
+    ));
+    for fields in [
+        identity(SECOND_PATH, SECOND_NAME, 902, 1),
+        identity(SECOND_PATH, SECOND_NAME, 902, 3),
+        skipped,
+    ] {
+        let source = prospect(MAP, &[recorder_fields(ACTOR, &fields)]);
+        let report = fixture.plan(&source, &content, Some(NATIVE));
+        assert_eq!(report["native_owner_targets"]["links"], json!([]));
+        assert_issue(&report, Some(0), "unsupported_native_owner_policy");
+    }
+
+    let fields = second();
+    for (index, wrong) in [
+        (
+            0,
+            tag("ActorClassName", "StrProperty", &[0], &fstring(CLASS)),
+        ),
+        (1, name_field("ActorPathName", SECOND_PATH)),
+        (
+            2,
+            tag("ObjectFName", "StrProperty", &[0], &fstring(SECOND_NAME)),
+        ),
+        (
+            3,
+            tag(
+                "IcarusActorGUID",
+                "UInt32Property",
+                &[0],
+                &902u32.to_le_bytes(),
+            ),
+        ),
+        (3, int_tag("IcarusActorGUID", 0)),
+        (
+            3,
+            tag(
+                "IcarusActorGUID",
+                "IntProperty",
+                &[vec![1], vec![7; 16]].concat(),
+                &902i32.to_le_bytes(),
+            ),
+        ),
+        (
+            3,
+            struct_tag(
+                "Nested",
+                "PrivateWrapper",
+                &[fields[3].clone(), end()].concat(),
+            ),
+        ),
+    ] {
+        let mut fields = fields.clone();
+        fields[index] = wrong;
+        let source = prospect(MAP, &[recorder_fields(ACTOR, &fields)]);
+        let report = fixture.plan(&source, &content, Some(NATIVE));
+        assert_eq!(report["native_owner_targets"]["links"], json!([]));
+        assert_issue(&report, Some(0), "invalid_native_owner_identity");
+        if index < 2 {
+            assert_issue(&report, Some(0), "unexpected_base_field_type");
+        }
+    }
+}
+
+#[test]
+fn duplicate_or_indexed_identity_fields_are_refused_during_staging() {
+    let fixture = Fixture::new();
+    let content = content(CompiledNativeCatalog::parse(NATIVE).unwrap().identity());
+    for bad_field in [
+        int_tag("IcarusActorGUID", 701),
+        indexed_tag(
+            "IcarusActorGUID",
+            "IntProperty",
+            1,
+            &[0],
+            &701i32.to_le_bytes(),
+        ),
+    ] {
+        let mut fields = first();
+        fields.push(bad_field);
+        let source = prospect(MAP, &[recorder_fields(ACTOR, &fields)]);
+        let output = fixture.run(&source, &content, Some(NATIVE), true);
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+    }
+}
+
+#[test]
+fn name_coincidence_cannot_supply_a_native_binding() {
+    let fixture = Fixture::new();
+    let native_text = NATIVE
+        .replace("alpha", SECOND_NAME)
+        .replace("NativeSign", CLASS);
+    let native = CompiledNativeCatalog::parse(&native_text).unwrap();
+    let content = content(native.identity())
+        .lines()
+        .filter(|line| !line.contains("icarus_guid = 902"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let source = prospect(MAP, &[recorder_fields(ACTOR, &second())]);
+    let report = fixture.plan(&source, &content, Some(&native_text));
+    assert_eq!(report["content"]["unmapped_references"], 0);
+    assert_eq!(report["native_owner_targets"]["links"], json!([]));
+    assert_eq!(report["importable"], false);
+    assert_issue(&report, Some(0), "missing_native_owner_binding");
+}
+
+#[test]
+fn verified_native_placement_keeps_unrelated_content_and_shape_blockers() {
+    let fixture = Fixture::new();
+    let native = CompiledNativeCatalog::parse(NATIVE).unwrap();
+    let content = content(native.identity());
+    let mut fields = first();
+    fields.push(name_field("PrivateItemRow", "PrivateUnmappedRow"));
+    fields.push(transform_tag("WrongTransform", transform_children(&CLEAN)));
+    let source = prospect(MAP, &[recorder_fields(ACTOR, &fields)]);
+    let report = fixture.plan(&source, &content, Some(NATIVE));
+    assert_eq!(
+        report["native_owner_targets"]["links"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(report["importable"], false);
+    assert_issue(&report, Some(0), "unmapped_content");
+    assert_issue(&report, Some(0), "malformed_transform");
+}
