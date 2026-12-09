@@ -83,7 +83,9 @@ centimetres with Z up. Preserve the reference or conversion used, including
 what the reported height measures relative to the pawn and terrain. A control
 recollection and two distinct triplets document the observations. Establish the
 mapping and origin with evidence such as documentation for the pinned coordinate
-source or independently anchored measurements. Leave spawn selection pending
+source or independently anchored measurements. For each historical reading,
+show how its surface and clearance evidence identifies that same standing spot
+in the saved Olympus world. Leave spawn selection pending
 if any frame element or clear ground at either spot remains unverified (U-038).
 
 ### Fresh prospect
@@ -135,8 +137,9 @@ Allow time for a cold start, readiness checks, the join and closure.
 - shutdown_if_empty_seconds: 30
 ```
 
-If the approved prospect run includes placement observations, use the
-[placement evidence procedure](#olympus-placement-observations).
+If the approved fresh-prospect run includes placement observations, follow the
+[collection steps](#olympus-placement-observations) for the map, prospect
+and standing spots in that run. Label each observation with its own trial.
 
 During an active creation run, a stdout line with `non_lobby_map_loaded`
 signals that the operator can check the expected map and listing. When
