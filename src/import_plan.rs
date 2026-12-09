@@ -51,7 +51,7 @@ const MOVED_TO_SUBLEVEL: &str = "bWasMovedToSubLevel";
 const ACTOR_TRANSFORM: &str = "ActorTransform";
 const CONTAINER_MANAGER: &str = "/Script/Icarus.IcarusContainerManagerRecorderComponent";
 /// `UActorStateRecorderComponent::ObjectFName` (recorder `+0x148`): the
-/// owner's object name at record time (F-813).
+/// owner's object name at record time (F-897).
 const OBJECT_NAME: &str = "ObjectFName";
 /// The name field of the actor variable records that `UpdateOwnerVariables`
 /// applies to the owner class's `SaveGame` properties by name (F-817).
@@ -646,7 +646,7 @@ pub enum ContentRole {
     /// recorder (F-820): resolved against native world data.
     WorldTile,
     /// The owner's object name at record time (`ObjectFName`). Owner
-    /// resolution and restore never read it (F-813): it is a saved
+    /// resolution and restore never read it (F-897): it is a saved
     /// instance's identity, with no content coverage requirement. Explicit
     /// native owner bindings check it separately as part of source identity.
     InstanceName,
@@ -1191,7 +1191,8 @@ pub fn plan_decoded_import(
             .filter(|_| container_recorders == 1),
     );
     if let Some(world) = &catalog.world
-        && (world.native_owner_bindings(&map).is_some() || catalog.native_world.is_some())
+        && (world.native_owner_bindings(&map).is_some()
+            || (catalog.native_world.is_some() && !world.contains_map(&map)))
     {
         plan.native_owner_targets = Some(owner_targets::assess(
             candidate,

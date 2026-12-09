@@ -117,6 +117,7 @@ pub struct NativeOwnerTargetPlan {
     pub catalog_id: Option<String>,
     /// Zero-based index in the verified catalog's sorted map keys.
     pub native_map_index: Option<usize>,
+    /// Exact repeated observations can link more than one recorder to the same DomainId.
     pub links: Vec<NativeOwnerLink>,
     pub unresolved_recorders: usize,
 }
@@ -357,7 +358,12 @@ pub(super) fn assess(
         claim(&mut placements, binding.placement.as_str(), identity);
     }
     let mut observations = Vec::new();
-    for recorder in actors() {
+    for recorder in candidate
+        .recorders()
+        .iter()
+        .filter(|r| r.decision().retained)
+    {
+        let actor = recorder.defaults().is_some_and(|d| d.is_actor_recorder);
         let identity = recorder
             .typing()
             .lossless()
@@ -368,7 +374,7 @@ pub(super) fn assess(
         } else {
             let bytes = candidate
                 .recorder_binary_data(recorder.source_index())
-                .context("missing staged actor recorder")?;
+                .context("missing staged recorder")?;
             let (path, guid) = conflicting_keys(bytes, bindings)?;
             if let Some(path) = path {
                 claim(&mut paths, path, None);
@@ -377,7 +383,11 @@ pub(super) fn assess(
                 claim(&mut guids, guid, None);
             }
         }
-        observations.push((recorder, identity));
+        // Direct state recorders can also carry actor GUIDs. They participate
+        // in ambiguity checks, but only actor recorders request a placement.
+        if actor {
+            observations.push((recorder, identity));
+        }
     }
 
     for (recorder, identity) in observations {

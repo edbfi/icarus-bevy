@@ -466,7 +466,8 @@ the dry run with 64 zeroes for `catalog_id`. The report shows the supplied
 catalog's digest with a mismatch blocker and no links. The source map, exact
 top-level `ActorClassName` (`NameProperty`), `ActorPathName` (`StrProperty`),
 `ObjectFName` (`NameProperty`) and positive `IcarusActorGUID` (`IntProperty`)
-must agree. Source names compare the UTF-16 units of their TOML strings.
+must agree. The native binding checks the saved instance name explicitly (F-897).
+Source names compare the UTF-16 units of their TOML strings.
 Identities containing unpaired surrogates stay unresolved. Every retained
 actor recorder needs a binding in the selected source map. Effective find-only
 and find-or-respawn policies can target an
@@ -475,10 +476,13 @@ remain blocked in this placement resolver. Dropped records are skipped and
 repeated exact owner observations can point to the same placement. Each map
 allows up to 16,384 owner bindings within the catalog's file limit. Competing
 source paths or GUIDs and shared target placements block all involved links.
+Retained direct state recorders can dispute a shared owner identifier. Only
+actor recorders receive placement links.
 Exact class and path coverage still appears under `content.roles` and cannot
-clear any owner-target blocker. Omitting the native catalog blocks a map that declares native targets. Other
-source maps keep their existing behavior unless the caller supplies the native
-catalog explicitly.
+clear any owner-target blocker. Omitting the native catalog blocks a map that
+declares native targets. In a mixed catalog, a declared map without native
+targets keeps its existing plan with either invocation. An undeclared source
+map produces a missing-map blocker when native verification is requested.
 
 `native_owner_targets.links` gives the original zero-based `recorder_index`,
 effective policy and verified `target.domain_id`. The catalog digest and

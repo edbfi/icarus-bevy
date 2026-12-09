@@ -266,7 +266,7 @@ fn owner_bindings_check_context_without_changing_legacy_plans() {
     assert_eq!(legacy_plan["importable"], true);
     assert!(legacy_plan.get("native_owner_targets").is_none());
     let explicit = fixture.plan(&legacy_source, &mixed, Some(NATIVE));
-    assert_issue(&explicit, None, "missing_native_owner_map_binding");
+    assert_eq!(explicit, legacy_plan);
 
     let stale = NATIVE.replace("8.125", "8.375");
     let updated = CompiledNativeCatalog::parse(&stale).unwrap();
@@ -422,6 +422,51 @@ fn owner_binding_conflicts_withhold_every_affected_link() {
             .collect();
         assert_eq!(linked, expected_ordinals);
         assert_issue(&report, Some(1), "invalid_native_owner_identity");
+    }
+}
+
+#[test]
+fn direct_state_recorders_can_dispute_a_placement_without_receiving_one() {
+    let fixture = Fixture::new();
+    let content = content(CompiledNativeCatalog::parse(NATIVE).unwrap().identity());
+    let record = struct_tag(
+        "Record",
+        "FLODRecorderRecord",
+        &[int_tag("NumTiles", 0), end()].concat(),
+    );
+    let path_only = vec![
+        name_field("ActorClassName", CLASS),
+        tag("ActorPathName", "StrProperty", &[0], &fstring(FIRST_PATH)),
+    ];
+    for (fields, expected_ordinals) in [
+        (vec![int_tag("IcarusActorGUID", 701)], vec![2]),
+        (path_only, vec![2]),
+        (vec![int_tag("IcarusActorGUID", 999)], vec![0, 2]),
+        (first(), vec![0, 2]),
+    ] {
+        let mut direct = fields;
+        direct.push(record.clone());
+        let source = prospect(
+            MAP,
+            &[
+                recorder_fields(ACTOR, &first()),
+                recorder_fields("/Script/Icarus.FLODRecorderComponent", &direct),
+                recorder_fields(ACTOR, &second()),
+            ],
+        );
+        let report = fixture.plan(&source, &content, Some(NATIVE));
+        let targets = &report["native_owner_targets"];
+        let linked: Vec<_> = targets["links"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| l["recorder_index"].as_u64().unwrap())
+            .collect();
+        assert_eq!(linked, expected_ordinals);
+        assert_eq!(targets["unresolved_recorders"], 2 - linked.len());
+        if linked.len() == 1 {
+            assert_issue(&report, Some(0), "conflicting_native_owner_identity");
+        }
     }
 }
 
