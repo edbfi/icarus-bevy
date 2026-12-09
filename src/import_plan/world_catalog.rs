@@ -7,6 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 
+use super::owner_targets::{NativeMapFile, NativeOwnerBindings, NativeOwnerFile};
+
 /// The `[world]` section of an authored catalog. File size and format version
 /// are checked by the parent before compilation.
 #[derive(Default, Deserialize)]
@@ -30,6 +32,7 @@ pub(super) struct ClassFile {
 #[serde(deny_unknown_fields)]
 pub(super) struct MapFile {
     pub(super) name: String,
+    native: Option<NativeMapFile>,
     #[serde(default)]
     pub(super) tiles: Vec<String>,
     #[serde(default)]
@@ -41,6 +44,7 @@ pub(super) struct MapFile {
 pub(super) struct ActorFile {
     pub(super) path: String,
     pub(super) class: String,
+    native: Option<NativeOwnerFile>,
 }
 
 /// Exact authored spellings, with variables owned by classes and actors and
@@ -55,6 +59,7 @@ pub(super) struct WorldCatalog {
 struct Map {
     tiles: BTreeSet<Vec<u16>>,
     actors: BTreeMap<Vec<u16>, Vec<u16>>,
+    native: Option<NativeOwnerBindings>,
 }
 
 impl std::fmt::Debug for WorldCatalog {
@@ -93,7 +98,15 @@ impl WorldCatalog {
         for (map_index, map) in file.maps.into_iter().enumerate() {
             let name = reference(&map.name)
                 .with_context(|| format!("world catalog map {map_index} name"))?;
-            let mut compiled = Map::default();
+            let native = map
+                .native
+                .map(NativeOwnerBindings::compile)
+                .transpose()
+                .with_context(|| format!("world catalog map {map_index} native target"))?;
+            let mut compiled = Map {
+                native,
+                ..Map::default()
+            };
             for (tile_index, tile) in map.tiles.into_iter().enumerate() {
                 let tile = reference(&tile)
                     .with_context(|| format!("world catalog map {map_index} tile {tile_index}"))?;
@@ -113,6 +126,18 @@ impl WorldCatalog {
                     catalog.classes.contains_key(&class),
                     "world catalog map {map_index} actor {actor_index} class is undeclared"
                 );
+                if let Some(native) = actor.native {
+                    compiled
+                        .native
+                        .as_mut()
+                        .context("actor target requires a native map target")?
+                        .add(&class, &path, native)
+                        .with_context(|| {
+                            format!(
+                                "world catalog map {map_index} actor {actor_index} native target"
+                            )
+                        })?;
+                }
                 ensure!(
                     compiled.actors.insert(path, class).is_none(),
                     "world catalog map {map_index} actor {actor_index} path is repeated"
@@ -128,6 +153,14 @@ impl WorldCatalog {
 
     pub(super) fn contains_map(&self, map: &[u16]) -> bool {
         self.maps.contains_key(map)
+    }
+
+    pub(super) fn has_native_owner_bindings(&self) -> bool {
+        self.maps.values().any(|map| map.native.is_some())
+    }
+
+    pub(super) fn native_owner_bindings(&self, map: &[u16]) -> Option<&NativeOwnerBindings> {
+        self.maps.get(map)?.native.as_ref()
     }
 
     pub(super) fn contains_class(&self, class: &[u16]) -> bool {
@@ -172,7 +205,7 @@ impl WorldCatalog {
     }
 }
 
-fn reference(value: &str) -> Result<Vec<u16>> {
+pub(super) fn reference(value: &str) -> Result<Vec<u16>> {
     // Even a rejected, oversized field allocates at most the reference bound
     // plus one unit. The containing file has its own bound in the parent.
     let units: Vec<u16> = value
@@ -307,11 +340,13 @@ class = 'AuthoredClassB'
         file.maps[0].actors.push(ActorFile {
             path: "/game/authored/shared".into(),
             class: "authoredclassa".into(),
+            native: None,
         });
         file.maps.push(MapFile {
             name: "authoredmapa".into(),
             tiles: Vec::new(),
             actors: Vec::new(),
+            native: None,
         });
         let catalog = WorldCatalog::compile(file).unwrap();
         assert!(catalog.contains_class(&units("authoredclassa")));
@@ -401,6 +436,7 @@ class = 'AuthoredClassB'
             file.maps[0].actors.push(ActorFile {
                 path: "/Game/Authored/Shared".into(),
                 class: class.into(),
+                native: None,
             });
             assert!(rejected(file).contains("map 0 actor 2 path is repeated"));
         }

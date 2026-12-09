@@ -372,7 +372,7 @@ impl NativeValue {
     }
 }
 
-fn validate_key(key: &str) -> Result<()> {
+pub(crate) fn validate_key(key: &str) -> Result<()> {
     ensure!(
         !key.is_empty()
             && key.len() <= MAX_NATIVE_KEY_BYTES
@@ -651,12 +651,30 @@ impl CompiledNativeCatalog {
             .map(|i| &self.definition.classes[i])
     }
     pub fn map(&self, key: &str) -> Option<&NativeMapDefinition> {
+        self.map_index(key).map(|i| &self.definition.maps[i])
+    }
+
+    pub(crate) fn map_index(&self, key: &str) -> Option<usize> {
         self.definition
             .maps
             .binary_search_by(|v| v.key.as_str().cmp(key))
             .ok()
-            .map(|i| &self.definition.maps[i])
     }
+
+    /// Resolve a placement only within its exact compiled map and class.
+    pub(crate) fn placement_rank(&self, map: &str, class: &str, key: &str) -> Option<usize> {
+        let map = self.map(map)?;
+        let rank = map
+            .placements
+            .binary_search_by(|placement| placement.key.as_str().cmp(key))
+            .ok()?;
+        (map.placements[rank].class == class).then_some(rank)
+    }
+}
+
+/// A placement's domain identity is one-based in the compiled map's key order.
+pub(crate) fn placement_domain_id(rank: usize) -> DomainId {
+    DomainId(rank as u64 + 1)
 }
 
 fn canonical_bytes(definition: &NativeCatalogDefinition) -> Result<Vec<u8>> {
@@ -733,7 +751,7 @@ impl CompiledNativeCatalog {
                 };
                 let placement = &map.placements[rank];
                 ensure!(
-                    actor.id.0 == rank as u64 + 1,
+                    actor.id == placement_domain_id(rank),
                     "native actor domain identity mismatch"
                 );
                 ensure!(
@@ -816,7 +834,7 @@ pub fn prepare_authored_world(
             })
             .collect();
         actors.push(NativeActorRecord {
-            id: DomainId(rank as u64 + 1),
+            id: placement_domain_id(rank),
             placement: placement.key.clone(),
             class: placement.class.clone(),
             tile: placement.tile.clone(),

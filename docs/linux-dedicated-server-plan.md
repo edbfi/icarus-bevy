@@ -243,7 +243,19 @@ In priority order.
    The native generation-name check constructed the expected lookup number
    with an intervening Unicode character in the authored unit test. The
    filesystem did not support case folding (F-1394, F-1396).
-   All-or-nothing import also needs overrides, native owner and subclass bindings, and
+   On the mixed authored sparse save, the import dry run linked source
+   recorders 0 and 2 to native placement IDs 3 and 1. It withheld recorder 3
+   because its policy was unsupported. In the all-eligible variant, recorder 3
+   linked to placement 2. A repeat at recorder 4 linked to placement 3.
+   Conflicting identities and a wrong placement class withheld the
+   affected links. A stale catalog yielded no links. The archived executable
+   at `f63d5cd0` ran without native target files and recorded format-2
+   coverage and write refusal (M-2029, M-2030). At `b4225689`, 117 focused
+   tests passed. Eight offline CLI runs used the sealed release executable
+   and authored inputs. The dry run without target files matched the archived
+   coverage report. The CLI refused publication and preserved the destination
+   (M-2033 to M-2038, F-1408).
+   All-or-nothing import still needs overrides, source-backed owner and subclass bindings, and
    coordinates. Publication stays closed (F-660). See the
    [procedures](runbooks/authored-worlds.md) and costs F-926.
 3. Player state F-668/F-643; build ambiguity/time window F-635/F-896/F-685/F-878. Writer unconfirmed after host search (U-040). Authored coverage: checkpoints F-1172, leave F-1188, survival F-1183, bags/Use recovery and transfers F-1200, owner bag projection F-1202, saved location and its restore F-1206/F-1207, and REL-3.0.38 initialization, inventory, modifier and history restoration F-1314 ([operations](runbooks/authored-survival.md)). On REL-3.0.39, native shutdown and loopback rejoin preserve one player’s ID, checkpoint revision, depleted vitals and accepted location; a distinct move persists after correction (F-1336). An authored owner acknowledged a changed bag before shutdown. After the authored pak was projected to an identity catalog and removed, the server reopened the saved inventory from that catalog. The returning owner received the saved counts and weight before its own player record, which it acknowledged (F-1339, F-1352). Two authored accounts using the same character slot recovered their distinct checkpoints and bags when a fresh native registry reattached them in reverse order after a save-worker commit (F-1383). Two separate offline native server processes preserved both accounts across an intervening inventory edit. The second boot selected the edited generation even though the previous generation had the same tick (F-1387). In authored inventory schemas 15 and 16, an active player stayed connected when an unrelated incomplete entity prevented world capture. Removing that entity restored the prior snapshot (N-044, F-1390). In an authored 3.0.39 rehearsal, a player sent a final move with an orderly close. After the world reopened, the returning peer applied the correction to that saved position (F-1398). With the native world paused after its last player disconnected, the snapshot writer committed that player’s final position before the next periodic autosave. Reopening without a shutdown save restored the position (F-1399). The authored retransmission case saved the final move once, and the writer test verified a five-second delay for close-triggered retries after a storage failure (F-1400). Stock-client qualification remains open.

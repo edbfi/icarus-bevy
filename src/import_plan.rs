@@ -7,11 +7,12 @@
 //! checks effective prospect enum mappings, keeps each recorder's `Validate`
 //! decision, types recorder values losslessly, reads shared base recorder
 //! fields, and resolves content references through a native [`ContentCatalog`].
-//! Unmapped content is an incompatibility. The plan never writes and reports
-//! only categories and counts.
+//! Unmapped content is an incompatibility. The plan never writes and redacts
+//! source values from its report.
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::Path;
+use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -27,13 +28,16 @@ use crate::experimental::tagged::{
 };
 use crate::experimental::typed_value::{Item, Scalar, TypedProperty, TypedTree, Value};
 use crate::import_candidate::DecodedImportCandidate;
+use crate::native_world::CompiledNativeCatalog;
 use crate::network::{PROSPECT_LIST_TABLE, RUNTIME_ROW_TABLES, installed_row_catalog};
 use crate::prospect::EnvelopeInspection;
 
 mod container_links;
+mod owner_targets;
 mod recorder_rows;
 mod world_catalog;
 pub use container_links::ContainerLinkPlan;
+pub use owner_targets::{NativeOwnerLink, NativeOwnerTarget, NativeOwnerTargetPlan};
 use recorder_rows::{RecorderRowTable, RecorderRowTablesFile, RecorderRows};
 use world_catalog::{WorldCatalog, WorldCatalogFile};
 
@@ -47,7 +51,7 @@ const MOVED_TO_SUBLEVEL: &str = "bWasMovedToSubLevel";
 const ACTOR_TRANSFORM: &str = "ActorTransform";
 const CONTAINER_MANAGER: &str = "/Script/Icarus.IcarusContainerManagerRecorderComponent";
 /// `UActorStateRecorderComponent::ObjectFName` (recorder `+0x148`): the
-/// owner's object name at record time (F-813).
+/// owner's object name at record time (F-897).
 const OBJECT_NAME: &str = "ObjectFName";
 /// The name field of the actor variable records that `UpdateOwnerVariables`
 /// applies to the owner class's `SaveGame` properties by name (F-817).
@@ -134,6 +138,8 @@ pub struct ContentCatalog {
     recorder_rows: RecorderRows,
     /// Format-2 declarations resolve world references in their owning context.
     world: Option<WorldCatalog>,
+    /// Optional independently authored definitions for explicit owner bindings.
+    native_world: Option<Arc<CompiledNativeCatalog>>,
 }
 
 impl std::fmt::Debug for ContentCatalog {
@@ -147,7 +153,7 @@ impl std::fmt::Debug for ContentCatalog {
 
 /// Format 1 lists references by role. Format 2 adds scoped world declarations
 /// instead of the flat world-role lists. Either format can declare ordered
-/// recorder row tables. Instance names are never resolved.
+/// recorder row tables. Optional format-2 owner bindings verify placements.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CatalogFile {
@@ -179,6 +185,22 @@ struct CatalogReferences {
 }
 
 impl ContentCatalog {
+    /// Supply the compiled world used by the catalog's explicit owner bindings.
+    /// The plan checks the exact source map, catalog identity and placements.
+    pub fn with_native_world_catalog(
+        mut self,
+        native_world: CompiledNativeCatalog,
+    ) -> Result<Self> {
+        ensure!(
+            self.world
+                .as_ref()
+                .is_some_and(WorldCatalog::has_native_owner_bindings),
+            "native world catalog requires format-2 native owner bindings"
+        );
+        self.native_world = Some(Arc::new(native_world));
+        Ok(self)
+    }
+
     /// Exact format-2 root-map declaration only; no runtime URL equivalence.
     pub(crate) fn declares_session_map(&self, map: &[u16]) -> bool {
         self.world
@@ -449,6 +471,10 @@ pub enum ImportBlocker {
     UnexpectedBaseFieldTypes { fields: usize },
     /// Typed container manager recorders whose list positions cannot be planned.
     InvalidContainerPositions { recorders: usize },
+    /// The selected source map or pinned native catalog could not be verified.
+    NativeOwnerTargetContext,
+    /// Retained actor recorders without an unambiguous placement association.
+    UnresolvedNativeOwnerTargets { recorders: usize },
 }
 
 /// Fixed categories for redacted field-level diagnostics. Values and source
@@ -469,6 +495,16 @@ pub enum ImportIssueCategory {
     NonFiniteTransform,
     MalformedTransform,
     InvalidContainerPosition,
+    MissingNativeOwnerMapBinding,
+    MissingNativeOwnerCatalog,
+    NativeOwnerCatalogMismatch,
+    UnresolvedNativeOwnerMap,
+    InvalidNativeOwnerIdentity,
+    ConflictingNativeOwnerIdentity,
+    MissingNativeOwnerBinding,
+    ConflictingNativeOwnerPlacement,
+    UnsupportedNativeOwnerPolicy,
+    UnresolvedNativeOwnerTarget,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -610,9 +646,9 @@ pub enum ContentRole {
     /// recorder (F-820): resolved against native world data.
     WorldTile,
     /// The owner's object name at record time (`ObjectFName`). Owner
-    /// resolution and restore never read it (F-813): it is a saved
-    /// instance's identity, not content, so it is never resolved against
-    /// the catalog and never blocks import.
+    /// resolution and restore never read it (F-897): it is a saved
+    /// instance's identity, with no content coverage requirement. Explicit
+    /// native owner bindings check it separately as part of source identity.
     InstanceName,
     /// A `SaveGame` property of the owner's class, named by an actor
     /// variable record (F-817): resolved against the native class schema.
@@ -738,6 +774,9 @@ pub struct ImportPlan {
     /// Save-local link observations from exact retained C026 recorders.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub character_container_links: Option<ContainerLinkPlan>,
+    /// Verified fixed placements for the opt-in format-2 owner bindings.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native_owner_targets: Option<NativeOwnerTargetPlan>,
     pub content: ContentPlan,
     /// Per class pseudonym.
     pub classes: BTreeMap<String, ClassPlan>,
@@ -781,6 +820,7 @@ pub fn plan_decoded_import(
         actors: ActorPlan::default(),
         container_positions: None,
         character_container_links: None,
+        native_owner_targets: None,
         content: ContentPlan::default(),
         classes: BTreeMap::new(),
         blockers: Vec::new(),
@@ -1150,6 +1190,18 @@ pub fn plan_decoded_import(
             .as_ref()
             .filter(|_| container_recorders == 1),
     );
+    if let Some(world) = &catalog.world
+        && (world.native_owner_bindings(&map).is_some()
+            || (catalog.native_world.is_some() && !world.contains_map(&map)))
+    {
+        plan.native_owner_targets = Some(owner_targets::assess(
+            candidate,
+            world.native_owner_bindings(&map),
+            catalog.native_world.as_deref(),
+            &mut plan.blockers,
+            &mut issues,
+        )?);
+    }
     plan.issues = issues.report;
     plan.importable = plan.blockers.is_empty();
     Ok(plan)

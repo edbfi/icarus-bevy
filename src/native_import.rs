@@ -29,7 +29,7 @@ use crate::{
         CompiledNativeCatalog, MAX_NATIVE_KEY_BYTES, MAX_NATIVE_PLACEMENTS,
         MAX_NATIVE_STRING_UNITS, NativeActorRecord, NativeClassDefinition, NativeClassKind,
         NativePlacement, NativeTileDefinition, NativeTransform, NativeWorldSnapshot,
-        prepare_authored_world,
+        placement_domain_id, prepare_authored_world,
     },
     persistence::{SaveReceipt, SnapshotStore},
     preservation::PreservedSection,
@@ -487,7 +487,7 @@ impl<'a> NativeBindingIndex<'a> {
         let Ok(bounds) = source_pose.transformed_bounds(&class.local_bounds) else {
             return false;
         };
-        owner.id == DomainId(*rank as u64 + 1)
+        owner.id == placement_domain_id(*rank)
             && actor.id == owner.id
             && actor.class == owner.native_class
             && placement.class == owner.native_class
@@ -739,12 +739,6 @@ pub fn prepare_c001_inert_import(
         .iter()
         .map(|o| (o.source_actor_path.as_slice(), o))
         .collect();
-    let placement_ranks: BTreeMap<_, _> = native
-        .actors
-        .iter()
-        .enumerate()
-        .map(|(i, a)| (a.placement.clone(), i))
-        .collect();
     let (mut paths, mut guids, mut selected) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
     let mut owners = Vec::with_capacity(count);
     let native_bindings =
@@ -816,8 +810,12 @@ pub fn prepare_c001_inert_import(
             "owner.binding",
             Binding,
         )?;
-        let rank = *placement_ranks
-            .get(&binding.native_placement)
+        let rank = catalog
+            .placement_rank(
+                &bindings.native_map,
+                &binding.native_class,
+                &binding.native_placement,
+            )
             .ok_or_else(|| error(at, "native_placement", Binding))?;
         let owner = ResolvedC001Placement {
             source_index: index,
