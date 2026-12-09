@@ -511,6 +511,7 @@ fn empty_catalog_blocks_on_unmapped_content_and_reports_counts_only() {
         references,
         distinct,
         unmapped_distinct: distinct,
+        unmapped_references: references,
     };
     assert_eq!(plan.content.roles[&ContentRole::ActorClass], role(2, 1));
     assert_eq!(plan.content.roles[&ContentRole::ActorPath], role(2, 1));
@@ -524,6 +525,7 @@ fn empty_catalog_blocks_on_unmapped_content_and_reports_counts_only() {
             references: 2,
             distinct: 1,
             unmapped_distinct: 0,
+            unmapped_references: 0,
         }
     );
     assert!(!plan.content.roles.contains_key(&ContentRole::AssetPath));
@@ -562,6 +564,7 @@ fn read_row_and_class_fields_classify_only_inside_their_owners() {
         references,
         distinct,
         unmapped_distinct: distinct,
+        unmapped_references: references,
     };
     // The item static data, stat, inventory, both bosses, the icon, the
     // seed, the quest and the session flag.
@@ -590,7 +593,7 @@ fn a_catalog_covering_every_reference_makes_a_clean_save_importable() {
         plan.content
             .roles
             .values()
-            .all(|count| count.unmapped_distinct == 0)
+            .all(|count| count.unmapped_distinct == 0 && count.unmapped_references == 0)
     );
     assert_eq!(plan.content.unmapped_references, 0);
     assert!(plan.blockers.is_empty());
@@ -2190,6 +2193,7 @@ fn effective_prospect_key_resolves_only_as_a_data_row_without_leaking() {
                 references: 1,
                 distinct: 1,
                 unmapped_distinct: usize::from(!mapped),
+                unmapped_references: usize::from(!mapped),
             }
         );
         assert_eq!(
@@ -2274,6 +2278,7 @@ fn root_and_recorder_rows_deduplicate_but_keep_occurrence_counts() {
             references: 2,
             distinct: 1,
             unmapped_distinct: 1,
+            unmapped_references: 2,
         }
     );
     assert_eq!(
@@ -2407,6 +2412,7 @@ fn nested_classified_string_arrays_collect_references_and_skip_sentinels() {
             references: 2,
             distinct: 1,
             unmapped_distinct: 1,
+            unmapped_references: 2,
         }
     );
     assert_eq!(
@@ -2840,6 +2846,7 @@ fn recorder_rows_require_their_own_tables_and_keep_per_occurrence_counts() {
                 references: 3,
                 distinct: 1,
                 unmapped_distinct: usize::from(unmapped != 0),
+                unmapped_references: unmapped,
             }
         );
         assert_eq!(plan.importable, unmapped == 0);
@@ -3640,6 +3647,31 @@ fn field_issue_report_caps_repeated_failures_and_keeps_aggregate_counts() {
         blocker["references"].as_u64().unwrap(),
         MAX_IMPORT_ISSUES as u64 + omitted
     );
+    let roles = plan["content"]["roles"].as_object().unwrap();
+    let occurrences = recorders.len() as u64;
+    for role in ["actor_class", "actor_path", "class_variable", "data_row"] {
+        assert_eq!(roles[role]["unmapped_distinct"], 1);
+        assert_eq!(roles[role]["unmapped_references"], occurrences);
+    }
+    assert_eq!(roles["unclassified"]["unmapped_distinct"], 2);
+    assert_eq!(
+        roles["unclassified"]["unmapped_references"],
+        2 * occurrences
+    );
+    assert_eq!(roles["instance_name"]["references"], occurrences);
+    assert_eq!(roles["instance_name"]["unmapped_references"], 0);
+    for report in [&dry.stdout, &refused.stderr] {
+        let report = std::str::from_utf8(report).unwrap();
+        for private in [
+            ROW,
+            PATH,
+            "SecretObject_C_7",
+            "SecretTile",
+            "secret-prospect",
+        ] {
+            assert!(!report.contains(private));
+        }
+    }
     assert_eq!(fs::read(&source).unwrap(), bytes);
     assert!(!destination.exists());
 }
@@ -3978,6 +4010,7 @@ fn installed_prospect_resolution_requires_its_table_for_every_occurrence() {
                     references: 2,
                     distinct: 1,
                     unmapped_distinct: usize::from(!prospect_table),
+                    unmapped_references: usize::from(!prospect_table),
                 }
             );
             assert_eq!(
@@ -4144,11 +4177,17 @@ fn root_content_aggregates_occurrences_and_roles_with_recorders() {
         assert!(!plan.importable);
         assert_eq!(plan.content.distinct, 1);
         assert_eq!(plan.content.unmapped_distinct, 1);
-        assert_eq!(plan.content.roles[&ContentRole::DataRow].references, 5);
-        assert_eq!(plan.content.roles[&ContentRole::Unclassified].references, 1);
+        let data_row = &plan.content.roles[&ContentRole::DataRow];
+        let unclassified = &plan.content.roles[&ContentRole::Unclassified];
+        assert_eq!(data_row.references, 5);
+        assert_eq!(unclassified.references, 1);
+        let data_row_unmapped = if role == "data_row" { 0 } else { 5 };
+        let unclassified_unmapped = usize::from(role != "unclassified");
+        assert_eq!(data_row.unmapped_references, data_row_unmapped);
+        assert_eq!(unclassified.unmapped_references, unclassified_unmapped);
         assert_eq!(
             plan.content.unmapped_references,
-            if role == "data_row" { 1 } else { 5 }
+            data_row_unmapped + unclassified_unmapped
         );
     }
 }
@@ -4191,6 +4230,7 @@ fn generic_root_rows_cannot_overwrite_an_unmapped_prospect_occurrence() {
             references: 5,
             distinct: 1,
             unmapped_distinct: 1,
+            unmapped_references: 1,
         }
     );
 }
@@ -4373,6 +4413,7 @@ fn scoped_resolution_keeps_every_occurrence_in_its_own_class_context() {
                 references: 2,
                 distinct: 1,
                 unmapped_distinct: 1,
+                unmapped_references: 1,
             }
         );
         assert_eq!(plan.classes["C001"].unmapped_references, 1);

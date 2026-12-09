@@ -686,7 +686,11 @@ impl ContentRole {
 pub struct RoleCount {
     pub references: usize,
     pub distinct: usize,
+    /// Spellings with at least one unresolved occurrence in this role.
     pub unmapped_distinct: usize,
+    /// Unresolved occurrences in this role, including repeated spellings.
+    /// Instance names are exempt from catalog lookup and contribute zero.
+    pub unmapped_references: usize,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -858,7 +862,8 @@ pub fn plan_decoded_import(
         } else {
             catalog.contains_in_world(role, &reference, &map, None)
         };
-        plan.content.roles.entry(role).or_default().references += 1;
+        let count = plan.content.roles.entry(role).or_default();
+        count.references += 1;
         role_distinct
             .entry((role, reference.clone()))
             .and_modify(|all| *all &= mapped)
@@ -868,7 +873,7 @@ pub fn plan_decoded_import(
             .and_modify(|all| *all &= mapped)
             .or_insert(mapped);
         if !mapped {
-            plan.content.unmapped_references += 1;
+            count.unmapped_references += 1;
             issues.push(None, field, ImportIssueCategory::UnmappedContent);
         }
     }
@@ -1018,7 +1023,8 @@ pub fn plan_decoded_import(
         plan.content.name_references += references.names;
         plan.content.path_references += references.paths;
         for (role, row_table, field, reference) in references.values {
-            plan.content.roles.entry(role).or_default().references += 1;
+            let count = plan.content.roles.entry(role).or_default();
+            count.references += 1;
             let mapped = match row_table {
                 Some(table) => match catalog.recorder_rows.contains(table, &reference) {
                     Ok(mapped) => mapped,
@@ -1047,7 +1053,7 @@ pub fn plan_decoded_import(
                 .and_modify(|all| *all &= mapped)
                 .or_insert(mapped);
             if !mapped {
-                plan.content.unmapped_references += 1;
+                count.unmapped_references += 1;
                 class_plan.unmapped_references += 1;
                 issues.push(
                     Some(recorder_index),
@@ -1067,6 +1073,12 @@ pub fn plan_decoded_import(
     plan.content.distinct = distinct.len();
     plan.content.mapped_distinct = distinct.values().filter(|mapped| **mapped).count();
     plan.content.unmapped_distinct = plan.content.distinct - plan.content.mapped_distinct;
+    plan.content.unmapped_references = plan
+        .content
+        .roles
+        .values()
+        .map(|count| count.unmapped_references)
+        .sum();
 
     if plan.recorders.retained == 0 {
         plan.blockers.push(ImportBlocker::NoRetainedRecorders);
