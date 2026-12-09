@@ -216,7 +216,10 @@ impl Fixture {
     }
     /// Rebuild source identities/digest after intentional authored wire edits.
     pub fn rebuild_source(&mut self) {
-        self.payload = payload(&self.roots, &self.info, &self.owners);
+        self.rebuild_source_with_gap(None);
+    }
+    pub fn rebuild_source_with_gap(&mut self, dropped_at: Option<(usize, Vec<Tag>)>) {
+        self.payload = payload(&self.roots, &self.info, &self.owners, dropped_at);
         self.envelope = envelope(&self.payload);
         let mut definition = self.bindings.definition().clone();
         definition.expected_payload_sha256 = sha2::Sha256::digest(&self.payload)
@@ -277,34 +280,48 @@ pub fn envelope(payload: &[u8]) -> Vec<u8> {
     serde_json::to_vec(&json!({"ProspectBlob": {"Hash": hash, "TotalLength": compressed.len(),
         "DataLength": 0, "UncompressedLength": payload.len(), "BinaryBlob": STANDARD.encode(compressed)}})).unwrap()
 }
-fn payload(roots: &[Tag], info: &[Tag], owners: &[Vec<Tag>]) -> Vec<u8> {
-    let records = owners
+fn recorder(class: &str, fields: &[Tag]) -> Vec<Tag> {
+    let bytes = [stream(fields), vec![0; 4]].concat();
+    vec![
+        Tag::text("ComponentClassName", "StrProperty", &units(class)),
+        Tag::array(
+            "BinaryData",
+            "ByteProperty",
+            [
+                i32::try_from(bytes.len()).unwrap().to_le_bytes().to_vec(),
+                bytes,
+            ]
+            .concat(),
+        ),
+    ]
+}
+pub fn dropped_marker() -> Vec<Tag> {
+    recorder(
+        "/Script/Icarus.NoRecorderComponent",
+        &[Tag::integer("DroppedMarker", 7)],
+    )
+}
+fn payload(
+    roots: &[Tag],
+    info: &[Tag],
+    owners: &[Vec<Tag>],
+    dropped_at: Option<(usize, Vec<Tag>)>,
+) -> Vec<u8> {
+    let mut records: Vec<_> = owners
         .iter()
-        .map(|fields| {
-            let bytes = [stream(fields), vec![0; 4]].concat();
-            stream(&[
-                Tag::text("ComponentClassName", "StrProperty", &units(C001)),
-                Tag::array(
-                    "BinaryData",
-                    "ByteProperty",
-                    [
-                        i32::try_from(bytes.len()).unwrap().to_le_bytes().to_vec(),
-                        bytes,
-                    ]
-                    .concat(),
-                ),
-            ])
-        })
-        .collect::<Vec<_>>()
-        .concat();
+        .map(|fields| stream(&recorder(C001, fields)))
+        .collect();
+    if let Some((index, wrapper)) = dropped_at {
+        records.insert(index, stream(&wrapper));
+    }
     let mut roots = roots.to_vec();
     roots.push(Tag::structure("ProspectInfo", "ProspectInfo", stream(info)));
     roots.push(Tag::array(
         "StateRecorderBlobs",
         "StructProperty",
         [
-            i32::try_from(owners.len()).unwrap().to_le_bytes().to_vec(),
-            Tag::structure("StateRecorderBlobs", "StateRecorderBlob", records).bytes(),
+            i32::try_from(records.len()).unwrap().to_le_bytes().to_vec(),
+            Tag::structure("StateRecorderBlobs", "StateRecorderBlob", records.concat()).bytes(),
         ]
         .concat(),
     ));
