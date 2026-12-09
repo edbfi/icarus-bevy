@@ -51,6 +51,45 @@ For the independent server, see the [protected native entry trial](protected-nat
    `icarus-research-<scenario>` → password → scenario; leave:
    **Esc > exit to the main menu**, never dropship.
 
+### Olympus placement observations
+
+Start with existing offline evidence for the two standing spots in the
+REL-3.0.39 Olympus trial (F-1402, M-1994 to M-1996, M-1999, U-038).
+If more in-game observations are
+needed, obtain separate current authorization and follow the
+[connected-run gates](../gates.md#before-any-original-server-or-client-run).
+The earlier trial ended with placement incomplete (F-1402).
+
+Ask the owner to describe each spot and, if they remember it, the control they
+used. Record their recollection privately. For an authorized observation,
+confirm the map, prospect and pinned client build
+`27051540`. Record the actual menu path, control label or key, and whether it
+copies the location. The Escape-menu copy button documented in REF-038 was
+for build `15834284`. Its presence and the source of the two readings on the
+pin remain unverified (F-1402, M-1999).
+
+For each spot, stand still and privately retain the exact copied text, or the
+displayed text and how it was obtained. Label it with the spot and time. Pair
+each reading with a ground-level view or a specific observation of the surface
+underfoot and the clearance around and above the pawn. Record whether the
+surface is clear natural ground, along with slope, nearby
+rocks, structures or other obstructions that affect placement. Keep the notes,
+readings and any authorized images in the private case. If the control is
+missing or a reading or ground view cannot be obtained in scope, record the
+gap. Stop and close as agreed at the cutoff or on a scope mismatch.
+
+To qualify the readings, cite evidence binding the control's coordinate source
+on the pinned build to the selected map. Record how its axis order and
+directions, units, origin and height reference map to native Unreal X/Y/Z in
+centimetres with Z up. Preserve the reference or conversion used, including
+what the reported height measures relative to the pawn and terrain. Establish
+the mapping with documentation for that coordinate source on the pin or with
+independently anchored measurements. Before converting either historical
+reading, show that it came from that source and that the surface and clearance
+evidence identifies the same standing spot in the saved Olympus world. These
+links and the coordinate frame remain unverified for the two reported readings
+(F-1402). Leave spawn selection pending until both spots qualify (U-038).
+
 ### Fresh prospect
 
 Use the connected-run gate and a current case-specific grant that explicitly
@@ -100,12 +139,9 @@ Allow time for a cold start, readiness checks, the join and closure.
 - shutdown_if_empty_seconds: 30
 ```
 
-RocketWerkz documented the Escape-menu coordinate button for Week 147 client
-build `15834284` (REF-038). For a placement trial with capture disabled,
-first verify that the pinned client `27051540` still offers that button.
-Once the player stands still on clear natural ground, record the map, build and
-copied location privately. Confirm the units, axes and height reference before
-using the point for native entry.
+If the approved fresh-prospect run includes placement observations, follow the
+[collection steps](#olympus-placement-observations) for the map, prospect
+and standing spots in that run. Label each observation with its own trial.
 
 During an active creation run, a stdout line with `non_lobby_map_loaded`
 signals that the operator can check the expected map and listing. When

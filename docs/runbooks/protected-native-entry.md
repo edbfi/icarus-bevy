@@ -10,8 +10,10 @@ are separate trials.
 ## Inputs and launch scope
 
 Before any launch, follow the [connected-run gates](../gates.md#before-any-original-server-or-client-run).
+Matching native entry to the official Olympus trial requires fresh
+connected-run authorization (F-1402, U-038).
 Prepare a fresh owned [`work/` case](../../.agents/rules/work.md#layout) and
-current session with the applicable authorization, UTC window, exact executable
+current session with that authorization, UTC window, exact executable
 and input paths and hashes, literal commands, one-person limit, and stop and
 cleanup plan. Keep the case directory mode 0700 and configuration and logs mode
 0600. This procedure uses an independent server and the owner’s own stock
@@ -34,10 +36,21 @@ well as the connected window for hosting and joining.
 - The operator supplies a map URL known to the stock client, the corresponding
   prospect row present in the pinned catalog, and one independently known
   spawn point on that map. Supply x, y and z in centimetres on Unreal axes,
-  with Z up. The server checks row presence and coordinate bounds.
-  The operator’s map and spawn knowledge supplies the placement
-  premise (F-1139, F-1140, U-079). Record its provenance in the case. The
-  repository’s example configuration uses placeholder map and prospect values.
+  with Z up. The server checks row presence and coordinate bounds. Record
+  the placement provenance privately in the case (F-1139, F-1140, U-079).
+  For the two Olympus readings, follow the
+  [placement evidence procedure](connected-scenarios.md#olympus-placement-observations).
+  Bind the map and prospect, the verified coordinate source and frame
+  (axis order, directions, units, origin and height reference), and the
+  surface and clearance evidence for both spots before selecting one. Retain
+  the selected spot and its converted coordinates with the evidence. The
+  server uses the configured point as the pawn’s spawn location. Only a
+  restored saved location receives the 50 cm lift (F-1139). Record any
+  vertical offset used to convert the observed height to the pawn’s spawn
+  height. See [spawn placement](network-readiness.md#spawn-placement). Stop
+  preparation for this matched trial if the frame or either spot's clear ground
+  remains unverified (F-1402, U-038). The repository’s example configuration
+  uses placeholder map and prospect values.
 - The operator supplies a reachable game address, game/query bind addresses
   and distinct UDP ports, and the host IPv4 address for Steam registration.
   Record approved routing and port exposure. The owner needs a throwaway
