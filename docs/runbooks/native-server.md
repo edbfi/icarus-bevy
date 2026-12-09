@@ -92,7 +92,9 @@ opens (F-671). `check-config` creates no state.
 ## Network sessions (experimental)
 
 Loopback without hosting. Hosting requires fresh storage and reachable UDP
-ports. See the [example configuration](../../config/server.example.toml).
+ports. A hosted `run` reserves the configured game port before Steam logon.
+If another process owns that port, startup reports a listener bind failure.
+See the [example configuration](../../config/server.example.toml).
 Plain `check-config` prints the resolved configuration. With the installed
 binary on `PATH`, run the offline check from the server's working directory
 so relative inputs resolve as they will at launch.

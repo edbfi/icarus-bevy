@@ -4665,8 +4665,25 @@ impl PeerLab {
         address: SocketAddrV4,
         authenticator: Option<AuthClient>,
     ) -> Result<()> {
+        let socket = self.reserve_listener(address, authenticator.is_some())?;
+        self.install_listener(socket, authenticator);
+        Ok(())
+    }
+
+    pub(crate) fn attach_hosted_listener<T>(
+        &mut self,
+        address: SocketAddrV4,
+        start_backend: impl FnOnce() -> Result<(AuthClient, T)>,
+    ) -> Result<T> {
+        let socket = self.reserve_listener(address, true)?;
+        let (authenticator, backend) = start_backend()?;
+        self.install_listener(socket, Some(authenticator));
+        Ok(backend)
+    }
+
+    fn reserve_listener(&self, address: SocketAddrV4, authenticated: bool) -> Result<UdpSocket> {
         ensure!(self.socket.0.is_none(), "session listener already attached");
-        if authenticator.is_some() {
+        if authenticated {
             ensure!(
                 self.config.local_network_version.is_some(),
                 "authenticated listener requires a release pin"
@@ -4687,6 +4704,10 @@ impl PeerLab {
         }
         let socket = UdpSocket::bind(address).context("bind session listener")?;
         socket.set_nonblocking(true)?;
+        Ok(socket)
+    }
+
+    fn install_listener(&mut self, socket: UdpSocket, authenticator: Option<AuthClient>) {
         if authenticator.is_some() {
             // Authentication FString bodies can exceed the connection packet
             // cap. One extra byte detects kernel truncation at either limit.
@@ -4699,7 +4720,6 @@ impl PeerLab {
         }
         self.authenticator = authenticator;
         self.socket = SessionSocket(Some(socket));
-        Ok(())
     }
 
     fn with_transport(
