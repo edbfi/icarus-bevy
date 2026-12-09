@@ -255,6 +255,12 @@ In priority order.
    and authored inputs. The dry run without target files matched the archived
    coverage report. The CLI refused publication and preserved the destination
    (M-2033 to M-2038, F-1408).
+   A payload-pinned map declaration let the normal importer prepare two
+   authored inert C001 owners in memory. Source ordinals 1 and 3 matched
+   placement IDs 2 and 1. The importer reported the unsupported direct-state
+   class at its original ordinal and kept the blocking transform field visible
+   at the 4,096-issue limit. The write command preserved the destination
+   (F-1409, N-048).
    All-or-nothing import still needs overrides, source-backed owner and subclass bindings, and
    coordinates. Publication stays closed (F-660). See the
    [procedures](runbooks/authored-worlds.md) and costs F-926.

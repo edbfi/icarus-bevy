@@ -518,7 +518,7 @@ and byte lengths. Rejections include a semantic category in `blockers` and
 the redacted field and original recorder ordinal in `issues`. Read the
 owner links separately for the IDs and original ordinals. Omitting `prepare`
 keeps the existing coverage-only report. Whole-save requirements remain open
-and `import-save` refuses publication.
+and `import-save` refuses publication (F-1409).
 
 `DecodedImportCandidate::decode`: plan/preserve, ≤256 MiB charged bytes/
 1,048,576 typed elements; release typing scratch. Exhaustion rejects all,
