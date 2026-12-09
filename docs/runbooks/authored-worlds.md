@@ -265,11 +265,14 @@ binding mode `c001_authored_inventory_owners_v1`: scalars plus authored item/inv
 stack limits/capacities/eligibility; saved rows select exact bindings, never
 packaged meanings. Pin source/catalog/lifecycle/scalar/inventory IDs and nested
 array/struct/field names. UTF-16 limits: 1,023 header content units plus
-terminator, 1,024 payload units. Every owner and every declared inventory
-requires an explicit source record, including inventories with no stacks.
+terminator, 1,024 payload units. The source holds up to 16,384 recorders.
+Every staging-retained recorder must be a supported C001 owner with exactly
+one explicit binding. The preserved payload includes canonically framed
+recorders that staging drops. Every declared inventory requires an explicit
+source record, including inventories with no stacks.
 An owner whose authored class has zero inventory recipes supplies an explicit
 zero-element inventory array with the declared shared header and an empty
-per-owner inventory binding. Unsupported final records reject the whole fixture.
+per-owner inventory binding. Unsupported retained records reject the fixture.
 
 D01: location `0..=255`, nonempty static row, one `ItemableStack` dynamic
 property (index 7), positive bounded count; explicitly empty additional stats,
@@ -277,7 +280,9 @@ alterations, living slots, item GUID; owner lookup ID `-1`. Selector 263 cannot
 alias 7. Associated inventories/ammo/durability/decay/energy/other state reject;
 canonical types/headers/terminators/widths required.
 
-IDs follow recorder/inventory/item order. Eligible empty allocated slots accept
+Metadata keeps each retained recorder's original ordinal, as in the
+schema-5 and schema-6 fixture commands (F-1401). Stack IDs follow retained
+recorder, inventory and item order. Eligible empty allocated slots accept
 whole stacks. On rejection, zero slots may force-add one eligible slot; nonzero
 slots defer whole stacks to ordered overflow; saturation rejects. Routing:
 F-735; acceptance/growth authored.
