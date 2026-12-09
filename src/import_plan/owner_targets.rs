@@ -79,6 +79,10 @@ pub(super) struct NativeOwnerBindings {
 }
 
 impl NativeOwnerBindings {
+    pub(super) fn prepares_inert_owners(&self) -> bool {
+        self.prepare.is_some()
+    }
+
     pub(super) fn compile(file: NativeMapFile) -> Result<Self> {
         ensure!(
             crate::native_import::digest_valid(&file.catalog_id),
@@ -237,7 +241,17 @@ fn prepare_verified(
         coordinates: contract.coordinates,
         owners,
     })
-    .map_err(|_| error(None, "owners", Binding))?;
+    .map_err(|cause| {
+        let category = if cause
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|io| io.kind() == std::io::ErrorKind::FileTooLarge)
+        {
+            Limit
+        } else {
+            Binding
+        };
+        error(None, "owners", category)
+    })?;
     let prepared = match contract.adapter {
         C001InertAdapter::C001InertPlacementV1 => {
             prepare_c001_inert_import(candidate, Arc::clone(catalog), &compiled)?

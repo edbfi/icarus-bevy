@@ -217,7 +217,7 @@ fn serialized_bound(value: &impl Serialize, limit: usize) -> Result<usize> {
                 .bytes
                 .checked_add(bytes.len())
                 .filter(|n| *n <= self.limit)
-                .ok_or_else(|| std::io::Error::other("C001 serialized byte limit"))?;
+                .ok_or(std::io::ErrorKind::FileTooLarge)?;
             Ok(bytes.len())
         }
         fn flush(&mut self) -> std::io::Result<()> {
@@ -225,8 +225,13 @@ fn serialized_bound(value: &impl Serialize, limit: usize) -> Result<usize> {
         }
     }
     let mut writer = Counter { bytes: 0, limit };
-    serde_json::to_writer(&mut writer, value)
-        .map_err(|_| anyhow::anyhow!("C001 serialization or byte limit"))?;
+    serde_json::to_writer(&mut writer, value).map_err(|err| {
+        std::io::Error::new(
+            err.io_error_kind()
+                .unwrap_or(std::io::ErrorKind::InvalidData),
+            "C001 serialization or byte limit",
+        )
+    })?;
     Ok(writer.bytes)
 }
 

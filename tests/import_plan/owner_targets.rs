@@ -731,6 +731,9 @@ fn normal_import_prepares_only_qualified_sparse_c001_owners() {
     let dropped = recorder_fields(NO_RECORDER, &second());
     let valid = inert_owner(second(), 2.0, 1.0);
     let invalid = inert_owner(second(), 2.0, 0.0);
+    let cap = icarus_bevy::import_plan::MAX_IMPORT_ISSUES;
+    let mut saturated = vec![recorder_fields(NO_RECORDER, &[]); cap];
+    saturated.extend([first.clone(), invalid.clone()]);
     for (recorders, rejection) in [
         (
             vec![
@@ -749,6 +752,7 @@ fn normal_import_prepares_only_qualified_sparse_c001_owners() {
             vec![first.clone(), valid, first],
             Some((2, "owner.identity")),
         ),
+        (saturated, Some((cap + 1, "ActorTransform"))),
     ] {
         let source = prospect(MAP, &recorders);
         let candidate = DecodedImportCandidate::decode(source.as_slice()).unwrap();
@@ -772,6 +776,10 @@ fn normal_import_prepares_only_qualified_sparse_c001_owners() {
             })));
             let fatal: Value = serde_json::from_slice(&refused.stderr).unwrap();
             assert_eq!(fatal["issues"], report["issues"]);
+            if index > cap {
+                assert_eq!(report["issues"]["issues"].as_array().unwrap().len(), cap);
+                assert_eq!(report["issues"]["omitted"], 1);
+            }
         } else {
             assert_eq!(report["importable"], true);
             assert_eq!(report["c001_inert_preparation"]["status"], "prepared");

@@ -845,6 +845,11 @@ pub fn plan_decoded_import(
     let mut unexpected_recorder_row_types = 0;
     let mut unexpected_class_variable_types = 0;
     let map = staged_import.prospect_map_name.clone();
+    let bindings = catalog
+        .world
+        .as_ref()
+        .and_then(|world| world.native_owner_bindings(&map));
+    let defer_drop_notices = bindings.is_some_and(|bindings| bindings.prepares_inert_owners());
     if catalog.world.is_some() && map.is_empty() {
         plan.blockers.push(ImportBlocker::MissingWorldMap);
         issues.push(None, "root.map", ImportIssueCategory::MissingWorldMap);
@@ -946,11 +951,13 @@ pub fn plan_decoded_import(
         if !decision.retained {
             plan.recorders.dropped_by_validate += 1;
             class_plan.dropped += 1;
-            issues.push(
-                Some(recorder_index),
-                "recorder",
-                ImportIssueCategory::DroppedRecorder,
-            );
+            if !defer_drop_notices {
+                issues.push(
+                    Some(recorder_index),
+                    "recorder",
+                    ImportIssueCategory::DroppedRecorder,
+                );
+            }
             continue;
         }
         let defaults = recorder
@@ -1201,10 +1208,8 @@ pub fn plan_decoded_import(
             .filter(|_| container_recorders == 1),
     );
     if let Some(world) = &catalog.world
-        && (world.native_owner_bindings(&map).is_some()
-            || (catalog.native_world.is_some() && !world.contains_map(&map)))
+        && (bindings.is_some() || (catalog.native_world.is_some() && !world.contains_map(&map)))
     {
-        let bindings = world.native_owner_bindings(&map);
         let targets = owner_targets::assess(
             candidate,
             bindings,
@@ -1224,6 +1229,21 @@ pub fn plan_decoded_import(
             );
         }
         plan.native_owner_targets = Some(targets);
+    }
+    // A dropped recorder is informational. Fill the bounded report with
+    // actionable preparation errors before spending its remaining slots on notices.
+    if defer_drop_notices {
+        for recorder in candidate
+            .recorders()
+            .iter()
+            .filter(|r| !r.decision().retained)
+        {
+            issues.push(
+                Some(recorder.source_index()),
+                "recorder",
+                ImportIssueCategory::DroppedRecorder,
+            );
+        }
     }
     plan.issues = issues.report;
     plan.importable = plan.blockers.is_empty();
