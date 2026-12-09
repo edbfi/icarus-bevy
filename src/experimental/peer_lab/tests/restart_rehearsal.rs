@@ -624,14 +624,14 @@ impl Server {
             .authenticated_membership()
             .unwrap();
         if let Some(writer) = &mut self.writer {
-            let leave_due = self
+            let checkpoint_due = self
                 .app
                 .world_mut()
                 .get_resource_mut::<PlayerRegistry>()
                 .is_some_and(|mut registry| registry.checkpoint_save_needed(Instant::now()));
             let periodic_due = now.saturating_sub(self.last_save_request)
                 >= Duration::from_secs(self.config.autosave_seconds);
-            if (leave_due || periodic_due) && !writer.is_busy() {
+            if (checkpoint_due || periodic_due) && !writer.is_busy() {
                 writer.submit(self.app.world_mut()).unwrap();
                 self.last_save_request = self.clock.elapsed(tick);
                 self.save_submissions += 1;
@@ -666,6 +666,7 @@ impl Server {
             let entry = lab.peers.get_mut(&address).unwrap();
             entry.auth_request = Some(request);
             entry.auth_identity = Some(account);
+            entry.auth_ticket_expires_at = Some(u64::MAX);
         }
         self.backend
             .event(AuthEvent {
@@ -2244,6 +2245,137 @@ fn rehearsal_fresh_checkpoint_consumption_through_own_record_ack() {
             expected_vitals
         );
     }
+}
+
+#[test]
+fn orderly_client_close_checkpoints_location_before_periodic_save_and_reopens() {
+    let release = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
+    let inputs = Inputs::with_release(false, None, &release, &[]);
+    let key = PlayerKey::new(ACCOUNT, SLOT).unwrap();
+    let limit = Duration::from_secs(5);
+    let mut config = Server::resolve_config(&inputs.config);
+    // Keep survival debits from advancing the revision measured at close.
+    config.network.player_consumption = None;
+    config.network.pause_when_empty = true;
+    config.autosave_seconds = 3600;
+    let start = || Server::try_start_config(&config, None, SnapshotMode::Durable, None).unwrap();
+    let mut server = start();
+    let mut client = enter(&mut server, &inputs, limit);
+    let last_periodic = Instant::now();
+    server
+        .app
+        .world_mut()
+        .resource_mut::<PeerLab>()
+        .last_location_save_at = Some(last_periodic);
+
+    let first = [SPAWN[0] + WALK_STEP_CM, SPAWN[1], SPAWN[2]];
+    let timestamp = 10.0;
+    client.exchange(
+        &mut server,
+        &[authored_move(timestamp, first, Some(MOVEMENT_MODE_WALKING))],
+    );
+    client.until(&mut server, limit, "the first move", |seen, _| {
+        seen.acks().last() == Some(&timestamp)
+    });
+    let before = server.stored(key).unwrap();
+    assert_eq!(before.checkpoint.location_cm, SPAWN.map(f64::from));
+    let location = [first[0] + 1.0, first[1], first[2]];
+    // Capture the old location; the runner has yet to observe its result.
+    let writer = server.writer.as_mut().unwrap();
+    writer.submit(server.app.world_mut()).unwrap();
+    assert!(writer.is_busy());
+    client.queue_close();
+    client.exchange(
+        &mut server,
+        &[authored_move(
+            timestamp + MOVE_SECONDS,
+            location,
+            Some(MOVEMENT_MODE_WALKING),
+        )],
+    );
+
+    let sessions = server.sessions();
+    assert_eq!(sessions.closed_by_client, 1);
+    assert_eq!(sessions.active_peers, 0);
+    assert!(server.registry().active_epochs().is_empty());
+    assert_eq!(server.lab().last_location_save_at, Some(last_periodic));
+    let counts = sessions.checkpoint_saved_locations.unwrap();
+    assert_eq!(
+        (counts.saved, counts.saved_at_leave, counts.refused),
+        (1, 0, 0)
+    );
+    let saved = server.stored(key).unwrap();
+    let mut expected = before;
+    expected.revision += 1;
+    expected.checkpoint.location_cm = location.map(f64::from);
+    assert_eq!(saved, expected);
+
+    let paused = |server: &Server| {
+        server
+            .app
+            .world()
+            .resource::<crate::simulation::WorldOccupancy>()
+            .paused()
+    };
+    assert!(paused(&server));
+    let paused_tick = server.app.world().resource::<SimulationClock>().tick;
+    let deadline = Instant::now() + limit;
+    while server.commits < 2 {
+        assert!(
+            Instant::now() < deadline,
+            "close save did not commit while paused"
+        );
+        server.step();
+        assert!(paused(&server));
+        assert_eq!(
+            server.app.world().resource::<SimulationClock>().tick,
+            paused_tick
+        );
+    }
+    assert_eq!(server.save_failures, 0);
+    assert_eq!(
+        server.save_submissions, 1,
+        "one runner-initiated close save"
+    );
+    assert_eq!(server.lab().last_location_save_at, Some(last_periodic));
+
+    // Drop the process harness without a final save. Only the acknowledged
+    // worker submission can put the last location in the reopened generation.
+    drop(client);
+    drop(server);
+    wait_for_store_unlock(&config.data_dir);
+    let mut server = start();
+    assert!(server.reopened);
+    assert_eq!(server.stored(key), Some(saved));
+    let mut returning = StockClient::connect(&mut server, &inputs, ACCOUNT, true);
+    returning.until(
+        &mut server,
+        limit,
+        "the returning player record",
+        |seen, _| seen.log.iter().any(|event| event == "record"),
+    );
+    assert_eq!(server.sessions().checkpoint_relocation.unwrap().pending, 1);
+    returning.exchange(
+        &mut server,
+        &[authored_move(20.0, SPAWN, Some(MOVEMENT_MODE_WALKING))],
+    );
+    returning.until(
+        &mut server,
+        limit,
+        "the stored location correction",
+        |seen, _| !seen.responses.is_empty(),
+    );
+    let [MoveResponse::Correction(correction)] = returning.seen.responses.as_slice() else {
+        panic!("one return location correction");
+    };
+    let target = [location[0], location[1], location[2] + CLEARANCE_CM];
+    assert_eq!(correction.location, target);
+    returning.exchange(
+        &mut server,
+        &[authored_move(20.1, target, Some(MOVEMENT_MODE_FALLING))],
+    );
+    assert_eq!(server.sessions().checkpoint_relocation.unwrap().applied, 1);
+    server.shutdown();
 }
 
 /// The current release restores a committed native checkpoint after a

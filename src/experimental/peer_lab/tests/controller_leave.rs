@@ -1433,6 +1433,113 @@ fn a_bag_change_pending_at_the_leave_cutoff_is_never_sent() {
     }
 }
 
+/// A close cannot reopen the location cut-off or rescue a transport the server ended.
+#[test]
+fn client_close_only_offers_location_for_an_open_session_before_its_cutoff() {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum State {
+        Open,
+        LocationAlreadyInMemory,
+        LeaveCutoff,
+        ServerClosing,
+        TransportFailed,
+    }
+
+    for state in [
+        State::Open,
+        State::LocationAlreadyInMemory,
+        State::LeaveCutoff,
+        State::ServerClosing,
+        State::TransportFailed,
+    ] {
+        let mut f = Fixture::located();
+        let (auth, _backend) = AuthClient::test_bridge(8);
+        f.lab.authenticator = Some(auth);
+        f.lab
+            .peers
+            .get_mut(&f.address)
+            .unwrap()
+            .auth_ticket_expires_at = Some(u64::MAX);
+        let start = Instant::now();
+        f.lab.save_locations(f.app.world_mut(), start, false);
+        if state == State::LeaveCutoff {
+            f.send(Request::Normal(Some(Kind::Quit)));
+            f.bridge();
+            assert_eq!(f.phase(), Some(LeavePhase::Pending));
+        }
+        let before = stored_checkpoint(f.app.world());
+        super::move_now(
+            &mut f.lab,
+            &f.socket,
+            &mut f.client,
+            Some(super::super::move_acks::authored_move(
+                4.0,
+                [110.0, 200.0, 300.0],
+                Some(1),
+            )),
+            start,
+        );
+        assert_eq!(
+            f.lab.peers[&f.address].pawn_moves.location.unwrap().0,
+            [110.0, 200.0, 300.0]
+        );
+        match state {
+            State::LocationAlreadyInMemory => {
+                f.lab.save_locations(f.app.world_mut(), start, true);
+                assert_close_location(&f.lab, f.app.world(), before, true);
+                assert!(
+                    !f.app
+                        .world_mut()
+                        .resource_mut::<PlayerRegistry>()
+                        .checkpoint_save_needed(start)
+                );
+            }
+            State::ServerClosing => {
+                // This fixture starts after login. Put a real outgoing
+                // control close on its established transport.
+                let datagram = f
+                    .lab
+                    .peers
+                    .get_mut(&f.address)
+                    .unwrap()
+                    .peer
+                    .reliable_control_close(CLOSE_REASON_DESTROYED)
+                    .unwrap();
+                assert!(f.lab.send(&datagram, f.address));
+                assert!(f.lab.peers[&f.address].peer.control_closing());
+            }
+            State::TransportFailed => f
+                .lab
+                .peers
+                .get_mut(&f.address)
+                .unwrap()
+                .peer
+                .fail_for_test(),
+            State::Open | State::LeaveCutoff => {}
+        }
+        let close = client_close_bunch(&f.lab.peers[&f.address].peer, CLOSE_REASON_DESTROYED);
+        deliver_bunches_and_reply(&mut f.lab, &f.socket, &mut f.client, |_| true, vec![close]);
+        let eligible = matches!(state, State::Open | State::LocationAlreadyInMemory);
+        assert!(!f.lab.has_peer(f.address), "{state:?}");
+        assert_eq!(
+            f.lab.closed_locations.len(),
+            usize::from(eligible),
+            "{state:?}"
+        );
+        f.lab
+            .save_locations(f.app.world_mut(), start + Duration::from_secs(1), false);
+        assert_close_location(&f.lab, f.app.world(), before, eligible);
+        if eligible {
+            assert!(
+                f.app
+                    .world_mut()
+                    .resource_mut::<PlayerRegistry>()
+                    .checkpoint_save_needed(start)
+            );
+        }
+    }
+}
+
 /// Both location options on (with the early pawn and move reading): a normal
 /// leave saves the player's last accepted move location in the same pass,
 /// just before the cut-off, so the pinned and durable record carries it;

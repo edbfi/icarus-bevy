@@ -127,8 +127,10 @@
 //! bunch is written, so a lost Upgrade or Failure is never resent. An accepted
 //! data packet carrying a control bunch with the close flag removes its peer
 //! after that packet's delivered messages are answered
-//! (`peers_closed_by_client`); this is a lab choice, applied even when the
-//! close bunch itself waits in the reliable queue. Naked reliable replies of
+//! (`peers_closed_by_client`). With saved locations enabled, an eligible
+//! peer stays connected while its orderly close waits for reliable delivery.
+//! If the peer goes silent before the gap fills, the idle timeout removes it
+//! without a close checkpoint (30 seconds by default). Naked reliable replies of
 //! live peers are resent only inside later ack or reply datagrams (see
 //! `packet_lab`), which the lab writes only after accepting a client packet;
 //! there is no timer.
@@ -278,8 +280,8 @@ use super::modifier_timing::{
 use super::packet::BunchLimits;
 use super::packet::Payload;
 use super::packet_lab::{
-    ActorBunchDropReasons, ActorOpenSent, DeliveredSummary, LabPeer, PacketDisposition,
-    PacketLabConfig,
+    ActorBunchDropReasons, ActorOpenSent, DeliveredSummary, LabPeer, OrderlyControlClose,
+    PacketDisposition, PacketLabConfig,
 };
 use super::pawn_open::{
     InventorySlot, PawnContent, PawnInventory, PawnOpenPlan, PawnOpenState, PawnTemperatureState,
@@ -2845,6 +2847,7 @@ struct PeerEntry {
     auth_identity: Option<u64>,
     auth_accepted: bool,
     auth_ticket_digest: Option<[u8; 32]>,
+    auth_ticket_expires_at: Option<u64>,
     /// Character-state values actually composed into this session's pawn open.
     pawn_character_state: Option<BTreeMap<u32, RepValue>>,
     pawn_temperature: Option<PawnTemperatureState>,
@@ -3661,6 +3664,8 @@ pub struct PeerLab {
     checkpoint_saved_locations: bool,
     /// The last lab-wide periodic location save.
     last_location_save_at: Option<Instant>,
+    /// Location offers from peers removed in the current receive pass.
+    closed_locations: Vec<located::ClosedLocation>,
     /// Move a returning early pawn by a correction
     /// ([`Self::enable_checkpoint_location_correction`]).
     checkpoint_location_correction: bool,
@@ -4202,6 +4207,14 @@ impl PeerLab {
         // Backend loss shuts down peers in this drain. Detach their epochs
         // below, leaving no eligible debit while preserving committed capture.
         self.poll_authentication();
+        self.reconcile_player_attachments(registry, std::iter::empty());
+    }
+
+    fn reconcile_player_attachments(
+        &mut self,
+        registry: &mut PlayerRegistry,
+        closing_epochs: impl Iterator<Item = u64>,
+    ) {
         let stale: Vec<_> = self
             .peers
             .iter()
@@ -4227,6 +4240,8 @@ impl PeerLab {
                     && entry.admission.state == ClientLoginState::Joined
             })
             .filter_map(|entry| entry.checkpoint_epoch)
+            // These attachments are retained only through the exclusive edit.
+            .chain(closing_epochs)
             .collect();
         for epoch in registry.active_epochs() {
             if !live.contains(&epoch) {
@@ -4738,6 +4753,7 @@ impl PeerLab {
             checkpoint_early_pawn: false,
             checkpoint_saved_locations: false,
             last_location_save_at: None,
+            closed_locations: Vec::new(),
             checkpoint_location_correction: false,
             player_bag_projection: None,
             next_checkpoint_epoch: 1,
@@ -7994,6 +8010,7 @@ impl PeerLab {
     /// a repeated call removes none.
     pub fn shutdown(&mut self) -> usize {
         self.stop_admission();
+        self.closed_locations.clear();
         let mut addresses: Vec<SocketAddrV4> = self.peers.keys().copied().collect();
         addresses.sort_unstable();
         for address in &addresses {
@@ -8765,6 +8782,7 @@ impl PeerLab {
                         auth_identity: None,
                         auth_accepted: false,
                         auth_ticket_digest: None,
+                        auth_ticket_expires_at: None,
                         pawn_character_state: None,
                         pawn_temperature: None,
                         pawn_temperature_tick: None,
@@ -8855,6 +8873,8 @@ impl PeerLab {
         };
         let mut close = false;
         let mut close_reason = None;
+        let mut save_location_on_close = false;
+        let mut acknowledge_queued_close = false;
         let mut checkpoint_pawn_update_pending = false;
         let mut own_record_acked_now = false;
         let mut incarnation_released = false;
@@ -9230,9 +9250,44 @@ impl PeerLab {
                         }
                         if summary.control_close_seen {
                             bump(&mut self.stats.control_close_seen);
+                        }
+                        let ordered_close = received.orderly_control_close();
+                        let save_on_ordered_close =
+                            self.checkpoint_saved_locations && self.private_leave_proof.is_none();
+                        let released = save_on_ordered_close
+                            && matches!(ordered_close, OrderlyControlClose::Delivered { .. });
+                        let defer = save_on_ordered_close
+                            && ordered_close == OrderlyControlClose::Queued
+                            && !entry.peer.control_closing()
+                            && entry.checkpoint_active
+                            && entry.auth_request.is_some()
+                            && self
+                                .authenticator
+                                .as_ref()
+                                .is_some_and(AuthClient::is_available);
+                        // Keep the peer available to ACK a queued close and to
+                        // receive the missing reliable bunch. A release may
+                        // arrive in a packet without a close header of its own.
+                        if released || (summary.control_close_seen && !defer) {
                             close = true;
-                            close_reason = received.control_close_reason();
-                            // Transport applied the close datagram's ACKs/NAKs.
+                            close_reason = received
+                                .control_close_reason()
+                                .or_else(|| released.then_some(CLOSE_REASON_DESTROYED));
+                            save_location_on_close = released
+                                && matches!(
+                                    ordered_close,
+                                    OrderlyControlClose::Delivered { valid: true, .. }
+                                )
+                                && !entry.peer.control_closing();
+                            acknowledge_queued_close = released
+                                && matches!(
+                                    ordered_close,
+                                    OrderlyControlClose::Delivered {
+                                        was_queued: true,
+                                        ..
+                                    }
+                                );
+                            // Transport applied this datagram's ACKs/NAKs.
                             // Snapshot before dispatching its calls or replies.
                             checkpoint_pawn_update_pending = self
                                 .pawn_open
@@ -9497,8 +9552,25 @@ impl PeerLab {
             self.controller_call(address, call);
         }
         self.answer(address, &messages);
+        if acknowledge_queued_close {
+            // Both packets may have arrived in this poll. Give the usual ACK
+            // path a chance to report them before removing the peer.
+            self.send_pending_acks(Some(address));
+        }
         // Decoded messages are dropped here; nothing of them is retained.
         if close && let Some(entry) = self.remove_peer(address) {
+            if save_location_on_close
+                && !entry.peer.control_closing()
+                && !entry.peer.is_failed()
+                && self.closed_locations.len() < self.config.max_peers
+                && self
+                    .authenticator
+                    .as_ref()
+                    .is_some_and(AuthClient::is_available)
+                && let Some(location) = located::ClosedLocation::from_peer(&entry)
+            {
+                self.closed_locations.push(location);
+            }
             bump(&mut self.stats.peers_closed_by_client);
             self.last_client_control_close = Some(ClientControlClose {
                 reason: close_reason,
@@ -12645,19 +12717,23 @@ impl PeerLab {
     /// The copy is no delivery progress: a peer that never ACKs is still
     /// removed by the delivery stall.
     fn send_acks(&mut self) {
+        self.send_pending_acks(None);
+    }
+
+    fn send_pending_acks(&mut self, only: Option<SocketAddrV4>) {
         let mut failed = Vec::new();
         let mut acks = Vec::new();
         let mut probes = Vec::new();
-        for (address, entry) in &mut self.peers {
+        let mut prepare_ack = |address, entry: &mut PeerEntry| {
             if !entry.ack_pending {
-                continue;
+                return;
             }
             if !entry.ack_capacity_blocked {
                 match entry.peer.ack_packet() {
                     Ok(datagram) => {
                         entry.ack_pending = false;
-                        acks.push((*address, datagram));
-                        continue;
+                        acks.push((address, datagram));
+                        return;
                     }
                     Err(error) => {
                         if matches!(
@@ -12669,8 +12745,8 @@ impl PeerLab {
                             // notification progress before another allocation.
                             entry.ack_capacity_blocked = true;
                         } else {
-                            failed.push(*address);
-                            continue;
+                            failed.push(address);
+                            return;
                         }
                     }
                 }
@@ -12678,7 +12754,16 @@ impl PeerLab {
             // Blocked: answer this packet with the ring's newest datagram.
             if let Some(probe) = entry.peer.full_ring_probe() {
                 entry.ack_pending = false;
-                probes.push((*address, probe.to_vec()));
+                probes.push((address, probe.to_vec()));
+            }
+        };
+        if let Some(address) = only {
+            if let Some(entry) = self.peers.get_mut(&address) {
+                prepare_ack(address, entry);
+            }
+        } else {
+            for (&address, entry) in &mut self.peers {
+                prepare_ack(address, entry);
             }
         }
         for address in failed {
@@ -12744,6 +12829,11 @@ impl PeerLab {
             return;
         };
         for event in events {
+            if event.outcome != AuthOutcome::Accepted {
+                // A close may already have removed this peer and queued End.
+                self.closed_locations
+                    .retain(|closed| closed.request_id != event.request_id);
+            }
             let address = self.peers.iter().find_map(|(address, peer)| {
                 (peer.auth_request == Some(event.request_id)).then_some(*address)
             });
@@ -12792,7 +12882,7 @@ impl PeerLab {
             bump(&mut self.stats.peers_auth_closed);
             return;
         }
-        let attempt = (|| -> Result<(u64, u64)> {
+        let attempt = (|| -> Result<(u64, u64, u64)> {
             let SteamAuthMessage::UserData { ticket, steam_id } = message? else {
                 bail!("unexpected client authentication message");
             };
@@ -12801,20 +12891,23 @@ impl PeerLab {
                 .duration_since(std::time::UNIX_EPOCH)?
                 .as_secs();
             let verified = VerifiedTicket::verify(&bytes, steam_id, ICARUS_APP_ID, now)?;
+            let expires_at = verified.expires_at();
             let auth = self
                 .authenticator
                 .as_ref()
                 .context("authentication unavailable")?;
             let request = auth.allocate_request_id()?;
             auth.begin(request, verified)?;
-            Ok((request, steam_id))
+            Ok((request, steam_id, expires_at))
         })();
         match attempt {
-            Ok((request, identity)) => {
+            Ok((request, identity, expires_at)) => {
                 if let Some(peer) = self.peers.get_mut(&address) {
                     peer.auth_request = Some(request);
                     peer.auth_identity = Some(identity);
                     peer.auth_ticket_digest = Some(digest);
+                    peer.auth_ticket_expires_at =
+                        self.checkpoint_saved_locations.then_some(expires_at);
                 }
             }
             Err(_) => {
@@ -12834,6 +12927,9 @@ impl PeerLab {
     }
 
     fn poll_with_checkpoint_retry(&mut self, registry: Option<&PlayerRegistry>) {
+        // The scheduled bridge consumes these before the next receive pass.
+        // A transport-only caller may skip that bridge.
+        self.closed_locations.clear();
         if !self.private_proof_ready() {
             return;
         }

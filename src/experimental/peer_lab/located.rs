@@ -7,9 +7,9 @@
 //! movement mode, finite, inside the world bound, within the speed bound of
 //! the previous one) and commits it through the registry's ordinary checkpoint
 //! edit rules ([`save_player_locations`]): at a staged authored leave just
-//! before its cut-off, lab-wide every [`LOCATION_SAVE_INTERVAL`], and when the
-//! network owner is torn down. The original persists the owner's reported
-//! position at save (F-1135).
+//! before its cut-off, on an orderly authenticated control close, lab-wide
+//! every [`LOCATION_SAVE_INTERVAL`], and when the network owner is torn down.
+//! The original persists the owner's reported position at save (F-1135).
 //!
 //! A session saves only while its live pawn's position descends from the
 //! stored one: its checkpoint was new at this join, or the stored location
@@ -37,9 +37,8 @@ use super::*;
 use crate::native_player_runtime::{LocationSave, LocationSaveOutcome, save_player_locations};
 use crate::spawn_placement::saved_location_target;
 
-/// Lab-wide interval between periodic location saves: a session that ends
-/// without an authored leave (a timeout, a client close) keeps the location
-/// of the last pass. Authored, not the original's.
+/// Lab-wide interval between authored periodic location saves. A timeout or
+/// ineligible close leaves the last checkpointed location in place.
 pub const LOCATION_SAVE_INTERVAL: Duration = Duration::from_secs(10);
 /// Shortest interval between two corrections of one relocation: room for
 /// the client's answer to the previous one to arrive. Authored.
@@ -67,8 +66,8 @@ pub struct SavedLocationCounts {
     /// Save passes in which the registry refused an eligible session's save
     /// (no activated attachment, a leave already cut off, a failed checkpoint
     /// writer, an invalid edit or a failed world preflight); nothing changed.
-    /// A pass is a periodic run, a leave cut-off or the teardown flush, so one
-    /// session can add several.
+    /// A pass is a periodic run, an orderly control close, a leave cut-off or
+    /// the teardown flush, so one session can add several.
     pub refused: u64,
     /// Save passes in which an eligible session's save was never offered
     /// because its pawn's position does not descend from the stored location
@@ -230,6 +229,41 @@ fn location_save(entry: &PeerEntry) -> Offer {
     }
 }
 
+/// One offer from a session whose transport has already been removed.
+pub(super) struct ClosedLocation {
+    pub(super) request_id: u64,
+    expires_at: u64,
+    offer: Offer,
+}
+
+impl ClosedLocation {
+    pub(super) fn from_peer(entry: &PeerEntry) -> Option<Self> {
+        if entry
+            .controller_leave
+            .as_ref()
+            .is_some_and(|leave| !leave.awaiting_cutoff())
+        {
+            return None;
+        }
+        let offer = location_save(entry);
+        if matches!(offer, Offer::Nothing) {
+            return None;
+        }
+        Some(Self {
+            request_id: entry.auth_request?,
+            expires_at: entry.auth_ticket_expires_at?,
+            offer,
+        })
+    }
+
+    pub(super) fn epoch(&self) -> Option<u64> {
+        match self.offer {
+            Offer::Save(save) => Some(save.epoch),
+            _ => None,
+        }
+    }
+}
+
 impl PeerLab {
     /// Apply accepted session locations to live server-owned Bevy entities.
     ///
@@ -284,7 +318,8 @@ impl PeerLab {
     /// EXPERIMENTAL, default off (`network.checkpoint_saved_locations`). Save
     /// each activated player's last accepted move location (F-1128) as their
     /// checkpoint's location: before a staged authored leave's cut-off,
-    /// every [`LOCATION_SAVE_INTERVAL`] and at teardown
+    /// on an orderly authenticated control close, every
+    /// [`LOCATION_SAVE_INTERVAL`] and at teardown
     /// ([`Self::bridge_saved_locations`]), only while the pawn's position
     /// descends from the stored one (module docs). Requires player
     /// checkpoints and pawn move acknowledgements, before peers; the private
@@ -362,8 +397,8 @@ impl PeerLab {
     }
 
     /// Collect at most one save per eligible session: every session when the
-    /// periodic interval has passed (or `flush`), otherwise only sessions with
-    /// a staged leave not yet cut off. Bounded by the peer table. The leave
+    /// periodic interval has passed (or `flush`), otherwise only orderly closed
+    /// sessions and those with a staged leave not yet cut off. The leave
     /// bridge that follows in the same poll either cuts that leave off or,
     /// refused, drops it (`bridge_controller_leaves`), so one staged leave
     /// gets one such save; only the periodic pass repeats.
@@ -379,6 +414,7 @@ impl PeerLab {
         if crate::network::authored_clock_runtime_health(world).is_err()
             || crate::native_player_runtime::consumption_runtime_health(world).is_err()
         {
+            self.closed_locations.clear();
             return;
         }
         let leaving = |entry: &PeerEntry| {
@@ -392,16 +428,24 @@ impl PeerLab {
                 .last_location_save_at
                 .is_none_or(|at| now.saturating_duration_since(at) >= LOCATION_SAVE_INTERVAL);
         // Nothing due: no registry work at all on this pass.
-        if !periodic && !self.peers.values().any(leaving) {
+        if !periodic && self.closed_locations.is_empty() && !self.peers.values().any(leaving) {
             return;
         }
-        {
+        let closed_locations = {
             let Some(mut registry) = world.get_resource_mut::<PlayerRegistry>() else {
+                self.closed_locations.clear();
                 return;
             };
-            // The leave bridge's eligibility cut, first.
-            self.reconcile_player_authority(&mut registry);
-        }
+            // Drain auth outcomes before detaching unowned epochs. Retain the
+            // remaining offers' attachments only through this transaction.
+            self.poll_authentication();
+            let closed_locations = std::mem::take(&mut self.closed_locations);
+            self.reconcile_player_attachments(
+                &mut registry,
+                closed_locations.iter().filter_map(ClosedLocation::epoch),
+            );
+            closed_locations
+        };
         if periodic {
             self.last_location_save_at = Some(now);
         }
@@ -410,6 +454,28 @@ impl PeerLab {
         let mut saves = Vec::new();
         let mut at_leave = Vec::new();
         let counts = &mut self.stats.checkpoint_saved_locations;
+        if !closed_locations.is_empty()
+            && self
+                .authenticator
+                .as_ref()
+                .is_some_and(AuthClient::is_available)
+            && let Ok(now) = std::time::UNIX_EPOCH.elapsed()
+        {
+            for closed in &closed_locations {
+                if now.as_secs() >= closed.expires_at {
+                    continue;
+                }
+                match closed.offer {
+                    Offer::Nothing => {}
+                    Offer::Withheld => bump(&mut counts.withheld),
+                    Offer::Save(save) => {
+                        saves.push(save);
+                        at_leave.push(false);
+                    }
+                }
+            }
+        }
+        let close_saves = saves.len();
         for address in addresses {
             let entry = &self.peers[&address];
             let leaving = leaving(entry);
@@ -425,11 +491,22 @@ impl PeerLab {
                 }
             }
         }
-        if saves.is_empty() {
-            return;
+        let outcomes = (!saves.is_empty()).then(|| save_player_locations(world, &saves));
+        if !closed_locations.is_empty() {
+            let mut registry = world.resource_mut::<PlayerRegistry>();
+            for epoch in closed_locations.iter().filter_map(ClosedLocation::epoch) {
+                registry.detach(epoch);
+            }
         }
-        match save_player_locations(world, &saves) {
+        let Some(outcomes) = outcomes else { return };
+        match outcomes {
             Ok(outcomes) => {
+                // A periodic pass may already have copied the final location
+                // into memory while the durable snapshot still predates it.
+                let close_needs_write = outcomes
+                    .iter()
+                    .take(close_saves)
+                    .any(|outcome| *outcome != LocationSaveOutcome::Refused);
                 for (outcome, leaving) in outcomes.into_iter().zip(at_leave) {
                     match outcome {
                         LocationSaveOutcome::Saved => {
@@ -441,6 +518,11 @@ impl PeerLab {
                         LocationSaveOutcome::Unchanged => {}
                         LocationSaveOutcome::Refused => bump(&mut counts.refused),
                     }
+                }
+                if close_needs_write {
+                    world
+                        .resource_mut::<PlayerRegistry>()
+                        .request_orderly_close_save();
                 }
             }
             Err(_) => {

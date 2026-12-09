@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 const MAX_LEAVES: usize = 64;
 const MAX_ATTEMPT: Duration = Duration::from_secs(60);
+const CLOSE_WRITE_RETRY_INTERVAL: Duration = Duration::from_secs(5);
 
 /// Process-local aggregate transitions and current obligations. No player
 /// identity, checkpoint contents or per-player revision is exposed or saved.
@@ -321,13 +322,26 @@ impl PlayerRegistry {
         }
     }
 
+    /// Request a prompt write for the location accepted at close. Multiple
+    /// closes coalesce. A submission keeps its own token so its completion
+    /// cannot clear a request made after that snapshot was captured.
+    pub(crate) fn request_orderly_close_save(&mut self) {
+        self.orderly_close_save = Some(std::sync::Arc::new(()));
+    }
+
     /// Call once per runner frame even while the writer is busy. Real monotonic
     /// time, independent of simulation ticks or the periodic autosave deadline.
     pub fn checkpoint_save_needed(&mut self, now: Instant) -> bool {
         self.expire_leaves(now);
-        self.leaves
-            .values()
-            .any(|op| op.phase == LeavePhase::Pending)
+        let close_due = self.orderly_close_save.is_some()
+            && self.close_write_failed_at.is_none_or(|failed| {
+                now.saturating_duration_since(failed) >= CLOSE_WRITE_RETRY_INTERVAL
+            });
+        close_due
+            || self
+                .leaves
+                .values()
+                .any(|op| op.phase == LeavePhase::Pending)
     }
 
     fn fail_pending(&mut self, failure: LeaveFailure) {
@@ -361,7 +375,10 @@ struct IncludedLeave {
     inventory: Option<PlayerInventoryPin>,
 }
 #[derive(Default)]
-struct Submission(Vec<IncludedLeave>);
+struct Submission {
+    leaves: Vec<IncludedLeave>,
+    orderly_close_save: Option<std::sync::Arc<()>>,
+}
 impl Submission {
     fn capture(world: &World, snapshot: &WorldSnapshot) -> Result<Self> {
         snapshot.validate()?;
@@ -401,7 +418,10 @@ impl Submission {
                 });
             }
         }
-        Ok(Self(included))
+        Ok(Self {
+            leaves: included,
+            orderly_close_save: registry.orderly_close_save.clone(),
+        })
     }
 
     fn complete(self, world: &mut World, result: Result<&SaveReceipt, LeaveFailure>, now: Instant) {
@@ -409,7 +429,17 @@ impl Submission {
             return;
         };
         registry.expire_leaves(now);
-        for included in self.0 {
+        if let (Some(included), Some(pending)) =
+            (&self.orderly_close_save, &registry.orderly_close_save)
+        {
+            let saved_latest = result.is_ok() && std::sync::Arc::ptr_eq(included, pending);
+            // A newer close shares the retry delay on a failing store.
+            registry.close_write_failed_at = result.is_err().then_some(now);
+            if saved_latest {
+                registry.orderly_close_save = None;
+            }
+        }
+        for included in self.leaves {
             if let Some(op) = registry.leaves.get_mut(&included.key)
                 && op.epoch == included.epoch
                 && op.attempt == included.attempt
@@ -451,9 +481,9 @@ impl Submission {
 }
 
 /// Narrow wrapper around the existing writer: every accepted submission owns
-/// its exact leave set until its own result is observed. No second writer,
-/// schema, event stream or inferred acknowledgment. All runner paths, including
-/// shutdown, use this wrapper so an old/equal-tick autosave cannot finish a leave.
+/// its exact leave set and close-save token until its own result is observed.
+/// All runner paths, including shutdown, use this wrapper so an old autosave
+/// cannot finish a later checkpoint request even at the same simulation tick.
 pub struct CheckpointWriter {
     worker: SaveWorker,
     submission: Option<Submission>,
@@ -494,14 +524,14 @@ impl CheckpointWriter {
         };
         let proof_selection = world.get_resource::<PlayerRegistry>().and_then(|registry| {
             let proof = registry.private_leave_proof.as_ref()?;
-            if proof.health().is_err() || submission.0.is_empty() {
+            if proof.health().is_err() || submission.leaves.is_empty() {
                 return None;
             }
-            if submission.0.len() != 1 {
+            if submission.leaves.len() != 1 {
                 proof.fail(crate::leave_runtime_proof::ProofFailure::Mismatch);
                 return None;
             }
-            let included = &submission.0[0];
+            let included = &submission.leaves[0];
             snapshot.native_players.as_ref().and_then(|players| {
                 proof
                     .writer_selection(included.epoch, included.attempt, &included.record, players)

@@ -84,10 +84,19 @@ prove neither full player-save nor client menus.
 
 `network.checkpoint_saved_locations` (default false; needs player persistence
 and `pawn_move_acks`; F-1206) writes the last accepted move location into the
-checkpoint at the leave cut-off, every 10 s and at teardown. It saves only while
-the pawn's position descends from the stored one (new checkpoint, pawn opened
-there, or relocation applied); otherwise the save is withheld and the stored
-location kept. `network.checkpoint_location_correction` (default false; needs
+checkpoint at the leave cut-off, every 10 s and at teardown. An authenticated,
+joined player with an active checkpoint also gets a save when the server
+receives an orderly reliable control close, even between those intervals.
+An eligible close requests a snapshot even if a periodic checkpoint already
+holds the position in memory. The writer runs while an empty world is paused.
+A queued orderly close waits for the missing reliable bunch. If the peer
+goes idle first, the previous checkpoint remains in effect. A failed write
+delays close-triggered retries for five seconds. Periodic saves, authored
+leaves and shutdown retain their own schedules. The position is durable once
+its snapshot commits (F-1398, F-1399, F-1400).
+Location saves require the pawn's position to descend from the stored one
+(new checkpoint, pawn opened there, or relocation applied). Otherwise the stored
+location is kept. `network.checkpoint_location_correction` (default false; needs
 `checkpoint_pawn_before_identity` and `pawn_move_acks`; F-1207) moves a
 returning player's live pawn to the stored location plus 50 cm with a Falling
 movement correction answering a client move: at most one per second, five
