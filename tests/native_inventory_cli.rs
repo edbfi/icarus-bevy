@@ -80,9 +80,15 @@ fn write_inputs(root: &Path, fixture: &fixture::Fixture) {
 }
 
 fn command(root: &Path, dry_run: bool, relationships: bool) -> Command {
+    command_with_source(root, &root.join("source.json"), dry_run, relationships)
+}
+
+fn command_with_source(root: &Path, source: &Path, dry_run: bool, relationships: bool) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_icarus-server"));
-    command.arg("create-c001-inventory-owner-fixture");
-    for name in INPUTS {
+    command
+        .args(["create-c001-inventory-owner-fixture", "--source"])
+        .arg(source);
+    for name in INPUTS.into_iter().skip(1) {
         if name != "relationships" || relationships {
             command
                 .arg(format!("--{name}"))
@@ -351,6 +357,68 @@ fn complete_state(snapshot: &WorldSnapshot, fixture: &fixture::Fixture, empty_ow
         preserved.native_encoding(),
         fixture.candidate().preserved().native_encoding()
     );
+}
+
+#[test]
+fn source_preservation_refuses_schema10_publication_over_a_managed_input() {
+    let _guard = FIXTURE_LOCK.lock().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let fixture = inputs(root.path());
+    let world = root.path().join("world");
+    let source = root.path().join("source.json");
+    let managed_name = ".snapshot-write-authored-input";
+    let managed = world.join(managed_name);
+    fs::create_dir(&world).unwrap();
+    fs::rename(&source, &managed).unwrap();
+    let before = files(&world);
+
+    let dry = execute(&mut command_with_source(root.path(), &managed, true, true));
+    report(&dry, &fixture, true);
+    assert_eq!(files(&world), before);
+
+    let assert_refused = |output: Output| {
+        output_value_free(&output, &fixture);
+        assert_eq!(output.status.code(), Some(1), "{:?}", output.stderr);
+        assert!(output.stdout.is_empty());
+        let fatal: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(fatal["event"], "fatal");
+        let error = fatal["error"].as_str().unwrap();
+        assert!(
+            error.contains("publication input overlaps managed snapshot store files"),
+            "{error}"
+        );
+        assert!(!error.contains(managed_name));
+        assert!(!error.contains(root.path().to_str().unwrap()));
+    };
+    assert_refused(execute(&mut command_with_source(
+        root.path(),
+        &managed,
+        false,
+        true,
+    )));
+    assert_eq!(files(&world), before);
+    assert_eq!(fs::read(&managed).unwrap(), fixture.envelope);
+
+    fs::rename(&managed, &source).unwrap();
+    let relationships = root.path().join("relationships.json");
+    let declarations = fs::read(&relationships).unwrap();
+    fs::rename(&relationships, &managed).unwrap();
+    std::os::unix::fs::symlink(Path::new("world").join(managed_name), &relationships).unwrap();
+    let before = files(&world);
+    assert_refused(execute(&mut command(root.path(), false, true)));
+    assert_eq!(files(&world), before);
+    assert_eq!(fs::read(&relationships).unwrap(), declarations);
+    assert_eq!(fs::read(&source).unwrap(), fixture.envelope);
+    fs::remove_file(&relationships).unwrap();
+    fs::rename(&managed, &relationships).unwrap();
+
+    let created = execute(&mut command(root.path(), false, true));
+    report(&created, &fixture, false);
+    assert_eq!(fs::read(&source).unwrap(), fixture.envelope);
+    for name in INPUTS {
+        fs::remove_file(root.path().join(format!("{name}.json"))).unwrap();
+    }
+    assert_eq!(load(&world), fixture.snapshot());
 }
 
 #[test]

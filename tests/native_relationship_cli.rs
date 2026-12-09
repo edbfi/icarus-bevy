@@ -1,4 +1,6 @@
 //! Independently authored CLI fixtures only; no original-game compatibility claim.
+#[path = "common/publication_companion.rs"]
+mod publication_companion;
 use std::{
     collections::BTreeMap,
     fs,
@@ -698,4 +700,15 @@ fn both_relationship_commands_refuse_existing_and_recoverable_worlds_without_wri
             assert_eq!(load(&destination), initial);
         }
     }
+}
+
+#[test]
+fn source_preservation_refuses_managed_inert_declaration() {
+    let _guard = FIXTURE_LOCK.lock().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let world = root.path().join("world");
+    let inputs = Inputs::new(root.path());
+    publication_companion::assert_companion_refusal(&world, &inputs.relationships_path, |dry| {
+        inputs.create(true, &world, dry)
+    });
 }

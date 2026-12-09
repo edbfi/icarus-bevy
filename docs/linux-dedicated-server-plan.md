@@ -195,6 +195,17 @@ In priority order.
    override to resolve in the ordered item table. Two repeated overrides that
    the baseline accepted through a flat catalog both blocked import when the
    matching row belonged to an unrelated table (N-045, F-1391).
+   Native schema-3 and schema-10 publication refused authored inputs that
+   would be consumed by snapshot cleanup and preserved their bytes. With
+   matching bytes behind a sidecar symlink, schema 3 published its own
+   regular file and reopened generation one (N-046, F-1392).
+   On authored Linux fixtures, the inert, owner and scalar-owner commands
+   accepted dry runs and refused publication when an explicit declaration
+   resolved to the managed manifest. Source bytes and destination entries
+   stayed intact. All 61 tests passed across seven native CLI targets.
+   The native generation-name check constructed the expected lookup number
+   with an intervening Unicode character in the authored unit test. The
+   filesystem did not support case folding (F-1394, F-1396).
    All-or-nothing import also needs overrides, native owner and subclass bindings, and
    coordinates. Publication stays closed (F-660). See the
    [procedures](runbooks/authored-worlds.md) and costs F-926.

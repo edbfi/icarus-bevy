@@ -334,24 +334,355 @@ fn server_bounded(root: &Path, args: &[&std::ffi::OsStr]) -> Output {
     child.0.take().unwrap().wait_with_output().unwrap()
 }
 
+fn preserve_bounded(root: &Path, source: &Path, world: &Path) -> Output {
+    server_bounded(
+        root,
+        &[
+            "preserve-save".as_ref(),
+            "--source".as_ref(),
+            source.as_os_str(),
+            "--data-dir".as_ref(),
+            world.as_os_str(),
+        ],
+    )
+}
+
+#[test]
+fn source_preservation_refuses_managed_names_before_creating_a_store() {
+    let bytes = authored_envelope();
+    let sidecar = format!("preserved-{}.bin", "0".repeat(64));
+    for (name, through_links) in [
+        (".snapshot-write-authored-input", false),
+        (sidecar.as_str(), false),
+        (".snapshot-write-authored-input", true),
+        ("manifest.json", true),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let world = root.join("world");
+        fs::create_dir(&world).unwrap();
+        let managed = world.join(name);
+        if name == "manifest.json" {
+            let ordinary = root.join("authored.json");
+            fs::write(&ordinary, &bytes).unwrap();
+            symlink("../authored.json", &managed).unwrap();
+        } else {
+            fs::write(&managed, &bytes).unwrap();
+        }
+        let source = if through_links {
+            symlink(Path::new("world").join(name), root.join("source-target")).unwrap();
+            symlink("source-target", root.join("source.json")).unwrap();
+            root.join("source.json")
+        } else {
+            managed.clone()
+        };
+        let before = inventory(&world);
+
+        let output = preserve_bounded(root, &source, &world);
+        let input_preserved = fs::read(&source).is_ok_and(|actual| actual == bytes);
+        let store_unchanged = inventory(&world) == before;
+
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "input_preserved={input_preserved}, store_unchanged={store_unchanged}"
+        );
+        assert!(output.stdout.is_empty());
+        let fatal: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(fatal["event"], "fatal");
+        let error = fatal["error"].as_str().unwrap();
+        assert!(
+            error.contains("publication input overlaps managed snapshot store files"),
+            "{error}"
+        );
+        for private in [MARKER, name, "source-target", root.to_str().unwrap()] {
+            assert!(!error.contains(private));
+        }
+        assert!(input_preserved);
+        assert!(store_unchanged);
+        if through_links {
+            assert_eq!(fs::read_link(&source).unwrap(), Path::new("source-target"));
+            assert_eq!(
+                fs::read_link(root.join("source-target")).unwrap(),
+                Path::new("world").join(name)
+            );
+        }
+    }
+}
+
+#[test]
+fn source_preservation_accepts_ordinary_sources_and_safe_aliases() {
+    use icarus_bevy::persistence::SnapshotStore;
+
+    let bytes = authored_envelope();
+    for route in [
+        "sibling",
+        "symlink",
+        "external_hard_link",
+        "sibling_hard_link",
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let world = root.join("world");
+        fs::create_dir(&world).unwrap();
+        let sibling = world.join("authored.json");
+        let alias = root.join("source.json");
+        let source = match route {
+            "sibling" => {
+                fs::write(&sibling, &bytes).unwrap();
+                sibling
+            }
+            "symlink" => {
+                fs::write(&sibling, &bytes).unwrap();
+                symlink("world/authored.json", &alias).unwrap();
+                alias
+            }
+            "external_hard_link" => {
+                let stale = world.join(".snapshot-write-authored-input");
+                fs::write(&stale, &bytes).unwrap();
+                fs::hard_link(&stale, &alias).unwrap();
+                alias
+            }
+            "sibling_hard_link" => {
+                let stale = world.join(".snapshot-write-authored-input");
+                fs::write(&stale, &bytes).unwrap();
+                fs::hard_link(&stale, &sibling).unwrap();
+                sibling
+            }
+            _ => unreachable!(),
+        };
+
+        let output = preserve_bounded(root, &source, &world);
+
+        assert!(output.status.success(), "{route}: {:?}", output.stderr);
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["event"], "preserved_world_created");
+        assert_eq!(report["world_imported"], false);
+        assert_eq!(fs::read(&source).unwrap(), bytes);
+        if route == "symlink" {
+            assert_eq!(
+                fs::read_link(&source).unwrap(),
+                Path::new("world/authored.json")
+            );
+            fs::remove_file(world.join("authored.json")).unwrap();
+        }
+        if matches!(route, "external_hard_link" | "sibling_hard_link") {
+            assert!(!world.join(".snapshot-write-authored-input").exists());
+        }
+        fs::remove_file(&source).unwrap();
+        let loaded = SnapshotStore::open_existing(&world)
+            .unwrap()
+            .load()
+            .unwrap()
+            .unwrap();
+        assert_eq!(loaded.selected_generation, 1);
+        assert_eq!(loaded.snapshot.schema_version, 3);
+        assert!(loaded.snapshot.preserved_prospect.is_some());
+    }
+}
+
+#[test]
+fn source_preservation_accepts_missing_destination_and_replaces_stale_sidecar_link() {
+    use icarus_bevy::{persistence::SnapshotStore, preservation::is_sidecar_name};
+
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let source = root.join("authored.json");
+    let bytes = authored_envelope();
+    fs::write(&source, &bytes).unwrap();
+    let new_parent = root.join("new");
+    let new_world = new_parent.join("world");
+    assert!(!new_parent.exists());
+    let output = preserve_bounded(root, &source, &new_world);
+    assert!(output.status.success(), "{:?}", output.stderr);
+    assert_eq!(fs::read(&source).unwrap(), bytes);
+
+    let sidecar = fs::read_dir(&new_world)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .find(|name| is_sidecar_name(&name.to_string_lossy()))
+        .unwrap();
+    let sidecar_bytes = fs::read(new_world.join(&sidecar)).unwrap();
+    let target = root.join("unrelated.txt");
+    fs::write(&target, &sidecar_bytes).unwrap();
+    for kind in ["symlink", "hardlink"] {
+        let world = root.join(kind);
+        fs::create_dir(&world).unwrap();
+        let stale = world.join(&sidecar);
+        if kind == "symlink" {
+            symlink("../unrelated.txt", &stale).unwrap();
+        } else {
+            fs::hard_link(&target, &stale).unwrap();
+        }
+        let output = preserve_bounded(root, &source, &world);
+        assert!(output.status.success(), "{:?}", output.stderr);
+        assert_eq!(fs::read(&source).unwrap(), bytes);
+        assert_eq!(fs::read(&target).unwrap(), sidecar_bytes);
+        let published = fs::symlink_metadata(&stale).unwrap();
+        assert!(published.is_file());
+        assert_ne!(published.ino(), target.metadata().unwrap().ino());
+        assert_eq!(fs::read(&stale).unwrap(), sidecar_bytes);
+        let loaded = SnapshotStore::open_existing(&world)
+            .unwrap()
+            .load()
+            .unwrap()
+            .unwrap();
+        assert_eq!(loaded.selected_generation, 1);
+        assert_eq!(loaded.snapshot.schema_version, 3);
+    }
+
+    for directory_input in [false, true] {
+        let world = root.join(format!("input-dependency-{directory_input}"));
+        fs::create_dir(&world).unwrap();
+        let output_name = world.join(&sidecar);
+        let input = if directory_input {
+            fs::create_dir(&output_name).unwrap();
+            let input = output_name.join("authored.json");
+            fs::write(&input, &bytes).unwrap();
+            input
+        } else {
+            symlink(&source, &output_name).unwrap();
+            output_name.clone()
+        };
+        let refused = preserve_bounded(root, &input, &world);
+        assert_eq!(refused.status.code(), Some(1));
+        let fatal: Value = serde_json::from_slice(&refused.stderr).unwrap();
+        assert_eq!(
+            fatal["error"],
+            "publication input overlaps managed snapshot store files"
+        );
+        assert_eq!(fs::read(&input).unwrap(), bytes);
+        assert_eq!(fs::read_dir(&world).unwrap().count(), 1);
+        if directory_input {
+            assert_eq!(fs::read_dir(output_name).unwrap().count(), 1);
+        } else {
+            assert_eq!(fs::read_link(output_name).unwrap(), source);
+        }
+    }
+}
+
+#[test]
+fn source_preservation_refuses_ambiguous_creation_paths_without_writes() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let source = root.join("authored.json");
+    let bytes = authored_envelope();
+    fs::write(&source, &bytes).unwrap();
+    let existing = root.join("existing");
+    fs::create_dir(&existing).unwrap();
+    symlink("missing-target", existing.join("dangling")).unwrap();
+    let before = inventory(&existing);
+
+    for path in ["missing/../world", "dangling/world"] {
+        let output = preserve_bounded(root, &source, &existing.join(path));
+
+        assert_eq!(output.status.code(), Some(1), "{:?}", output.stderr);
+        assert!(output.stdout.is_empty());
+        let fatal: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(fatal["event"], "fatal");
+        let error = fatal["error"].as_str().unwrap();
+        assert_eq!(error, "publication destination creation path is ambiguous");
+        assert_eq!(inventory(&existing), before);
+        assert_eq!(fs::read(&source).unwrap(), bytes);
+    }
+}
+
+#[test]
+fn source_preservation_refuses_existing_store_controls_before_writing() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let source = root.join("authored.json");
+    let bytes = authored_envelope();
+    fs::write(&source, &bytes).unwrap();
+    let target = root.join("absent-target");
+    for (name, link) in [
+        ("manifest.json", false),
+        ("server.lock", true),
+        ("manifest.json", true),
+    ] {
+        let world = root.join(format!("controls-{name}-{link}"));
+        fs::create_dir(&world).unwrap();
+        let control = world.join(name);
+        let expected = if link {
+            symlink(&target, &control).unwrap();
+            if name == "manifest.json" {
+                fs::write(world.join("server.lock"), []).unwrap();
+            }
+            "publication destination has a managed symbolic link"
+        } else {
+            fs::write(&control, b"existing manifest").unwrap();
+            "destination already contains a world; refusing to overwrite it"
+        };
+        let before = inventory(&world);
+        let refused = preserve_bounded(root, &source, &world);
+        assert_eq!(refused.status.code(), Some(1));
+        let fatal: Value = serde_json::from_slice(&refused.stderr).unwrap();
+        assert_eq!(fatal["error"], expected);
+        assert_eq!(inventory(&world), before);
+        assert!(!target.exists());
+        assert_eq!(fs::read(&source).unwrap(), bytes);
+    }
+}
+
+#[test]
+fn source_preservation_uses_the_directory_lookup_for_later_generation_names() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let source = root.join("authored.json");
+    let bytes = authored_envelope();
+    fs::write(&source, &bytes).unwrap();
+    let world = root.join("world");
+    fs::create_dir(&world).unwrap();
+    let other = world.join("SNAPSHOT-27.JSON");
+    fs::write(&other, b"existing entry").unwrap();
+    let aliases_generation = world.join("snapshot-27.json").try_exists().unwrap();
+    let before = inventory(&world);
+
+    let output = preserve_bounded(root, &source, &world);
+    if aliases_generation {
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(inventory(&world), before);
+    } else {
+        assert!(output.status.success(), "{:?}", output.stderr);
+    }
+    assert_eq!(fs::read(other).unwrap(), b"existing entry");
+    assert_eq!(fs::read(source).unwrap(), bytes);
+}
+
+#[test]
+fn source_preservation_orphan_generation_refusal_leaves_store_unmodified() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let source = root.join("authored.json");
+    let bytes = authored_envelope();
+    fs::write(&source, &bytes).unwrap();
+    let world = root.join("world");
+    fs::create_dir(&world).unwrap();
+    fs::write(world.join("snapshot-2.json"), b"orphan generation").unwrap();
+    let before = inventory(&world);
+
+    let output = preserve_bounded(root, &source, &world);
+
+    assert_eq!(output.status.code(), Some(1), "{:?}", output.stderr);
+    assert!(output.stdout.is_empty());
+    let fatal: Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(fatal["event"], "fatal");
+    let error = fatal["error"].as_str().unwrap();
+    assert!(
+        error.contains("manifest missing with existing snapshots"),
+        "{error}"
+    );
+    assert_eq!(inventory(&world), before);
+    assert_eq!(fs::read(&source).unwrap(), bytes);
+}
+
 #[test]
 fn preserve_save_seeds_a_new_world_that_runs_and_never_overwrites() {
     let directory = tempfile::tempdir().unwrap();
     let source = directory.path().join("authored.json");
     fs::write(&source, authored_envelope()).unwrap();
     let world = directory.path().join("world");
-    let preserve = |root: &Path| {
-        server_bounded(
-            root,
-            &[
-                "preserve-save".as_ref(),
-                "--source".as_ref(),
-                source.as_os_str(),
-                "--data-dir".as_ref(),
-                world.as_os_str(),
-            ],
-        )
-    };
+    let preserve = |root: &Path| preserve_bounded(root, &source, &world);
     let output = preserve(directory.path());
     assert!(output.status.success(), "{:?}", output.stderr);
     assert!(!String::from_utf8_lossy(&output.stdout).contains(MARKER));
