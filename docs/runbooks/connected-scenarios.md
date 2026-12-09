@@ -54,13 +54,15 @@ For the independent server, see the [protected native entry trial](protected-nat
 ### Olympus placement observations
 
 Start with existing offline evidence for the two standing spots in the
-REL-3.0.39 Olympus trial (F-1402, U-038). If more in-game observations are
+REL-3.0.39 Olympus trial (F-1402, M-1994 to M-1996, M-1999, U-038).
+If more in-game observations are
 needed, obtain separate current authorization and follow the
 [connected-run gates](../gates.md#before-any-original-server-or-client-run).
 The earlier trial ended with placement incomplete (F-1402).
 
-The owner can recall the control they used and describe each spot. For an
-authorized observation, confirm the map, prospect and pinned client build
+Ask the owner to describe each spot and, if they remember it, the control they
+used. Record their recollection privately. For an authorized observation,
+confirm the map, prospect and pinned client build
 `27051540`. Record the actual menu path, control label or key, and whether it
 copies the location. The Escape-menu copy button documented in REF-038 was
 for build `15834284`. Its presence and the source of the two readings on the
@@ -80,13 +82,13 @@ To qualify the readings, cite evidence binding the control's coordinate source
 on the pinned build to the selected map. Record how its axis order and
 directions, units, origin and height reference map to native Unreal X/Y/Z in
 centimetres with Z up. Preserve the reference or conversion used, including
-what the reported height measures relative to the pawn and terrain. A control
-recollection and two distinct triplets document the observations. Establish the
-mapping and origin with evidence such as documentation for the pinned coordinate
-source or independently anchored measurements. For each historical reading,
-show how its surface and clearance evidence identifies that same standing spot
-in the saved Olympus world. Leave spawn selection pending
-if any frame element or clear ground at either spot remains unverified (U-038).
+what the reported height measures relative to the pawn and terrain. Establish
+the mapping with documentation for that coordinate source on the pin or with
+independently anchored measurements. Before converting either historical
+reading, show that it came from that source and that the surface and clearance
+evidence identifies the same standing spot in the saved Olympus world. These
+links and the coordinate frame remain unverified for the two reported readings
+(F-1402). Leave spawn selection pending until both spots qualify (U-038).
 
 ### Fresh prospect
 
