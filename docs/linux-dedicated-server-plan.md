@@ -243,9 +243,11 @@ In priority order.
    The native generation-name check constructed the expected lookup number
    with an intervening Unicode character in the authored unit test. The
    filesystem did not support case folding (F-1394, F-1396).
-   On an authored sparse save, the normal import dry run linked source recorders
-   0, 2 and 3 to native placement IDs 3, 1 and 2. A repeated observation kept
-   its ID. Conflicting identities and a wrong placement class withheld the
+   On the mixed authored sparse save, the import dry run linked source
+   recorders 0 and 2 to native placement IDs 3 and 1. It withheld recorder 3
+   because its policy was unsupported. In the all-eligible variant, recorder 3
+   linked to placement 2. A repeat at recorder 4 linked to placement 3.
+   Conflicting identities and a wrong placement class withheld the
    affected links. A stale catalog yielded no links. The publication request
    left the destination intact (F-1408).
    All-or-nothing import still needs overrides, source-backed owner and subclass bindings, and
