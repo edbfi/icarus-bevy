@@ -56,6 +56,7 @@ fn post_pawn_peer(config: PacketLabConfig) -> PeerEntry {
         auth_identity: None,
         auth_accepted: false,
         auth_ticket_digest: None,
+        auth_ticket_expires_at: None,
         pawn_character_state: None,
         pawn_temperature: None,
         pawn_temperature_tick: None,

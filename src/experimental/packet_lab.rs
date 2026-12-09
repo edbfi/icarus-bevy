@@ -395,6 +395,7 @@ pub struct ReceiveSummary {
 pub struct PeerReceive {
     summary: ReceiveSummary,
     control_close_reason: Option<u32>,
+    orderly_control_close_delivered: bool,
     messages: Vec<Decoded>,
     actor_bunches: Vec<Bunch>,
     unreliable_actor_bunches: Vec<Bunch>,
@@ -418,6 +419,11 @@ impl PeerReceive {
     /// First decoded control-channel close reason in this accepted datagram.
     pub(crate) fn control_close_reason(&self) -> Option<u32> {
         self.control_close_reason
+    }
+
+    /// An empty, ordinary close on the control channel passed reliable delivery.
+    pub(crate) fn orderly_control_close_delivered(&self) -> bool {
+        self.orderly_control_close_delivered
     }
 
     /// Delivered messages in delivery order, matching `summary().delivered`.
@@ -457,7 +463,12 @@ struct StagedControl {
     reliable_raw: Option<u32>,
     close: bool,
     close_reason: Option<u32>,
+    batch: ControlBatch,
+}
+
+struct ControlBatch {
     messages: Vec<Decoded>,
+    orderly_close: bool,
 }
 
 struct ActorPartial {
@@ -476,7 +487,7 @@ pub struct LabPeer {
     sequencer: PacketSequencer,
     /// Incoming payloads are delivered message batches; an outgoing payload is
     /// the one sent message, retained for resend until acked.
-    control: ReliableChannel<Vec<Decoded>>,
+    control: ReliableChannel<ControlBatch>,
     /// Actor channels this peer opened, by channel index: their reliable
     /// wire bunches, retained unchanged for resend until acked.
     actors: BTreeMap<u32, ReliableChannel<Bunch>>,
@@ -782,7 +793,16 @@ impl LabPeer {
                 reliable_raw: header.reliable_sequence_raw,
                 close: header.close,
                 close_reason: header.close_reason,
-                messages,
+                batch: ControlBatch {
+                    orderly_close: header.control
+                        && header.close
+                        && !header.open
+                        && header.channel_index == self.config.control_channel_index
+                        && header.close_reason
+                            == Some(super::packet::ChannelCloseReason::Destroyed.as_raw())
+                        && messages.is_empty(),
+                    messages,
+                },
             });
         }
         Ok(staged)
@@ -844,6 +864,7 @@ impl LabPeer {
             return Ok(PeerReceive {
                 summary,
                 control_close_reason: None,
+                orderly_control_close_delivered: false,
                 messages: Vec::new(),
                 actor_bunches: Vec::new(),
                 unreliable_actor_bunches: Vec::new(),
@@ -911,7 +932,8 @@ impl LabPeer {
             self.ring_probe = None;
         }
         let delivered = self.deliver(staged, &mut summary);
-        let (messages, control_close_reason) = self.fail_on_error(delivered)?;
+        let (messages, control_close_reason, orderly_control_close_delivered) =
+            self.fail_on_error(delivered)?;
         let (actor_bunches, unreliable_actor_bunches, actors_accepted) = self.deliver_actors(
             bunches,
             &mut summary,
@@ -926,6 +948,7 @@ impl LabPeer {
         Ok(PeerReceive {
             summary,
             control_close_reason,
+            orderly_control_close_delivered: actors_accepted && orderly_control_close_delivered,
             messages,
             actor_bunches,
             unreliable_actor_bunches,
@@ -1136,30 +1159,32 @@ impl LabPeer {
         &mut self,
         staged: Vec<StagedControl>,
         summary: &mut ReceiveSummary,
-    ) -> Result<(Vec<Decoded>, Option<u32>)> {
+    ) -> Result<(Vec<Decoded>, Option<u32>, bool)> {
         let mut messages = Vec::new();
         let mut close_reason = None;
+        let mut orderly_control_close_delivered = false;
         for bunch in staged {
             summary.control_close_seen |= bunch.close;
             close_reason = close_reason.or(bunch.close_reason);
             let Some(raw) = bunch.reliable_raw else {
                 // Unreliable control bunches are processed on arrival (F-537).
-                self.inspect_delivered_batch(&bunch.messages);
-                messages.extend(bunch.messages);
+                self.inspect_delivered_batch(&bunch.batch.messages);
+                messages.extend(bunch.batch.messages);
                 continue;
             };
-            match self.control.receive_reliable(raw, bunch.messages)? {
+            match self.control.receive_reliable(raw, bunch.batch)? {
                 ReliableReceive::Delivered(batches) => {
                     for batch in batches {
-                        self.inspect_delivered_batch(&batch);
-                        messages.extend(batch);
+                        orderly_control_close_delivered |= batch.orderly_close;
+                        self.inspect_delivered_batch(&batch.messages);
+                        messages.extend(batch.messages);
                     }
                 }
                 ReliableReceive::Queued => {}
                 ReliableReceive::Duplicate => summary.duplicate_reliable += 1,
             }
         }
-        Ok((messages, close_reason))
+        Ok((messages, close_reason, orderly_control_close_delivered))
     }
 
     fn inspect_delivered_batch(&mut self, batch: &[Decoded]) {
@@ -1912,7 +1937,10 @@ impl LabPeer {
                         .iter()
                         .find(|bunch| bunch.reliable_sequence == sequence);
                     if let Some(bunch) = retained {
-                        resends.push((*entry, self.reliable_bunch(sequence, &bunch.payload)?));
+                        resends.push((
+                            *entry,
+                            self.reliable_bunch(sequence, &bunch.payload.messages)?,
+                        ));
                     }
                 }
                 Resend::Actor(index, sequence) => {
@@ -2044,7 +2072,13 @@ impl LabPeer {
         ensure!(committed == packet_id, "committed packet ID mismatch");
         self.record_resends(packet_id, resends)?;
         if let Some((sequence, _, payload, close_reason)) = new {
-            let assigned = self.control.send_reliable(packet_id, payload)?;
+            let assigned = self.control.send_reliable(
+                packet_id,
+                ControlBatch {
+                    messages: payload,
+                    orderly_close: false,
+                },
+            )?;
             ensure!(assigned == sequence, "outgoing reliable sequence mismatch");
             if let Some(reason) = close_reason {
                 self.control_close = Some((sequence, reason));
@@ -2230,6 +2264,49 @@ mod actor_partial_budget_tests {
             + reasons.unsupported_header
             + reasons.partial_policy
             + reasons.partial_reassembly
+    }
+
+    #[test]
+    fn orderly_close_signal_requires_an_acknowledged_packet() {
+        let config = PacketLabConfig::new(LIMITS);
+        for (actor_baseline, accepted) in [(0, true), (u32::MAX, false)] {
+            let mut peer = LabPeer::from_cookie(&[0; COOKIE_BYTES], config).unwrap();
+            // The same ordinary input encounters either a fresh actor channel
+            // or an exhausted receive counter in this in-memory fixture.
+            peer.actors
+                .insert(1, ReliableChannel::new(actor_baseline, 0));
+            let close = peer
+                .control_bunch(
+                    1,
+                    &[],
+                    Some(super::super::packet::ChannelCloseReason::Destroyed.as_raw()),
+                )
+                .unwrap();
+            let mut actor = part(1, false, false, 1);
+            actor.header.partial = false;
+            actor.header.channel_name = Some(Name::Hardcoded(ACTOR_CHANNEL_NAME_INDEX));
+            let client = PacketSequencer::new(0, 0, 16).unwrap();
+            let bytes = write_packet(
+                &Packet {
+                    magic: 0,
+                    header: client.header().unwrap(),
+                    info: None,
+                    bunches: vec![close, actor],
+                },
+                &config.packet,
+            )
+            .unwrap();
+            let received = peer.receive(&bytes).unwrap();
+            assert!(received.summary().control_close_seen);
+            assert_eq!(
+                received
+                    .summary()
+                    .actor_bunch_drop_reasons
+                    .reliable_queue_refusal,
+                u64::from(!accepted)
+            );
+            assert_eq!(received.orderly_control_close_delivered(), accepted);
+        }
     }
 
     #[test]
