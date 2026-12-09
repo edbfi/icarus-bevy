@@ -2623,6 +2623,15 @@ const TEMPORARY_PREFIX: &str = ".snapshot-write-";
 
 fn ensure_no_orphan_generations(root: &Path) -> Result<()> {
     // A stranded sidecar alone references nothing and is not a world.
+    let check_writer_path = |number| match root.join(generation_filename(number)).symlink_metadata()
+    {
+        Ok(_) => {
+            anyhow::bail!("manifest missing with existing snapshots; manual recovery required")
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    };
+    check_writer_path(1)?;
     for entry in fs::read_dir(root)? {
         let name = entry?.file_name();
         let name = name.to_string_lossy();
@@ -2632,20 +2641,24 @@ fn ensure_no_orphan_generations(root: &Path) -> Result<()> {
         );
         // Case folding is a property of the directory. Ask it whether the
         // writer name for this number exists, even for later generations.
-        if let Some((stem, _)) = name.rsplit_once('.')
-            && let Some((_, digits)) = stem.rsplit_once('-')
-            && let Ok(number) = digits.parse::<u64>()
-        {
-            match root.join(generation_filename(number)).symlink_metadata() {
-                Ok(_) => anyhow::bail!(
-                    "manifest missing with existing snapshots; manual recovery required"
-                ),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error.into()),
-            }
+        if let Some(number) = candidate_generation(&name) {
+            check_writer_path(number)?;
         }
     }
     Ok(())
+}
+
+fn candidate_generation(name: &str) -> Option<u64> {
+    let (stem, _) = name.rsplit_once('.')?;
+    let (_, digits) = stem.rsplit_once('-')?;
+    // Filesystem lookup can ignore Unicode characters between ASCII digits.
+    // This number selects a lookup only. The directory decides whether it exists.
+    digits
+        .chars()
+        .filter(char::is_ascii)
+        .collect::<String>()
+        .parse()
+        .ok()
 }
 
 fn generation_filename(number: u64) -> String {
@@ -3055,6 +3068,17 @@ mod worker_failure_tests {
 #[cfg(test)]
 mod publication_tests {
     use super::*;
+
+    #[test]
+    fn generation_lookup_candidates_preserve_ascii_digits() {
+        assert_eq!(candidate_generation("example-27.json"), Some(27));
+        assert_eq!(candidate_generation("example-2\u{ad}7.json"), Some(27));
+        assert_eq!(candidate_generation("example-2x7.json"), None);
+        assert_eq!(
+            candidate_generation("example-18446744073709551616.json"),
+            None
+        );
+    }
 
     fn snapshot(tick: u64) -> WorldSnapshot {
         WorldSnapshot {
