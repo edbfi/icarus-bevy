@@ -243,9 +243,16 @@ or publication; no official schema/handler proof (F-735, F-897).
 
 `create-c001-scalar-owner-fixture --contracts FILE`, binding mode
 `c001_authored_scalar_owners_v1`, adds two single-record arrays with exact
-UTF-16 array/element-tag/record-type/value-field/source-variable names. Require
-`VariableName: NameProperty`, canonical Bool/I32; unknown fields (even empty
-arrays), wrong headers/types, duplicates or incomplete coverage reject all.
+UTF-16 array/element-tag/record-type/value-field/source-variable names. Each
+retained recorder requires one binding, `VariableName: NameProperty` and
+canonical Bool/I32. Unknown fields in a retained component (even empty arrays),
+wrong headers or types, duplicates, and incomplete bindings reject the fixture.
+The adapter checks both wrapper fields and the class-string encoding even for
+recorders dropped by staging. It preserves their component bytes in the full
+source payload. Reopening restages that payload and verifies each retained
+owner’s original recorder index. The inspection counts every source recorder,
+including dropped ones. Bindings and slots count retained owners. Live owners
+count the occupied slots.
 
 Used classes bind `recompute_use_availability_v1`, positive `authored_max`,
 exactly `enabled: Bool`, `remaining_uses: I32` in `0..=authored_max`. Saved
@@ -254,9 +261,10 @@ pairs replace defaults/placement overrides on attachment/spawn/replacement.
 `set_enabled` sets, `scalar_owner_state` queries; distinct in-memory actions, no
 retry/durable ack. Availability derives from variables; its authored callback
 stages before mutation. RepNotify stays unqualified. Generic edits preserve
-scalars; explicit restore supplies complete pairs. Schema 9 stores
-contract/binding IDs/provenance and reloads availability without initial replay;
-relationships compose.
+scalars; explicit restore supplies complete pairs. Schema 9 stores contract and
+binding IDs and provenance. On reload, it derives availability from the
+current values without reapplying the initial scalar assignments. Relationships
+compose.
 
 ## Authored inventory owners
 

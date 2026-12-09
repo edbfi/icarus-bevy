@@ -1,10 +1,10 @@
 //! Strict authored scalar-owner source adaptation and immutable provenance.
 use crate::{
     experimental::{
-        archive::{ByteOrder, decode_string, encode_string},
+        archive::{ByteOrder, decode_string},
         component::MAX_BOUNDED_COMPONENT_BYTES,
         recorders::{
-            StagedRecorderDecision, StagedRootValues, read_recorders,
+            MAX_RECORDERS, StagedRecorderDecision, StagedRootValues, read_recorders,
             stage_prospect_save_state_with_root_values,
         },
         restore_rules::OwnerResolvePolicy,
@@ -15,8 +15,8 @@ use crate::{
     native_import::{
         AuthoredCoordinatesV1, C001RootPresence, SemanticImportCategory, SemanticImportError,
         c001_source::{
-            C001SourceProfile, SourceOwner, SourceScalarOwner, source_scalar_owner, validate_root,
-            validate_source_headers, validate_wrapper,
+            C001SourceProfile, SourceOwner, SourceScalarOwner, canonical_source_string,
+            source_scalar_owner, validate_root, validate_source_headers, validate_wrapper,
         },
     },
     native_lifecycle::{
@@ -523,7 +523,7 @@ impl C001ScalarOwnerImportMetadataV1 {
                     && ids.insert(resolved.id)
                     && indices.insert(resolved.binding_index)
                     && sources.insert(resolved.source_index)
-                    && resolved.source_index < (self.resolved.len() as u32)
+                    && resolved.source_index < MAX_RECORDERS as u32
                     && slot.placement == owner.native_placement
                     && slot.owner_name == owner.native_owner_name
                     && slot.recorder_kind == RecorderKind::SpatialStateV1
@@ -566,7 +566,9 @@ impl C001ScalarOwnerImportMetadataV1 {
             .map_err(|_| anyhow::anyhow!("scalar source reconstruction invalid"))?;
         let roots = read_root(&payload, PROFILE)
             .map_err(|_| anyhow::anyhow!("scalar source root invalid"))?;
-        let (_, root, decisions) = stage_prospect_save_state_with_root_values(
+        // Restage the full payload so only the exact retained source ordinals
+        // can satisfy the unique metadata entries checked above.
+        let (staged, root, decisions) = stage_prospect_save_state_with_root_values(
             &roots.tags,
             PROFILE,
             MAX_BOUNDED_COMPONENT_BYTES,
@@ -580,8 +582,8 @@ impl C001ScalarOwnerImportMetadataV1 {
         let records = read_recorders(&roots.tags, PROFILE)
             .map_err(|_| anyhow::anyhow!("scalar source recorders invalid"))?;
         ensure!(
-            records.records().len() == self.resolved.len()
-                && decisions.len() == self.resolved.len(),
+            records.records().len() == decisions.len()
+                && staged.retained_recorder_count == self.resolved.len(),
             "scalar source coverage mismatch"
         );
         let by_index: BTreeMap<_, _> = self
@@ -590,25 +592,27 @@ impl C001ScalarOwnerImportMetadataV1 {
             .map(|r| (r.source_index as usize, r))
             .collect();
         let mut commands = Vec::with_capacity(self.resolved.len());
-        for (index, record) in records.records().iter().enumerate() {
+        for (index, (record, decision)) in records.records().iter().zip(&decisions).enumerate() {
             let class = decode_string(record.class_value, ByteOrder::Little)
                 .map_err(|_| anyhow::anyhow!("scalar source class invalid"))?;
             ensure!(
                 class.consumed == record.class_value.len()
-                    && exact(&class.units, C001)
-                    && encode_string(&class.units, ByteOrder::Little)
-                        .is_ok_and(|v| v == record.class_value),
+                    && canonical_source_string(record.class_value, &class.units),
                 "scalar source class unsupported"
             );
             validate_wrapper(record.record, index)
                 .map_err(|_| anyhow::anyhow!("scalar source wrapper invalid"))?;
+            if !decision.retained {
+                continue;
+            }
+            ensure!(exact(&class.units, C001), "scalar source class unsupported");
             let source = source_scalar_owner(record.binary_data, index, &bindings.layout)
                 .map_err(|_| anyhow::anyhow!("scalar source component invalid"))?;
             let resolved = by_index
                 .get(&index)
-                .context("scalar source ordinal missing")?;
+                .context("scalar retained source ordinal missing")?;
             ensure!(
-                decision_policy(&decisions[index], &source.owner)? == resolved.source_policy,
+                decision_policy(decision, &source.owner)? == resolved.source_policy,
                 "scalar source policy mismatch"
             );
             commands.push(recorder(
@@ -850,7 +854,7 @@ pub fn prepare_c001_scalar_owner_import(
         .and_then(|()| names.check(&root.prospect_info().prospect_id, true))
         .and_then(|()| names.check(&root.prospect_info().lobby_name, false))
         .map_err(|_| fail("c001_scalar_owners.names", Limit))?;
-    let count = candidate.recorders().len();
+    let count = candidate.staged().retained_recorder_count;
     if count == 0 || count > MAX_NATIVE_PLACEMENTS {
         return Err(fail("c001_scalar_owners.recorders", Limit));
     }
@@ -878,9 +882,26 @@ pub fn prepare_c001_scalar_owner_import(
     let mut resolved = Vec::with_capacity(count);
     let mut commands = Vec::with_capacity(count);
     let (mut paths, mut guids) = (BTreeSet::new(), BTreeSet::new());
-    for (index, record) in candidate.recorders().iter().enumerate() {
+    for record in candidate.recorders() {
+        let index = record.source_index();
         let fail_at = |field, category| error(Some(index), field, category);
-        if record.source_index() != index || !exact(record.class_units(), C001) {
+        if !candidate
+            .recorder_class_encoding(index)
+            .is_some_and(|encoded| canonical_source_string(encoded, record.class_units()))
+        {
+            return Err(fail_at("c001_scalar_owners.class", Unsupported));
+        }
+        validate_wrapper(
+            candidate
+                .recorder_bytes(index)
+                .ok_or_else(|| fail_at("c001_scalar_owners.recorder", Validation))?,
+            index,
+        )
+        .map_err(source_error)?;
+        if !record.decision().retained {
+            continue;
+        }
+        if !exact(record.class_units(), C001) {
             return Err(fail_at("c001_scalar_owners.class", Unsupported));
         }
         let (_, summary) = record
@@ -890,13 +911,6 @@ pub fn prepare_c001_scalar_owner_import(
         if summary.uninterpreted != 0 {
             return Err(fail_at("c001_scalar_owners.typing", Unsupported));
         }
-        validate_wrapper(
-            candidate
-                .recorder_bytes(index)
-                .ok_or_else(|| fail_at("c001_scalar_owners.recorder", Validation))?,
-            index,
-        )
-        .map_err(source_error)?;
         let source = source_scalar_owner(
             candidate
                 .recorder_binary_data(index)
@@ -984,7 +998,7 @@ pub fn prepare_c001_scalar_owner_import(
         .map_err(|_| fail("c001_scalar_owners.declarations", Binding))?;
     let inspection = C001ScalarOwnerInspection {
         owners: C001OwnerInspection {
-            recorders: count,
+            recorders: candidate.recorders().len(),
             bindings: count,
             slots: count,
             live_owners: count,

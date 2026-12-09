@@ -192,7 +192,14 @@ In priority order.
    package input and preserved the save and destination (F-1364). An authored
    schema-10 fixture preserved one owner with zero inventory recipes alongside
    two inventory-bearing owners through autosave and reload. An owner missing
-   a required inventory was rejected before publication (N-042, F-1370). On authored input,
+   a required inventory was rejected before publication (N-042, F-1370).
+   The earlier native executable refused an authored sparse schema-9 scalar-owner
+   fixture. The revised executable published that input and its dense control.
+   Both kept the same three native actor IDs and their Boolean and integer
+   values through two source-free starts, reaching generation 3 at tick 2.
+   The sparse store retained source ordinals 0, 2 and 3 and the full source
+   payload, including the dropped record (F-1407).
+   On authored input,
    projected poses kept their original recorder indices across skipped records.
    A reopened schema-5 fixture matched both owners’ transforms by recorder
    index and native actor ID despite reversed placement order (F-1386).
