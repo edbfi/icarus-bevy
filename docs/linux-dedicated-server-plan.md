@@ -248,8 +248,13 @@ In priority order.
    because its policy was unsupported. In the all-eligible variant, recorder 3
    linked to placement 2. A repeat at recorder 4 linked to placement 3.
    Conflicting identities and a wrong placement class withheld the
-   affected links. A stale catalog yielded no links. The publication request
-   left the destination intact (F-1408).
+   affected links. A stale catalog yielded no links. The archived executable
+   at `f63d5cd0` ran without native target files and recorded format-2
+   coverage and write refusal (M-2029, M-2030). At `b4225689`, 117 focused
+   tests passed. Eight offline CLI runs used the sealed release executable
+   and authored inputs. The dry run without target files matched the archived
+   coverage report. The CLI refused publication and preserved the destination
+   (M-2033 to M-2038, F-1408).
    All-or-nothing import still needs overrides, source-backed owner and subclass bindings, and
    coordinates. Publication stays closed (F-660). See the
    [procedures](runbooks/authored-worlds.md) and costs F-926.
