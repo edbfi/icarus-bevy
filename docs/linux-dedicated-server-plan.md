@@ -93,6 +93,52 @@ In priority order.
    After both authored pak paths were removed, the fresh-player profile
    generator reproduced the complete recipe bytes and all five movement stat
    row positions from the installed catalog (F-1355).
+   Offline entry preflight accepted an authored hosted configuration using
+   installed rows with both UDP ports occupied. It rejected a damaged catalog
+   receipt, a missing prospect row and an incomplete entry plan before
+   opening world storage (F-1359). With authored installed rows, fresh hosted
+   entry and native checkpoints accepted recipes that omitted values used only
+   to restore legacy pawns. A loopback player recovered its bag counts and
+   weight after a catalog-only restart with an authored base inventory
+   (N-036, F-1362). The native installer verified the data package fetched
+   from the pinned public server build. Staging just its row projection and
+   receipt reproduced the fresh-player recipe generated with the package
+   present. Offline hosted preflight passed with the Olympus prospect and
+   no explicit spawn (F-1363). Authored native hosting reserves the game UDP
+   listener before starting the backend and hands that same socket to the
+   session (N-047, F-1393). With both loopback ports occupied, the production
+   CLI reported the game bind error first. With only the query port occupied,
+   the CLI reported the query bind error. The test rebound the game port
+   after the CLI exited. Neither failure published a generation (F-1395).
+   On the first protected reference trial, the official server requested a
+   fresh Olympus outpost but stayed in its lobby through the invitation cutoff.
+   The operator stopped the run before inviting the player (F-1374).
+   With networking disabled, the same official build loaded Olympus from a
+   disposable copy of a previously supplied save, saved its working copy and
+   returned to the lobby (F-1375). The protected saved-world trial also reached
+   Olympus. The local game-port check failed even though the world driver logged
+   a listener on UDP 17777. The operator stopped before inviting the player
+   (F-1376). The check began 0.87 seconds after the map loaded. In the
+   offline run, the server logged its empty-world startup 34.83 seconds
+   after the map loaded (F-1377). The same helper received a valid reply
+   from a project-authored responder on a local Docker port (M-1941).
+   The operator stopped the server-only trial during travel to Olympus after
+   the verifier interpreted the lobby network driver's shutdown as an engine exit.
+   The earlier offline run logged the same shutdown before Olympus loaded and
+   reported empty-server startup. The stopped server-only trial sent no game-port request
+   (F-1381).
+   In the next server-only run, the same checker started 1.30 seconds after
+   Olympus reported empty-server startup and 37.17 seconds after the map
+   loaded. It received a valid challenge on its one local attempt (F-1382).
+   In a later Olympus trial, the official server had a configured join password
+   and answered the local game-port check after empty startup. Local A2S reported
+   zero players, one slot, Direct mode, `L_s=1` and visibility 0. The public
+   Steam record matched the endpoint, app and server identity and reported
+   `password=0`. The invitation expired with zero accepted connections, login
+   requests, join requests or successful joins in the server log. Listing
+   visibility, reachability and the password prompt on the player's machine
+   remain unverified (F-1385).
+   A verified clear-ground spawn and stock-client entry remain open (U-038).
 2. Import U-045/U-025. Restoration remains unproven (F-766/F-916).
    On the 3.0.39 server build 27051353, one dispatch wrapper calls a helper
    that copies 24 bytes into a stack argument. On the modeled normal-return
@@ -101,24 +147,62 @@ In priority order.
    prefix of the continuation's tail target tests the field at offset 4 of the
    modeled destination for zero. The value-producing call uses a 24-byte slot
    stride on one path. Both exits of its final observed branch leave the
-   recorded span. The return value remains unknown (F-1354).
-   Follow both successors of the tail test, both exits of the value-call span
-   and the remaining opaque callees to determine the final argument values.
-   Establish branch feasibility, object identity, aliases, lifetimes,
-   remaining definitions, native element storage, the ABI and the comparator's
-   operands and receiver.
+   recorded span (F-1354). A follow-up traced those exits and both paths of
+   the tail test (F-1379). The tail returns zero if the second destination
+   field or the resolved slot address is zero, or if an index, field-equality
+   or flag check fails. Passing all checks returns the first 64-bit slot
+   value, which can itself be zero. On the below-bound path the separate
+   value call returns the slot's existing nonzero field at offset 16, the
+   candidate it successfully installs there, or the value observed when the
+   atomic compare-and-exchange fails. For signed candidates at or below 1,000,
+   reaching that exchange assumes both opaque calls return normally and
+   preserve registers according to the calling convention. On the modeled
+   non-null path, the row-writing helper stores the result at destination
+   offset 4 (F-1344). Both operations use the same static table fields.
+   Whether they select the same slot is open.
+   Trace the shared predicate and the removal entry to establish when the
+   pair is copied or resolved again, what the comparator receives, and
+   whether the runtime fields correspond to a saved identity. Branch
+   feasibility, aliases, lifetimes, element storage and the ABI remain open.
    Candidates F-920/F-927/F-929, the older list/base join F-1195 and lifecycle
    findings F-930/F-937/F-940/F-931 guide the remaining work. An authored
    schema-10 restore published owner and inventory changes in one native
-   generation. An exact retry kept that generation (F-1356). All-or-nothing
-   import also needs overrides, native owner and subclass bindings, and
+   generation. An exact retry kept that generation (F-1356). On authored actor
+   Boolean and integer variable records, the native planner accepted name-typed
+   identities and reported the recorder index for rejected string and integer
+   identities (N-035, F-1361). On an authored save, the import planner
+   resolved a row from a verified installed identity table. A row outside
+   the survey required an authored mapping. The planner refused direct
+   package input and preserved the save and destination (F-1364). An authored
+   schema-10 fixture preserved one owner with zero inventory recipes alongside
+   two inventory-bearing owners through autosave and reload. An owner missing
+   a required inventory was rejected before publication (N-042, F-1370). On authored input,
+   projected poses kept their original recorder indices across skipped records.
+   A reopened schema-5 fixture matched both owners’ transforms by recorder
+   index and native actor ID despite reversed placement order (F-1386).
+   Four read-only native plans typed all 2,743 retained recorders in one
+   supplied Olympus save and all 2,742 in its resave from official build
+   27051353. The cause of the count difference is unknown. Adding the pinned
+   public server's row catalog reduced distinct unmapped names from 3,772 to
+   3,211 in the supplied save and from 3,770 to 3,208 in the resave (M-1966).
+   A name can occur in multiple roles. For the resave, the catalog mapped 563
+   of 699 distinct data-row names. All 2,742 distinct actor paths and 190
+   distinct actor classes remained unmapped. All four plans blocked import.
+   Semantic fidelity remains unverified (F-1388).
+   On authored fixtures the planner counted every unmapped occurrence by role,
+   including repeats beyond the 4,096 field diagnostics (F-1389).
+   On an authored character save, the dry run required each cosmetic armour
+   override to resolve in the ordered item table. Two repeated overrides that
+   the baseline accepted through a flat catalog both blocked import when the
+   matching row belonged to an unrelated table (N-045, F-1391).
+   All-or-nothing import also needs overrides, native owner and subclass bindings, and
    coordinates. Publication stays closed (F-660). See the
    [procedures](runbooks/authored-worlds.md) and costs F-926.
-3. Player state F-668/F-643; build ambiguity/time window F-635/F-896/F-685/F-878. Writer unconfirmed after host search (U-040). Authored coverage: checkpoints F-1172, leave F-1188, survival F-1183, bags/Use recovery and transfers F-1200, owner bag projection F-1202, saved location and its restore F-1206/F-1207, and REL-3.0.38 initialization, inventory, modifier and history restoration F-1314 ([operations](runbooks/authored-survival.md)). On REL-3.0.39, native shutdown and loopback rejoin preserve one player’s ID, checkpoint revision, depleted vitals and accepted location; a distinct move persists after correction (F-1336). An authored owner acknowledged a changed bag before shutdown. After the authored pak was projected to an identity catalog and removed, the server reopened the saved inventory from that catalog. The returning owner received the saved counts and weight before its own player record, which it acknowledged (F-1339, F-1352). Stock-client qualification remains open.
+3. Player state F-668/F-643; build ambiguity/time window F-635/F-896/F-685/F-878. Writer unconfirmed after host search (U-040). Authored coverage: checkpoints F-1172, leave F-1188, survival F-1183, bags/Use recovery and transfers F-1200, owner bag projection F-1202, saved location and its restore F-1206/F-1207, and REL-3.0.38 initialization, inventory, modifier and history restoration F-1314 ([operations](runbooks/authored-survival.md)). On REL-3.0.39, native shutdown and loopback rejoin preserve one player’s ID, checkpoint revision, depleted vitals and accepted location; a distinct move persists after correction (F-1336). An authored owner acknowledged a changed bag before shutdown. After the authored pak was projected to an identity catalog and removed, the server reopened the saved inventory from that catalog. The returning owner received the saved counts and weight before its own player record, which it acknowledged (F-1339, F-1352). Two authored accounts using the same character slot recovered their distinct checkpoints and bags when a fresh native registry reattached them in reverse order after a save-worker commit (F-1383). Two separate offline native server processes preserved both accounts across an intervening inventory edit. The second boot selected the edited generation even though the previous generation had the same tick (F-1387). In authored inventory schemas 15 and 16, an active player stayed connected when an unrelated incomplete entity prevented world capture. Removing that entity restored the prior snapshot (N-044, F-1390). Stock-client qualification remains open.
 4. Network bounds F-841/F-975/F-1015/F-1016; restore F-973/F-978 to F-993/F-1054 to F-1056/F-1063/F-1064/F-1066; ticks F-995 to F-1000. Entry F-1185; failed leave F-1186. F-1197 conditional leave codec retains inherited-layout/old-trace limits. F-1188 adds default-off private leave/restart checks; client proof remains open. F-1265 compares both entry paths through the first record ACK. Authored REL-3.0.38 food consumption is qualified by F-1311. Leave/rejoin need a codec bound for the current 3.0.39 profile. F-1280 covers 3.0.37 only; Begin limit F-1209; membership F-1171. F-1177 active; preserved-world hosting refuses; U-069/U-070/U-076 open.
 5. Replication replay/scheduling F-762/F-761, lifecycle/costs F-938/F-952. Authored speed stats accompany stock-client locomotion F-1185; authoritative motion/physics, collision, audio and stat UI remain unqualified (U-025/U-080). Corrections: layout F-1204, codec F-1205. REL-3.0.38 authored spawn placement reaches both controller and pawn opens, with invalid points refused before admission (F-1316). The authored checkpoint path persists an accepted location, withholds pre-correction moves, applies one correction and accepts a later replacement (F-1318). An authored pawn-channel field reaches the production receive path and its bounded diagnostic metadata survives client close and server shutdown (F-1319). These findings cover native placement, checkpoint and parser accounting. Inventory-action field semantics and stock-client behavior remain open. Protocol: REF-001; [configuration](runbooks/native-server.md#network-sessions-experimental).
 6. Reliability F-1029/F-1030/F-872/F-873/F-875/F-833/F-932/M-1055/F-877. REL-3.0.38 authored durability covers corrupt-generation recovery F-1302, worker-termination recovery F-1303, SIGKILL recovery F-1304, and 24 alternating termination cycles across a 10,000-entity campaign F-1306. Matched-tick synthetic runs add native evidence F-1305. The first paced 72-hour synthetic hold failed its zero-miss target with six misses. It verified the final snapshot and met the numeric tick targets. Retained RSS grew 1.78%, below the 5% bound, with an unexplained upward trend of 6.04 KiB/hour (F-1326). The three-run heavy stability gate, physical power loss U-035, and matched ICARUS performance proof F-871 remain open.
-7. Current 3.0.39 pin/tags/classes/rows/pawn F-1328 to F-1332. Qualify matched entry before testing leave or rejoin. Prior 3.0.36 entry F-1185, failed leave F-1186; placement and properties/poses U-038/U-025. Visibility remains gated; the probe-switch run is not scheduled. [Gates](gates.md).
+7. Current 3.0.39 pin/tags/classes/rows/pawn F-1328 to F-1332. Qualify matched entry before testing leave or rejoin. Offline authored captures yield two scoped walking positions (F-1365, F-1366), including after reuse of a closed pawn channel (F-1367). A scoped launcher check received one local game-port challenge on an authored active map and sent no request after another map had loaded (F-1371). Across twelve matched authored replays, the launcher withheld eight stale invitations and preserved both valid readiness signals after the map-lifetime check was added (F-1372). A release-matched observation on clear ground is still needed for spawn placement. Prior 3.0.36 entry F-1185, failed leave F-1186; placement and properties/poses U-038/U-025. Visibility remains gated; the probe-switch run is not scheduled. [Gates](gates.md).
 
 ## Validation and release gates
 

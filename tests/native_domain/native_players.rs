@@ -81,7 +81,7 @@ fn registry() -> PlayerRegistry {
     PlayerRegistry::new(PlayerSnapshot::empty(context()), &context(), 64).unwrap()
 }
 
-fn reopen_after_worker_drop(path: &Path) -> SnapshotStore {
+pub(super) fn reopen_after_worker_drop(path: &Path) -> SnapshotStore {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         match SnapshotStore::open_existing(path) {

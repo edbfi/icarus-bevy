@@ -91,9 +91,38 @@ opens (F-671). `check-config` creates no state.
 
 ## Network sessions (experimental)
 
-Loopback without hosting. Hosting: [example](../../config/server.example.toml),
-fresh storage and reachable UDP ports. `check-config` checks shape, not
-release/controller-file binding, playability or client compatibility.
+Loopback without hosting. Hosting requires fresh storage and reachable UDP
+ports. A hosted `run` reserves the configured game port before Steam logon.
+If another process owns that port, startup reports a listener bind failure.
+See the [example configuration](../../config/server.example.toml).
+Plain `check-config` prints the resolved configuration. With the installed
+binary on `PATH`, run the offline check from the server's working directory
+so relative inputs resolve as they will at launch.
+
+```bash
+icarus-server check-config --config server.toml --preflight-entry
+```
+
+For a repository build whose server working directory is the checkout root,
+run the binary under the Cargo guard there.
+
+```bash
+python3 tools/cargo_guard.py --hold-target -- target/release/icarus-server \
+  check-config --config server.toml --preflight-entry
+```
+
+The check prepares the configured network inputs, player entry plans and
+hosting advert when enabled. Inspect `release_build_id` and `catalog_source`
+in the JSON result. On refusal, `stage` identifies where the check failed.
+The server can run with networking or frozen movement release disabled.
+The player entry check requires both and reports `entry_plan` if either is off.
+A malformed value attached to the preflight flag reports `arguments` and
+omits the supplied bytes (F-1360).
+This command exits before opening the world store, binding sockets or
+contacting Steam. At launch the server inspects existing save generations
+and prepares world-dependent replication and clock state. Stock-client
+entry requires a separate connected run (U-038).
+
 `seconds`: 1–86400; bounded auth requests/queues; no compressed/preserved worlds.
 Exit/deadline attempts teardown/final save.
 [Connected-run gates](../gates.md#before-any-original-server-or-client-run) apply,
@@ -344,13 +373,41 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   without `--dry-run` refuse writes (F-898). If the rejected plan includes
   `issues`, the fatal JSON on stderr includes the same fields and omitted
   count. Both outputs omit `issues` when the report is empty (N-028, F-1341).
+  In the dry run, `content.roles` reports `unmapped_references` for every
+  unresolved occurrence in each role, including repeats. `unmapped_distinct`
+  counts each spelling once per role if any of its occurrences is unresolved.
+  The counts cover the full plan even when the field-level report is capped.
   `--catalog FILE`: regular TOML
   ≤4 MiB, `format = 1`, `[references]` lists: `actor_class`,
   `actor_path`, `data_row`, `asset_path`, `world_tile`, `class_variable`,
-  `unclassified`. References map only in listed roles; instance names need no list. `--data-pak PATH` resolves `data_row` case-insensitively against
-  official server tables. After migration, resolve `ProspectDTKey` in
-  `D_ProspectList` or authored `data_row` catalog; `FactionMissionDTKey`/custom-setting
-  rows use `data_row`; format-1 `ProspectMapName` uses `unclassified`.
+  `unclassified`. References map only in listed roles. Instance names
+  need no list.
+  `--installed-data-dir DIR` uses the row identities published by
+  `install-official-data --data-dir DIR`. Both commands accept
+  `--release-profile PATH`, defaulting to `config/release.toml` relative to the
+  current directory. Use the same profile for both. Import verifies the
+  receipt and projection and can run with only those files under `DIR/official`.
+  Replace the old `import-save --data-pak PATH` argument with
+  `--installed-data-dir DIR` or an independently authored `--catalog FILE`.
+  The installer records each surveyed table under `tables` in
+  `DIR/official/row-identities.json`. A null entry means the table was absent.
+  Supply generic rows outside that survey in `[references] data_row`.
+  Generic `data_row` lookup folds ASCII case for installed names.
+  After migration, `ProspectDTKey` uses `D_ProspectList` or an authored
+  `data_row` entry. `FactionMissionDTKey` and custom-setting rows use
+  generic `data_row` lookup. Format-1 `ProspectMapName` uses
+  `unclassified`. Scoped recorder fields use their own ordered tables,
+  `D_Quests` for quest names, `D_FactionMissions` for faction mission names
+  and `D_ItemsStatic` for C026 cosmetic armour overrides. Include an authored
+  `[row_tables]` list when a scoped table is absent from the install. When
+  both sources declare a table, the lists must agree in order under its
+  lookup rule. Quests and cosmetic armour fold ASCII case. Faction missions
+  match case exactly. A disagreement blocks references to that table.
+  Cosmetic armour overrides require `ArrayProperty<NameProperty>`. The
+  planner checks each entry for a first matching item row at index 0 through
+  65,534. An empty array contributes zero references. An empty name is
+  unresolved. A literal `None` resolves if the item table has that row.
+  The diagnostic field is `row.cosmetic_armour_overrides`.
   A recorded actor transform requires one zero-indexed translation, rotation,
   and scale in any order. The dry run reports malformed shapes as
   `actor.transform` without projecting a pose. An absent transform stays
@@ -366,7 +423,8 @@ Format 2 world scope (F-916):
 Format 2 ([example](../../tests/import_plan.rs)) requires `[world]`; `[references]`: only `data_row`/`asset_path`/
 `unclassified`. Scope actor paths/tiles to root map, variables to classes:
 exact case, ≤1,024 UTF-16 units/ref, ≤4 MiB file. Duplicate definitions/undeclared
-placement classes reject before planning. `data.pak`: no world roles (F-916).
+placement classes reject before planning. Installed identities resolve only
+data rows (F-916).
 A positive plan requires catalog coverage and resolved effective prospect enums.
 Publication stays closed.
 

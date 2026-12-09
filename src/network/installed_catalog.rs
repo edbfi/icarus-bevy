@@ -1,7 +1,6 @@
 //! Install and verify the protocol row catalog for the pinned server release.
 use std::{
     fs, io,
-    os::fd::OwnedFd,
     path::{Component, Path, PathBuf},
 };
 
@@ -45,8 +44,9 @@ const OFFICIAL_INSTALL_RECORD: &str = "install.json";
 
 // Keep in step with the production DataTables consumers, including optional
 // restore, inventory and authored prospect tables. Surveyed absence is
-// distinct from the artifact leaving a table out.
-const RUNTIME_ROW_TABLES: &[&str] = &[
+// distinct from the artifact leaving a table out. Import resolves installed
+// row identities only from this survey.
+pub(crate) const RUNTIME_ROW_TABLES: &[&str] = &[
     SESSION_FLAGS_TABLE,
     FACTION_MISSIONS_TABLE,
     QUESTS_TABLE,
@@ -118,17 +118,35 @@ impl OfficialInstallRecord {
     }
 }
 
+#[derive(Debug)]
+pub(super) struct OfficialDataLock {
+    file: fs::File,
+}
+
+impl Drop for OfficialDataLock {
+    fn drop(&mut self) {
+        // A fork can retain a copy of the open file description until exec
+        // even with CLOEXEC. Release the lock when its owner leaves scope.
+        let _ = self.file.unlock();
+    }
+}
+
 /// The installer holds an exclusive lock through publication. Startup
 /// holds a shared lock while it opens and verifies the selected pair.
-pub(super) fn lock_official_data(official: &Path, operation: FlockOperation) -> Result<OwnedFd> {
-    let directory = rustix::fs::open(
-        official,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .context("open official data directory")?;
-    rustix::fs::flock(&directory, operation).context("lock official data directory")?;
-    Ok(directory)
+pub(super) fn lock_official_data(
+    official: &Path,
+    operation: FlockOperation,
+) -> Result<OfficialDataLock> {
+    let file = fs::File::from(
+        rustix::fs::open(
+            official,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .context("open official data directory")?,
+    );
+    rustix::fs::flock(&file, operation).context("lock official data directory")?;
+    Ok(OfficialDataLock { file })
 }
 
 pub(crate) fn validate_official_profile(profile: &ReleaseProfile) -> Result<()> {
@@ -602,18 +620,16 @@ pub fn publish_official_row_catalog(
     let pak_path = official.join(OFFICIAL_DATA_PAK);
     prepare_official_directories(official)?;
 
-    let directory = fs::File::from(lock_official_data(
-        official,
-        FlockOperation::NonBlockingLockExclusive,
-    )?);
-    let transaction = begin_publication(official, &directory, digest)?;
+    let lock = lock_official_data(official, FlockOperation::NonBlockingLockExclusive)?;
+    let directory = &lock.file;
+    let transaction = begin_publication(official, directory, digest)?;
     publish_official_file(projection, &official.join(OFFICIAL_ROW_CATALOG))?;
     directory.sync_all()?;
     fs::rename(staged_pak, &pak_path).context("publish official data pak")?;
     sync_parent(&pak_path)?;
     publish_official_file(receipt, &official.join(OFFICIAL_INSTALL_RECORD))?;
     directory.sync_all()?;
-    finish_publication(official, &directory, transaction, digest)?;
+    finish_publication(official, directory, transaction, digest)?;
     Ok(record)
 }
 

@@ -2279,19 +2279,18 @@ fn declared_preserved_session_uses_effective_legacy_overlay() {
 }
 
 fn session_catalog(map: &str, rows: &[&str]) -> icarus_bevy::import_plan::ContentCatalog {
-    use icarus_bevy::{data_pak::DataPak, import_plan::ContentCatalog};
+    use icarus_bevy::{experimental::release::ReleaseProfile, import_plan::ContentCatalog};
     let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("authored.pak");
     let table = pak_writer::table_json(rows);
-    std::fs::write(
-        &path,
-        pak_writer::write_pak(&[("D_ProspectList.json", &table, false)]),
+    let profile = ReleaseProfile::fixture("3.0.38");
+    pak_writer::install_rows_without_pak(
+        directory.path(),
+        &pak_writer::write_pak(&[("D_ProspectList.json", &table, false)]),
+        &profile.pin,
     )
     .unwrap();
-    let mut pak = DataPak::open(&path).unwrap();
     ContentCatalog::parse(&format!("format=2\n[[world.maps]]\nname='{map}'\n"))
         .unwrap()
-        .with_data_tables(&mut pak)
+        .with_installed_row_catalog(directory.path(), &profile)
         .unwrap()
-        .0
 }

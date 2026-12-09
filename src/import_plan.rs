@@ -11,6 +11,7 @@
 //! only categories and counts.
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
+use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -19,17 +20,21 @@ use crate::experimental::prospect_info::saved_container_positions;
 use crate::experimental::recorders::{
     StagedProspectSaveState, StagedRecorderDecision, StagedRootEnumField, recorder_class_label,
 };
+use crate::experimental::release::ReleaseProfile;
 use crate::experimental::restore_rules::OwnerResolvePolicy;
-use crate::experimental::tagged::{TagKind, TagProfile, is_name, read_framed_header};
+use crate::experimental::tagged::{
+    MAX_HEADER_STRING_UNITS, TagKind, TagProfile, is_name, read_framed_header,
+};
 use crate::experimental::typed_value::{Item, Scalar, TypedProperty, TypedTree, Value};
 use crate::import_candidate::DecodedImportCandidate;
+use crate::network::{PROSPECT_LIST_TABLE, RUNTIME_ROW_TABLES, installed_row_catalog};
 use crate::prospect::EnvelopeInspection;
 
 mod container_links;
 mod recorder_rows;
 mod world_catalog;
 pub use container_links::ContainerLinkPlan;
-use recorder_rows::{RecorderRowTable, RecorderRowTablesFile, RecorderRows, ScopedTableIssue};
+use recorder_rows::{RecorderRowTable, RecorderRowTablesFile, RecorderRows};
 use world_catalog::{WorldCatalog, WorldCatalogFile};
 
 /// Base recorder fields: the policy, class and path every class saves, the
@@ -47,10 +52,11 @@ const OBJECT_NAME: &str = "ObjectFName";
 /// The name field of the actor variable records that `UpdateOwnerVariables`
 /// applies to the owner class's `SaveGame` properties by name (F-817).
 const VARIABLE_NAME: &str = "VariableName";
-/// Those records' struct types (the client's public property statics).
-const ACTOR_VARIABLE_RECORDS: [&str; 5] = [
-    "ActorBoolVariableRecord",
-    "ActorIntVariableRecord",
+/// The authored C001 bool and i32 readers require a NameProperty identity (N-035).
+const ACTOR_VARIABLE_NAME_RECORDS: [&str; 2] =
+    ["ActorBoolVariableRecord", "ActorIntVariableRecord"];
+/// Other actor variable records whose class-variable role is established.
+const OTHER_ACTOR_VARIABLE_RECORDS: [&str; 3] = [
     "ActorNameVariableRecord",
     "ActorTextVariableRecord",
     "LinearColorVariableRecord",
@@ -112,21 +118,19 @@ pub const MAX_CATALOG_BYTES: u64 = 4 * 1024 * 1024;
 /// Largest accepted catalog reference, in UTF-16 units.
 pub const MAX_CATALOG_REFERENCE_UNITS: usize = 1024;
 
-/// Independently authored native content the importer can resolve references
-/// against, by role. Empty until native world data exists; every reference
-/// it lacks in the role it is used in blocks import.
+/// Independently authored content and verified installed row identities the
+/// importer can resolve by role. Each unresolved reference blocks import.
 #[derive(Clone, Default)]
 pub struct ContentCatalog {
     /// Flat references that resolve in every role ([`Self::from_references`]).
     any: BTreeSet<Vec<u16>>,
     by_role: BTreeMap<ContentRole, BTreeSet<Vec<u16>>>,
-    /// Row names of the official server's data tables, ASCII-lowercased:
-    /// a [`ContentRole::DataRow`] reference resolves when a table names
-    /// it, compared without case as row names are (F-840).
+    /// Row names from the installed survey, ASCII-lowercased for generic
+    /// [`ContentRole::DataRow`] lookups.
     data_rows: BTreeSet<Vec<u16>>,
-    /// Pak rows from the unique D_ProspectList table only (F-911).
+    /// Installed rows from the unique D_ProspectList table.
     prospect_rows: BTreeSet<Vec<u16>>,
-    /// Ordered membership for the two recorder fields with qualified tables.
+    /// Ordered membership for recorder fields with dedicated tables.
     recorder_rows: RecorderRows,
     /// Format-2 declarations resolve world references in their owning context.
     world: Option<WorldCatalog>,
@@ -193,7 +197,7 @@ impl ContentCatalog {
     }
 
     /// Flat references that resolve in every role. Recorder fields with a
-    /// qualified table require an ordered declaration or pak table.
+    /// qualified table require an authored or installed ordered list.
     pub fn from_references<'a>(references: impl IntoIterator<Item = &'a str>) -> Self {
         Self {
             any: references
@@ -324,53 +328,35 @@ impl ContentCatalog {
                 .is_none_or(|world| world.references().next().is_none())
     }
 
-    /// Also resolve data-row references against every row of every data
-    /// table in `pak` (F-828, F-840); returns the catalog, the number of
-    /// tables read and of JSON members skipped as non-tables. Each JSON
-    /// member is scanned by its indexed path. Recorder-specific fields also
-    /// require an unambiguous ordered table. Read and parse errors fail the scan.
-    pub fn with_data_tables(
+    /// Use the receipt-verified installation for this release (F-1334). Source
+    /// coverage is limited to the installer's runtime survey. Surveyed
+    /// absence leaves authored mappings available.
+    pub fn with_installed_row_catalog(
         mut self,
-        pak: &mut crate::data_pak::DataPak,
-    ) -> Result<(Self, usize, usize)> {
-        let members: Vec<String> = pak
-            .members()
-            .filter(|member| member.ends_with(".json"))
-            .map(str::to_owned)
-            .collect();
-        let (mut read, mut skipped) = (0, 0);
-        let mut scoped_rows = BTreeMap::new();
-        for member in members {
-            let rows = pak.indexed_member_rows(&member)?;
-            match &rows {
-                Some(rows) => {
-                    read += 1;
-                    self.data_rows.extend(
-                        rows.iter()
-                            .map(|row| fold_case(&row.encode_utf16().collect::<Vec<u16>>())),
-                    );
-                }
-                None => skipped += 1,
+        data_dir: &Path,
+        profile: &ReleaseProfile,
+    ) -> Result<Self> {
+        let installed = installed_row_catalog(data_dir, profile)?;
+        self.data_rows.clear();
+        self.prospect_rows.clear();
+        self.recorder_rows.clear_installed();
+        for &table in RUNTIME_ROW_TABLES {
+            if !installed.has_table(table) {
+                continue;
             }
-            if let Some(table) = RecorderRowTable::for_pak_member(&member) {
-                // A second member with the same suffix makes the table
-                // ambiguous, including when either member has no rows array.
-                scoped_rows
-                    .entry(table)
-                    .and_modify(|rows| *rows = None)
-                    .or_insert(rows);
+            let rows = installed.rows(table)?;
+            let folded = rows
+                .iter()
+                .map(|row| row.encode_utf16().map(ascii_lower_unit).collect::<Vec<_>>());
+            self.data_rows.extend(folded.clone());
+            if table == PROSPECT_LIST_TABLE {
+                self.prospect_rows.extend(folded);
+            }
+            if let Some(scope) = RecorderRowTable::for_table_name(table) {
+                self.recorder_rows.attach(scope, rows);
             }
         }
-        // Use the same suffix lookup and ambiguity rejection as DataTables.
-        if pak.has("D_ProspectList.json") {
-            self.prospect_rows.extend(
-                pak.table_rows(crate::network::PROSPECT_LIST_TABLE)?
-                    .iter()
-                    .map(|row| fold_case(&row.encode_utf16().collect::<Vec<u16>>())),
-            );
-        }
-        self.recorder_rows.attach_pak(scoped_rows);
-        Ok((self, read, skipped))
+        Ok(self)
     }
 
     fn contains_prospect(&self, units: &[u16]) -> bool {
@@ -448,10 +434,12 @@ pub enum ImportBlocker {
     UninterpretedValues { leaves: usize },
     /// Content references the native catalog does not define.
     UnmappedContent { distinct: usize, references: usize },
-    /// Unmapped recorder row references whose authored and pak tables disagree.
+    /// Unmapped recorder row references whose authored and installed tables disagree.
     ConflictingRecorderRowTables { references: usize },
-    /// Present scoped recorder row fields that could not be read as names.
+    /// Present scoped recorder row fields with unexpected name or array framing.
     UnexpectedRecorderRowFieldTypes { fields: usize },
+    /// Present actor variable identities that could not be read as names.
+    UnexpectedClassVariableFieldTypes { fields: usize },
     /// Actor transforms with a non-finite component.
     NonFiniteTransforms { recorders: usize },
     /// Present actor transforms with an unexpected struct identity or shape.
@@ -476,6 +464,7 @@ pub enum ImportIssueCategory {
     UnmappedContent,
     ConflictingRecorderRowTable,
     UnexpectedRecorderRowFieldType,
+    UnexpectedClassVariableFieldType,
     UnexpectedBaseFieldType,
     NonFiniteTransform,
     MalformedTransform,
@@ -669,8 +658,9 @@ impl ContentRole {
             return *role;
         }
         if name == VARIABLE_NAME
-            && ACTOR_VARIABLE_RECORDS
+            && ACTOR_VARIABLE_NAME_RECORDS
                 .iter()
+                .chain(&OTHER_ACTOR_VARIABLE_RECORDS)
                 .any(|record| enclosing(Some(record)))
         {
             return Self::ClassVariable;
@@ -698,12 +688,17 @@ impl ContentRole {
 pub struct RoleCount {
     pub references: usize,
     pub distinct: usize,
+    /// Spellings with at least one unresolved occurrence in this role.
     pub unmapped_distinct: usize,
+    /// Unresolved occurrences in this role, including repeated spellings.
+    /// Instance names are exempt from catalog lookup and contribute zero.
+    pub unmapped_references: usize,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct ContentPlan {
-    /// Non-empty name values other than `None`.
+    /// Saved name occurrences. Includes empty and `None` cosmetic armour
+    /// override entries, which are excluded in other fields.
     pub name_references: usize,
     /// String values naming a `/Game/` or `/Script/` package path.
     /// Excludes classified string references without a package prefix.
@@ -798,6 +793,7 @@ pub fn plan_decoded_import(
     let mut issues = IssueCollector::default();
     let mut conflicting_recorder_rows = 0;
     let mut unexpected_recorder_row_types = 0;
+    let mut unexpected_class_variable_types = 0;
     let map = staged_import.prospect_map_name.clone();
     if catalog.world.is_some() && map.is_empty() {
         plan.blockers.push(ImportBlocker::MissingWorldMap);
@@ -869,7 +865,8 @@ pub fn plan_decoded_import(
         } else {
             catalog.contains_in_world(role, &reference, &map, None)
         };
-        plan.content.roles.entry(role).or_default().references += 1;
+        let count = plan.content.roles.entry(role).or_default();
+        count.references += 1;
         role_distinct
             .entry((role, reference.clone()))
             .and_modify(|all| *all &= mapped)
@@ -879,7 +876,7 @@ pub fn plan_decoded_import(
             .and_modify(|all| *all &= mapped)
             .or_insert(mapped);
         if !mapped {
-            plan.content.unmapped_references += 1;
+            count.unmapped_references += 1;
             issues.push(None, field, ImportIssueCategory::UnmappedContent);
         }
     }
@@ -894,7 +891,7 @@ pub fn plan_decoded_import(
         // identity remains in the candidate even when it is unregistered.
         let label = recorder_class_label(recorder.class_units())
             .unwrap_or_else(|| "unregistered".to_owned());
-        let row_table = RecorderRowTable::for_recorder(&label);
+        let row_table = RecorderRowTable::for_recorder(&label, recorder.class_units());
         let class_plan = plan.classes.entry(label).or_default();
         if !decision.retained {
             plan.recorders.dropped_by_validate += 1;
@@ -1003,12 +1000,20 @@ pub fn plan_decoded_import(
             ..References::default()
         };
         references.tree(&typed.tree, None);
-        unexpected_recorder_row_types += references.unexpected_row_types;
+        unexpected_recorder_row_types += references.unexpected_row_fields.len();
         for field in &references.unexpected_row_fields {
             issues.push(
                 Some(recorder_index),
                 field,
                 ImportIssueCategory::UnexpectedRecorderRowFieldType,
+            );
+        }
+        unexpected_class_variable_types += references.unexpected_class_variable_types;
+        for _ in 0..references.unexpected_class_variable_types {
+            issues.push(
+                Some(recorder_index),
+                ContentRole::ClassVariable.diagnostic_field(),
+                ImportIssueCategory::UnexpectedClassVariableFieldType,
             );
         }
         let owner_class = typed
@@ -1021,12 +1026,12 @@ pub fn plan_decoded_import(
         plan.content.name_references += references.names;
         plan.content.path_references += references.paths;
         for (role, row_table, field, reference) in references.values {
-            plan.content.roles.entry(role).or_default().references += 1;
+            let count = plan.content.roles.entry(role).or_default();
+            count.references += 1;
             let mapped = match row_table {
                 Some(table) => match catalog.recorder_rows.contains(table, &reference) {
                     Ok(mapped) => mapped,
-                    Err(ScopedTableIssue::Unusable) => false,
-                    Err(ScopedTableIssue::Conflicting) => {
+                    Err(_) => {
                         conflicting_recorder_rows += 1;
                         issues.push(
                             Some(recorder_index),
@@ -1051,7 +1056,7 @@ pub fn plan_decoded_import(
                 .and_modify(|all| *all &= mapped)
                 .or_insert(mapped);
             if !mapped {
-                plan.content.unmapped_references += 1;
+                count.unmapped_references += 1;
                 class_plan.unmapped_references += 1;
                 issues.push(
                     Some(recorder_index),
@@ -1071,6 +1076,12 @@ pub fn plan_decoded_import(
     plan.content.distinct = distinct.len();
     plan.content.mapped_distinct = distinct.values().filter(|mapped| **mapped).count();
     plan.content.unmapped_distinct = plan.content.distinct - plan.content.mapped_distinct;
+    plan.content.unmapped_references = plan
+        .content
+        .roles
+        .values()
+        .map(|count| count.unmapped_references)
+        .sum();
 
     if plan.recorders.retained == 0 {
         plan.blockers.push(ImportBlocker::NoRetainedRecorders);
@@ -1101,6 +1112,12 @@ pub fn plan_decoded_import(
         plan.blockers
             .push(ImportBlocker::UnexpectedRecorderRowFieldTypes {
                 fields: unexpected_recorder_row_types,
+            });
+    }
+    if unexpected_class_variable_types > 0 {
+        plan.blockers
+            .push(ImportBlocker::UnexpectedClassVariableFieldTypes {
+                fields: unexpected_class_variable_types,
             });
     }
     if plan.base_fields.unexpected_types > 0 {
@@ -1285,8 +1302,8 @@ pub fn actor_transform(tree: &TypedTree) -> Option<[f32; 10]> {
 #[derive(Default)]
 struct References {
     row_table: Option<RecorderRowTable>,
-    unexpected_row_types: usize,
     unexpected_row_fields: Vec<&'static str>,
+    unexpected_class_variable_types: usize,
     names: usize,
     paths: usize,
     values: Vec<(
@@ -1303,29 +1320,57 @@ impl References {
     fn tree(&mut self, tree: &TypedTree, within: Option<&[u16]>) {
         for property in &tree.properties {
             // Staging enforces unique top-level names and index zero. Match
-            // the same exact name and scalar as TypedTree::get and Fields::name.
-            let row_table = self
+            // the exact top-level field for this recorder's dedicated table.
+            if let Some(table) = self
                 .row_table
-                .filter(|table| within.is_none() && is_name(&property.name, table.field()));
-            if let Some(table) = row_table {
-                match &property.value {
-                    Value::Scalar(name @ Scalar::Name(_)) => {
-                        self.scalar(
-                            ContentRole::DataRow,
-                            Some(table),
-                            table.diagnostic_field(),
-                            name,
-                        );
-                    }
-                    _ => {
-                        self.unexpected_row_types += 1;
-                        self.unexpected_row_fields.push(table.diagnostic_field());
-                    }
+                .filter(|table| within.is_none() && is_name(&property.name, table.field()))
+            {
+                self.recorder_row(table, &property.value);
+                continue;
+            }
+            let role = ContentRole::of(&property.name, within);
+            let field = role.diagnostic_field();
+            let needs_name = role == ContentRole::ClassVariable
+                && within.is_some_and(|record| {
+                    ACTOR_VARIABLE_NAME_RECORDS
+                        .iter()
+                        .any(|name| is_name(record, name))
+                });
+            if needs_name {
+                if let Value::Scalar(name @ Scalar::Name(_)) = &property.value {
+                    self.scalar(role, None, field, name);
+                } else {
+                    self.unexpected_class_variable_types += 1;
                 }
             } else {
-                let role = ContentRole::of(&property.name, within);
-                self.value(role, role.diagnostic_field(), &property.value);
+                self.value(role, field, &property.value);
             }
+        }
+    }
+
+    fn recorder_row(&mut self, table: RecorderRowTable, value: &Value) {
+        let field = table.diagnostic_field();
+        match (table, value) {
+            (
+                RecorderRowTable::ItemsStatic,
+                Value::ScalarArray {
+                    inner: TagKind::Name,
+                    items,
+                },
+            ) if items.iter().all(|item| {
+                // The native reader's string limit includes the terminator.
+                matches!(item, Scalar::Name(units) if units.len() < MAX_HEADER_STRING_UNITS)
+            }) =>
+            {
+                for item in items {
+                    self.scalar(ContentRole::DataRow, Some(table), field, item);
+                }
+            }
+            (
+                RecorderRowTable::Quests | RecorderRowTable::FactionMissions,
+                Value::Scalar(name @ Scalar::Name(_)),
+            ) => self.scalar(ContentRole::DataRow, Some(table), field, name),
+            _ => self.unexpected_row_fields.push(field),
         }
     }
 
@@ -1381,7 +1426,10 @@ impl References {
         scalar: &Scalar,
     ) {
         match scalar {
-            Scalar::Name(units) if !units.is_empty() && !is_none(units) => {
+            Scalar::Name(units)
+                if row_table == Some(RecorderRowTable::ItemsStatic)
+                    || (!units.is_empty() && !is_none(units)) =>
+            {
                 self.names += 1;
                 self.values.push((role, row_table, field, units.clone()));
             }
@@ -1414,6 +1462,8 @@ fn is_package_path(units: &[u16]) -> bool {
 /// supplied-save values, so it deliberately implements neither `Debug` nor
 /// `Serialize`; callers report aggregates only.
 pub struct PlannedActor {
+    /// Zero-based index in the source recorder list, including skipped recorders.
+    pub source_index: usize,
     /// Class pseudonym (`C001..C038`, `N001..N027`).
     pub class_label: String,
     /// How restore finds the owner; see [`ActorPlan::owner_resolution`].
@@ -1463,6 +1513,7 @@ pub fn planned_actors_from_candidate(
         let label = recorder_class_label(recorder.class_units())
             .context("staged recorder class is not registered")?;
         actors.push(PlannedActor {
+            source_index: recorder.source_index(),
             class_label: label,
             owner_resolution: owner_resolution(decision),
             translation: [parts[0], parts[1], parts[2]],

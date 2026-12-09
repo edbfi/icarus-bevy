@@ -13,8 +13,10 @@ use flate2::{Compression, write::ZlibEncoder};
 use icarus_bevy::{
     config::ServerConfig,
     import_candidate::DecodedImportCandidate,
+    import_plan::planned_actors_from_candidate,
     native_import::{
-        CompiledC001InertBindings, prepare_c001_inert_import, publish_new_c001_inert_import,
+        CompiledC001InertBindings, PreparedC001InertImport, prepare_c001_inert_import,
+        publish_new_c001_inert_import,
     },
     native_runtime::{
         NativeRotation, NativeWorldContext, native_world_bounds, update_native_actor,
@@ -259,20 +261,23 @@ fn inputs(unsupported_last: bool) -> (Vec<u8>, Arc<CompiledNativeCatalog>, Value
     (bytes, catalog, bindings)
 }
 
-fn prepared() -> icarus_bevy::native_import::PreparedC001InertImport {
+fn prepared() -> (DecodedImportCandidate, PreparedC001InertImport) {
     let (bytes, catalog, bindings) = inputs(false);
-    prepare_c001_inert_import(
-        &DecodedImportCandidate::decode(bytes.as_slice()).unwrap(),
+    let candidate = DecodedImportCandidate::decode(bytes.as_slice()).unwrap();
+    let prepared = prepare_c001_inert_import(
+        &candidate,
         catalog,
         &CompiledC001InertBindings::parse(&bindings.to_string()).unwrap(),
     )
-    .unwrap()
+    .unwrap();
+    (candidate, prepared)
 }
 
 #[test]
 fn complete_authored_import_survives_storage_activation_pose_edits_and_capture() {
     let _fixture = FIXTURE_LOCK.lock().unwrap();
-    let prepared = prepared();
+    let (candidate, prepared) = prepared();
+    let poses = planned_actors_from_candidate(&candidate).unwrap();
     let expected = prepared.snapshot().clone();
     assert_eq!(expected.schema_version, 5);
     let metadata = expected.native_import.as_ref().unwrap();
@@ -290,6 +295,19 @@ fn complete_authored_import_survives_storage_activation_pose_edits_and_capture()
     let mut store = SnapshotStore::open(&data).unwrap();
     let loaded = store.load().unwrap().unwrap().snapshot;
     assert_eq!(loaded, expected);
+    let owners = &loaded.native_import.as_ref().unwrap().owners;
+    let actors = &loaded.native_world.as_ref().unwrap().actors;
+    assert_eq!(poses.len(), owners.len());
+    for planned in poses {
+        let owner = owners
+            .iter()
+            .find(|owner| owner.source_index == planned.source_index)
+            .unwrap();
+        let actor = actors.iter().find(|actor| actor.id == owner.id).unwrap();
+        assert_eq!(actor.transform.translation, planned.translation);
+        assert_eq!(actor.transform.rotation, planned.rotation);
+        assert_eq!(actor.transform.scale, planned.scale);
+    }
     let mut app = build_app(&ServerConfig::default(), &loaded).unwrap();
     assert_eq!(capture(app.world_mut()).unwrap(), expected);
     let old_bounds = native_world_bounds(app.world_mut(), DomainId(1)).unwrap();
@@ -327,16 +345,15 @@ fn complete_authored_import_survives_storage_activation_pose_edits_and_capture()
             .unwrap()
             .to_inner_payload()
             .unwrap(),
-        DecodedImportCandidate::decode(source(false).as_slice())
-            .unwrap()
-            .payload()
+        candidate.payload()
     );
 }
 
 #[test]
 fn imported_capture_refuses_missing_or_changed_context_and_allows_repair() {
     let _fixture = FIXTURE_LOCK.lock().unwrap();
-    let initial = prepared().snapshot().clone();
+    let (_, prepared) = prepared();
+    let initial = prepared.snapshot().clone();
     let temporary = tempfile::tempdir().unwrap();
     let mut store = SnapshotStore::open(temporary.path()).unwrap();
     store.save_new(&initial).unwrap();

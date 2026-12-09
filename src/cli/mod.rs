@@ -13,7 +13,7 @@ use anyhow::{Context, Result, bail, ensure};
 use bevy::time::TimeUpdateStrategy;
 use clap::{Parser, Subcommand};
 use icarus_bevy::{
-    config::ConfigOptions,
+    config::{ConfigOptions, NetworkConfig, ServerConfig},
     experimental::release::ReleaseProfile,
     import_plan::ImportIssueReport,
     leave_runtime_proof::PrivateLeaveProof,
@@ -78,6 +78,9 @@ enum Command {
     CheckConfig {
         #[command(flatten)]
         options: ConfigOptions,
+        /// Check fresh-session entry inputs offline and print a limited JSON report.
+        #[arg(long)]
+        preflight_entry: bool,
     },
     /// Prepare every placement in an independently authored native map.
     /// This creates spatial state, not an imported or gameplay-ready world.
@@ -303,10 +306,10 @@ enum Command {
         data_dir: PathBuf,
     },
     /// Plan a native import of a supplied prospect. `--dry-run` prints the
-    /// plan (counts only); without it the import is refused while the plan has
-    /// blockers. `--catalog` resolves references against a native content
-    /// catalog file (empty without it); `--data-pak` also resolves data-row
-    /// references against the official server's data tables (F-898).
+    /// plan. Without it, the command always refuses publication.
+    /// `--catalog` resolves references against a native content
+    /// catalog file. `--installed-data-dir` adds receipt-verified row
+    /// identities for the selected release.
     /// Catalog format 2 scopes paths/tiles to maps and variables to classes.
     /// Nothing is ever written; the destination is not touched.
     ImportSave {
@@ -318,7 +321,13 @@ enum Command {
         dry_run: bool,
         #[arg(long)]
         catalog: Option<PathBuf>,
+        /// Native server data directory containing the installed row catalog.
         #[arg(long)]
+        installed_data_dir: Option<PathBuf>,
+        /// Pin for the installed row catalog. Defaults to config/release.toml.
+        #[arg(long, requires = "installed_data_dir")]
+        release_profile: Option<PathBuf>,
+        #[arg(long, hide = true)]
         data_pak: Option<PathBuf>,
     },
 }
@@ -341,6 +350,17 @@ impl std::fmt::Display for ImportRejection {
 
 impl std::error::Error for ImportRejection {}
 
+#[derive(Debug)]
+struct EntryPreflightFailure(&'static str);
+
+impl std::fmt::Display for EntryPreflightFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("entry preflight failed")
+    }
+}
+
+impl std::error::Error for EntryPreflightFailure {}
+
 /// Run the `icarus-server` command-line interface.
 pub fn run_cli() -> std::process::ExitCode {
     // Clap can echo a rejected value. A private proof request redacts parse
@@ -351,6 +371,11 @@ pub fn run_cli() -> std::process::ExitCode {
                 .to_str()
                 .is_some_and(|value| value.starts_with("--private-leave-proof="))
     });
+    let mut args = std::env::args_os().skip(1);
+    let entry_preflight_requested = args.next().is_some_and(|command| command == "check-config")
+        && args.any(|arg| {
+            arg == "--preflight-entry" || arg.as_encoded_bytes().starts_with(b"--preflight-entry=")
+        });
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(error)
@@ -363,6 +388,19 @@ pub fn run_cli() -> std::process::ExitCode {
             eprintln!(
                 "{}",
                 json!({"event": "fatal", "error": "private leave proof failed"})
+            );
+            return std::process::ExitCode::FAILURE;
+        }
+        Err(error)
+            if entry_preflight_requested
+                && !matches!(
+                    error.kind(),
+                    clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
+                ) =>
+        {
+            eprintln!(
+                "{}",
+                json!({"event": "fatal", "error": "entry preflight failed", "stage": "arguments"})
             );
             return std::process::ExitCode::FAILURE;
         }
@@ -387,6 +425,9 @@ pub fn run_cli() -> std::process::ExitCode {
             {
                 fatal["issues"] = json!(rejection.issues);
             }
+            if !private_proof && let Some(failure) = error.downcast_ref::<EntryPreflightFailure>() {
+                fatal["stage"] = json!(failure.0);
+            }
             eprintln!("{fatal}");
             std::process::ExitCode::FAILURE
         }
@@ -406,8 +447,15 @@ fn execute(cli: Cli) -> Result<()> {
             );
             Ok(())
         }
-        Command::CheckConfig { options } => {
-            println!("{}", toml::to_string_pretty(&options.resolve()?)?);
+        Command::CheckConfig {
+            options,
+            preflight_entry,
+        } => {
+            if preflight_entry {
+                println!("{}", entry_preflight(&options)?);
+            } else {
+                println!("{}", toml::to_string_pretty(&options.resolve()?)?);
+            }
             Ok(())
         }
         Command::CreateNativeWorld {
@@ -1012,25 +1060,31 @@ fn execute(cli: Cli) -> Result<()> {
             source,
             dry_run,
             catalog,
+            installed_data_dir,
+            release_profile,
             data_pak,
             ..
         } => {
             use icarus_bevy::import_plan::{ContentCatalog, plan_import};
+            ensure!(
+                data_pak.is_none(),
+                "import-save no longer accepts --data-pak. Run install-official-data with --data-dir DIR, then use --installed-data-dir DIR with the same --release-profile, or supply an independently authored --catalog"
+            );
             let mut catalog = match catalog {
                 Some(path) => ContentCatalog::load(&path)?,
                 None => ContentCatalog::empty(),
             };
-            if let Some(path) = data_pak {
-                let mut pak = icarus_bevy::data_pak::DataPak::open(&path)
-                    .with_context(|| format!("open --data-pak {}", path.display()))?;
-                let (with_rows, tables, skipped) = catalog
-                    .with_data_tables(&mut pak)
-                    .with_context(|| format!("read --data-pak {}", path.display()))?;
-                catalog = with_rows;
-                eprintln!(
-                    "{}",
-                    json!({"event": "data_tables_loaded", "tables": tables, "skipped_members": skipped})
-                );
+            if let Some(data_dir) = installed_data_dir {
+                let profile = network::release_profile(&NetworkConfig {
+                    release_profile: Some(
+                        release_profile.unwrap_or_else(|| "config/release.toml".into()),
+                    ),
+                    ..NetworkConfig::default()
+                })?
+                .context("missing release profile for installed row identities")?;
+                catalog = catalog
+                    .with_installed_row_catalog(&data_dir, &profile)
+                    .with_context(|| format!("load --installed-data-dir {}", data_dir.display()))?;
             }
             let file = open_regular_source(&source)?;
             let plan = plan_import(file, &catalog)?;
@@ -1555,6 +1609,91 @@ fn with_native_replication_counts(
     record
 }
 
+fn prepare_entry_inputs(
+    config: &ServerConfig,
+) -> Result<(
+    Option<network::PreparedSession>,
+    Option<network::PreparedPlayers>,
+)> {
+    network::prepare_cli_run_in_data_dir(
+        &config.network,
+        network::peer_lab_config(&config.network),
+        config.tick_hz,
+        &config.data_dir,
+    )
+}
+
+fn prepare_entry_advert(
+    config: &ServerConfig,
+    prepared: Option<&mut network::PreparedSession>,
+) -> Result<Option<icarus_bevy::steam_presence::Advert>> {
+    config
+        .network
+        .hosting
+        .as_ref()
+        .map(|hosting| {
+            hosting.advert(
+                &config.network,
+                prepared
+                    .context("hosting session missing")?
+                    .session_mut()
+                    .release
+                    .as_ref()
+                    .context("hosting release missing")?,
+            )
+        })
+        .transpose()
+}
+
+fn entry_preflight(options: &ConfigOptions) -> Result<serde_json::Value> {
+    let config = options
+        .resolve()
+        .map_err(|_| EntryPreflightFailure("configuration"))?;
+    if !config.network.enabled {
+        return Err(EntryPreflightFailure("entry_plan").into());
+    }
+    let (prepared, players) =
+        prepare_entry_inputs(&config).map_err(|_| EntryPreflightFailure("inputs"))?;
+    let mut prepared = prepared.ok_or(EntryPreflightFailure("entry_plan"))?;
+    let catalog_source = match prepared.installed_catalog {
+        Some(network::InstalledCatalogKind::Rows) => "installed_rows",
+        Some(network::InstalledCatalogKind::Pak) => "installed_pak",
+        None if config.network.data_pak.is_some() => "configured_pak",
+        None => return Err(EntryPreflightFailure("entry_plan").into()),
+    };
+    let session = prepared.session_mut();
+    let release_build_id = session
+        .release
+        .as_ref()
+        .ok_or(EntryPreflightFailure("entry_plan"))?
+        .build_id;
+    // The records plan exists only with controller, pawn, player-state and
+    // game-state opens. Also require the possession and movement-release steps.
+    if session.tables.is_none()
+        || !session.lab.has_connected_player_records()
+        || !session.lab.has_controller_possession_properties()
+        || session.lab.frozen_movement_release_delay().is_none()
+    {
+        return Err(EntryPreflightFailure("entry_plan").into());
+    }
+    prepared
+        .prepare_runtime(config.autosave_seconds)
+        .map_err(|_| EntryPreflightFailure("runtime"))?;
+    let hosting = prepare_entry_advert(&config, Some(&mut prepared))
+        .map_err(|_| EntryPreflightFailure("advert"))?
+        .is_some();
+
+    Ok(json!({
+        "event": "entry_preflight",
+        "release_build_id": release_build_id,
+        "catalog_source": catalog_source,
+        "hosting": hosting,
+        "player_persistence": players.is_some(),
+        "icarus_compatible": false,
+        "gameplay_ready": false,
+    }))
+}
+
 fn run(
     options: ConfigOptions,
     max_ticks: Option<u64>,
@@ -1582,12 +1721,7 @@ fn run(
         "hosting requires real-time simulation"
     );
     // Prepare owned inputs and every pure lab plan before world storage or listeners.
-    let (mut prepared, players) = network::prepare_run_in_data_dir(
-        &config.network,
-        network::peer_lab_config(&config.network),
-        config.tick_hz,
-        &config.data_dir,
-    )?;
+    let (mut prepared, players) = prepare_entry_inputs(&config)?;
     let installed_catalog = prepared
         .as_ref()
         .and_then(|session| session.installed_catalog);
@@ -1635,23 +1769,7 @@ fn run(
             .as_ref()
             .map(|pin| pin.build_id)
     });
-    let advert = config
-        .network
-        .hosting
-        .as_ref()
-        .map(|hosting| {
-            hosting.advert(
-                &config.network,
-                prepared
-                    .as_mut()
-                    .context("hosting session missing")?
-                    .session_mut()
-                    .release
-                    .as_ref()
-                    .context("hosting release missing")?,
-            )
-        })
-        .transpose()?;
+    let advert = prepare_entry_advert(&config, prepared.as_mut())?;
     // A restored directory need not contain the process lock. Look for state,
     // then recheck under the lock below before using a fresh prepared world.
     let existing_state = match std::fs::read_dir(&config.data_dir) {
@@ -1724,6 +1842,7 @@ fn run(
             );
         }
     }
+    // Hosted CLI preparation skips legacy pawn restore tables because this guard rejects preserved worlds.
     ensure!(
         config.network.hosting.is_none() || snapshot.preserved_prospect.is_none(),
         "hosting preserved worlds require a qualified saved-map binding; only fresh authored hosting is supported"
@@ -1868,25 +1987,25 @@ fn run(
             .enable_private_leave_proof(proof.clone())?;
         proof.health()?;
     }
-    let mut hosting = config
-        .network
-        .hosting
-        .as_ref()
-        .zip(advert)
-        .map(|(config, advert)| icarus_bevy::native_hosting::NativeHosting::start(config, advert))
-        .transpose()?;
-    let network_address = prepared
-        .map(|prepared| {
-            let bound = if let Some(hosting) = &hosting {
-                prepared.bind_authenticated(
-                    std::net::SocketAddrV4::new(config.network.bind, config.network.port),
-                    hosting.client(),
-                )?
-            } else {
-                prepared.bind()?
-            };
-            network::install_configured(&mut app, bound, &config.network)
-        })
+    let (mut hosting, bound) = if let Some((hosting_config, advert)) =
+        config.network.hosting.as_ref().zip(advert)
+    {
+        let (bound, hosting) = prepared
+            .context("hosting session missing")?
+            .bind_hosted(|| {
+                let hosting =
+                    icarus_bevy::native_hosting::NativeHosting::start(hosting_config, advert)?;
+                Ok((hosting.client(), hosting))
+            })?;
+        (Some(hosting), Some(bound))
+    } else {
+        (
+            None,
+            prepared.map(network::PreparedSession::bind).transpose()?,
+        )
+    };
+    let network_address = bound
+        .map(|bound| network::install_configured(&mut app, bound, &config.network))
         .transpose()?;
     app.finish();
     app.cleanup();

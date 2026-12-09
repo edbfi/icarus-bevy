@@ -3,6 +3,8 @@
 [Gates](../gates.md), F-1175. User plays; empty servers pause.
 Synthetic: time only (F-895).
 
+For the independent server, see the [protected native entry trial](protected-native-entry.md).
+
 ## B: server here
 
 1. Install: a kept build, selected by its manifest record with
@@ -24,8 +26,9 @@ Synthetic: time only (F-895).
    After the pin move merges, `tools/install_retention.py status` and the
    [retention steps](../../.agents/rules/storage.md#server-installs).
 2. `tools/run_reference_connected.py`: case `network_profile.mode: connected`;
-   session scope `reference-connected`, install/executable/hash, case-local
-   `<prospect>.json` copy/hash, `scenario_id`, `shutdown_if_not_joined_seconds`,
+   session scope `reference-connected`, install/executable/hash, `save_input`
+   and `save_input_sha256` for a case-local `<prospect>.json` or a separately
+   approved [fresh prospect](#fresh-prospect), `scenario_id`, `shutdown_if_not_joined_seconds`,
    `shutdown_if_empty_seconds`, `max_players`, observation 60–2700 s,
    timeout +120 s, `max_runs` ≤4, session window.
 3. Launcher copies Linux `steamclient.so` to `.steam/sdk32`/`sdk64` (F-687),
@@ -33,12 +36,135 @@ Synthetic: time only (F-895).
    prints credentials; stops on departure/save/lobby reload/deadline.
    Registration: Steam `GetServersAtAddress`.
    `connection_method: "direct"` advertises Direct/uses `IpNetDriver` (F-1005).
-   UDP 17777 stateless challenge required after load/before invite; listing/log insufficient. `capture_image` (`tools/capture.Dockerfile`),
+   Once the log shows the prospect has started, verify the configured join
+   password privately and match the local A2S listing to the public Steam record.
+   In the build 27051353 Olympus trial, A2S showed `L_s=1` and visibility 0,
+   and Steam showed `password=0` (F-1385). Confirm the password prompt on the
+   stock client before submitting. For a fresh run with `game_port_check`, use the
+   launcher's one-shot
+   check below. Otherwise use the scoped manual challenge on UDP 17777.
+   Keep the invitation on hold until that port answers, even if the listing and
+   map log look correct. `capture_image` (`tools/capture.Dockerfile`),
    `capture_max_bytes`: both ports → `capture/game.pcap`;
    `examples/a2s_query`: `127.0.0.1:27015`.
 4. Icarus → world's character → **Join Session** → dedicated servers →
    `icarus-research-<scenario>` → password → scenario; leave:
    **Esc > exit to the main menu**, never dropship.
+
+### Fresh prospect
+
+Use the connected-run gate and a current case-specific grant that explicitly
+covers creating the named prospect. Select `--reference-input M-<digits>`
+for the accepted pin on `origin/main`, and include the accepted `release` in
+the session and scope intake bindings. Replace both save input fields in the
+session with `create_prospect` and set `max_players` to `1`.
+
+```json
+{"connection_method": "direct", "create_prospect": {"prospect_type": "Outpost006_Olympus", "difficulty": 3, "hardcore": false, "save_name": "Calibration01"}}
+```
+
+The launcher accepts `Outpost006_Olympus`, `OpenWorld_Styx` and
+`Tier1_Forest_Recon_0` with their published spelling. Use an integer
+difficulty from 1 to 4, a JSON boolean for `hardcore` and a Windows-safe save
+basename of 1–64 ASCII letters, digits, underscores or hyphens. The launcher
+writes the documented `CreateProspect` value into the run's private
+`ServerSettings.ini` and starts with an empty `PlayerData` tree. See
+[RocketWerkz launch parameters](https://github.com/RocketWerkz/IcarusDedicatedServer/wiki/Server-Config-%26-Launch-Parameters#prospect-setup-and-load)
+and [prospect names](https://github.com/RocketWerkz/IcarusDedicatedServer/wiki/Prospect-Names).
+
+Add this section to `scope.md` with the exact session values and bind its
+updated hash via `scope_sha256`. With capture disabled, omit both capture
+fields from the session and record `none` and `0` in the grant. For an
+approved capture, use the exact local image ID and byte limit in both.
+Allow time for a cold start, readiness checks, the join and closure.
+
+```markdown
+## create_prospect
+- status: granted
+- authorization_source: <same current instruction as in session>
+- start_utc: <exact session start_utc>
+- end_utc: <exact session end_utc>
+- scenario_id: <exact session scenario_id>
+- connection_method: direct
+- capture_image: none
+- capture_max_bytes: 0
+- prospect_type: Outpost006_Olympus
+- difficulty: 3
+- hardcore: false
+- save_name: Calibration01
+- max_players: 1
+- observation_seconds: 300
+- run_timeout_seconds: 420
+- max_runs: 1
+- shutdown_if_not_joined_seconds: 240
+- shutdown_if_empty_seconds: 30
+```
+
+RocketWerkz documented the Escape-menu coordinate button for Week 147 client
+build `15834284` (REF-038). For a placement trial with capture disabled,
+first verify that the pinned client `27051540` still offers that button.
+Once the player stands still on clear natural ground, record the map, build and
+copied location privately. Confirm the units, axes and height reference before
+using the point for native entry.
+
+During an active creation run, a stdout line with `non_lobby_map_loaded`
+signals that the operator can check the expected map and listing. When
+`game_port_check` is enabled, wait for the launcher's readiness result
+before inviting the player. A second probe is unnecessary. A map first seen at exit, lobby return
+or the deadline can appear only in the receipt. If stopping a capped capture
+crosses the deadline, the receipt retains the last pre-cleanup observation.
+The `observed.json` receipt records the map and whether observation ended at
+lobby return, exit or the deadline. Check `log_observation_complete` before
+interpreting an absent marker. A false value means the launcher could not
+establish coverage through the last observation, for example after log
+rotation or a backlog at cutoff (F-1369, N-041). `save-outputs.json` records the resulting
+named JSON by relative path, byte size and hash when present. Authored sessions
+verified the launch settings, deadline receipts and cleanup (F-1368,
+N-040). Stock prospect creation, client entry and save usability await a live trial.
+
+#### Verify the local game port after loading the map
+
+For a scoped fresh-prospect run, build the checker from the reviewed checkout
+and copy it into the private case. Record the source commit with its digest.
+
+```bash
+(
+  set -eu
+  umask 077
+  : "${CASE:?set the absolute case directory}"
+  python3 tools/cargo_guard.py build --release --locked --example reference_game_port_check
+  python3 tools/cargo_guard.py --hold-target -- \
+    install -m 700 target/release/examples/reference_game_port_check "$CASE/reference_game_port_check"
+  git rev-parse HEAD
+  sha256sum "$CASE/reference_game_port_check"
+)
+```
+
+Use `connection_method: direct` in the session and its matching creation grant.
+In `session.json`, set `game_port_check.expected_map` to the expected full
+map package path and `game_port_check.helper_sha256` to the printed digest.
+Bind those same two values in a `## game_port_check` section of `scope.md`,
+with `status: granted` once the session covers this check. Recompute
+`scope_sha256` after editing the scope.
+
+The checker sends one initial request to the published loopback game port
+(`127.0.0.1:17777`) and waits up to two seconds for a normal challenge.
+It stops before echoing the challenge. Before sharing the password, wait for
+`game_port_ready: true` and verify a successful receipt for the expected map
+in that same, still-active run. If the check window closes while the launcher
+writes the receipt, the receipt can show `ready` without the launcher emitting
+`game_port_ready: true`.
+
+The launcher checks that the owned container publishes UDP 17777 on an IPv4
+address covering loopback (127.0.0.1 or 0.0.0.0). A world that has started
+shutdown cannot pass the check. The private `game-port-check.json` records the
+helper digest, endpoint, time, result and local UDP port when known. If packet
+capture is enabled, correlate the checker traffic by the receipt time and
+exclude it from player observations. Docker can translate the source port.
+A failed attempt ends the observation and starts cleanup. Also check the
+protected Steam listing, the local query-port response, and the approved
+player route. The game-port receipt establishes only that the local endpoint
+answered.
 
 ## A: user PC
 

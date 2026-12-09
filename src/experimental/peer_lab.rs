@@ -2954,38 +2954,12 @@ fn pawn_bunch_moves(
     bunch: &super::packet::Bunch,
     codec: &RepLayoutCodec,
 ) -> Result<Vec<Result<super::character_move::PackedMove>>> {
-    use super::actor_channel::{BlockTarget, read_client_actor_bunch_body};
-    use super::character_move::read_server_move_packed;
-    use super::rep_rpc::{
-        BP_ICARUS_PLAYER_CHARACTER_SURVIVAL_FIELD_INDEX_BOUND, SERVER_MOVE_PACKED_FIELD_INDEX,
-        read_field_header,
-    };
     let header = &bunch.header;
     ensure!(
         !header.partial && !header.has_package_map_exports && !header.has_must_be_mapped_guids,
         "pawn bunch form not read for moves"
     );
-    let body = read_client_actor_bunch_body(&mut bunch.payload.reader(), &codec.actor)?;
-    let mut moves = Vec::new();
-    for block in &body.blocks {
-        if block.target != BlockTarget::Actor {
-            continue;
-        }
-        ensure!(!block.has_rep_layout, "client pawn properties not read");
-        let mut reader = block.payload.reader();
-        while !reader.at_end() {
-            // Bounded by the block; the move decoder caps its own container.
-            let field = read_field_header(
-                &mut reader,
-                BP_ICARUS_PLAYER_CHARACTER_SURVIVAL_FIELD_INDEX_BOUND,
-                usize::MAX,
-            )?;
-            if field.index == SERVER_MOVE_PACKED_FIELD_INDEX {
-                moves.push(read_server_move_packed(&field.payload, codec));
-            }
-        }
-    }
-    Ok(moves)
+    super::character_move::read_pawn_bunch_moves(&mut bunch.payload.reader(), codec)
 }
 
 /// Whether a pawn's composed character state already carries `vitals` and
@@ -4691,8 +4665,25 @@ impl PeerLab {
         address: SocketAddrV4,
         authenticator: Option<AuthClient>,
     ) -> Result<()> {
+        let socket = self.reserve_listener(address, authenticator.is_some())?;
+        self.install_listener(socket, authenticator);
+        Ok(())
+    }
+
+    pub(crate) fn attach_hosted_listener<T>(
+        &mut self,
+        address: SocketAddrV4,
+        start_backend: impl FnOnce() -> Result<(AuthClient, T)>,
+    ) -> Result<T> {
+        let socket = self.reserve_listener(address, true)?;
+        let (authenticator, backend) = start_backend()?;
+        self.install_listener(socket, Some(authenticator));
+        Ok(backend)
+    }
+
+    fn reserve_listener(&self, address: SocketAddrV4, authenticated: bool) -> Result<UdpSocket> {
         ensure!(self.socket.0.is_none(), "session listener already attached");
-        if authenticator.is_some() {
+        if authenticated {
             ensure!(
                 self.config.local_network_version.is_some(),
                 "authenticated listener requires a release pin"
@@ -4713,6 +4704,10 @@ impl PeerLab {
         }
         let socket = UdpSocket::bind(address).context("bind session listener")?;
         socket.set_nonblocking(true)?;
+        Ok(socket)
+    }
+
+    fn install_listener(&mut self, socket: UdpSocket, authenticator: Option<AuthClient>) {
         if authenticator.is_some() {
             // Authentication FString bodies can exceed the connection packet
             // cap. One extra byte detects kernel truncation at either limit.
@@ -4725,7 +4720,6 @@ impl PeerLab {
         }
         self.authenticator = authenticator;
         self.socket = SessionSocket(Some(socket));
-        Ok(())
     }
 
     fn with_transport(

@@ -127,9 +127,11 @@ impl PlayerRegistry {
             .as_ref()
             .map(|_| std::sync::Arc::clone(&self.capture_identity))
     }
-    /// Bridge requests are intents only. The exclusive world boundary admits them.
+    /// Queue bridge intents for attachments that still need activation.
     pub(crate) fn request_inventory_activation(&mut self, epoch: u64) {
-        self.activation_requests.insert(epoch);
+        if !self.is_activated(epoch) {
+            self.activation_requests.insert(epoch);
+        }
     }
     pub fn enable_private_leave_proof(
         &mut self,

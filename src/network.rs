@@ -126,7 +126,8 @@ use installed_catalog::{
     InstalledCatalog, installation_present, open_configured_data_pak, open_installed_catalog,
 };
 pub(crate) use installed_catalog::{
-    InstalledCatalogKind, prepare_official_directories, validate_official_profile,
+    InstalledCatalogKind, RUNTIME_ROW_TABLES, prepare_official_directories,
+    validate_official_profile,
 };
 pub use installed_catalog::{
     OFFICIAL_DATA_PAK, OFFICIAL_DIR, OFFICIAL_ROW_CATALOG, OFFICIAL_SERVER_APP_ID,
@@ -1796,13 +1797,7 @@ pub struct PawnTables {
 /// holds (inventories and stats only for a pawn with inventories); an
 /// authored profile lacking a table one of them reads is refused here.
 pub fn pawn_tables(mut tables: Option<&mut DataTables>) -> Result<PawnTables> {
-    let mut out = PawnTables {
-        content: pawn_content(tables.as_deref_mut())?,
-        item_rows: None,
-        inventory_restore: None,
-        modifier_restore: None,
-        stat_restore: None,
-    };
+    let mut out = PawnTables::opening(tables.as_deref_mut())?;
     let Some(tables) = tables.filter(|tables| tables.has_table(ITEMS_STATIC_TABLE)) else {
         return Ok(out);
     };
@@ -1839,6 +1834,16 @@ pub fn pawn_tables(mut tables: Option<&mut DataTables>) -> Result<PawnTables> {
 }
 
 impl PawnTables {
+    fn opening(tables: Option<&mut DataTables>) -> Result<Self> {
+        Ok(Self {
+            content: pawn_content(tables)?,
+            item_rows: None,
+            inventory_restore: None,
+            modifier_restore: None,
+            stat_restore: None,
+        })
+    }
+
     /// How many stat pairs the pawn open carries: 0 without tables.
     pub fn stat_count(&self) -> usize {
         self.content
@@ -1986,6 +1991,28 @@ impl PreparedSession {
         address: SocketAddrV4,
         client: crate::steam_service::AuthClient,
     ) -> Result<BoundNetwork> {
+        self.validate_authenticated_bind(address)?;
+        self.bound.lab.attach_listener(address, Some(client))?;
+        Ok(self.bound)
+    }
+
+    /// Reserve the configured game listener before starting the hosting backend.
+    /// The listener stays reserved and is attached only with its authenticator.
+    pub fn bind_hosted<T>(
+        mut self,
+        start_backend: impl FnOnce() -> Result<(crate::steam_service::AuthClient, T)>,
+    ) -> Result<(BoundNetwork, T)> {
+        ensure!(self.network.hosting.is_some(), "hosting is not configured");
+        let address = SocketAddrV4::new(self.network.bind, self.network.port);
+        self.validate_authenticated_bind(address)?;
+        let hosting = self
+            .bound
+            .lab
+            .attach_hosted_listener(address, start_backend)?;
+        Ok((self.bound, hosting))
+    }
+
+    fn validate_authenticated_bind(&self, address: SocketAddrV4) -> Result<()> {
         ensure!(
             self.bound.lab.authored_clock_plan().is_none() || self.clock_prepared,
             "authored clock must be prepared against the restored player world before binding"
@@ -2003,8 +2030,7 @@ impl PreparedSession {
             self.bound.release.is_some(),
             "authenticated listener requires a release profile"
         );
-        self.bound.lab.attach_listener(address, Some(client))?;
-        Ok(self.bound)
+        Ok(())
     }
 }
 
@@ -2032,13 +2058,14 @@ pub fn prepare_session(
     network: &NetworkConfig,
     config: PeerLabConfig,
 ) -> Result<Option<PreparedSession>> {
-    prepare_session_with_catalog(network, config, None)
+    prepare_session_with_catalog(network, config, None, PawnRestore::Legacy)
 }
 
 fn prepare_session_with_catalog(
     network: &NetworkConfig,
     config: PeerLabConfig,
     official: Option<&Path>,
+    pawn_restore: PawnRestore,
 ) -> Result<Option<PreparedSession>> {
     ensure!(
         !network.authored_controller_leave,
@@ -2078,7 +2105,7 @@ fn prepare_session_with_catalog(
         network.player_persistence.is_none(),
         "player persistence requires prepare_run, which prepares the player store"
     );
-    let mut session = prepare_session_inputs(network, config, profile, tables)?;
+    let mut session = prepare_session_inputs(network, config, profile, tables, pawn_restore)?;
     if let Some(session) = &mut session {
         session.installed_catalog = installed_catalog;
     }
@@ -2417,7 +2444,7 @@ pub fn prepare_run_with_tick_hz(
     config: PeerLabConfig,
     tick_hz: u32,
 ) -> Result<(Option<PreparedSession>, Option<PreparedPlayers>)> {
-    prepare_run_with_catalog(network, config, tick_hz, None)
+    prepare_run_with_catalog(network, config, tick_hz, None, PawnRestore::Legacy)
 }
 
 /// Prepare the runtime without binding listeners or writing stores. An
@@ -2431,7 +2458,35 @@ pub fn prepare_run_in_data_dir(
     data_dir: &Path,
 ) -> Result<(Option<PreparedSession>, Option<PreparedPlayers>)> {
     let official = data_dir.join(OFFICIAL_DIR);
-    prepare_run_with_catalog(network, config, tick_hz, Some(official.as_path()))
+    prepare_run_with_catalog(
+        network,
+        config,
+        tick_hz,
+        Some(&official),
+        PawnRestore::Legacy,
+    )
+}
+
+/// Prepare CLI startup or entry preflight. The CLI refuses preserved worlds
+/// when hosting, so those sessions only need the pawn opening tables.
+pub fn prepare_cli_run_in_data_dir(
+    network: &NetworkConfig,
+    config: PeerLabConfig,
+    tick_hz: u32,
+    data_dir: &Path,
+) -> Result<(Option<PreparedSession>, Option<PreparedPlayers>)> {
+    let official = data_dir.join(OFFICIAL_DIR);
+    let pawn_restore = if network.hosting.is_some() {
+        PawnRestore::OpeningOnly
+    } else {
+        PawnRestore::Legacy
+    };
+    prepare_run_with_catalog(network, config, tick_hz, Some(&official), pawn_restore)
+}
+
+enum PawnRestore {
+    Legacy,
+    OpeningOnly,
 }
 
 fn default_installed_catalog<'a>(
@@ -2452,6 +2507,7 @@ fn prepare_run_with_catalog(
     config: PeerLabConfig,
     tick_hz: u32,
     official: Option<&Path>,
+    pawn_restore: PawnRestore,
 ) -> Result<(Option<PreparedSession>, Option<PreparedPlayers>)> {
     ensure!(
         (1..=240).contains(&tick_hz),
@@ -2479,7 +2535,7 @@ fn prepare_run_with_catalog(
     }
     if network.player_persistence.is_none() {
         return Ok((
-            prepare_session_with_catalog(network, config, official)?,
+            prepare_session_with_catalog(network, config, official, pawn_restore)?,
             None,
         ));
     }
@@ -2594,8 +2650,16 @@ fn prepare_run_with_catalog(
         release: profile.pin.clone(),
     };
     let session = if network.enabled {
-        let mut session = prepare_session_inputs(network, config, Some(profile), Some(tables))?
-            .context("player session missing")?;
+        // Checkpoint sessions rejoin from the native registry. They skip
+        // legacy returning-pawn restore when finalising the player.
+        let mut session = prepare_session_inputs(
+            network,
+            config,
+            Some(profile),
+            Some(tables),
+            PawnRestore::OpeningOnly,
+        )?
+        .context("player session missing")?;
         session.installed_catalog = installed_catalog;
         session
             .bound
@@ -2747,6 +2811,7 @@ fn prepare_session_inputs(
     mut config: PeerLabConfig,
     profile: Option<ReleaseProfile>,
     mut tables: Option<DataTables>,
+    pawn_restore: PawnRestore,
 ) -> Result<Option<PreparedSession>> {
     if let Some(profile) = &profile {
         config = config.with_release_profile(profile);
@@ -2825,7 +2890,13 @@ fn prepare_session_inputs(
             .context("compose the pawn open plan")?,
         _ => None,
     }
-    .map(|pawn| anyhow::Ok((pawn, pawn_tables(tables.as_mut())?)))
+    .map(|pawn| {
+        let tables = match pawn_restore {
+            PawnRestore::Legacy => pawn_tables(tables.as_mut())?,
+            PawnRestore::OpeningOnly => PawnTables::opening(tables.as_mut())?,
+        };
+        anyhow::Ok((pawn, tables))
+    })
     .transpose()?;
     // Prepare release plans before acquiring the session socket.
     let player_state = match (&profile, &config.admission) {
@@ -3405,10 +3476,7 @@ mod authored_preparation_tests {
         assert!(prepare(&network).is_err());
     }
 
-    /// The option reaches the lab only through live preparation: after the
-    /// checkpoints and the pawn open it depends on.
-    #[test]
-    fn inventory_projection_reaches_the_lab_through_live_preparation() {
+    fn hosted_projection_inputs(port: u16) -> (tempfile::TempDir, NetworkConfig) {
         use crate::pak_writer::{fresh_join_pak_with, table_json};
         let (directory, mut network) = projection_inputs(true);
         // Hosting also resolves the declared prospect row.
@@ -3423,12 +3491,15 @@ mod authored_preparation_tests {
                     "Prospects/D_ProspectList.json",
                     table_json(&["AuthoredWorkshop"]),
                 ),
+                (
+                    "Modifiers/D_ModifierStates.json",
+                    table_json(&["Overburdened"]),
+                ),
             ]),
         )
         .unwrap();
-        let occupied = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         network.enabled = true;
-        network.port = occupied.local_addr().unwrap().port();
+        network.port = port;
         let declaration = network.player_persistence.clone().unwrap();
         network.hosting = Some(crate::native_hosting::HostingConfig {
             query_bind: "127.0.0.1".parse().unwrap(),
@@ -3442,6 +3513,16 @@ mod authored_preparation_tests {
             lobby_name: "Workshop".into(),
             difficulty: declaration.difficulty,
         });
+        (directory, network)
+    }
+
+    /// Live preparation opens checkpoints and the pawn before enabling
+    /// projection, even with row identities for unused modifier restore.
+    #[test]
+    fn inventory_projection_reaches_the_lab_through_live_preparation() {
+        let occupied = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let (directory, mut network) =
+            hosted_projection_inputs(occupied.local_addr().unwrap().port());
         let binding = write_binding(&directory, "Unused", "AuthoredWater");
         for enabled in [false, true] {
             network.player_inventory_projection = enabled.then(|| binding.clone());
@@ -3454,6 +3535,84 @@ mod authored_preparation_tests {
             // Pure preparation: the occupied game port is never bound.
             assert!(lab.local_addr().is_err());
         }
+    }
+
+    #[test]
+    fn hosted_game_listener_is_reserved_before_backend_start_and_retained_through_installation() {
+        use crate::steam_service::AuthClient;
+        use std::{io::ErrorKind, net::UdpSocket};
+
+        let occupied = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let address = occupied.local_addr().unwrap();
+        let (_directory, network) = hosted_projection_inputs(address.port());
+        let config = ServerConfig {
+            network,
+            ..Default::default()
+        };
+        let prepare = || {
+            let (session, players) = prepare_run_with_tick_hz(
+                &config.network,
+                peer_lab_config(&config.network),
+                config.tick_hz,
+            )
+            .unwrap();
+            let mut session = session.unwrap();
+            session.prepare_runtime(config.autosave_seconds).unwrap();
+            let snapshot = fresh_player_snapshot(players.as_ref());
+            let mut app = build_app(&config, &snapshot).unwrap();
+            session.prepare_app(&mut app).unwrap();
+            assert!(session.session_mut().lab.local_addr().is_err());
+            (session, app)
+        };
+        let assert_occupied = || {
+            assert_eq!(
+                UdpSocket::bind(address).unwrap_err().kind(),
+                ErrorKind::AddrInUse
+            );
+        };
+
+        let (busy, _) = prepare();
+        let (failed, _) = prepare();
+        let (ready, mut app) = prepare();
+        let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let error = busy
+            .bind_hosted::<()>(|| panic!("started authored backend despite occupied game port"))
+            .err()
+            .unwrap();
+        assert_eq!(error.to_string(), "bind session listener");
+        drop(occupied);
+
+        let error = failed
+            .bind_hosted::<()>(|| {
+                assert_occupied();
+                anyhow::bail!("authored backend startup failed")
+            })
+            .err()
+            .unwrap();
+        assert_eq!(error.to_string(), "authored backend startup failed");
+        drop(UdpSocket::bind(address).expect("game port released after backend failure"));
+
+        let (bound, _backend) = ready
+            .bind_hosted(|| {
+                assert_occupied();
+                // This packet must still be queued when the app takes over the listener.
+                sender
+                    .send_to(b"authored listener handoff", address)
+                    .unwrap();
+                Ok(AuthClient::test_bridge(8))
+            })
+            .unwrap();
+        assert_eq!(
+            install_configured(&mut app, bound, &config.network).unwrap(),
+            address
+        );
+        assert_occupied();
+        assert_eq!(app.world().resource::<PeerLab>().stats().received, 0);
+        app.update();
+        assert_eq!(app.world().resource::<PeerLab>().stats().received, 1);
+
+        teardown(app.world_mut()).unwrap();
+        drop(UdpSocket::bind(address).expect("game port released on teardown"));
     }
 
     /// Neither location option binds a player store: the player inputs and
