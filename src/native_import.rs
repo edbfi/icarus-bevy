@@ -18,7 +18,7 @@ use crate::{
         archive::{ByteOrder, decode_string},
         component::MAX_BOUNDED_COMPONENT_BYTES,
         recorders::{
-            StagedRootPresence, StagedRootValues, read_recorders,
+            StagedRecorderDecision, StagedRootPresence, StagedRootValues, read_recorders,
             stage_prospect_save_state_with_root_values,
         },
         restore_rules::OwnerResolvePolicy,
@@ -424,6 +424,17 @@ fn root_matches(metadata: &C001InertImportMetadataV1, root: &StagedRootValues) -
         && metadata.root_presence == C001RootPresence::from(root.source_presence())
 }
 
+fn supports_inert_decision(decision: &StagedRecorderDecision) -> bool {
+    !decision.reset_rocket_spawn
+        && !decision.physics_dynamic_tree
+        && !decision.skip_default_owner_resolution
+        && !decision.requires_stitching
+        && matches!(
+            decision.owner_resolve_policy,
+            OwnerResolvePolicy::FindOnly | OwnerResolvePolicy::FindOrRespawn
+        )
+}
+
 // Index once rather than scanning all placements for each source owner. The
 // sorted keys establish canonical ranks even when stored definitions are reordered.
 struct NativeBindingIndex<'a> {
@@ -543,8 +554,8 @@ impl C001InertImportMetadataV1 {
                 && self.owners.len() == native.actors.len(),
             "C001 metadata owner count invalid"
         );
-        let (mut indices, mut ids, mut paths, mut guids, mut placements) = (
-            BTreeSet::new(),
+        let (mut owners, mut ids, mut paths, mut guids, mut placements) = (
+            BTreeMap::new(),
             BTreeSet::new(),
             BTreeSet::new(),
             BTreeSet::new(),
@@ -552,8 +563,7 @@ impl C001InertImportMetadataV1 {
         );
         for owner in &self.owners {
             ensure!(
-                owner.source_index < self.owners.len()
-                    && indices.insert(owner.source_index)
+                owners.insert(owner.source_index, owner).is_none()
                     && owner.id.0 > 0
                     && ids.insert(owner.id)
                     && owner.source_icarus_guid > 0
@@ -572,14 +582,14 @@ impl C001InertImportMetadataV1 {
             );
         }
         // Recheck exact source values instead of trusting a digest next to mutable
-        // metadata. Every source ordinal is checked even after native pose edits.
+        // metadata. Restage the full source to recover the exact retained ordinals.
         let payload = preserved
             .decode()
             .and_then(|tree| tree.to_inner_payload())
             .map_err(|_| anyhow::anyhow!("C001 metadata preserved reconstruction invalid"))?;
         let roots = read_root(&payload, PROFILE)
             .map_err(|_| anyhow::anyhow!("C001 metadata root framing invalid"))?;
-        let (_, root, decisions) = stage_prospect_save_state_with_root_values(
+        let (staged, root, decisions) = stage_prospect_save_state_with_root_values(
             &roots.tags,
             PROFILE,
             MAX_BOUNDED_COMPONENT_BYTES,
@@ -595,24 +605,23 @@ impl C001InertImportMetadataV1 {
         let recorders = read_recorders(&roots.tags, PROFILE)
             .map_err(|_| anyhow::anyhow!("C001 metadata source recorders invalid"))?;
         ensure!(
-            recorders.records().len() == self.owners.len(),
+            recorders.records().len() <= MAX_NATIVE_PLACEMENTS,
+            "C001 metadata source recorder count exceeds limit"
+        );
+        ensure!(
+            recorders.records().len() == decisions.len()
+                && staged.retained_recorder_count == owners.len(),
             "C001 metadata source owner count mismatch"
         );
-        let owners: BTreeMap<_, _> = self.owners.iter().map(|o| (o.source_index, o)).collect();
         let native_bindings = NativeBindingIndex::new(native)
             .ok_or_else(|| anyhow::anyhow!("C001 metadata native map missing"))?;
-        for (index, recorder) in recorders.records().iter().enumerate() {
-            let decision = &decisions[index];
+        for (index, (recorder, decision)) in recorders.records().iter().zip(&decisions).enumerate()
+        {
+            if !decision.retained {
+                continue;
+            }
             ensure!(
-                decision.retained
-                    && !decision.reset_rocket_spawn
-                    && !decision.physics_dynamic_tree
-                    && !decision.skip_default_owner_resolution
-                    && !decision.requires_stitching
-                    && matches!(
-                        decision.owner_resolve_policy,
-                        OwnerResolvePolicy::FindOnly | OwnerResolvePolicy::FindOrRespawn
-                    ),
+                supports_inert_decision(decision),
                 "C001 metadata source decision unsupported"
             );
             let class = decode_string(recorder.class_value, ByteOrder::Little)
@@ -631,7 +640,9 @@ impl C001InertImportMetadataV1 {
                 source.effective_policy() == decision.owner_resolve_policy,
                 "C001 metadata policy mismatch"
             );
-            let owner = owners[&index];
+            let owner = owners
+                .get(&index)
+                .ok_or_else(|| anyhow::anyhow!("C001 metadata retained source ordinal missing"))?;
             ensure!(
                 source_matches(&source, owner) && native_bindings.matches(owner, &source.transform),
                 "C001 metadata immutable owner mismatch"
@@ -644,6 +655,7 @@ impl C001InertImportMetadataV1 {
 /// Counts only: no source names, identifiers, poses, digests or supplied values.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct C001InertInspection {
+    /// Full source recorder count, including records that staging drops.
     pub recorders: usize,
     pub bindings: usize,
     pub placements: usize,
@@ -670,7 +682,8 @@ impl fmt::Debug for PreparedC001InertImport {
 }
 
 /// Prepare a complete inert authored placement world without a destination or
-/// any filesystem side effect. There is no filtering, respawn or stitching.
+/// any filesystem side effect. Only staging-retained recorders create actors.
+/// All source records remain in the preserved payload.
 pub fn prepare_c001_inert_import(
     candidate: &DecodedImportCandidate,
     catalog: Arc<CompiledNativeCatalog>,
@@ -703,13 +716,14 @@ pub fn prepare_c001_inert_import(
     let map = catalog
         .map(&bindings.native_map)
         .ok_or_else(|| error(None, "native_map", Binding))?;
-    let count = candidate.recorders().len();
+    let recorders = candidate.recorders();
     require(
-        count > 0 && count <= MAX_NATIVE_PLACEMENTS,
+        !recorders.is_empty() && recorders.len() <= MAX_NATIVE_PLACEMENTS,
         None,
         "recorders",
         Limit,
     )?;
+    let count = candidate.staged().retained_recorder_count;
     require(
         count == bindings.owners.len() && count == map.placements.len(),
         None,
@@ -736,25 +750,21 @@ pub fn prepare_c001_inert_import(
     let native_bindings =
         NativeBindingIndex::new(&native).ok_or_else(|| error(None, "native_map", Binding))?;
     let mut poses = Vec::with_capacity(count);
-    for (index, recorder) in candidate.recorders().iter().enumerate() {
+    for recorder in recorders {
+        let d = recorder.decision();
+        if !d.retained {
+            continue;
+        }
+        let index = recorder.source_index();
         let at = Some(index);
         require(
-            recorder.source_index() == index && exact(recorder.class_units(), C001),
+            exact(recorder.class_units(), C001),
             at,
             "ComponentClassName",
             Unsupported,
         )?;
-        let d = recorder.decision();
         require(
-            d.retained
-                && !d.reset_rocket_spawn
-                && !d.physics_dynamic_tree
-                && !d.skip_default_owner_resolution
-                && !d.requires_stitching
-                && matches!(
-                    d.owner_resolve_policy,
-                    OwnerResolvePolicy::FindOnly | OwnerResolvePolicy::FindOrRespawn
-                ),
+            supports_inert_decision(d),
             at,
             "recorder.decision",
             Unsupported,
@@ -883,7 +893,7 @@ pub fn prepare_c001_inert_import(
     Ok(PreparedC001InertImport {
         snapshot,
         inspection: C001InertInspection {
-            recorders: count,
+            recorders: recorders.len(),
             bindings: count,
             placements: count,
             payload_bytes: candidate.payload().len(),
