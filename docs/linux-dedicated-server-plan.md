@@ -189,6 +189,10 @@ In priority order.
    override to resolve in the ordered item table. Two repeated overrides that
    the baseline accepted through a flat catalog both blocked import when the
    matching row belonged to an unrelated table (N-045, F-1391).
+   Native schema-3 and schema-10 publication refused authored inputs that
+   would be consumed by snapshot cleanup and preserved their bytes. With
+   matching bytes behind a sidecar symlink, schema 3 published its own
+   regular file and reopened generation one (N-046, F-1392).
    All-or-nothing import also needs overrides, native owner and subclass bindings, and
    coordinates. Publication stays closed (F-660). See the
    [procedures](runbooks/authored-worlds.md) and costs F-926.
