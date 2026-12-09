@@ -37,8 +37,8 @@ use super::*;
 use crate::native_player_runtime::{LocationSave, LocationSaveOutcome, save_player_locations};
 use crate::spawn_placement::saved_location_target;
 
-/// Lab-wide interval between periodic location saves. A timeout keeps the
-/// location of the last pass. Authored, not the original's.
+/// Lab-wide interval between authored periodic location saves. A timeout or
+/// ineligible close leaves the last checkpointed location in place.
 pub const LOCATION_SAVE_INTERVAL: Duration = Duration::from_secs(10);
 /// Shortest interval between two corrections of one relocation: room for
 /// the client's answer to the previous one to arrive. Authored.

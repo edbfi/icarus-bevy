@@ -3837,13 +3837,15 @@ fn client_close_does_not_checkpoint_after_auth_loss() {
 
 #[test]
 fn client_close_does_not_checkpoint_when_disabled_or_not_orderly() {
-    use super::move_acks::authored_move;
-    for (enabled, reason, reliable, gap) in [
-        (true, CLOSE_REASON_DESTROYED, true, false),
-        (false, CLOSE_REASON_DESTROYED, true, false),
-        (false, CLOSE_REASON_DESTROYED, true, true),
-        (true, 14, true, false),
-        (true, CLOSE_REASON_DESTROYED, false, false),
+    use super::super::super::{packet::Name, session_open::ACTOR_CHANNEL_NAME_INDEX};
+    use super::move_acks::{authored_move, unreliable_bunch};
+    for (enabled, reason, reliable, gap, refuse_actor) in [
+        (true, CLOSE_REASON_DESTROYED, true, false, false),
+        (false, CLOSE_REASON_DESTROYED, true, false, false),
+        (false, CLOSE_REASON_DESTROYED, true, true, false),
+        (true, 14, true, false, false),
+        (true, CLOSE_REASON_DESTROYED, false, false, false),
+        (true, CLOSE_REASON_DESTROYED, true, false, true),
     ] {
         let mut lab = if enabled {
             saving_lab(false)
@@ -3873,7 +3875,7 @@ fn client_close_does_not_checkpoint_when_disabled_or_not_orderly() {
             [110.0, 200.0, 300.0]
         );
 
-        let peer = &lab.peers[&join.address].peer;
+        let peer = &mut lab.peers.get_mut(&join.address).unwrap().peer;
         let mut close = client_close_bunch(peer, reason);
         if gap {
             close.header.reliable_sequence_raw =
@@ -3883,17 +3885,33 @@ fn client_close_does_not_checkpoint_when_disabled_or_not_orderly() {
             close.header.reliable_sequence_raw = None;
             close.header.channel_name = None;
         }
+        let mut bunches = vec![close];
+        if refuse_actor {
+            let channel = peer.free_actor_channel(1).unwrap();
+            peer.exhaust_actor_receive_counter_for_test(channel);
+            let mut actor = unreliable_bunch(channel, Payload::from_writer(BitWriter::new()));
+            actor.header.reliable = true;
+            actor.header.reliable_sequence_raw = Some(1);
+            actor.header.channel_name = Some(Name::Hardcoded(ACTOR_CHANNEL_NAME_INDEX));
+            bunches.push(actor);
+        }
         deliver_bunches_and_reply(
             &mut lab,
             &join._socket,
             &mut join._client,
             |_| true,
-            vec![close],
+            bunches,
         );
         assert_eq!(lab.session_counts().closed_by_client, 1);
+        assert!(!lab.peers.contains_key(&join.address));
+        assert_eq!(
+            lab.stats.actor_bunch_drop_reasons.reliable_queue_refusal,
+            u64::from(refuse_actor),
+        );
         lab.save_locations(&mut world, start + Duration::from_secs(1), false);
         lab.bridge_player_checkpoints(&mut world.resource_mut::<PlayerRegistry>());
-        let eligible = enabled && reason == CLOSE_REASON_DESTROYED && reliable && !gap;
+        let eligible =
+            enabled && reason == CLOSE_REASON_DESTROYED && reliable && !gap && !refuse_actor;
         assert_close_location(&lab, &world, before, eligible);
     }
 }

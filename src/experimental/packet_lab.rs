@@ -719,6 +719,12 @@ impl LabPeer {
         self.failed = true;
     }
 
+    #[cfg(test)]
+    pub(crate) fn exhaust_actor_receive_counter_for_test(&mut self, channel: u32) {
+        self.actors
+            .insert(channel, ReliableChannel::new(u32::MAX, 0));
+    }
+
     fn ensure_usable(&self) -> Result<()> {
         ensure!(
             !self.failed,

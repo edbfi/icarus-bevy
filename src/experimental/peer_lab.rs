@@ -127,8 +127,10 @@
 //! bunch is written, so a lost Upgrade or Failure is never resent. An accepted
 //! data packet carrying a control bunch with the close flag removes its peer
 //! after that packet's delivered messages are answered
-//! (`peers_closed_by_client`); this is a lab choice, applied even when the
-//! close bunch itself waits in the reliable queue. Naked reliable replies of
+//! (`peers_closed_by_client`). With saved locations enabled, an eligible
+//! peer stays connected while its orderly close waits for reliable delivery.
+//! If the peer goes silent before the gap fills, the idle timeout removes it
+//! without a close checkpoint (30 seconds by default). Naked reliable replies of
 //! live peers are resent only inside later ack or reply datagrams (see
 //! `packet_lab`), which the lab writes only after accepting a client packet;
 //! there is no timer.
