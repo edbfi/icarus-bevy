@@ -267,9 +267,12 @@ packaged meanings. Pin source/catalog/lifecycle/scalar/inventory IDs and nested
 array/struct/field names. UTF-16 limits: 1,023 header content units plus
 terminator, 1,024 payload units. The source holds up to 16,384 recorders.
 Every staging-retained recorder must be a supported C001 owner with exactly
-one explicit binding. The preserved payload includes canonically framed
-recorders that staging drops. Every declared inventory requires an explicit
-source record, including inventories with no stacks.
+one explicit binding. Shared staging requires exactly the class and data
+fields in each recorder wrapper. Schema 10 checks the class string encoding
+and wrapper headers even for recorders that staging drops, and preserves their
+bytes in the sidecar. The schema-5 and schema-6 fixture commands skip their
+fixture-specific checks for dropped recorders. Every declared inventory
+requires an explicit source record, including inventories with no stacks.
 An owner whose authored class has zero inventory recipes supplies an explicit
 zero-element inventory array with the declared shared header and an empty
 per-owner inventory binding. Unsupported retained records reject the fixture.
