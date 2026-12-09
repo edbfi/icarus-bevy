@@ -3,7 +3,7 @@
 //! preserved section and preflights the complete generation before publication.
 use crate::{
     experimental::{
-        archive::{ByteOrder, decode_string, encode_string},
+        archive::{ByteOrder, decode_string},
         component::MAX_BOUNDED_COMPONENT_BYTES,
         recorders::{
             StagedRecorderDecision, StagedRootValues, read_recorders,
@@ -25,7 +25,8 @@ use crate::{
             StructArrayShapeV1, StructShapeV1, source_inventory_owner,
         },
         c001_source::{
-            C001SourceProfile, validate_root, validate_source_headers, validate_wrapper,
+            C001SourceProfile, canonical_source_string, validate_root, validate_source_headers,
+            validate_wrapper,
         },
     },
     native_inventory::{
@@ -657,8 +658,8 @@ fn command(
     })
 }
 
-/// One occurrence stream, with independently bounded cumulative source names,
-/// inventories and items. Source order controls native StackId assignment.
+/// One stream of retained occurrences, with independently bounded cumulative
+/// source names, inventories and items. Source order controls native StackIds.
 struct Admission<'a> {
     bindings: &'a CompiledC001InventoryOwnerBindings,
     scalar: &'a CompiledScalarOwnerContracts,
@@ -1133,15 +1134,33 @@ pub fn prepare_c001_inventory_owner_parts(
         .and_then(|()| bounds.name(&root.prospect_info().lobby_name, false))
         .map_err(|_| fail("c001_inventory_owners.names", Limit))?;
     if candidate.recorders().is_empty()
-        || candidate.recorders().len() != b.owners.len()
         || candidate.recorders().len() > OWNERS
+        || candidate.staged().retained_recorder_count != b.owners.len()
     {
         return Err(fail("c001_inventory_owners.coverage", Binding));
     }
     let mut admission = Admission::new(bindings, scalar);
     for (index, r) in candidate.recorders().iter().enumerate() {
         let fail_at = |field, category| semantic(Some(index), field, category);
-        if r.source_index() != index || !exact(r.class_units(), C001) {
+        if r.source_index() != index
+            || !candidate
+                .recorder_class_encoding(index)
+                .is_some_and(|encoded| canonical_source_string(encoded, r.class_units()))
+        {
+            return Err(fail_at("c001_inventory_owners.class", Unsupported));
+        }
+        validate_wrapper(
+            candidate
+                .recorder_bytes(index)
+                .ok_or_else(|| fail_at("c001_inventory_owners.recorder", Validation))?,
+            index,
+        )?;
+        // The entire recorder remains in the sidecar. Only staging decides
+        // whether its component participates in owner admission.
+        if !r.decision().retained {
+            continue;
+        }
+        if !exact(r.class_units(), C001) {
             return Err(fail_at("c001_inventory_owners.class", Unsupported));
         }
         let (_, summary) = r
@@ -1151,12 +1170,6 @@ pub fn prepare_c001_inventory_owner_parts(
         if summary.uninterpreted != 0 {
             return Err(fail_at("c001_inventory_owners.typing", Unsupported));
         }
-        validate_wrapper(
-            candidate
-                .recorder_bytes(index)
-                .ok_or_else(|| fail_at("c001_inventory_owners.recorder", Validation))?,
-            index,
-        )?;
         let source = source_inventory_owner(
             candidate
                 .recorder_binary_data(index)
@@ -1351,7 +1364,13 @@ impl C001InventoryOwnerImportMetadataV1 {
             actors.len() == self.resolved.len() && current_inventories.len() == self.resolved.len(),
             "inventory current owner duplicate"
         );
-        for (source_index, r) in self.resolved.iter().enumerate() {
+        ensure!(
+            self.resolved
+                .windows(2)
+                .all(|pair| pair[0].source_index < pair[1].source_index),
+            "inventory resolution source order invalid"
+        );
+        for r in &self.resolved {
             let b = &self
                 .bindings
                 .owners
@@ -1365,7 +1384,7 @@ impl C001InventoryOwnerImportMetadataV1 {
                 .position(|p| p.key == b.native_placement)
                 .context("inventory placement missing")?;
             ensure!(
-                r.source_index as usize == source_index
+                (r.source_index as usize) < OWNERS
                     && r.id == DomainId(rank as u64 + 1)
                     && binding_indices.insert(r.binding_index)
                     && ids.insert(r.id),
@@ -1514,7 +1533,7 @@ impl C001InventoryOwnerImportMetadataV1 {
             .map_err(|_| anyhow::anyhow!("inventory source reconstruction invalid"))?;
         let roots = read_root(&payload, PROFILE)
             .map_err(|_| anyhow::anyhow!("inventory source root invalid"))?;
-        let (_, root, decisions) = stage_prospect_save_state_with_root_values(
+        let (staged, root, decisions) = stage_prospect_save_state_with_root_values(
             &roots.tags,
             PROFILE,
             MAX_BOUNDED_COMPONENT_BYTES,
@@ -1531,8 +1550,9 @@ impl C001InventoryOwnerImportMetadataV1 {
         let records = read_recorders(&roots.tags, PROFILE)
             .map_err(|_| anyhow::anyhow!("inventory source recorder framing invalid"))?;
         ensure!(
-            records.records().len() == self.resolved.len()
-                && decisions.len() == self.resolved.len(),
+            records.records().len() <= OWNERS
+                && records.records().len() == decisions.len()
+                && staged.retained_recorder_count == self.resolved.len(),
             "inventory source coverage mismatch"
         );
         let initial =
@@ -1543,22 +1563,27 @@ impl C001InventoryOwnerImportMetadataV1 {
             .context("inventory initial native missing")?;
         let initial_lifecycle = lifecycle.initial_snapshot();
         let mut admission = Admission::new(&bindings, &scalar);
-        for (index, r) in records.records().iter().enumerate() {
+        for (index, (r, decision)) in records.records().iter().zip(&decisions).enumerate() {
             let class = decode_string(r.class_value, ByteOrder::Little)
                 .map_err(|_| anyhow::anyhow!("inventory source class invalid"))?;
             ensure!(
                 class.consumed == r.class_value.len()
-                    && exact(&class.units, C001)
-                    && encode_string(&class.units, ByteOrder::Little)
-                        .is_ok_and(|v| v == r.class_value),
+                    && canonical_source_string(r.class_value, &class.units),
                 "inventory source class unsupported"
             );
             validate_wrapper(r.record, index)
                 .map_err(|_| anyhow::anyhow!("inventory source wrapper invalid"))?;
+            if !decision.retained {
+                continue;
+            }
+            ensure!(
+                exact(&class.units, C001),
+                "inventory source class unsupported"
+            );
             let source =
                 source_inventory_owner(r.binary_data, index, &bindings.scalar, &bindings.inventory)
                     .map_err(|_| anyhow::anyhow!("inventory source component invalid"))?;
-            admission.admit(index, source, &decisions[index], initial_native)?;
+            admission.admit(index, source, decision, initial_native)?;
         }
         ensure!(
             admission.resolved == self.resolved,
