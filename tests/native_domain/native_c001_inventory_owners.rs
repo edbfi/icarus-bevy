@@ -6,6 +6,7 @@ use authored::{Fixture, fixture};
 use icarus_bevy::{
     import_candidate::DecodedImportCandidate,
     native_c001_inventory_owners::*,
+    native_import::SemanticImportCategory,
     native_inventory::*,
     native_lifecycle::{OwnerHandle, RestoreDisposition},
     simulation::DomainId,
@@ -149,6 +150,33 @@ fn complete_source_parts_routes_and_deterministic_source_order_ids() {
         f.base.native_lifecycle.as_ref().unwrap().restore_sequence,
         0
     );
+}
+
+#[test]
+fn sparse_source_rejects_missing_and_repeated_retained_bindings() {
+    for (missing, field, ordinal) in [
+        (true, "c001_inventory_owners.coverage", None),
+        (false, "c001_inventory_owners.source", Some(3)),
+    ] {
+        let mut f = fixture();
+        if missing {
+            f.owners.truncate(2);
+        } else {
+            f.owners[2] = f.owners[0].clone();
+        }
+        f.include_dropped_recorder();
+        let error = prepare_c001_inventory_owner_parts(
+            &f.candidate(),
+            &f.base,
+            &f.bindings,
+            &f.scalar_contracts,
+            &f.inventory_contracts,
+        )
+        .unwrap_err();
+        assert_eq!(error.category, SemanticImportCategory::Binding);
+        assert_eq!(error.field, field);
+        assert_eq!(error.recorder_index, ordinal);
+    }
 }
 #[test]
 fn declaration_canonical_json_toml_and_source_order_are_separate() {

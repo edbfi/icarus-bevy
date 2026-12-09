@@ -36,6 +36,7 @@ pub struct Fixture {
     pub roots: Vec<Tag>,
     pub info: Vec<Tag>,
     pub lifecycle_batch: RestoreBatch,
+    include_dropped: bool,
 }
 impl Fixture {
     pub fn candidate(&self) -> DecodedImportCandidate {
@@ -74,7 +75,7 @@ impl Fixture {
         snapshot
     }
     pub fn rebuild_source(&mut self) {
-        self.payload = payload(&self.roots, &self.info, &self.owners);
+        self.payload = payload(&self.roots, &self.info, &self.owners, self.include_dropped);
         self.envelope = scalar::envelope(&self.payload);
         let mut d = self.bindings.definition().clone();
         d.expected_payload_sha256 = Sha256::digest(&self.payload)
@@ -83,39 +84,51 @@ impl Fixture {
             .collect();
         self.bindings = CompiledC001InventoryOwnerBindings::compile(d).unwrap();
     }
+
+    pub fn include_dropped_recorder(&mut self) {
+        self.include_dropped = true;
+        self.rebuild_source();
+    }
 }
-fn payload(roots: &[Tag], info: &[Tag], owners: &[Vec<Tag>]) -> Vec<u8> {
-    let records = owners
+
+fn recorder(class: &str, fields: &[Tag]) -> Vec<u8> {
+    let bytes = [stream(fields), vec![0; 4]].concat();
+    stream(&[
+        Tag::text("ComponentClassName", "StrProperty", &units(class)),
+        Tag::array(
+            "BinaryData",
+            "ByteProperty",
+            [
+                i32::try_from(bytes.len()).unwrap().to_le_bytes().to_vec(),
+                bytes,
+            ]
+            .concat(),
+        ),
+    ])
+}
+
+fn payload(roots: &[Tag], info: &[Tag], owners: &[Vec<Tag>], include_dropped: bool) -> Vec<u8> {
+    let mut records: Vec<_> = owners
         .iter()
-        .map(|fields| {
-            let bytes = [stream(fields), vec![0; 4]].concat();
-            stream(&[
-                Tag::text(
-                    "ComponentClassName",
-                    "StrProperty",
-                    &units("/Script/Icarus.ActorStateRecorderComponent"),
-                ),
-                Tag::array(
-                    "BinaryData",
-                    "ByteProperty",
-                    [
-                        i32::try_from(bytes.len()).unwrap().to_le_bytes().to_vec(),
-                        bytes,
-                    ]
-                    .concat(),
-                ),
-            ])
-        })
-        .collect::<Vec<_>>()
-        .concat();
+        .map(|fields| recorder("/Script/Icarus.ActorStateRecorderComponent", fields))
+        .collect();
+    if include_dropped {
+        records.insert(
+            1,
+            recorder(
+                "/Script/Icarus.NoRecorderComponent",
+                &[Tag::integer("AuthoredDroppedMarker", 7)],
+            ),
+        );
+    }
     let mut roots = roots.to_vec();
     roots.push(Tag::structure("ProspectInfo", "ProspectInfo", stream(info)));
     roots.push(Tag::array(
         "StateRecorderBlobs",
         "StructProperty",
         [
-            i32::try_from(owners.len()).unwrap().to_le_bytes().to_vec(),
-            Tag::structure("StateRecorderBlobs", "StateRecorderBlob", records).bytes(),
+            i32::try_from(records.len()).unwrap().to_le_bytes().to_vec(),
+            Tag::structure("StateRecorderBlobs", "StateRecorderBlob", records.concat()).bytes(),
         ]
         .concat(),
     ));
@@ -262,6 +275,7 @@ pub fn fixture_with_empty_owner(variant: u8, empty_owner: bool) -> Fixture {
         roots: scalar.roots,
         info: scalar.info,
         lifecycle_batch,
+        include_dropped: false,
     };
     f.rebuild_source();
     f

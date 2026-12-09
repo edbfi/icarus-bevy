@@ -17,7 +17,8 @@ use icarus_bevy::{
     preservation::is_sidecar_name,
     simulation::{DomainId, WorldSnapshot},
 };
-use serde_json::Value;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs,
@@ -222,12 +223,13 @@ fn report(output: &Output, fixture: &fixture::Fixture, dry_run: bool) -> Value {
 
 fn load(path: &Path) -> WorldSnapshot {
     // Release the store before the caller can launch another child.
-    SnapshotStore::open(path)
+    let loaded = SnapshotStore::open_existing(path)
         .unwrap()
         .load()
         .unwrap()
-        .unwrap()
-        .snapshot
+        .unwrap();
+    assert!(!loaded.recovered_previous);
+    loaded.snapshot
 }
 
 fn inventory<'a>(snapshot: &'a WorldSnapshot, owner: u64, key: &str) -> &'a InventoryStateV1 {
@@ -424,9 +426,29 @@ fn source_preservation_refuses_schema10_publication_over_a_managed_input() {
 #[test]
 fn complete_cli_fixture_dry_run_publication_autosave_and_reload_without_inputs() {
     let _guard = FIXTURE_LOCK.lock().unwrap();
-    for (relationships, empty_owner) in [(false, false), (true, false), (true, true)] {
+    for (relationships, empty_owner, sparse) in [
+        (false, false, false),
+        (true, false, false),
+        (true, true, false),
+        (true, true, true),
+    ] {
         let root = tempfile::tempdir().unwrap();
-        let fixture = fixture::fixture_with_empty_owner(0, empty_owner);
+        let mut fixture = fixture::fixture_with_empty_owner(0, empty_owner);
+        let ordinals = if sparse {
+            fixture.include_dropped_recorder();
+            assert_eq!(
+                fixture
+                    .candidate()
+                    .recorders()
+                    .iter()
+                    .map(|r| r.decision().retained)
+                    .collect::<Vec<_>>(),
+                [true, false, true, true]
+            );
+            [0, 2, 3]
+        } else {
+            [0, 1, 2]
+        };
         write_inputs(root.path(), &fixture);
         let mut expected = fixture.snapshot();
         if !relationships {
@@ -441,10 +463,29 @@ fn complete_cli_fixture_dry_run_publication_autosave_and_reload_without_inputs()
 
         let created = execute(&mut command(root.path(), false, relationships));
         report(&created, &fixture, false);
+        for (name, bytes) in before {
+            let input = root.path().join(name);
+            assert_eq!(fs::read(&input).unwrap(), bytes);
+            fs::remove_file(input).unwrap();
+        }
         let path = root.path().join("world");
         let stored = load(&path);
         assert_eq!(stored, expected);
         complete_state(&stored, &fixture, empty_owner);
+        assert_eq!(
+            stored
+                .native_inventory_owner_import
+                .as_ref()
+                .unwrap()
+                .resolved
+                .iter()
+                .map(|r| (r.source_index, r.id))
+                .collect::<Vec<_>>(),
+            ordinals
+                .into_iter()
+                .zip([DomainId(3), DomainId(1), DomainId(2)])
+                .collect::<Vec<_>>()
+        );
         assert_eq!(stored.native_relationships, expected.native_relationships);
         let wire: Value =
             serde_json::from_slice(&fs::read(path.join("snapshot-1.json")).unwrap()).unwrap();
@@ -470,13 +511,6 @@ fn complete_cli_fixture_dry_run_publication_autosave_and_reload_without_inputs()
                 .unwrap()
                 .native_encoding()
         );
-        for name in INPUTS {
-            let input = root.path().join(format!("{name}.json"));
-            if input.exists() {
-                fs::remove_file(input).unwrap();
-            }
-        }
-
         let run = execute(
             Command::new(env!("CARGO_BIN_EXE_icarus-server"))
                 .arg("run")
@@ -515,7 +549,9 @@ fn complete_cli_fixture_dry_run_publication_autosave_and_reload_without_inputs()
         complete_state(&loaded, &fixture, empty_owner);
         let manifest: Value =
             serde_json::from_slice(&fs::read(path.join("manifest.json")).unwrap()).unwrap();
-        assert!(manifest["current"]["number"].as_u64().unwrap() >= 3);
+        let current = manifest["current"]["number"].as_u64().unwrap();
+        let previous = manifest["previous"]["number"].as_u64().unwrap();
+        assert!(current >= 3);
         assert_eq!(
             files(&path)
                 .into_iter()
@@ -523,6 +559,26 @@ fn complete_cli_fixture_dry_run_publication_autosave_and_reload_without_inputs()
                 .collect::<BTreeMap<_, _>>(),
             sidecars
         );
+
+        // Withhold the shutdown generation to read back the actual intermediate autosave.
+        let shutdown = path.join(format!("snapshot-{current}.json"));
+        let held = root.path().join("held-shutdown-generation");
+        fs::rename(&shutdown, &held).unwrap();
+        let autosave = SnapshotStore::open_existing(&path)
+            .unwrap()
+            .load()
+            .unwrap()
+            .unwrap();
+        fs::rename(&held, &shutdown).unwrap();
+        assert!(autosave.recovered_previous);
+        assert_eq!(autosave.selected_generation, previous);
+        let mut expected_autosave = expected.clone();
+        expected_autosave.tick = autosave.snapshot.tick;
+        assert!((1..61).contains(&expected_autosave.tick));
+        assert!(events.iter().any(|event| event["event"] == "save_committed"
+            && event["generation"] == previous
+            && event["tick"] == expected_autosave.tick));
+        assert_eq!(autosave.snapshot, expected_autosave);
 
         let reload = execute(
             Command::new(env!("CARGO_BIN_EXE_icarus-server"))
@@ -534,6 +590,43 @@ fn complete_cli_fixture_dry_run_publication_autosave_and_reload_without_inputs()
         success(&reload, &fixture);
         expected.tick = 62;
         assert_eq!(load(&path), expected);
+    }
+}
+
+#[test]
+fn sparse_owner_ordinals_reject_checksum_valid_retargets_on_reopen() {
+    let _guard = FIXTURE_LOCK.lock().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let mut fixture = fixture::fixture();
+    fixture.include_dropped_recorder();
+    SnapshotStore::open(root.path())
+        .unwrap()
+        .save_new(&fixture.snapshot())
+        .unwrap();
+    let generation_path = root.path().join("snapshot-1.json");
+    let manifest_path = root.path().join("manifest.json");
+    let generation = fs::read(&generation_path).unwrap();
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+
+    for (ordinal, diagnostic) in [
+        (1, "inventory immutable resolution mismatch"),
+        (0, "inventory resolution source order invalid"),
+    ] {
+        let mut wire: Value = serde_json::from_slice(&generation).unwrap();
+        let resolved = &mut wire["native_inventory_owner_import"]["resolved"];
+        assert_eq!(resolved[1]["source_index"], 2);
+        resolved[1]["source_index"] = json!(ordinal);
+        let encoded = serde_json::to_vec(&wire).unwrap();
+        fs::write(&generation_path, &encoded).unwrap();
+        manifest["current"]["sha256"] =
+            json!(icarus_bevy::steam_fetch::hex(&Sha256::digest(&encoded)));
+        write_json(&manifest_path, &manifest);
+
+        let before = files(root.path());
+        let store = SnapshotStore::open_existing(root.path()).unwrap();
+        let error = store.load().unwrap_err();
+        assert!(format!("{error:#}").contains(diagnostic), "{error:#}");
+        assert_eq!(files(root.path()), before);
     }
 }
 
@@ -642,7 +735,9 @@ fn final_nested_field_and_final_binding_reject_before_destination_access() {
     for nested in [false, true] {
         for existing in [false, true] {
             let root = tempfile::tempdir().unwrap();
-            let mut fixture = inputs(root.path());
+            let mut fixture = fixture::fixture();
+            fixture.include_dropped_recorder();
+            write_inputs(root.path(), &fixture);
             if nested {
                 let mut item = source::item_fields(&scalar::units("AuthoredSecondRow"), 0, 32);
                 item.push(scalar::Tag::text(
@@ -686,7 +781,7 @@ fn final_nested_field_and_final_binding_reject_before_destination_access() {
                 output_value_free(&output, &fixture);
                 assert!(!output.status.success());
                 assert!(output.stdout.is_empty());
-                assert!(String::from_utf8_lossy(&output.stderr).contains("recorder Some(2)"));
+                assert!(String::from_utf8_lossy(&output.stderr).contains("recorder Some(3)"));
                 if existing {
                     assert_eq!(
                         files(&destination),
