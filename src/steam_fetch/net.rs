@@ -49,6 +49,10 @@ impl Tls {
                 usable.push(root);
             }
         }
+        #[expect(
+            deprecated,
+            reason = "HTTP and WebSocket TLS explicitly share Ring, which has no post-quantum key exchange"
+        )]
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let client = ClientConfig::builder_with_provider(provider.clone())
             .with_safe_default_protocol_versions()
