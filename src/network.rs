@@ -1991,6 +1991,28 @@ impl PreparedSession {
         address: SocketAddrV4,
         client: crate::steam_service::AuthClient,
     ) -> Result<BoundNetwork> {
+        self.validate_authenticated_bind(address)?;
+        self.bound.lab.attach_listener(address, Some(client))?;
+        Ok(self.bound)
+    }
+
+    /// Reserve the configured game listener before starting the hosting backend.
+    /// The listener stays reserved and is attached only with its authenticator.
+    pub fn bind_hosted<T>(
+        mut self,
+        start_backend: impl FnOnce() -> Result<(crate::steam_service::AuthClient, T)>,
+    ) -> Result<(BoundNetwork, T)> {
+        ensure!(self.network.hosting.is_some(), "hosting is not configured");
+        let address = SocketAddrV4::new(self.network.bind, self.network.port);
+        self.validate_authenticated_bind(address)?;
+        let hosting = self
+            .bound
+            .lab
+            .attach_hosted_listener(address, start_backend)?;
+        Ok((self.bound, hosting))
+    }
+
+    fn validate_authenticated_bind(&self, address: SocketAddrV4) -> Result<()> {
         ensure!(
             self.bound.lab.authored_clock_plan().is_none() || self.clock_prepared,
             "authored clock must be prepared against the restored player world before binding"
@@ -2008,8 +2030,7 @@ impl PreparedSession {
             self.bound.release.is_some(),
             "authenticated listener requires a release profile"
         );
-        self.bound.lab.attach_listener(address, Some(client))?;
-        Ok(self.bound)
+        Ok(())
     }
 }
 
@@ -3455,10 +3476,7 @@ mod authored_preparation_tests {
         assert!(prepare(&network).is_err());
     }
 
-    /// Live preparation opens checkpoints and the pawn before enabling
-    /// projection, even with row identities for unused modifier restore.
-    #[test]
-    fn inventory_projection_reaches_the_lab_through_live_preparation() {
+    fn hosted_projection_inputs(port: u16) -> (tempfile::TempDir, NetworkConfig) {
         use crate::pak_writer::{fresh_join_pak_with, table_json};
         let (directory, mut network) = projection_inputs(true);
         // Hosting also resolves the declared prospect row.
@@ -3480,9 +3498,8 @@ mod authored_preparation_tests {
             ]),
         )
         .unwrap();
-        let occupied = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         network.enabled = true;
-        network.port = occupied.local_addr().unwrap().port();
+        network.port = port;
         let declaration = network.player_persistence.clone().unwrap();
         network.hosting = Some(crate::native_hosting::HostingConfig {
             query_bind: "127.0.0.1".parse().unwrap(),
@@ -3496,6 +3513,16 @@ mod authored_preparation_tests {
             lobby_name: "Workshop".into(),
             difficulty: declaration.difficulty,
         });
+        (directory, network)
+    }
+
+    /// Live preparation opens checkpoints and the pawn before enabling
+    /// projection, even with row identities for unused modifier restore.
+    #[test]
+    fn inventory_projection_reaches_the_lab_through_live_preparation() {
+        let occupied = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let (directory, mut network) =
+            hosted_projection_inputs(occupied.local_addr().unwrap().port());
         let binding = write_binding(&directory, "Unused", "AuthoredWater");
         for enabled in [false, true] {
             network.player_inventory_projection = enabled.then(|| binding.clone());
@@ -3508,6 +3535,84 @@ mod authored_preparation_tests {
             // Pure preparation: the occupied game port is never bound.
             assert!(lab.local_addr().is_err());
         }
+    }
+
+    #[test]
+    fn hosted_game_listener_is_reserved_before_backend_start_and_retained_through_installation() {
+        use crate::steam_service::AuthClient;
+        use std::{io::ErrorKind, net::UdpSocket};
+
+        let occupied = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let address = occupied.local_addr().unwrap();
+        let (_directory, network) = hosted_projection_inputs(address.port());
+        let config = ServerConfig {
+            network,
+            ..Default::default()
+        };
+        let prepare = || {
+            let (session, players) = prepare_run_with_tick_hz(
+                &config.network,
+                peer_lab_config(&config.network),
+                config.tick_hz,
+            )
+            .unwrap();
+            let mut session = session.unwrap();
+            session.prepare_runtime(config.autosave_seconds).unwrap();
+            let snapshot = fresh_player_snapshot(players.as_ref());
+            let mut app = build_app(&config, &snapshot).unwrap();
+            session.prepare_app(&mut app).unwrap();
+            assert!(session.session_mut().lab.local_addr().is_err());
+            (session, app)
+        };
+        let assert_occupied = || {
+            assert_eq!(
+                UdpSocket::bind(address).unwrap_err().kind(),
+                ErrorKind::AddrInUse
+            );
+        };
+
+        let (busy, _) = prepare();
+        let (failed, _) = prepare();
+        let (ready, mut app) = prepare();
+        let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let error = busy
+            .bind_hosted::<()>(|| panic!("started authored backend despite occupied game port"))
+            .err()
+            .unwrap();
+        assert_eq!(error.to_string(), "bind session listener");
+        drop(occupied);
+
+        let error = failed
+            .bind_hosted::<()>(|| {
+                assert_occupied();
+                anyhow::bail!("authored backend startup failed")
+            })
+            .err()
+            .unwrap();
+        assert_eq!(error.to_string(), "authored backend startup failed");
+        drop(UdpSocket::bind(address).expect("game port released after backend failure"));
+
+        let (bound, _backend) = ready
+            .bind_hosted(|| {
+                assert_occupied();
+                // This packet must still be queued when the app takes over the listener.
+                sender
+                    .send_to(b"authored listener handoff", address)
+                    .unwrap();
+                Ok(AuthClient::test_bridge(8))
+            })
+            .unwrap();
+        assert_eq!(
+            install_configured(&mut app, bound, &config.network).unwrap(),
+            address
+        );
+        assert_occupied();
+        assert_eq!(app.world().resource::<PeerLab>().stats().received, 0);
+        app.update();
+        assert_eq!(app.world().resource::<PeerLab>().stats().received, 1);
+
+        teardown(app.world_mut()).unwrap();
+        drop(UdpSocket::bind(address).expect("game port released on teardown"));
     }
 
     /// Neither location option binds a player store: the player inputs and
