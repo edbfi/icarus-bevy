@@ -129,7 +129,7 @@ fn initial_input_overlap<'a>(
         .map(|section| SectionReference::of(section).sidecar_name());
     let mut outputs = BTreeSet::new();
     let mut lock_exists = false;
-    let mut lock_is_link = false;
+    let mut control_file_is_link = false;
     let mut manifest_exists = false;
     let nofollow = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     // The writer's exact spellings also find aliases on case-insensitive
@@ -146,8 +146,9 @@ fn initial_input_overlap<'a>(
         let metadata = output.metadata()?;
         if name == "server.lock" {
             lock_exists = true;
-            lock_is_link = metadata.file_type().is_symlink();
         }
+        control_file_is_link |=
+            matches!(name, "server.lock" | "manifest.json") && metadata.file_type().is_symlink();
         manifest_exists |= name == "manifest.json";
         // A case-folding directory may store another spelling. Only an exact
         // directory entry seen by input_alias_overlaps can prove that it is
@@ -173,7 +174,7 @@ fn initial_input_overlap<'a>(
     if input_alias_overlaps(&directory, root_identity.0, &outputs, &in_root_inputs)? {
         return Ok(InitialInputOverlap::Input);
     }
-    if lock_is_link {
+    if control_file_is_link {
         return Ok(InitialInputOverlap::OutputLink);
     }
     Ok(if lock_exists {
@@ -271,18 +272,13 @@ fn input_path_overlaps(
         // Test the parent too: removing a sibling hard link in the storage
         // directory does not affect a separate link elsewhere.
         if file_identity(&parent.metadata()?) == root {
-            if (metadata.is_file() || metadata.file_type().is_symlink())
-                && outputs.iter().any(|entry| entry.name == name)
-            {
+            if outputs.iter().any(|entry| entry.name == name) {
                 return Ok(true);
             }
             if metadata.is_file() && managed_store_name(&name.to_string_lossy()) {
                 return Ok(true);
             }
-            if metadata.is_file()
-                || (metadata.file_type().is_symlink()
-                    && outputs.iter().any(|entry| entry.identity == identity))
-            {
+            if metadata.is_file() || outputs.iter().any(|entry| entry.identity == identity) {
                 in_root_inputs.insert(Entry {
                     identity,
                     name: name.clone(),

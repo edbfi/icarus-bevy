@@ -2498,8 +2498,8 @@ impl SnapshotStore {
     }
 
     /// Make the snapshot's sidecar durable before anything references it. An
-    /// existing regular file with the exact size and digest is kept, never
-    /// rewritten; anything else under that name is atomically replaced.
+    /// unshared regular file with the exact size and digest is kept. Other
+    /// entries under that name are atomically replaced where possible.
     fn publish_sidecar(
         &self,
         snapshot: &WorldSnapshot,
@@ -2509,7 +2509,9 @@ impl SnapshotStore {
         let name = reference.sidecar_name();
         let path = self.root.join(&name);
         let existing = match fs::symlink_metadata(&path) {
-            Ok(metadata) if metadata.is_file() => sidecar_contents_match(&path, reference)?,
+            Ok(metadata) if metadata.is_file() && metadata.nlink() == 1 => {
+                sidecar_contents_match(&path, reference)?
+            }
             Ok(_) => false,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
             Err(error) => return Err(error.into()),
@@ -2621,21 +2623,27 @@ const TEMPORARY_PREFIX: &str = ".snapshot-write-";
 
 fn ensure_no_orphan_generations(root: &Path) -> Result<()> {
     // A stranded sidecar alone references nothing and is not a world.
-    // Check exactly what a first publication would replace, including when
-    // the filesystem resolves that name to a differently spelled entry.
-    match root.join(generation_filename(1)).symlink_metadata() {
-        Ok(_) => {
-            anyhow::bail!("manifest missing with existing snapshots; manual recovery required")
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
-    }
     for entry in fs::read_dir(root)? {
         let name = entry?.file_name();
+        let name = name.to_string_lossy();
         ensure!(
-            !name.to_string_lossy().starts_with("snapshot-"),
+            !name.starts_with("snapshot-"),
             "manifest missing with existing snapshots; manual recovery required"
         );
+        // Case folding is a property of the directory. Ask it whether the
+        // writer name for this number exists, even for later generations.
+        if let Some((stem, _)) = name.rsplit_once('.')
+            && let Some((_, digits)) = stem.rsplit_once('-')
+            && let Ok(number) = digits.parse::<u64>()
+        {
+            match root.join(generation_filename(number)).symlink_metadata() {
+                Ok(_) => anyhow::bail!(
+                    "manifest missing with existing snapshots; manual recovery required"
+                ),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
     }
     Ok(())
 }
