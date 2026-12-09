@@ -1,6 +1,8 @@
 //! Bounded subprocess tests using wholly authored C001 bytes.
 #[path = "common/c001_scalar_owners.rs"]
 mod fixture;
+#[path = "common/publication_companion.rs"]
+mod publication_companion;
 
 use icarus_bevy::{persistence::SnapshotStore, simulation::WorldSnapshot};
 use serde_json::{Value, json};
@@ -324,4 +326,17 @@ fn policy_overrides_are_not_cli_or_manifest_options() {
     assert!(!output.status.success());
     private_safe(&output);
     assert!(!root.path().join("world").exists());
+}
+
+#[test]
+fn source_preservation_refuses_managed_scalar_owner_declaration() {
+    let _guard = FIXTURE_LOCK.lock().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let world = root.path().join("world");
+    let _fixture = inputs(root.path());
+    publication_companion::assert_companion_refusal(
+        &world,
+        &root.path().join("contracts.json"),
+        |dry| execute(&mut command(root.path(), dry)),
+    );
 }

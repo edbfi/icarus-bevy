@@ -1,12 +1,13 @@
 //! Native snapshots only. Official ICARUS save import requires a recovered spec.
 mod discriminators;
+mod publication_inputs;
 #[cfg(test)]
 use crate::inventory_owner_fixture;
 use std::{
     collections::BTreeMap,
-    fs::{self, File, OpenOptions},
+    fs::{self, File, Metadata, OpenOptions},
     io::{Read, Write},
-    os::unix::fs::OpenOptionsExt,
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -1290,14 +1291,11 @@ impl SnapshotStore {
         name: &std::ffi::OsStr,
         input: &File,
     ) -> Result<bool> {
-        use std::{
-            io::ErrorKind,
-            os::unix::fs::{DirEntryExt, MetadataExt},
-        };
+        use std::{io::ErrorKind, os::unix::fs::DirEntryExt};
 
         let root = self.root.metadata()?;
         let parent = parent.metadata()?;
-        if (parent.dev(), parent.ino()) != (root.dev(), root.ino()) {
+        if file_identity(&parent) != file_identity(&root) {
             return Ok(false);
         }
         if managed_store_name(&name.to_string_lossy()) {
@@ -1307,7 +1305,7 @@ impl SnapshotStore {
         let input = input.metadata()?;
         let matches_input = |path: &Path| -> Result<bool> {
             match path.symlink_metadata() {
-                Ok(metadata) => Ok((metadata.dev(), metadata.ino()) == (input.dev(), input.ino())),
+                Ok(metadata) => Ok(file_identity(&metadata) == file_identity(&input)),
                 Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
                 Err(error) => Err(error.into()),
             }
@@ -1350,15 +1348,7 @@ impl SnapshotStore {
                     .downcast_ref::<std::io::Error>()
                     .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
             {
-                // An empty directory is a new world; an orphan generation is not.
-                // A stranded sidecar alone references nothing and is not a world.
-                for entry in fs::read_dir(&self.root)? {
-                    let name = entry?.file_name();
-                    ensure!(
-                        !name.to_string_lossy().starts_with("snapshot-"),
-                        "manifest missing with existing snapshots; manual recovery required"
-                    );
-                }
+                ensure_no_orphan_generations(&self.root)?;
                 return Ok(None);
             }
             Err(error) => return Err(error.context("read native snapshot manifest")),
@@ -2508,8 +2498,8 @@ impl SnapshotStore {
     }
 
     /// Make the snapshot's sidecar durable before anything references it. An
-    /// existing regular file with the exact size and digest is kept, never
-    /// rewritten; anything else under that name is atomically replaced.
+    /// unshared regular file with the exact size and digest is kept. Other
+    /// entries under that name are atomically replaced where possible.
     fn publish_sidecar(
         &self,
         snapshot: &WorldSnapshot,
@@ -2518,15 +2508,13 @@ impl SnapshotStore {
     ) -> Result<()> {
         let name = reference.sidecar_name();
         let path = self.root.join(&name);
-        let existing = match sidecar_contents_match(&path, reference) {
-            Err(error)
-                if error
-                    .downcast_ref::<std::io::Error>()
-                    .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
-            {
-                false
+        let existing = match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.is_file() && metadata.nlink() == 1 => {
+                sidecar_contents_match(&path, reference)?
             }
-            outcome => outcome?,
+            Ok(_) => false,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => return Err(error.into()),
         };
         if existing {
             // An earlier process may have exited before its data or entry
@@ -2633,6 +2621,46 @@ fn sync_directory(path: &Path) -> Result<()> {
 /// Prefix of this server's unpublished temporaries; cleanup removes only these.
 const TEMPORARY_PREFIX: &str = ".snapshot-write-";
 
+fn ensure_no_orphan_generations(root: &Path) -> Result<()> {
+    // A stranded sidecar alone references nothing and is not a world.
+    let check_writer_path = |number| match root.join(generation_filename(number)).symlink_metadata()
+    {
+        Ok(_) => {
+            anyhow::bail!("manifest missing with existing snapshots; manual recovery required")
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    };
+    check_writer_path(1)?;
+    for entry in fs::read_dir(root)? {
+        let name = entry?.file_name();
+        let name = name.to_string_lossy();
+        ensure!(
+            !name.starts_with("snapshot-"),
+            "manifest missing with existing snapshots; manual recovery required"
+        );
+        // Case folding is a property of the directory. Ask it whether the
+        // writer name for this number exists, even for later generations.
+        if let Some(number) = candidate_generation(&name) {
+            check_writer_path(number)?;
+        }
+    }
+    Ok(())
+}
+
+fn candidate_generation(name: &str) -> Option<u64> {
+    let (stem, _) = name.rsplit_once('.')?;
+    let (_, digits) = stem.rsplit_once('-')?;
+    // Filesystem lookup can ignore Unicode characters between ASCII digits.
+    // This number selects a lookup only. The directory decides whether it exists.
+    digits
+        .chars()
+        .filter(char::is_ascii)
+        .collect::<String>()
+        .parse()
+        .ok()
+}
+
 fn generation_filename(number: u64) -> String {
     format!("snapshot-{number}.json")
 }
@@ -2649,6 +2677,12 @@ fn managed_store_name(name: &str) -> bool {
         || name.starts_with(TEMPORARY_PREFIX)
         || is_sidecar_name(name)
         || generation_number(name).is_some()
+}
+
+type FileIdentity = (u64, u64);
+
+fn file_identity(metadata: &Metadata) -> FileIdentity {
+    (metadata.dev(), metadata.ino())
 }
 
 fn atomic_write(root: &Path, name: &str, bytes: &[u8]) -> Result<()> {
@@ -3034,6 +3068,17 @@ mod worker_failure_tests {
 #[cfg(test)]
 mod publication_tests {
     use super::*;
+
+    #[test]
+    fn generation_lookup_candidates_preserve_ascii_digits() {
+        assert_eq!(candidate_generation("example-27.json"), Some(27));
+        assert_eq!(candidate_generation("example-2\u{ad}7.json"), Some(27));
+        assert_eq!(candidate_generation("example-2x7.json"), None);
+        assert_eq!(
+            candidate_generation("example-18446744073709551616.json"),
+            None
+        );
+    }
 
     fn snapshot(tick: u64) -> WorldSnapshot {
         WorldSnapshot {

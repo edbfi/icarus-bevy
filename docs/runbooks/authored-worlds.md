@@ -13,6 +13,11 @@ unchanged sidecar. Owner-fixture commands share `--source`, `--catalog`,
 `--lifecycle`, `--bindings`, `--data-dir` and optional `--dry-run`; `run` needs no creation
 inputs.
 
+Fixture publication checks the source, catalog, bindings and any supplied
+relationships, lifecycle and contracts before opening the destination for
+writes. Input paths that depend on managed snapshot files are refused.
+Ordinary files in the destination directory are allowed.
+
 Coordinates: metres, right-handed, Z-up, quaternion `[x,y,z,w]`; bindings declare
 `right_handed_z_up_meters_quat_xyzw_world_space`, without inferred conversion.
 Objects must fit tiles (F-919). Every mode is independent authored behavior with
