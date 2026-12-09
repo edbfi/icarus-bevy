@@ -300,6 +300,62 @@ fn busy_capture_fault_and_explicit_retry_preserve_cutoff() {
 }
 
 #[test]
+fn client_close_save_request_survives_storage_failure_and_newer_edit() {
+    let mut app = app();
+    let (directory, mut writer) = writer();
+    writer.submit(app.world_mut()).unwrap();
+    let seed = finish(&mut writer, &mut app);
+    let edit_and_request = |app: &mut App, location_cm| {
+        let mut registry = app.world_mut().resource_mut::<PlayerRegistry>();
+        let current = registry.projection(1).unwrap();
+        let checkpoint = crate::native_players::PlayerCheckpoint {
+            location_cm,
+            ..current.checkpoint
+        };
+        let edited = registry.edit(key(1), current.revision, checkpoint).unwrap();
+        registry.request_orderly_close_save();
+        edited
+    };
+    let due = |app: &mut App| {
+        app.world_mut()
+            .resource_mut::<PlayerRegistry>()
+            .checkpoint_save_needed(Instant::now())
+    };
+    edit_and_request(&mut app, [101., 200., 300.]);
+    let blocked_generation = directory
+        .path()
+        .join(format!("snapshot-{}.json", seed.generation + 1));
+    std::fs::create_dir(&blocked_generation).unwrap();
+    writer.submit(app.world_mut()).unwrap();
+    let failure = writer
+        .settle_before(app.world_mut(), Instant::now() + Duration::from_secs(5))
+        .unwrap()
+        .unwrap();
+    assert_eq!(failure.unwrap_err().to_string(), "publish snapshot file");
+    assert!(due(&mut app));
+    std::fs::remove_dir(&blocked_generation).unwrap();
+
+    writer.submit(app.world_mut()).unwrap();
+    let newest = edit_and_request(&mut app, [102., 200., 300.]);
+    let older = finish(&mut writer, &mut app);
+    assert!(due(&mut app));
+    writer.submit(app.world_mut()).unwrap();
+    let latest = finish(&mut writer, &mut app);
+    assert!(!due(&mut app));
+    assert_eq!(older.tick, latest.tick);
+    let loaded = reopen_after_writer(writer, &directory)
+        .load()
+        .unwrap()
+        .unwrap();
+    assert!(!loaded.recovered_previous);
+    assert_eq!(loaded.selected_generation, latest.generation);
+    assert_eq!(
+        loaded.snapshot.native_players.unwrap().projection(key(1)),
+        Some(newest)
+    );
+}
+
+#[test]
 fn real_manifest_storage_failure_keeps_dirty_barrier_and_never_claims_success() {
     let mut app = app();
     request(&mut app, 1, 1);

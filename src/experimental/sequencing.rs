@@ -579,6 +579,12 @@ impl<T> ReliableChannel<T> {
         self.queued.len()
     }
 
+    /// The retained receive payload for this wire sequence, if still queued.
+    pub(crate) fn queued_receive(&self, raw: u32) -> Option<&T> {
+        let sequence = reconstruct_reliable_sequence(raw, self.in_reliable).ok()?;
+        self.queued.get(&u32::try_from(sequence).ok()?)
+    }
+
     /// Assign the next reliable sequence to `payload`, sent in `packet_id`.
     pub fn send_reliable(&mut self, packet_id: u32, payload: T) -> Result<u32> {
         let sequence = self

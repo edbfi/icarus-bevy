@@ -475,6 +475,7 @@ impl PeerLab {
                 }
             }
         }
+        let close_saves = saves.len();
         for address in addresses {
             let entry = &self.peers[&address];
             let leaving = leaving(entry);
@@ -500,6 +501,12 @@ impl PeerLab {
         let Some(outcomes) = outcomes else { return };
         match outcomes {
             Ok(outcomes) => {
+                // A periodic pass may already have copied the final location
+                // into memory while the durable snapshot still predates it.
+                let close_needs_write = outcomes
+                    .iter()
+                    .take(close_saves)
+                    .any(|outcome| *outcome != LocationSaveOutcome::Refused);
                 for (outcome, leaving) in outcomes.into_iter().zip(at_leave) {
                     match outcome {
                         LocationSaveOutcome::Saved => {
@@ -511,6 +518,11 @@ impl PeerLab {
                         LocationSaveOutcome::Unchanged => {}
                         LocationSaveOutcome::Refused => bump(&mut counts.refused),
                     }
+                }
+                if close_needs_write {
+                    world
+                        .resource_mut::<PlayerRegistry>()
+                        .request_orderly_close_save();
                 }
             }
             Err(_) => {

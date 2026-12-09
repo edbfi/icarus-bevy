@@ -278,8 +278,8 @@ use super::modifier_timing::{
 use super::packet::BunchLimits;
 use super::packet::Payload;
 use super::packet_lab::{
-    ActorBunchDropReasons, ActorOpenSent, DeliveredSummary, LabPeer, PacketDisposition,
-    PacketLabConfig,
+    ActorBunchDropReasons, ActorOpenSent, DeliveredSummary, LabPeer, OrderlyControlClose,
+    PacketDisposition, PacketLabConfig,
 };
 use super::pawn_open::{
     InventorySlot, PawnContent, PawnInventory, PawnOpenPlan, PawnOpenState, PawnTemperatureState,
@@ -8872,6 +8872,7 @@ impl PeerLab {
         let mut close = false;
         let mut close_reason = None;
         let mut save_location_on_close = false;
+        let mut acknowledge_queued_close = false;
         let mut checkpoint_pawn_update_pending = false;
         let mut own_record_acked_now = false;
         let mut incarnation_released = false;
@@ -9247,13 +9248,44 @@ impl PeerLab {
                         }
                         if summary.control_close_seen {
                             bump(&mut self.stats.control_close_seen);
+                        }
+                        let ordered_close = received.orderly_control_close();
+                        let save_on_ordered_close =
+                            self.checkpoint_saved_locations && self.private_leave_proof.is_none();
+                        let released = save_on_ordered_close
+                            && matches!(ordered_close, OrderlyControlClose::Delivered { .. });
+                        let defer = save_on_ordered_close
+                            && ordered_close == OrderlyControlClose::Queued
+                            && !entry.peer.control_closing()
+                            && entry.checkpoint_active
+                            && entry.auth_request.is_some()
+                            && self
+                                .authenticator
+                                .as_ref()
+                                .is_some_and(AuthClient::is_available);
+                        // Keep the peer available to ACK a queued close and to
+                        // receive the missing reliable bunch. A release may
+                        // arrive in a packet without a close header of its own.
+                        if released || (summary.control_close_seen && !defer) {
                             close = true;
-                            close_reason = received.control_close_reason();
-                            save_location_on_close = self.checkpoint_saved_locations
-                                && self.private_leave_proof.is_none()
-                                && received.orderly_control_close_delivered()
+                            close_reason = received
+                                .control_close_reason()
+                                .or_else(|| released.then_some(CLOSE_REASON_DESTROYED));
+                            save_location_on_close = released
+                                && matches!(
+                                    ordered_close,
+                                    OrderlyControlClose::Delivered { valid: true, .. }
+                                )
                                 && !entry.peer.control_closing();
-                            // Transport applied the close datagram's ACKs/NAKs.
+                            acknowledge_queued_close = released
+                                && matches!(
+                                    ordered_close,
+                                    OrderlyControlClose::Delivered {
+                                        was_queued: true,
+                                        ..
+                                    }
+                                );
+                            // Transport applied this datagram's ACKs/NAKs.
                             // Snapshot before dispatching its calls or replies.
                             checkpoint_pawn_update_pending = self
                                 .pawn_open
@@ -9518,6 +9550,11 @@ impl PeerLab {
             self.controller_call(address, call);
         }
         self.answer(address, &messages);
+        if acknowledge_queued_close {
+            // Both packets may have arrived in this poll. Give the usual ACK
+            // path a chance to report them before removing the peer.
+            self.send_pending_acks(Some(address));
+        }
         // Decoded messages are dropped here; nothing of them is retained.
         if close && let Some(entry) = self.remove_peer(address) {
             if save_location_on_close
@@ -12678,19 +12715,23 @@ impl PeerLab {
     /// The copy is no delivery progress: a peer that never ACKs is still
     /// removed by the delivery stall.
     fn send_acks(&mut self) {
+        self.send_pending_acks(None);
+    }
+
+    fn send_pending_acks(&mut self, only: Option<SocketAddrV4>) {
         let mut failed = Vec::new();
         let mut acks = Vec::new();
         let mut probes = Vec::new();
-        for (address, entry) in &mut self.peers {
+        let mut prepare_ack = |address, entry: &mut PeerEntry| {
             if !entry.ack_pending {
-                continue;
+                return;
             }
             if !entry.ack_capacity_blocked {
                 match entry.peer.ack_packet() {
                     Ok(datagram) => {
                         entry.ack_pending = false;
-                        acks.push((*address, datagram));
-                        continue;
+                        acks.push((address, datagram));
+                        return;
                     }
                     Err(error) => {
                         if matches!(
@@ -12702,8 +12743,8 @@ impl PeerLab {
                             // notification progress before another allocation.
                             entry.ack_capacity_blocked = true;
                         } else {
-                            failed.push(*address);
-                            continue;
+                            failed.push(address);
+                            return;
                         }
                     }
                 }
@@ -12711,7 +12752,16 @@ impl PeerLab {
             // Blocked: answer this packet with the ring's newest datagram.
             if let Some(probe) = entry.peer.full_ring_probe() {
                 entry.ack_pending = false;
-                probes.push((*address, probe.to_vec()));
+                probes.push((address, probe.to_vec()));
+            }
+        };
+        if let Some(address) = only {
+            if let Some(entry) = self.peers.get_mut(&address) {
+                prepare_ack(address, entry);
+            }
+        } else {
+            for (&address, entry) in &mut self.peers {
+                prepare_ack(address, entry);
             }
         }
         for address in failed {

@@ -87,7 +87,9 @@ and `pawn_move_acks`; F-1206) writes the last accepted move location into the
 checkpoint at the leave cut-off, every 10 s and at teardown. An authenticated,
 joined player with an active checkpoint also gets a save when the server
 receives an orderly reliable control close, even between those intervals.
-The next successful snapshot publishes the checkpoint change.
+An eligible close requests a snapshot even if a periodic checkpoint already
+holds the position in memory. The writer runs while an empty world is paused.
+The position is durable once the writer commits the snapshot containing it.
 Location saves require the pawn's position to descend from the stored one
 (new checkpoint, pawn opened there, or relocation applied). Otherwise the stored
 location is kept. `network.checkpoint_location_correction` (default false; needs

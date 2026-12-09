@@ -2222,13 +2222,13 @@ fn run(
                 network::stop_admission(app.world_mut());
                 break;
             }
-            let leave_due = app
+            let checkpoint_due = app
                 .world_mut()
                 .get_resource_mut::<icarus_bevy::native_player_runtime::PlayerRegistry>()
                 .is_some_and(|mut registry| registry.checkpoint_save_needed(Instant::now()));
             let periodic_due = now.saturating_sub(last_save_request)
                 >= Duration::from_secs(config.autosave_seconds);
-            if leave_due || periodic_due {
+            if checkpoint_due || periodic_due {
                 // A compressed run keeps every autosave by awaiting the one in
                 // flight; a stop request leaves the wait for the bounded shutdown.
                 while compressed

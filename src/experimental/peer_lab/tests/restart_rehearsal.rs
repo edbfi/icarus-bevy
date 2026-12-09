@@ -624,14 +624,14 @@ impl Server {
             .authenticated_membership()
             .unwrap();
         if let Some(writer) = &mut self.writer {
-            let leave_due = self
+            let checkpoint_due = self
                 .app
                 .world_mut()
                 .get_resource_mut::<PlayerRegistry>()
                 .is_some_and(|mut registry| registry.checkpoint_save_needed(Instant::now()));
             let periodic_due = now.saturating_sub(self.last_save_request)
                 >= Duration::from_secs(self.config.autosave_seconds);
-            if (leave_due || periodic_due) && !writer.is_busy() {
+            if (checkpoint_due || periodic_due) && !writer.is_busy() {
                 writer.submit(self.app.world_mut()).unwrap();
                 self.last_save_request = self.clock.elapsed(tick);
                 self.save_submissions += 1;
@@ -2256,6 +2256,8 @@ fn orderly_client_close_checkpoints_location_before_periodic_save_and_reopens() 
     let mut config = Server::resolve_config(&inputs.config);
     // Keep survival debits from advancing the revision measured at close.
     config.network.player_consumption = None;
+    config.network.pause_when_empty = true;
+    config.autosave_seconds = 3600;
     let start = || Server::try_start_config(&config, None, SnapshotMode::Durable, None).unwrap();
     let mut server = start();
     let mut client = enter(&mut server, &inputs, limit);
@@ -2278,6 +2280,10 @@ fn orderly_client_close_checkpoints_location_before_periodic_save_and_reopens() 
     let before = server.stored(key).unwrap();
     assert_eq!(before.checkpoint.location_cm, SPAWN.map(f64::from));
     let location = [first[0] + 1.0, first[1], first[2]];
+    // Capture the old location; the runner has yet to observe its result.
+    let writer = server.writer.as_mut().unwrap();
+    writer.submit(server.app.world_mut()).unwrap();
+    assert!(writer.is_busy());
     client.queue_close();
     client.exchange(
         &mut server,
@@ -2304,9 +2310,40 @@ fn orderly_client_close_checkpoints_location_before_periodic_save_and_reopens() 
     expected.checkpoint.location_cm = location.map(f64::from);
     assert_eq!(saved, expected);
 
-    let stopped = server.shutdown();
-    assert_eq!(stopped.save_failures, 0);
-    assert_eq!(stopped.players.projection(key), Some(saved));
+    let paused = |server: &Server| {
+        server
+            .app
+            .world()
+            .resource::<crate::simulation::WorldOccupancy>()
+            .paused()
+    };
+    assert!(paused(&server));
+    let paused_tick = server.app.world().resource::<SimulationClock>().tick;
+    let deadline = Instant::now() + limit;
+    while server.commits < 2 {
+        assert!(
+            Instant::now() < deadline,
+            "close save did not commit while paused"
+        );
+        server.step();
+        assert!(paused(&server));
+        assert_eq!(
+            server.app.world().resource::<SimulationClock>().tick,
+            paused_tick
+        );
+    }
+    assert_eq!(server.save_failures, 0);
+    assert_eq!(
+        server.save_submissions, 1,
+        "one runner-initiated close save"
+    );
+    assert_eq!(server.lab().last_location_save_at, Some(last_periodic));
+
+    // Drop the process harness without a final save. Only the acknowledged
+    // worker submission can put the last location in the reopened generation.
+    drop(client);
+    drop(server);
+    wait_for_store_unlock(&config.data_dir);
     let mut server = start();
     assert!(server.reopened);
     assert_eq!(server.stored(key), Some(saved));
