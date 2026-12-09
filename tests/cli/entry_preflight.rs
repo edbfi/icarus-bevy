@@ -67,8 +67,10 @@ fn entry_preflight_cli_redacts_rejected_arguments_and_configuration() {
     assert_failed_preflight(output, "configuration");
 }
 
-#[test]
-fn entry_preflight_cli_checks_catalog_only_host_without_opening_state_or_listeners() {
+fn catalog_only_host(
+    game_port: u16,
+    query_port: u16,
+) -> (tempfile::TempDir, ServerConfig, Value, Value) {
     let directory = tempfile::tempdir().unwrap();
     let data_dir = directory.path().join("state");
     let official = data_dir.join(network::OFFICIAL_DIR);
@@ -97,16 +99,13 @@ fn entry_preflight_cli_checks_catalog_only_host_without_opening_state_or_listene
         &FreshPlayerValues::default(),
     )
     .unwrap();
-    let write_gameplay = |recipe: &Value| {
-        fs::write(&gameplay, serde_json::to_vec(recipe).unwrap()).unwrap();
-    };
     let modifier_values = recipe["tables"]
         .as_object_mut()
         .unwrap()
         .remove(network::MODIFIER_STATES_TABLE)
         .unwrap();
     assert_eq!(modifier_values, json!([]));
-    write_gameplay(&recipe);
+    fs::write(&gameplay, serde_json::to_vec(&recipe).unwrap()).unwrap();
     network::publish_official_row_catalog(
         &official,
         &staged,
@@ -117,19 +116,16 @@ fn entry_preflight_cli_checks_catalog_only_host_without_opening_state_or_listene
     fs::remove_file(&compatibility_pak).unwrap();
     assert!(!staged.exists());
 
-    // Keep both addresses occupied throughout. This check must stop before bind.
-    let game = UdpSocket::bind("127.0.0.1:0").unwrap();
-    let query = UdpSocket::bind("127.0.0.1:0").unwrap();
-    let mut config = ServerConfig {
-        data_dir: data_dir.clone(),
+    let config = ServerConfig {
+        data_dir,
         network: NetworkConfig {
             enabled: true,
             bind: "127.0.0.1".parse().unwrap(),
-            port: game.local_addr().unwrap().port(),
+            port: game_port,
             max_players: 1,
             release_profile: Some(release_path),
             installed_row_catalog: true,
-            authored_gameplay: Some(gameplay.clone()),
+            authored_gameplay: Some(gameplay),
             authored_world: Some(AuthoredWorldBootstrap {
                 seed: 42,
                 seed_initialised: true,
@@ -138,7 +134,7 @@ fn entry_preflight_cli_checks_catalog_only_host_without_opening_state_or_listene
             }),
             hosting: Some(HostingConfig {
                 query_bind: "127.0.0.1".parse().unwrap(),
-                query_port: query.local_addr().unwrap().port(),
+                query_port,
                 private_ip: "127.0.0.1".parse().unwrap(),
                 seconds: 60,
                 name: "Authored Workshop".into(),
@@ -151,6 +147,26 @@ fn entry_preflight_cli_checks_catalog_only_host_without_opening_state_or_listene
             ..NetworkConfig::default()
         },
         ..ServerConfig::default()
+    };
+    (directory, config, recipe, modifier_values)
+}
+
+#[test]
+fn entry_preflight_cli_checks_catalog_only_host_without_opening_state_or_listeners() {
+    // Keep both addresses occupied throughout. This check must stop before bind.
+    let game = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let query = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let (directory, mut config, recipe, modifier_values) = catalog_only_host(
+        game.local_addr().unwrap().port(),
+        query.local_addr().unwrap().port(),
+    );
+    let release = ReleaseProfile::load(config.network.release_profile.as_ref().unwrap()).unwrap();
+    let data_dir = config.data_dir.clone();
+    let official = data_dir.join(network::OFFICIAL_DIR);
+    let compatibility_pak = official.join(network::OFFICIAL_DATA_PAK);
+    let gameplay = config.network.authored_gameplay.clone().unwrap();
+    let write_gameplay = |recipe: &Value| {
+        fs::write(&gameplay, serde_json::to_vec(recipe).unwrap()).unwrap();
     };
     let config_file = directory.path().join("server.toml");
     let receipt_path = official.join("install.json");
@@ -243,4 +259,48 @@ fn entry_preflight_cli_checks_catalog_only_host_without_opening_state_or_listene
     fs::write(&receipt_path, &damaged).unwrap();
     assert_failed_preflight(check(&config), "inputs");
     assert_eq!(fs::read(receipt_path).unwrap(), damaged);
+}
+
+#[test]
+fn entry_preflight_hosted_run_prioritizes_game_bind_and_releases_it_on_query_failure() {
+    use icarus_bevy::persistence::SnapshotStore;
+
+    let game = UdpSocket::bind("127.0.0.1:0").unwrap();
+    // Backend startup always stops at its query bind, before external activity.
+    let query = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let game_address = game.local_addr().unwrap();
+    let (directory, config, _, _) =
+        catalog_only_host(game_address.port(), query.local_addr().unwrap().port());
+    let config_file = directory.path().join("server.toml");
+    write_config(&config_file, &config);
+    let run = |expected: &str| {
+        let output = cli()
+            .args(["run", "--max-ticks", "1", "--config"])
+            .arg(&config_file)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!stderr.contains(PASSWORD));
+        let fatal: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(fatal["event"], "fatal");
+        assert!(
+            fatal["error"].as_str().unwrap().starts_with(expected),
+            "{fatal}"
+        );
+        assert!(
+            SnapshotStore::open_existing(&config.data_dir)
+                .unwrap()
+                .load()
+                .unwrap()
+                .is_none()
+        );
+    };
+
+    run("bind session listener:");
+    drop(game);
+    run("bind hosting query listener:");
+    drop(UdpSocket::bind(game_address).expect("game port released on query-listener failure"));
+    drop(query);
 }

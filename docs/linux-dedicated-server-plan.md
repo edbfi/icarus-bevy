@@ -104,7 +104,13 @@ In priority order.
    from the pinned public server build. Staging just its row projection and
    receipt reproduced the fresh-player recipe generated with the package
    present. Offline hosted preflight passed with the Olympus prospect and
-   no explicit spawn (F-1363). On the first protected reference trial, the official server requested a
+   no explicit spawn (F-1363). Authored native hosting reserves the game UDP
+   listener before starting the backend and hands that same socket to the
+   session (N-047, F-1393). With both loopback ports occupied, the production
+   CLI reported the game bind error first. With only the query port occupied,
+   the CLI reported the query bind error. The test rebound the game port
+   after the CLI exited. Neither failure published a generation (F-1395).
+   On the first protected reference trial, the official server requested a
    fresh Olympus outpost but stayed in its lobby through the invitation cutoff.
    The operator stopped the run before inviting the player (F-1374).
    With networking disabled, the same official build loaded Olympus from a

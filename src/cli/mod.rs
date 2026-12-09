@@ -1987,25 +1987,25 @@ fn run(
             .enable_private_leave_proof(proof.clone())?;
         proof.health()?;
     }
-    let mut hosting = config
-        .network
-        .hosting
-        .as_ref()
-        .zip(advert)
-        .map(|(config, advert)| icarus_bevy::native_hosting::NativeHosting::start(config, advert))
-        .transpose()?;
-    let network_address = prepared
-        .map(|prepared| {
-            let bound = if let Some(hosting) = &hosting {
-                prepared.bind_authenticated(
-                    std::net::SocketAddrV4::new(config.network.bind, config.network.port),
-                    hosting.client(),
-                )?
-            } else {
-                prepared.bind()?
-            };
-            network::install_configured(&mut app, bound, &config.network)
-        })
+    let (mut hosting, bound) = if let Some((hosting_config, advert)) =
+        config.network.hosting.as_ref().zip(advert)
+    {
+        let (bound, hosting) = prepared
+            .context("hosting session missing")?
+            .bind_hosted(|| {
+                let hosting =
+                    icarus_bevy::native_hosting::NativeHosting::start(hosting_config, advert)?;
+                Ok((hosting.client(), hosting))
+            })?;
+        (Some(hosting), Some(bound))
+    } else {
+        (
+            None,
+            prepared.map(network::PreparedSession::bind).transpose()?,
+        )
+    };
+    let network_address = bound
+        .map(|bound| network::install_configured(&mut app, bound, &config.network))
         .transpose()?;
     app.finish();
     app.cleanup();
