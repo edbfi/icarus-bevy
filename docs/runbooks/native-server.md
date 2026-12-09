@@ -368,7 +368,9 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
 - `preserve-save --source … --data-dir …`: fresh tick-0 world, preserved
   prospect only. An existing world is refused. Publication also refuses a
   source path that relies on a managed store entry, including through a
-  symbolic link.
+  symbolic link. A new destination can include missing directories. If a
+  missing path component is followed by `..`, choose a direct path to the
+  intended directory before retrying.
 - `import-save --source … --destination … --dry-run`: print import plan;
   without `--dry-run` refuse writes (F-898). If the rejected plan includes
   `issues`, the fatal JSON on stderr includes the same fields and omitted

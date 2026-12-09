@@ -415,7 +415,12 @@ fn source_preservation_accepts_ordinary_sources_and_safe_aliases() {
     use icarus_bevy::persistence::SnapshotStore;
 
     let bytes = authored_envelope();
-    for route in ["sibling", "symlink", "hard_link"] {
+    for route in [
+        "sibling",
+        "symlink",
+        "external_hard_link",
+        "sibling_hard_link",
+    ] {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path();
         let world = root.join("world");
@@ -432,11 +437,17 @@ fn source_preservation_accepts_ordinary_sources_and_safe_aliases() {
                 symlink("world/authored.json", &alias).unwrap();
                 alias
             }
-            "hard_link" => {
+            "external_hard_link" => {
                 let stale = world.join(".snapshot-write-authored-input");
                 fs::write(&stale, &bytes).unwrap();
                 fs::hard_link(&stale, &alias).unwrap();
                 alias
+            }
+            "sibling_hard_link" => {
+                let stale = world.join(".snapshot-write-authored-input");
+                fs::write(&stale, &bytes).unwrap();
+                fs::hard_link(&stale, &sibling).unwrap();
+                sibling
             }
             _ => unreachable!(),
         };
@@ -455,7 +466,7 @@ fn source_preservation_accepts_ordinary_sources_and_safe_aliases() {
             );
             fs::remove_file(world.join("authored.json")).unwrap();
         }
-        if route == "hard_link" {
+        if matches!(route, "external_hard_link" | "sibling_hard_link") {
             assert!(!world.join(".snapshot-write-authored-input").exists());
         }
         fs::remove_file(&source).unwrap();
@@ -468,6 +479,104 @@ fn source_preservation_accepts_ordinary_sources_and_safe_aliases() {
         assert_eq!(loaded.snapshot.schema_version, 3);
         assert!(loaded.snapshot.preserved_prospect.is_some());
     }
+}
+
+#[test]
+fn source_preservation_accepts_missing_destination_and_replaces_stale_sidecar_link() {
+    use icarus_bevy::{persistence::SnapshotStore, preservation::is_sidecar_name};
+
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let source = root.join("authored.json");
+    let bytes = authored_envelope();
+    fs::write(&source, &bytes).unwrap();
+    let new_parent = root.join("new");
+    let new_world = new_parent.join("world");
+    assert!(!new_parent.exists());
+    let output = preserve_bounded(root, &source, &new_world);
+    assert!(output.status.success(), "{:?}", output.stderr);
+    assert_eq!(fs::read(&source).unwrap(), bytes);
+
+    let sidecar = fs::read_dir(&new_world)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .find(|name| is_sidecar_name(&name.to_string_lossy()))
+        .unwrap();
+    let sidecar_bytes = fs::read(new_world.join(&sidecar)).unwrap();
+    let target = root.join("unrelated.txt");
+    fs::write(&target, b"stale sidecar target").unwrap();
+    let world = root.join("stale-world");
+    fs::create_dir(&world).unwrap();
+    let stale = world.join(sidecar);
+    symlink("../unrelated.txt", &stale).unwrap();
+
+    let output = preserve_bounded(root, &source, &world);
+
+    assert!(output.status.success(), "{:?}", output.stderr);
+    assert_eq!(fs::read(&source).unwrap(), bytes);
+    assert_eq!(fs::read(&target).unwrap(), b"stale sidecar target");
+    assert!(fs::symlink_metadata(&stale).unwrap().is_file());
+    assert_eq!(fs::read(&stale).unwrap(), sidecar_bytes);
+    let loaded = SnapshotStore::open_existing(&world)
+        .unwrap()
+        .load()
+        .unwrap()
+        .unwrap();
+    assert_eq!(loaded.selected_generation, 1);
+    assert_eq!(loaded.snapshot.schema_version, 3);
+}
+
+#[test]
+fn source_preservation_refuses_ambiguous_creation_paths_without_writes() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let source = root.join("authored.json");
+    let bytes = authored_envelope();
+    fs::write(&source, &bytes).unwrap();
+    let existing = root.join("existing");
+    fs::create_dir(&existing).unwrap();
+    symlink("missing-target", existing.join("dangling")).unwrap();
+    let before = inventory(&existing);
+
+    for path in ["missing/../world", "dangling/world"] {
+        let output = preserve_bounded(root, &source, &existing.join(path));
+
+        assert_eq!(output.status.code(), Some(1), "{:?}", output.stderr);
+        assert!(output.stdout.is_empty());
+        let fatal: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(fatal["event"], "fatal");
+        let error = fatal["error"].as_str().unwrap();
+        assert_eq!(error, "publication destination creation path is ambiguous");
+        assert_eq!(inventory(&existing), before);
+        assert_eq!(fs::read(&source).unwrap(), bytes);
+    }
+}
+
+#[test]
+fn source_preservation_orphan_generation_refusal_leaves_store_unmodified() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let source = root.join("authored.json");
+    let bytes = authored_envelope();
+    fs::write(&source, &bytes).unwrap();
+    let world = root.join("world");
+    fs::create_dir(&world).unwrap();
+    fs::write(world.join("snapshot-2.json"), b"orphan generation").unwrap();
+    let before = inventory(&world);
+
+    let output = preserve_bounded(root, &source, &world);
+
+    assert_eq!(output.status.code(), Some(1), "{:?}", output.stderr);
+    assert!(output.stdout.is_empty());
+    let fatal: Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(fatal["event"], "fatal");
+    let error = fatal["error"].as_str().unwrap();
+    assert!(
+        error.contains("manifest missing with existing snapshots"),
+        "{error}"
+    );
+    assert_eq!(inventory(&world), before);
+    assert_eq!(fs::read(&source).unwrap(), bytes);
 }
 
 #[test]

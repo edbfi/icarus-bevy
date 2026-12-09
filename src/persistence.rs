@@ -1348,15 +1348,7 @@ impl SnapshotStore {
                     .downcast_ref::<std::io::Error>()
                     .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
             {
-                // An empty directory is a new world; an orphan generation is not.
-                // A stranded sidecar alone references nothing and is not a world.
-                for entry in fs::read_dir(&self.root)? {
-                    let name = entry?.file_name();
-                    ensure!(
-                        !name.to_string_lossy().starts_with("snapshot-"),
-                        "manifest missing with existing snapshots; manual recovery required"
-                    );
-                }
+                ensure_no_orphan_generations(&self.root)?;
                 return Ok(None);
             }
             Err(error) => return Err(error.context("read native snapshot manifest")),
@@ -2630,6 +2622,18 @@ fn sync_directory(path: &Path) -> Result<()> {
 
 /// Prefix of this server's unpublished temporaries; cleanup removes only these.
 const TEMPORARY_PREFIX: &str = ".snapshot-write-";
+
+fn ensure_no_orphan_generations(root: &Path) -> Result<()> {
+    // A stranded sidecar alone references nothing and is not a world.
+    for entry in fs::read_dir(root)? {
+        let name = entry?.file_name();
+        ensure!(
+            !name.to_string_lossy().starts_with("snapshot-"),
+            "manifest missing with existing snapshots; manual recovery required"
+        );
+    }
+    Ok(())
+}
 
 fn generation_filename(number: u64) -> String {
     format!("snapshot-{number}.json")
