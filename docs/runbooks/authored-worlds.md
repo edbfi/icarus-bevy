@@ -250,7 +250,9 @@ wrong headers or types, duplicates, and incomplete bindings reject the fixture.
 The adapter checks both wrapper fields and the class-string encoding even for
 recorders dropped by staging. It preserves their component bytes in the full
 source payload. Reopening restages that payload and verifies each retained
-owner’s original recorder index.
+owner’s original recorder index. The inspection counts every source recorder,
+including dropped ones. Bindings and slots count retained owners. Live owners
+count the occupied slots.
 
 Used classes bind `recompute_use_availability_v1`, positive `authored_max`,
 exactly `enabled: Bool`, `remaining_uses: I32` in `0..=authored_max`. Saved
@@ -260,8 +262,9 @@ pairs replace defaults/placement overrides on attachment/spawn/replacement.
 retry/durable ack. Availability derives from variables; its authored callback
 stages before mutation. RepNotify stays unqualified. Generic edits preserve
 scalars; explicit restore supplies complete pairs. Schema 9 stores contract and
-binding IDs and provenance, and derives availability from the current values
-on load. Relationships compose.
+binding IDs and provenance. On reload, it derives availability from the
+current values without reapplying the initial scalar assignments. Relationships
+compose.
 
 ## Authored inventory owners
 
