@@ -809,8 +809,12 @@ struct RunningServer {
 
 impl RunningServer {
     fn spawn(command: &mut Command) -> Self {
+        Self::spawn_with_stdout(command, Stdio::null())
+    }
+
+    fn spawn_with_stdout(command: &mut Command, stdout: Stdio) -> Self {
         let mut child = command
-            .stdout(Stdio::null())
+            .stdout(stdout)
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
