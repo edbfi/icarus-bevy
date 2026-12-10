@@ -315,12 +315,9 @@ fn incomplete_capture_never_enters_worker_and_repair_uses_same_worker() {
 fn incomplete_duplicate_domain_is_rejected_instead_of_hidden() {
     let mut app = build_app(&ServerConfig::default(), &snapshot(0)).unwrap();
     app.world_mut().spawn(DomainId(42));
-    assert!(
-        capture(app.world_mut())
-            .unwrap_err()
-            .to_string()
-            .contains("required Position")
-    );
+    let error = capture(app.world_mut()).unwrap_err().to_string();
+    assert!(error.contains("required Position"));
+    assert!(error.contains("duplicate domain ID"));
     // Even a complete duplicate remains invalid under the existing schema.
     let missing = app
         .world_mut()

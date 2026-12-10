@@ -3,14 +3,14 @@
 use super::*;
 use crate::{
     persistence::{SaveReceipt, SaveWorker, SaveWorkerDisconnected, SnapshotStore},
-    simulation::{WorldSnapshot, capture},
+    simulation::{IncompleteDomainEntity, WorldSnapshot, capture},
 };
 use anyhow::{Result, ensure};
 use std::time::{Duration, Instant};
 
 const MAX_LEAVES: usize = 64;
 const MAX_ATTEMPT: Duration = Duration::from_secs(60);
-const CLOSE_WRITE_RETRY_INTERVAL: Duration = Duration::from_secs(5);
+const CHECKPOINT_RETRY_INTERVAL: Duration = Duration::from_secs(5);
 
 /// Process-local aggregate transitions and current obligations. No player
 /// identity, checkpoint contents or per-player revision is exposed or saved.
@@ -333,9 +333,15 @@ impl PlayerRegistry {
     /// time, independent of simulation ticks or the periodic autosave deadline.
     pub fn checkpoint_save_needed(&mut self, now: Instant) -> bool {
         self.expire_leaves(now);
+        if self
+            .checkpoint_capture_refused_at
+            .is_some_and(|failed| now.saturating_duration_since(failed) < CHECKPOINT_RETRY_INTERVAL)
+        {
+            return false;
+        }
         let close_due = self.orderly_close_save.is_some()
             && self.close_write_failed_at.is_none_or(|failed| {
-                now.saturating_duration_since(failed) >= CLOSE_WRITE_RETRY_INTERVAL
+                now.saturating_duration_since(failed) >= CHECKPOINT_RETRY_INTERVAL
             });
         close_due
             || self
@@ -500,12 +506,22 @@ impl CheckpointWriter {
     }
 
     pub fn submit(&mut self, world: &mut World) -> Result<()> {
-        self.submit_inner(world, None)
+        self.submit_inner(world, None, false)
+    }
+    /// A normal autosave may defer a transient capture refusal before it has
+    /// submitted anything. Strict callers still fail their pending operations.
+    pub(crate) fn submit_autosave(&mut self, world: &mut World) -> Result<()> {
+        self.submit_inner(world, None, true)
     }
     pub fn submit_before(&mut self, world: &mut World, deadline: Instant) -> Result<()> {
-        self.submit_inner(world, Some(deadline))
+        self.submit_inner(world, Some(deadline), false)
     }
-    fn submit_inner(&mut self, world: &mut World, deadline: Option<Instant>) -> Result<()> {
+    fn submit_inner(
+        &mut self,
+        world: &mut World,
+        deadline: Option<Instant>,
+        defer_incomplete: bool,
+    ) -> Result<()> {
         // Queue pressure refuses before capture or changing any operation.
         ensure!(!self.worker.is_busy(), "snapshot worker busy");
         if let Some(mut registry) = world.get_resource_mut::<PlayerRegistry>() {
@@ -517,7 +533,11 @@ impl CheckpointWriter {
             Ok(prepared) => prepared,
             Err(error) => {
                 if let Some(mut registry) = world.get_resource_mut::<PlayerRegistry>() {
-                    registry.fail_pending(LeaveFailure::Capture);
+                    if defer_incomplete && error.is::<IncompleteDomainEntity>() {
+                        registry.checkpoint_capture_refused_at = Some(Instant::now());
+                    } else {
+                        registry.fail_pending(LeaveFailure::Capture);
+                    }
                 }
                 return Err(error);
             }
@@ -554,6 +574,9 @@ impl CheckpointWriter {
                 Self::worker_lost(world);
             }
             return Err(error);
+        }
+        if let Some(mut registry) = world.get_resource_mut::<PlayerRegistry>() {
+            registry.checkpoint_capture_refused_at = None;
         }
         self.submission = Some(submission);
         Ok(())

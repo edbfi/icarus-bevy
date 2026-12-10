@@ -1171,6 +1171,30 @@ fn finish_tick(
     }
 }
 
+#[derive(Debug)]
+pub(crate) struct IncompleteDomainEntity {
+    id: u64,
+}
+
+impl std::fmt::Display for IncompleteDomainEntity {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "domain entity {} lacks required Position",
+            self.id
+        )
+    }
+}
+
+impl std::error::Error for IncompleteDomainEntity {}
+
+fn invalid_incomplete_domain_id(id: DomainId) -> anyhow::Error {
+    anyhow::anyhow!(
+        "domain entity {} lacks required Position and has an invalid or duplicate domain ID",
+        id.0
+    )
+}
+
 pub fn capture(world: &mut World) -> Result<WorldSnapshot> {
     crate::network::authored_clock_runtime_health(world)?;
     crate::native_player_runtime::consumption_runtime_health(world)?;
@@ -1316,14 +1340,19 @@ pub fn capture(world: &mut World) -> Result<WorldSnapshot> {
     // Domain identity opts an entity into the current native snapshot schema.
     // Missing required data is an incomplete world, not a despawn to persist.
     let mut entities = Vec::new();
+    let mut missing_positions = BTreeSet::new();
     for (id, position) in world.query::<(&DomainId, Option<&Position>)>().iter(world) {
-        let position = anyhow::Context::with_context(position, || {
-            format!("domain entity {} lacks required Position", id.0)
-        })?;
-        entities.push(EntityRecord {
-            id: *id,
-            position: *position,
-        });
+        if let Some(position) = position {
+            entities.push(EntityRecord {
+                id: *id,
+                position: *position,
+            });
+        } else {
+            ensure!(
+                id.0 != 0 && missing_positions.insert(*id),
+                invalid_incomplete_domain_id(*id)
+            );
+        }
     }
     entities.sort_by_key(|entity| entity.id);
     // Sharing the immutable section keeps capture cheap; the worker writes its
@@ -1356,6 +1385,20 @@ pub fn capture(world: &mut World) -> Result<WorldSnapshot> {
         native_players: players,
         player_inventory,
     };
+    // Report a retryable refusal only after checking the available state. An
+    // incomplete entity can also share an ID with a fully populated entity.
     snapshot.validate()?;
+    if let Some(first) = missing_positions.first() {
+        for missing in &missing_positions {
+            ensure!(
+                snapshot
+                    .entities
+                    .binary_search_by_key(missing, |entity| entity.id)
+                    .is_err(),
+                invalid_incomplete_domain_id(*missing)
+            );
+        }
+        return Err(IncompleteDomainEntity { id: first.0 }.into());
+    }
     Ok(snapshot)
 }
