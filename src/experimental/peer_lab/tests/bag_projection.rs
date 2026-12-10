@@ -1252,9 +1252,10 @@ fn due_autosave_survives_incomplete_world_and_reopens_new_commit() {
             .unwrap();
     };
 
-    advance_to(&mut app, interval);
+    // A close triggers capture before the periodic boundary. Its refusal
+    // must not postpone the periodic save when the world becomes valid.
+    advance_to(&mut app, interval / 2);
     let incomplete = app.world_mut().spawn(DomainId(42)).id();
-    let attempted = Instant::now();
     app.world_mut()
         .resource_mut::<PlayerRegistry>()
         .request_orderly_close_save();
@@ -1263,21 +1264,19 @@ fn due_autosave_survives_incomplete_world_and_reopens_new_commit() {
     assert_eq!(std::fs::read(&manifest).unwrap(), published);
     let mut registry = app.world_mut().resource_mut::<PlayerRegistry>();
     registry.request_orderly_close_save();
-    assert!(!registry.checkpoint_save_needed(attempted));
+    assert!(!registry.checkpoint_save_needed(Instant::now()));
     assert!(registry.checkpoint_save_needed(Instant::now() + Duration::from_secs(5)));
 
     app.update();
     bridge(&mut lab, &mut app);
     assert!(lab.has_peer(session.address));
     assert!(app.world().resource::<PlayerRegistry>().is_activated(epoch));
-    assert!(
-        app.world().resource::<SimulationClock>().tick > initial.tick + u64::from(clock.tick_hz)
-    );
+    assert!(app.world().resource::<SimulationClock>().tick > initial.tick);
     app.world_mut().despawn(incomplete);
     run_due(&mut autosave, &mut writer, &mut app);
     assert!(!writer.is_busy(), "retry must wait after a refused capture");
 
-    advance_to(&mut app, interval * 2);
+    advance_to(&mut app, interval);
     let recovered = capture(app.world_mut()).unwrap();
     run_due(&mut autosave, &mut writer, &mut app);
     let receipt = writer

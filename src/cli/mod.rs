@@ -1595,18 +1595,27 @@ impl Autosave {
         if writer.is_busy() {
             return Ok(());
         }
-        match writer.submit(world) {
-            Ok(()) => self.submitted = Some(Instant::now()),
+        let result = if self.private_proof {
+            writer.submit(world)
+        } else {
+            writer.submit_autosave(world)
+        };
+        match result {
+            Ok(()) => {
+                self.submitted = Some(Instant::now());
+                self.last_request = clock.elapsed(tick);
+            }
             Err(error) if error.is::<IncompleteDomainEntity>() && !self.private_proof => {
                 self.report_failure(error)?;
+                // A failed prompt checkpoint must leave the next periodic save on time.
+                if periodic_due {
+                    self.last_request = clock.elapsed(tick);
+                }
             }
             // Writer transport, queue invariants, capture contracts, and private
             // proof failures must still reach the runner's fatal error path.
             Err(error) => return Err(error),
         }
-        // Count a refused capture as an attempt for the periodic interval.
-        // The writer backs off any pending close request on its monotonic clock.
-        self.last_request = clock.elapsed(tick);
         Ok(())
     }
 
@@ -2433,6 +2442,92 @@ fn run(
 #[cfg(test)]
 mod autosave_tests {
     use super::*;
+
+    #[test]
+    fn only_normal_autosave_defers_missing_position_until_the_next_interval() {
+        use crate::simulation::{DomainId, Position, WorldSnapshot};
+
+        let mut app = build_app(&ServerConfig::default(), &WorldSnapshot::default()).unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let mut writer =
+            CheckpointWriter::spawn(SnapshotStore::open(directory.path()).unwrap()).unwrap();
+        let clock = RunClock {
+            start: Instant::now(),
+            start_tick: 0,
+            tick_hz: 1,
+            compressed: true,
+        };
+        let interval = Duration::from_secs(10);
+        let stopping = AtomicBool::new(false);
+        app.world_mut().resource_mut::<SimulationClock>().tick = 10;
+        let entity = app.world_mut().spawn(DomainId(42)).id();
+        let due =
+            |autosave: &mut Autosave, writer: &mut CheckpointWriter, app: &mut bevy::app::App| {
+                autosave.run_due(writer, app.world_mut(), &clock, interval, &stopping)
+            };
+
+        let mut proof = Autosave::new(0, true);
+        assert!(
+            due(&mut proof, &mut writer, &mut app)
+                .unwrap_err()
+                .is::<IncompleteDomainEntity>()
+        );
+        assert_eq!(proof.failures, 0);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        assert!(
+            writer
+                .submit_before(app.world_mut(), deadline)
+                .unwrap_err()
+                .is::<IncompleteDomainEntity>()
+        );
+
+        let mut normal = Autosave::new(0, false);
+        for (id, position) in [
+            (0, None),
+            (42, None),
+            (42, Some(Position([0.; 3]))),
+            (43, Some(Position([f32::NAN, 0., 0.]))),
+        ] {
+            let other = app.world_mut().spawn(DomainId(id)).id();
+            if let Some(position) = position {
+                app.world_mut().entity_mut(other).insert(position);
+            }
+            let fatal = due(&mut normal, &mut writer, &mut app).unwrap_err();
+            assert!(!fatal.is::<IncompleteDomainEntity>());
+            assert_eq!(normal.failures, 0);
+            app.world_mut().despawn(other);
+        }
+        due(&mut normal, &mut writer, &mut app).unwrap();
+        assert_eq!(normal.failures, 1);
+        assert_eq!(normal.durable_tick, 0);
+        assert!(normal.submitted.is_none());
+        assert!(!writer.is_busy());
+
+        app.world_mut()
+            .entity_mut(entity)
+            .insert(Position([f32::NAN, 0., 0.]));
+        app.world_mut().resource_mut::<SimulationClock>().tick = 19;
+        due(&mut normal, &mut writer, &mut app).unwrap();
+        app.world_mut().resource_mut::<SimulationClock>().tick = 20;
+        let invalid = due(&mut normal, &mut writer, &mut app).unwrap_err();
+        assert!(!invalid.is::<IncompleteDomainEntity>());
+        assert_eq!(normal.failures, 1);
+        assert!(
+            normal
+                .observe(Err(SaveWorkerDisconnected.into()), interval)
+                .is_err()
+        );
+
+        app.world_mut().entity_mut(entity).insert(Position([0.; 3]));
+        due(&mut normal, &mut writer, &mut app).unwrap();
+        let receipt = writer
+            .finish_before(app.world_mut(), Instant::now() + Duration::from_secs(5))
+            .unwrap();
+        assert!(normal.observe(Ok(receipt), interval * 2).unwrap());
+        assert_eq!(normal.durable_tick, 20);
+        assert_eq!(normal.last_commit, Some(interval * 2));
+        assert_eq!(normal.failures, 1);
+    }
 
     #[test]
     fn only_a_receipt_within_the_limit_rearms_the_recovery_point_alarm() {

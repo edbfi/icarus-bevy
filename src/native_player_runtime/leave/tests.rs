@@ -300,6 +300,55 @@ fn busy_capture_fault_and_explicit_retry_preserve_cutoff() {
 }
 
 #[test]
+fn refused_autosave_retries_the_original_leave_before_its_deadline() {
+    let mut app = app();
+    let (_directory, mut writer) = writer();
+    let cutoff = request(&mut app, 1, 1);
+    let registry = app.world().resource::<PlayerRegistry>();
+    let original = &registry.leaves[&key(1)];
+    let (attempt, deadline) = (original.attempt, original.deadline);
+    let revision = registry.projection(2).unwrap().revision;
+    let short_timeout = Duration::from_secs(2);
+    app.world_mut()
+        .resource_mut::<PlayerRegistry>()
+        .request_leave(key(2), 2, revision, Instant::now(), short_timeout)
+        .unwrap();
+    let incomplete = app.world_mut().spawn(crate::simulation::DomainId(42)).id();
+    assert!(
+        writer
+            .submit_autosave(app.world_mut())
+            .unwrap_err()
+            .is::<IncompleteDomainEntity>()
+    );
+    let mut registry = app.world_mut().resource_mut::<PlayerRegistry>();
+    assert_eq!(registry.leave_status(key(1), 1), Some(cutoff));
+    let current = &registry.leaves[&key(1)];
+    assert_eq!((current.attempt, current.deadline), (attempt, deadline));
+    let retry = registry.checkpoint_capture_refused_at.unwrap() + CHECKPOINT_RETRY_INTERVAL;
+    let short_deadline = registry.leaves[&key(2)].deadline;
+    assert!(short_deadline < retry);
+    assert!(!registry.checkpoint_save_needed(short_deadline));
+    assert_eq!(
+        registry.leave_status(key(2), 2).unwrap().phase,
+        LeavePhase::Failed(LeaveFailure::Deadline)
+    );
+    assert!(!registry.checkpoint_save_needed(retry - Duration::from_nanos(1)));
+    assert!(registry.checkpoint_save_needed(retry));
+
+    app.world_mut().despawn(incomplete);
+    writer.submit_autosave(app.world_mut()).unwrap();
+    let receipt = finish(&mut writer, &mut app);
+    let mut registry = app.world_mut().resource_mut::<PlayerRegistry>();
+    assert!(matches!(registry.leave_status(key(1), 1).unwrap().phase,
+        LeavePhase::Durable { generation, .. } if generation == receipt.generation));
+    assert_eq!(registry.leave_counts().cutoffs_accepted, 2);
+    assert_eq!(registry.leave_counts().retries_accepted, 0);
+    assert!(registry.detach(1));
+    registry.settle_leave(key(1), 1).unwrap();
+    assert!(registry.leave_status(key(1), 1).is_none());
+}
+
+#[test]
 fn client_close_save_request_survives_storage_failure_and_newer_edit() {
     let mut app = app();
     let (directory, mut writer) = writer();
@@ -333,8 +382,8 @@ fn client_close_save_request_survives_storage_failure_and_newer_edit() {
         .unwrap();
     assert_eq!(failure.unwrap_err().to_string(), "publish snapshot file");
     let mut registry = app.world_mut().resource_mut::<PlayerRegistry>();
-    let failed = registry.close_save_failed_at.unwrap();
-    let retry = failed + CLOSE_WRITE_RETRY_INTERVAL;
+    let failed = registry.close_write_failed_at.unwrap();
+    let retry = failed + CHECKPOINT_RETRY_INTERVAL;
     assert!(!registry.checkpoint_save_needed(failed));
     registry.request_orderly_close_save();
     assert!(!registry.checkpoint_save_needed(retry - Duration::from_nanos(1)));

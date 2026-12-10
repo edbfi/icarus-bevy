@@ -30,7 +30,8 @@ pub struct PlayerRegistry {
     leaves: BTreeMap<PlayerKey, leave::LeaveOperation>,
     writer_failed: bool,
     orderly_close_save: Option<std::sync::Arc<()>>,
-    close_save_failed_at: Option<std::time::Instant>,
+    close_write_failed_at: Option<std::time::Instant>,
+    checkpoint_capture_refused_at: Option<std::time::Instant>,
     leave_counts: PlayerLeaveCounts,
     private_leave_proof: Option<crate::leave_runtime_proof::PrivateLeaveProof>,
 }
@@ -67,7 +68,8 @@ impl PlayerRegistry {
             leaves: BTreeMap::new(),
             writer_failed: false,
             orderly_close_save: None,
-            close_save_failed_at: None,
+            close_write_failed_at: None,
+            checkpoint_capture_refused_at: None,
             leave_counts: PlayerLeaveCounts::default(),
             private_leave_proof: None,
         })
