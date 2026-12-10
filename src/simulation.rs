@@ -1343,7 +1343,7 @@ pub fn capture(world: &mut World) -> Result<WorldSnapshot> {
         } else {
             ensure!(
                 id.0 != 0 && missing_positions.insert(*id),
-                "invalid or duplicate domain ID {}",
+                "domain entity {} lacks required Position and has an invalid or duplicate domain ID",
                 id.0
             );
         }
@@ -1389,7 +1389,7 @@ pub fn capture(world: &mut World) -> Result<WorldSnapshot> {
                     .entities
                     .binary_search_by_key(missing, |entity| entity.id)
                     .is_err(),
-                "invalid or duplicate domain ID {}",
+                "domain entity {} lacks required Position and has an invalid or duplicate domain ID",
                 missing.0
             );
         }
