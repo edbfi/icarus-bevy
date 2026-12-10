@@ -324,6 +324,10 @@ cargo run --release --locked --example authored_host_bench # F-938 vs no bridge
 
 State: ignored `work/runtime/`, single-writer lock, 60 s bounded-worker autosave
 of authored records/clock; no ICARUS gameplay. Domain-ID entities need positions (F-482).
+If a position is missing during normal autosave and the other captured state is valid,
+the server reports `save_failed`, keeps the last published generation and continues
+the simulation. A refused prompt save leaves the periodic deadline in place.
+A refused final capture makes shutdown fail (F-1410, N-049).
 Schema 1: records/clock, 64 MiB; schema 3: plus write-once, digest-verified
 `preserved-<sha256>.bin` sidecar; schema 2 loads (F-567).
 Schemas 4–12: [authored worlds](authored-worlds.md) (F-919, F-922, F-923, F-927,
