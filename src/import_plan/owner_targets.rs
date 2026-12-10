@@ -1,7 +1,11 @@
-//! Verify fixed native placement targets using exact source owner identities.
-//! The planner never evaluates a live owner or applies recorded state.
+//! Verify fixed native targets using exact source identities and use those
+//! links for opt-in inert C001 preparation in memory.
 
-use std::{collections::BTreeMap, fmt};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    sync::Arc,
+};
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -15,7 +19,12 @@ use crate::{
         typed_value::{Scalar, TypedTree, Value},
     },
     import_candidate::DecodedImportCandidate,
-    native_import::c001_source::header_valid,
+    native_import::{
+        AuthoredCoordinatesV1, C001_INERT_METADATA_FORMAT, C001InertAdapter, C001InertBindingsV1,
+        C001InertInspection, C001PlacementBindingV1, CompiledC001InertBindings,
+        SemanticImportCategory, SemanticImportError, c001_source::header_valid,
+        is_inert_c001_class, prepare_c001_inert_import,
+    },
     native_world::{
         CompiledNativeCatalog, MAX_NATIVE_PLACEMENTS, placement_domain_id, validate_key,
     },
@@ -32,6 +41,15 @@ use super::{
 pub(super) struct NativeMapFile {
     catalog_id: String,
     map: String,
+    prepare: Option<InertPreparationContract>,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InertPreparationContract {
+    adapter: C001InertAdapter,
+    expected_payload_sha256: String,
+    coordinates: AuthoredCoordinatesV1,
 }
 
 #[derive(Deserialize)]
@@ -57,23 +75,31 @@ pub(super) struct NativeOwnerBindings {
     catalog_id: String,
     map: String,
     owners: BTreeMap<Vec<u16>, Binding>,
+    prepare: Option<InertPreparationContract>,
 }
 
 impl NativeOwnerBindings {
+    pub(super) fn prepares_inert_owners(&self) -> bool {
+        self.prepare.is_some()
+    }
+
     pub(super) fn compile(file: NativeMapFile) -> Result<Self> {
         ensure!(
-            file.catalog_id.len() == 64
-                && file
-                    .catalog_id
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+            crate::native_import::digest_valid(&file.catalog_id),
             "native catalog identity must be lowercase SHA-256"
         );
+        if let Some(contract) = &file.prepare {
+            ensure!(
+                crate::native_import::digest_valid(&contract.expected_payload_sha256),
+                "C001 payload identity must be lowercase SHA-256"
+            );
+        }
         validate_key(&file.map)?;
         Ok(Self {
             catalog_id: file.catalog_id,
             map: file.map,
             owners: BTreeMap::new(),
+            prepare: file.prepare,
         })
     }
 
@@ -109,6 +135,160 @@ impl NativeOwnerBindings {
         );
         Ok(())
     }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum C001PreparationPlan {
+    BlockedByPlan,
+    Rejected,
+    Prepared { inspection: C001InertInspection },
+}
+
+pub(super) fn prepare(
+    candidate: &DecodedImportCandidate,
+    source_map: &[u16],
+    bindings: &NativeOwnerBindings,
+    catalog: Option<&Arc<CompiledNativeCatalog>>,
+    targets: &NativeOwnerTargetPlan,
+    blockers: &mut Vec<ImportBlocker>,
+    issues: &mut IssueCollector,
+) -> Option<C001PreparationPlan> {
+    let contract = bindings.prepare.as_ref()?;
+    if !blockers.is_empty() {
+        return Some(C001PreparationPlan::BlockedByPlan);
+    }
+    let result = prepare_verified(candidate, source_map, bindings, catalog, targets, contract);
+    Some(match result {
+        Ok(inspection) => C001PreparationPlan::Prepared { inspection },
+        Err(error) => {
+            blockers.push(ImportBlocker::C001InertPreparation {
+                category: error.category,
+            });
+            issues.push(
+                error.recorder_index,
+                error.field,
+                ImportIssueCategory::C001InertPreparation,
+            );
+            C001PreparationPlan::Rejected
+        }
+    })
+}
+
+fn prepare_verified(
+    candidate: &DecodedImportCandidate,
+    source_map: &[u16],
+    bindings: &NativeOwnerBindings,
+    catalog: Option<&Arc<CompiledNativeCatalog>>,
+    targets: &NativeOwnerTargetPlan,
+    contract: &InertPreparationContract,
+) -> Result<C001InertInspection, SemanticImportError> {
+    use SemanticImportCategory::{Binding, Limit, Validation};
+    let error = |recorder_index, field, category| SemanticImportError {
+        recorder_index,
+        field,
+        category,
+    };
+    let catalog = catalog.ok_or_else(|| error(None, "native_catalog_id", Binding))?;
+    if candidate.recorders().len() > MAX_NATIVE_PLACEMENTS {
+        return Err(error(None, "recorders", Limit));
+    }
+    let mut owners = Vec::with_capacity(targets.links.len());
+    let mut placements = BTreeSet::new();
+    let mut links = targets.links.iter();
+    for recorder in candidate
+        .recorders()
+        .iter()
+        .filter(|r| r.decision().retained)
+    {
+        let index = Some(recorder.source_index());
+        if !is_inert_c001_class(recorder.class_units()) {
+            return Err(error(
+                index,
+                "ComponentClassName",
+                SemanticImportCategory::Unsupported,
+            ));
+        }
+        let link = links
+            .next()
+            .filter(|link| link.recorder_index == recorder.source_index())
+            .ok_or_else(|| error(index, "owner.native_target", Binding))?;
+        if !placements.insert(link.target.domain_id) {
+            return Err(error(index, "owner.identity", Binding));
+        }
+        let identity = recorder
+            .typing()
+            .lossless()
+            .and_then(|(component, _)| exact_identity(&component.tree))
+            .ok_or_else(|| error(index, "owner.identity", Validation))?;
+        let binding = bindings
+            .owners
+            .get(identity.path)
+            .ok_or_else(|| error(index, "owner.binding", Validation))?;
+        owners.push(C001PlacementBindingV1 {
+            source_actor_class: binding.class.clone(),
+            source_actor_path: identity.path.to_vec(),
+            source_object_name: binding.object_name.clone(),
+            source_icarus_guid: binding.guid,
+            native_placement: link.target.placement.clone(),
+            native_class: link.target.class.clone(),
+        });
+    }
+
+    if links.next().is_some() {
+        return Err(error(None, "owners", Validation));
+    }
+
+    let compiled = CompiledC001InertBindings::compile(C001InertBindingsV1 {
+        format: C001_INERT_METADATA_FORMAT,
+        expected_payload_sha256: contract.expected_payload_sha256.clone(),
+        native_catalog_id: bindings.catalog_id.clone(),
+        source_map: source_map.to_vec(),
+        native_map: bindings.map.clone(),
+        coordinates: contract.coordinates,
+        owners,
+    })
+    .map_err(|cause| {
+        // Binding compilation preserves FileTooLarge from serialized_bound so an
+        // oversized owner declaration is reported as a limit on the owners field.
+        let category = if cause
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|io| io.kind() == std::io::ErrorKind::FileTooLarge)
+        {
+            Limit
+        } else {
+            Binding
+        };
+        error(None, "owners", category)
+    })?;
+    let prepared = match contract.adapter {
+        C001InertAdapter::C001InertPlacementV1 => {
+            prepare_c001_inert_import(candidate, Arc::clone(catalog), &compiled)?
+        }
+    };
+    let metadata = prepared
+        .snapshot()
+        .native_import
+        .as_ref()
+        .ok_or_else(|| error(None, "owners", Validation))?;
+    if metadata.owners.len() != targets.links.len() {
+        return Err(error(None, "owners", Validation));
+    }
+    for (owner, link) in metadata.owners.iter().zip(&targets.links) {
+        if owner.source_index != link.recorder_index
+            || owner.id != link.target.domain_id
+            || owner.native_class != link.target.class
+            || owner.native_placement != link.target.placement
+            || metadata.native_map != link.target.map
+        {
+            return Err(error(
+                Some(link.recorder_index),
+                "owner.native_target",
+                Validation,
+            ));
+        }
+    }
+    Ok(prepared.inspection())
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]

@@ -1230,6 +1230,32 @@ fn bindings_and_metadata_use_strict_named_objects_in_json_and_toml() {
 }
 
 #[test]
+fn expanded_owner_bindings_report_the_serialized_byte_limit() {
+    let candidate = Fixture::new().decode().unwrap();
+    let mut definition = bindings(&candidate, &catalog());
+    let mut template = definition.owners[0].clone();
+    template.source_actor_class = vec![0x4e00; 1024];
+    definition.owners = (1..=1024)
+        .map(|id| {
+            let placement = format!("owner_{id}");
+            C001PlacementBindingV1 {
+                source_actor_path: units(&placement),
+                source_icarus_guid: id,
+                native_placement: placement,
+                ..template.clone()
+            }
+        })
+        .collect();
+    let error = CompiledC001InertBindings::compile(definition).unwrap_err();
+    assert_eq!(
+        error
+            .downcast_ref::<std::io::Error>()
+            .map(std::io::Error::kind),
+        Some(std::io::ErrorKind::FileTooLarge)
+    );
+}
+
+#[test]
 fn file_admission_and_errors_are_bounded_regular_and_value_free() {
     let candidate = Fixture::new().decode().unwrap();
     let catalog = catalog();

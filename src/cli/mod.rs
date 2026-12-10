@@ -313,6 +313,7 @@ enum Command {
     /// catalog file. `--installed-data-dir` adds receipt-verified row
     /// identities for the selected release.
     /// Catalog format 2 scopes paths/tiles to maps and variables to classes.
+    /// A map can opt into input-pinned, in-memory C001 inert preparation.
     /// Nothing is ever written; the destination is not touched.
     ImportSave {
         #[arg(long)]

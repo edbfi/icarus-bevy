@@ -37,7 +37,9 @@ mod owner_targets;
 mod recorder_rows;
 mod world_catalog;
 pub use container_links::ContainerLinkPlan;
-pub use owner_targets::{NativeOwnerLink, NativeOwnerTarget, NativeOwnerTargetPlan};
+pub use owner_targets::{
+    C001PreparationPlan, NativeOwnerLink, NativeOwnerTarget, NativeOwnerTargetPlan,
+};
 use recorder_rows::{RecorderRowTable, RecorderRowTablesFile, RecorderRows};
 use world_catalog::{WorldCatalog, WorldCatalogFile};
 
@@ -475,6 +477,10 @@ pub enum ImportBlocker {
     NativeOwnerTargetContext,
     /// Retained actor recorders without an unambiguous placement association.
     UnresolvedNativeOwnerTargets { recorders: usize },
+    /// Category of the first rejection during opted-in inert C001 preparation.
+    C001InertPreparation {
+        category: crate::native_import::SemanticImportCategory,
+    },
 }
 
 /// Fixed categories for redacted field-level diagnostics. Values and source
@@ -505,6 +511,7 @@ pub enum ImportIssueCategory {
     ConflictingNativeOwnerPlacement,
     UnsupportedNativeOwnerPolicy,
     UnresolvedNativeOwnerTarget,
+    C001InertPreparation,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -777,6 +784,9 @@ pub struct ImportPlan {
     /// Verified fixed placements for the opt-in format-2 owner bindings.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native_owner_targets: Option<NativeOwnerTargetPlan>,
+    /// In-memory preparation for a selected map with an authored C001 contract.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub c001_inert_preparation: Option<C001PreparationPlan>,
     pub content: ContentPlan,
     /// Per class pseudonym.
     pub classes: BTreeMap<String, ClassPlan>,
@@ -784,8 +794,8 @@ pub struct ImportPlan {
     /// Redacted field-level reasons for the blockers and dropped records.
     #[serde(skip_serializing_if = "ImportIssueReport::is_empty")]
     pub issues: ImportIssueReport,
-    /// This planning pass has no blockers. This is not semantic preparation
-    /// or authorization to publish native world records; no writer exists.
+    /// This planning pass, including opted-in preparation, has no blockers.
+    /// Whole-save publication is still unavailable.
     pub importable: bool,
     pub world_imported: bool,
 }
@@ -821,6 +831,7 @@ pub fn plan_decoded_import(
         container_positions: None,
         character_container_links: None,
         native_owner_targets: None,
+        c001_inert_preparation: None,
         content: ContentPlan::default(),
         classes: BTreeMap::new(),
         blockers: Vec::new(),
@@ -835,6 +846,11 @@ pub fn plan_decoded_import(
     let mut unexpected_recorder_row_types = 0;
     let mut unexpected_class_variable_types = 0;
     let map = staged_import.prospect_map_name.clone();
+    let bindings = catalog
+        .world
+        .as_ref()
+        .and_then(|world| world.native_owner_bindings(&map));
+    let defer_drop_notices = bindings.is_some_and(|bindings| bindings.prepares_inert_owners());
     if catalog.world.is_some() && map.is_empty() {
         plan.blockers.push(ImportBlocker::MissingWorldMap);
         issues.push(None, "root.map", ImportIssueCategory::MissingWorldMap);
@@ -936,11 +952,13 @@ pub fn plan_decoded_import(
         if !decision.retained {
             plan.recorders.dropped_by_validate += 1;
             class_plan.dropped += 1;
-            issues.push(
-                Some(recorder_index),
-                "recorder",
-                ImportIssueCategory::DroppedRecorder,
-            );
+            if !defer_drop_notices {
+                issues.push(
+                    Some(recorder_index),
+                    "recorder",
+                    ImportIssueCategory::DroppedRecorder,
+                );
+            }
             continue;
         }
         let defaults = recorder
@@ -1191,16 +1209,42 @@ pub fn plan_decoded_import(
             .filter(|_| container_recorders == 1),
     );
     if let Some(world) = &catalog.world
-        && (world.native_owner_bindings(&map).is_some()
-            || (catalog.native_world.is_some() && !world.contains_map(&map)))
+        && (bindings.is_some() || (catalog.native_world.is_some() && !world.contains_map(&map)))
     {
-        plan.native_owner_targets = Some(owner_targets::assess(
+        let targets = owner_targets::assess(
             candidate,
-            world.native_owner_bindings(&map),
+            bindings,
             catalog.native_world.as_deref(),
             &mut plan.blockers,
             &mut issues,
-        )?);
+        )?;
+        if let Some(bindings) = bindings {
+            plan.c001_inert_preparation = owner_targets::prepare(
+                candidate,
+                &map,
+                bindings,
+                catalog.native_world.as_ref(),
+                &targets,
+                &mut plan.blockers,
+                &mut issues,
+            );
+        }
+        plan.native_owner_targets = Some(targets);
+    }
+    // A dropped recorder is informational. Fill the bounded report with
+    // actionable preparation errors before spending its remaining slots on notices.
+    if defer_drop_notices {
+        for recorder in candidate
+            .recorders()
+            .iter()
+            .filter(|r| !r.decision().retained)
+        {
+            issues.push(
+                Some(recorder.source_index()),
+                "recorder",
+                ImportIssueCategory::DroppedRecorder,
+            );
+        }
     }
     plan.issues = issues.report;
     plan.importable = plan.blockers.is_empty();

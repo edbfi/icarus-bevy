@@ -690,3 +690,152 @@ fn verified_native_placement_keeps_unrelated_content_and_shape_blockers() {
     assert_issue(&report, Some(0), "unmapped_content");
     assert_issue(&report, Some(0), "malformed_transform");
 }
+
+fn inert_owner(mut identity: Vec<Vec<u8>>, translation: f32, scalar: f32) -> Vec<u8> {
+    identity.extend([
+        int_tag("RecordedVersion", 3),
+        tag("bWasMovedToSubLevel", "BoolProperty", &[0, 0], &[]),
+        transform_tag(
+            "Transform",
+            vec![
+                struct_tag("Rotation", "Quat", &floats(&[0.0, 0.0, 0.0, scalar])),
+                struct_tag("Translation", "Vector", &floats(&[translation, 0.0, 0.0])),
+                struct_tag("Scale3D", "Vector", &floats(&[1.0, 1.0, 1.0])),
+            ],
+        ),
+    ]);
+    recorder_fields(ACTOR, &identity)
+}
+
+fn preparation_catalog(content: &str, digest: &str) -> String {
+    content.replacen(
+        "map = 'NativeWorkshop' }",
+        &format!(
+            "map = 'NativeWorkshop', prepare = {{ adapter = 'c001_inert_placement_v1', expected_payload_sha256 = '{digest}', coordinates = 'right_handed_z_up_meters_quat_xyzw_world_space' }} }}"
+        ),
+        1,
+    )
+}
+
+#[test]
+fn normal_import_prepares_only_qualified_sparse_c001_owners() {
+    let fixture = Fixture::new();
+    let (two_owners, extra_placement) = NATIVE
+        .split_once("[[maps.placements]]\nkey = \"unobserved\"")
+        .unwrap();
+    let (_, foreign_map) = extra_placement.split_once("[[maps]]").unwrap();
+    let native_text = format!("{two_owners}[[maps]]{foreign_map}");
+    let native = CompiledNativeCatalog::parse(&native_text).unwrap();
+    let content = content(native.identity());
+    let mut direct_fields = first();
+    let first = inert_owner(first(), 8.125, 1.0);
+    let dropped = recorder_fields(NO_RECORDER, &second());
+    let valid = inert_owner(second(), 2.0, 1.0);
+    let invalid = inert_owner(second(), 2.0, 0.0);
+    direct_fields.push(struct_tag(
+        "Record",
+        "FLODRecorderRecord",
+        &[int_tag("NumTiles", 0), end()].concat(),
+    ));
+    let direct = recorder_fields("/Script/Icarus.FLODRecorderComponent", &direct_fields);
+    let cap = icarus_bevy::import_plan::MAX_IMPORT_ISSUES;
+    let mut saturated = vec![recorder_fields(NO_RECORDER, &[]); cap];
+    saturated.extend([first.clone(), invalid.clone()]);
+    for (recorders, rejection) in [
+        (
+            vec![
+                dropped.clone(),
+                first.clone(),
+                dropped.clone(),
+                valid.clone(),
+            ],
+            None,
+        ),
+        (
+            vec![dropped.clone(), first.clone(), dropped, invalid],
+            Some((3, "ActorTransform")),
+        ),
+        (
+            vec![first.clone(), valid, first],
+            Some((2, "owner.identity")),
+        ),
+        (
+            vec![recorder_fields(NO_RECORDER, &[]), direct],
+            Some((1, "ComponentClassName")),
+        ),
+        (saturated, Some((cap + 1, "ActorTransform"))),
+    ] {
+        let source = prospect(MAP, &recorders);
+        let candidate = DecodedImportCandidate::decode(source.as_slice()).unwrap();
+        let digest = icarus_bevy::steam_fetch::hex(&candidate.preserved().payload_sha256());
+        let opted_in = preparation_catalog(&content, &digest);
+        let coverage = fixture.plan(&source, &content, Some(&native_text));
+        assert_eq!(coverage["importable"], true);
+        assert!(coverage.get("c001_inert_preparation").is_none());
+        let report = fixture.plan(&source, &opted_in, Some(&native_text));
+        assert_eq!(
+            report["native_owner_targets"],
+            coverage["native_owner_targets"]
+        );
+        let refused = fixture.run(&source, &opted_in, Some(&native_text), false);
+        assert!(!refused.status.success());
+        if let Some((index, field)) = rejection {
+            assert_eq!(report["importable"], false);
+            assert_eq!(report["c001_inert_preparation"]["status"], "rejected");
+            assert!(report["issues"]["issues"].as_array().unwrap().contains(&json!({
+                "recorder_index": index, "field": field, "category": "c001_inert_preparation"
+            })));
+            let fatal: Value = serde_json::from_slice(&refused.stderr).unwrap();
+            assert_eq!(fatal["issues"], report["issues"]);
+            if field == "ComponentClassName" {
+                assert!(report["blockers"].as_array().unwrap().contains(&json!({
+                    "blocker": "c001_inert_preparation", "category": "unsupported"
+                })));
+            }
+            if index > cap {
+                assert_eq!(report["issues"]["issues"].as_array().unwrap().len(), cap);
+                assert_eq!(report["issues"]["omitted"], 1);
+            }
+        } else {
+            assert_eq!(report["importable"], true);
+            assert_eq!(report["c001_inert_preparation"]["status"], "prepared");
+            assert_eq!(
+                report["c001_inert_preparation"]["inspection"]["placements"],
+                2
+            );
+            let ordinals_and_ids: Vec<_> = report["native_owner_targets"]["links"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|link| {
+                    (
+                        link["recorder_index"].as_u64().unwrap(),
+                        link["target"]["domain_id"].as_u64().unwrap(),
+                    )
+                })
+                .collect();
+            assert_eq!(ordinals_and_ids, [(1, 2), (3, 1)]);
+            assert!(
+                String::from_utf8_lossy(&refused.stderr).contains("writing is not implemented")
+            );
+
+            let missing_catalog = fixture.plan(&source, &opted_in, None);
+            assert_eq!(
+                missing_catalog["c001_inert_preparation"]["status"],
+                "blocked_by_plan"
+            );
+
+            let stale = fixture.plan(
+                &source,
+                &preparation_catalog(&content, &"0".repeat(64)),
+                Some(&native_text),
+            );
+            assert_eq!(stale["importable"], false);
+            assert_eq!(stale["c001_inert_preparation"]["status"], "rejected");
+            assert!(stale["issues"]["issues"].as_array().unwrap().contains(&json!({
+                "recorder_index": null, "field": "payload_sha256", "category": "c001_inert_preparation"
+            })));
+        }
+        assert!(!report.to_string().contains(&digest));
+    }
+}
