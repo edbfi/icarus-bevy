@@ -1203,6 +1203,108 @@ fn active_inventory_player_stays_attached_when_world_capture_fails() {
 }
 
 #[test]
+fn due_autosave_survives_incomplete_world_and_reopens_new_commit() {
+    use crate::{
+        cli::Autosave,
+        native_player_runtime::CheckpointWriter,
+        persistence::SnapshotStore,
+        simulation::{DomainId, RunClock, SimulationClock},
+    };
+    use bevy::time::TimeUpdateStrategy;
+    use std::{sync::atomic::AtomicBool, time::Duration};
+
+    let mut lab = projected_lab(true);
+    let mut app = inventory_world(true);
+    app.insert_resource(TimeUpdateStrategy::FixedTimesteps(1));
+    let session = join(&mut lab, &mut app, 1, ACCOUNT);
+    let epoch = session.epoch(&lab);
+    let initial = capture(app.world_mut()).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = SnapshotStore::open(directory.path()).unwrap();
+    let seed = store.save(&initial).unwrap();
+    let manifest = directory.path().join("manifest.json");
+    let published = std::fs::read(&manifest).unwrap();
+    let mut writer = CheckpointWriter::spawn(store).unwrap();
+    let mut autosave = Autosave::new(initial.tick, false);
+    let clock = RunClock {
+        compressed: true,
+        start: Instant::now(),
+        start_tick: initial.tick,
+        tick_hz: ServerConfig::default().tick_hz,
+    };
+    let interval = Duration::from_secs(1);
+    let stopping = AtomicBool::new(false);
+    let advance_to = |app: &mut App, elapsed| {
+        for _ in 0..=clock.tick_hz {
+            if clock.elapsed(app.world().resource::<SimulationClock>().tick) >= elapsed {
+                break;
+            }
+            app.update();
+        }
+        assert_eq!(
+            clock.elapsed(app.world().resource::<SimulationClock>().tick),
+            elapsed
+        );
+    };
+    let run_due = |autosave: &mut Autosave, writer: &mut CheckpointWriter, app: &mut App| {
+        autosave
+            .run_due(writer, app.world_mut(), &clock, interval, &stopping)
+            .unwrap();
+    };
+
+    // A close triggers capture before the periodic boundary. Its refusal
+    // must not postpone the periodic save when the world becomes valid.
+    advance_to(&mut app, interval / 2);
+    let incomplete = app.world_mut().spawn(DomainId(42)).id();
+    app.world_mut()
+        .resource_mut::<PlayerRegistry>()
+        .request_orderly_close_save();
+    run_due(&mut autosave, &mut writer, &mut app);
+    assert!(!writer.is_busy());
+    assert_eq!(std::fs::read(&manifest).unwrap(), published);
+    let mut registry = app.world_mut().resource_mut::<PlayerRegistry>();
+    registry.request_orderly_close_save();
+    assert!(!registry.checkpoint_save_needed(Instant::now()));
+    assert!(registry.checkpoint_save_needed(Instant::now() + Duration::from_secs(5)));
+
+    app.update();
+    bridge(&mut lab, &mut app);
+    assert!(lab.has_peer(session.address));
+    assert!(app.world().resource::<PlayerRegistry>().is_activated(epoch));
+    assert!(app.world().resource::<SimulationClock>().tick > initial.tick);
+    app.world_mut().despawn(incomplete);
+    run_due(&mut autosave, &mut writer, &mut app);
+    assert!(!writer.is_busy(), "retry must wait after a refused capture");
+
+    advance_to(&mut app, interval);
+    let recovered = capture(app.world_mut()).unwrap();
+    run_due(&mut autosave, &mut writer, &mut app);
+    let receipt = writer
+        .finish_before(app.world_mut(), Instant::now() + Duration::from_secs(5))
+        .unwrap()
+        .unwrap();
+    assert_eq!(receipt.generation, seed.generation + 1);
+    assert_eq!(receipt.tick, recovered.tick);
+    assert!(
+        !app.world_mut()
+            .resource_mut::<PlayerRegistry>()
+            .checkpoint_save_needed(Instant::now() + Duration::from_secs(5))
+    );
+    drop(writer);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let store = loop {
+        match SnapshotStore::open_existing(directory.path()) {
+            Ok(store) => break store,
+            Err(_) if Instant::now() < deadline => std::thread::yield_now(),
+            Err(error) => panic!("writer did not exit: {error:#}"),
+        }
+    };
+    let loaded = store.load().unwrap().unwrap();
+    assert_eq!(loaded.selected_generation, receipt.generation);
+    assert_eq!(loaded.snapshot, recovered);
+}
+
+#[test]
 fn restart_and_rejoin_project_the_retained_bag() {
     for early in [true, false] {
         let mut lab = projected_lab(early);
