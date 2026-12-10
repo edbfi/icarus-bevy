@@ -249,6 +249,8 @@ fn prepare_verified(
         owners,
     })
     .map_err(|cause| {
+        // Binding compilation preserves FileTooLarge from serialized_bound so an
+        // oversized owner declaration is reported as a limit on the owners field.
         let category = if cause
             .downcast_ref::<std::io::Error>()
             .is_some_and(|io| io.kind() == std::io::ErrorKind::FileTooLarge)

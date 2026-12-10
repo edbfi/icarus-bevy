@@ -477,6 +477,7 @@ pub enum ImportBlocker {
     NativeOwnerTargetContext,
     /// Retained actor recorders without an unambiguous placement association.
     UnresolvedNativeOwnerTargets { recorders: usize },
+    /// Category of the first rejection during opted-in inert C001 preparation.
     C001InertPreparation {
         category: crate::native_import::SemanticImportCategory,
     },
