@@ -62,7 +62,8 @@ survival/edits/reattachment. Limit: 64 operations, including detached/failed/dur
 barriers; ≤60 monotonic seconds/attempt. During normal autosave, a domain entity
 missing its position defers capture. A pending leave keeps its original cutoff
 and deadline, and can request another save after five seconds. A periodic save
-can complete it sooner (F-1410). Failed leave attempts still need `retry_leave`;
+can complete it sooner. A leave whose deadline falls inside the backoff can
+expire before another capture attempt (F-1410). Failed leave attempts still need `retry_leave`;
 old attempts cannot complete it. Worker loss is terminal; timeout
 never cancels or rolls back I/O. Poll `leave_status`; `settle_leave` needs
 durability and original detachment.

@@ -326,7 +326,8 @@ State: ignored `work/runtime/`, single-writer lock, 60 s bounded-worker autosave
 of authored records/clock; no ICARUS gameplay. Domain-ID entities need positions (F-482).
 If a position is missing during normal autosave and the other captured state is valid,
 the server reports `save_failed`, keeps the last published generation and continues
-the simulation. A refused prompt save leaves the periodic deadline in place.
+the simulation. Each refused attempt, including a retry, increments the
+`save_failures` status counter. A refused prompt save leaves the periodic deadline in place.
 A refused final capture makes shutdown fail (F-1410, N-049).
 If the incomplete entity has a zero or duplicate domain ID, capture fails
 and the diagnostic names both the ID fault and the missing position (N-050).

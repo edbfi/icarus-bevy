@@ -2443,44 +2443,74 @@ fn run(
 mod autosave_tests {
     use super::*;
 
-    #[test]
-    fn only_normal_autosave_defers_missing_position_until_the_next_interval() {
-        use crate::simulation::{DomainId, Position, WorldSnapshot};
+    use crate::simulation::{DomainId, Position, WorldSnapshot};
 
-        let mut app = build_app(&ServerConfig::default(), &WorldSnapshot::default()).unwrap();
-        let directory = tempfile::tempdir().unwrap();
-        let mut writer =
-            CheckpointWriter::spawn(SnapshotStore::open(directory.path()).unwrap()).unwrap();
-        let clock = RunClock {
-            start: Instant::now(),
-            start_tick: 0,
-            tick_hz: 1,
-            compressed: true,
-        };
-        let interval = Duration::from_secs(10);
-        let stopping = AtomicBool::new(false);
-        app.world_mut().resource_mut::<SimulationClock>().tick = 10;
-        let entity = app.world_mut().spawn(DomainId(42)).id();
-        let due =
-            |autosave: &mut Autosave, writer: &mut CheckpointWriter, app: &mut bevy::app::App| {
-                autosave.run_due(writer, app.world_mut(), &clock, interval, &stopping)
+    const INTERVAL: Duration = Duration::from_secs(10);
+
+    struct CaptureFixture {
+        app: bevy::app::App,
+        incomplete: bevy::prelude::Entity,
+        writer: CheckpointWriter,
+        _directory: tempfile::TempDir,
+    }
+
+    impl CaptureFixture {
+        fn new() -> Self {
+            let mut app = build_app(&ServerConfig::default(), &WorldSnapshot::default()).unwrap();
+            app.world_mut().resource_mut::<SimulationClock>().tick = 10;
+            let incomplete = app.world_mut().spawn(DomainId(42)).id();
+            let directory = tempfile::tempdir().unwrap();
+            let writer =
+                CheckpointWriter::spawn(SnapshotStore::open(directory.path()).unwrap()).unwrap();
+            Self {
+                app,
+                incomplete,
+                writer,
+                _directory: directory,
+            }
+        }
+
+        fn run_due(&mut self, autosave: &mut Autosave) -> Result<()> {
+            let clock = RunClock {
+                start: Instant::now(),
+                start_tick: 0,
+                tick_hz: 1,
+                compressed: true,
             };
+            autosave.run_due(
+                &mut self.writer,
+                self.app.world_mut(),
+                &clock,
+                INTERVAL,
+                &AtomicBool::new(false),
+            )
+        }
+    }
 
+    #[test]
+    fn proof_and_final_capture_reject_a_missing_position() {
+        let mut fixture = CaptureFixture::new();
         let mut proof = Autosave::new(0, true);
         assert!(
-            due(&mut proof, &mut writer, &mut app)
+            fixture
+                .run_due(&mut proof)
                 .unwrap_err()
                 .is::<IncompleteDomainEntity>()
         );
         assert_eq!(proof.failures, 0);
         let deadline = Instant::now() + Duration::from_secs(5);
         assert!(
-            writer
-                .submit_before(app.world_mut(), deadline)
+            fixture
+                .writer
+                .submit_before(fixture.app.world_mut(), deadline)
                 .unwrap_err()
                 .is::<IncompleteDomainEntity>()
         );
+    }
 
+    #[test]
+    fn a_missing_position_does_not_hide_other_fatal_capture_errors() {
+        let mut fixture = CaptureFixture::new();
         let mut normal = Autosave::new(0, false);
         for (id, position) in [
             (0, None),
@@ -2488,45 +2518,74 @@ mod autosave_tests {
             (42, Some(Position([0.; 3]))),
             (43, Some(Position([f32::NAN, 0., 0.]))),
         ] {
-            let other = app.world_mut().spawn(DomainId(id)).id();
+            let other = fixture.app.world_mut().spawn(DomainId(id)).id();
             if let Some(position) = position {
-                app.world_mut().entity_mut(other).insert(position);
+                fixture.app.world_mut().entity_mut(other).insert(position);
             }
-            let fatal = due(&mut normal, &mut writer, &mut app).unwrap_err();
+            let fatal = fixture.run_due(&mut normal).unwrap_err();
             assert!(!fatal.is::<IncompleteDomainEntity>());
             assert_eq!(normal.failures, 0);
-            app.world_mut().despawn(other);
+            fixture.app.world_mut().despawn(other);
         }
-        due(&mut normal, &mut writer, &mut app).unwrap();
+    }
+
+    #[test]
+    fn only_normal_autosave_defers_missing_position_until_the_next_interval() {
+        let mut fixture = CaptureFixture::new();
+        let mut normal = Autosave::new(0, false);
+        fixture.run_due(&mut normal).unwrap();
         assert_eq!(normal.failures, 1);
         assert_eq!(normal.durable_tick, 0);
         assert!(normal.submitted.is_none());
-        assert!(!writer.is_busy());
+        assert!(!fixture.writer.is_busy());
 
-        app.world_mut()
-            .entity_mut(entity)
+        fixture
+            .app
+            .world_mut()
+            .entity_mut(fixture.incomplete)
             .insert(Position([f32::NAN, 0., 0.]));
-        app.world_mut().resource_mut::<SimulationClock>().tick = 19;
-        due(&mut normal, &mut writer, &mut app).unwrap();
-        app.world_mut().resource_mut::<SimulationClock>().tick = 20;
-        let invalid = due(&mut normal, &mut writer, &mut app).unwrap_err();
+        fixture
+            .app
+            .world_mut()
+            .resource_mut::<SimulationClock>()
+            .tick = 19;
+        fixture.run_due(&mut normal).unwrap();
+        fixture
+            .app
+            .world_mut()
+            .resource_mut::<SimulationClock>()
+            .tick = 20;
+        let invalid = fixture.run_due(&mut normal).unwrap_err();
         assert!(!invalid.is::<IncompleteDomainEntity>());
         assert_eq!(normal.failures, 1);
+
+        fixture
+            .app
+            .world_mut()
+            .entity_mut(fixture.incomplete)
+            .insert(Position([0.; 3]));
+        fixture.run_due(&mut normal).unwrap();
+        let receipt = fixture
+            .writer
+            .finish_before(
+                fixture.app.world_mut(),
+                Instant::now() + Duration::from_secs(5),
+            )
+            .unwrap();
+        assert!(normal.observe(Ok(receipt), INTERVAL * 2).unwrap());
+        assert_eq!(normal.durable_tick, 20);
+        assert_eq!(normal.last_commit, Some(INTERVAL * 2));
+        assert_eq!(normal.failures, 1);
+    }
+
+    #[test]
+    fn worker_loss_is_fatal_to_autosave() {
+        let mut autosave = Autosave::new(0, false);
         assert!(
-            normal
-                .observe(Err(SaveWorkerDisconnected.into()), interval)
+            autosave
+                .observe(Err(SaveWorkerDisconnected.into()), INTERVAL)
                 .is_err()
         );
-
-        app.world_mut().entity_mut(entity).insert(Position([0.; 3]));
-        due(&mut normal, &mut writer, &mut app).unwrap();
-        let receipt = writer
-            .finish_before(app.world_mut(), Instant::now() + Duration::from_secs(5))
-            .unwrap();
-        assert!(normal.observe(Ok(receipt), interval * 2).unwrap());
-        assert_eq!(normal.durable_tick, 20);
-        assert_eq!(normal.last_commit, Some(interval * 2));
-        assert_eq!(normal.failures, 1);
     }
 
     #[test]

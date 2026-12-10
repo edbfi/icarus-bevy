@@ -1188,6 +1188,13 @@ impl std::fmt::Display for IncompleteDomainEntity {
 
 impl std::error::Error for IncompleteDomainEntity {}
 
+fn invalid_incomplete_domain_id(id: DomainId) -> anyhow::Error {
+    anyhow::anyhow!(
+        "domain entity {} lacks required Position and has an invalid or duplicate domain ID",
+        id.0
+    )
+}
+
 pub fn capture(world: &mut World) -> Result<WorldSnapshot> {
     crate::network::authored_clock_runtime_health(world)?;
     crate::native_player_runtime::consumption_runtime_health(world)?;
@@ -1343,8 +1350,7 @@ pub fn capture(world: &mut World) -> Result<WorldSnapshot> {
         } else {
             ensure!(
                 id.0 != 0 && missing_positions.insert(*id),
-                "domain entity {} lacks required Position and has an invalid or duplicate domain ID",
-                id.0
+                invalid_incomplete_domain_id(*id)
             );
         }
     }
@@ -1389,8 +1395,7 @@ pub fn capture(world: &mut World) -> Result<WorldSnapshot> {
                     .entities
                     .binary_search_by_key(missing, |entity| entity.id)
                     .is_err(),
-                "domain entity {} lacks required Position and has an invalid or duplicate domain ID",
-                missing.0
+                invalid_incomplete_domain_id(*missing)
             );
         }
         return Err(IncompleteDomainEntity { id: first.0 }.into());
