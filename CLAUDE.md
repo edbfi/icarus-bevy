@@ -9,6 +9,10 @@ and connected-client experiments retain their separate current-scope gates.
 
 ## Read first
 
+In each new clone or worktree, run `tools/skills_install` from the repository
+root with Bun installed. This restores the locked Bevy, Hindsight and REA
+skills for Codex and Claude Code. Keep generated files out of Git.
+
 Every session: this file, `docs/linux-dedicated-server-plan.md` (goals,
 milestone state, ordered next tasks) and `python3 -m tools.memory status`
 (without the service it prints a journal-only summary and says so).
