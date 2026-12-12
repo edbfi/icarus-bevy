@@ -9,7 +9,7 @@ repository; the service is shared by all of them.
 
 For upstream API and configuration reference, the project-local
 `hindsight-docs` skill is pinned to the same release in `skills-lock.json`.
-Restore it in a new checkout with `bunx skills install --frozen-lockfile -a codex`.
+Restore it with the other project skills by running `tools/skills_install`.
 
 ## Install and start
 

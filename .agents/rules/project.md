@@ -7,6 +7,7 @@ be demonstrated rather than assumed.
 
 # Project-local skills and tools
 
+- Restore the project skills with `tools/skills_install` in each worktree.
 - Use `.agents/skills/bevy/SKILL.md` for Bevy development.
 - The Bevy skill is installed from `edbfi/skills` using `bunx skills`; keep
   `skills-lock.json` with updates. The application targets Bevy 0.20.1;
@@ -46,7 +47,7 @@ be demonstrated rather than assumed.
   and record what you did.
   1. Check REA's releases and issues (`gh release list -R morluto/rea`). If a
      newer REA admits the installed Ghidra, update REA as its own change
-     (package lock, `upstream.json`, skill snapshot, licenses).
+     (package lock, `upstream.json`, `skills-lock.json`, licenses).
   2. Otherwise install the build doctor recommends in the ignored
      `.agents/rea/ghidra/` directory and set its `current` link as described
      in [the REA tooling runbook](../../docs/runbooks/rea-tooling.md#checkout-local-ghidra).

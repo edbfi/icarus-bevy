@@ -9,6 +9,12 @@ Restore REA and the three reference environments. Usage rules:
 `.agents/rea/package-lock.json`. Codex uses `.codex/config.toml` and Claude
 uses `.mcp.json`. The shared skill lives in
 `.agents/skills/reverse-engineer-anything/` and is linked under `.claude/skills/`.
+Run `tools/skills_install` with Bun in each checkout to restore the skills
+from `skills-lock.json`. This works independently of the REA server.
+When updating REA, pin the same published npm archive in the skills lock
+and the runtime lock. Check the skill content against the installed package
+and update the archive limits in `tools/skills_install` if needed.
+
 Use a Node release allowed by the package's `engines.node` field. Restore the
 runtime from the repository root.
 
