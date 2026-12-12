@@ -69,7 +69,14 @@ With [just](https://just.systems/) installed, run `just` to list shortcuts.
 `just hooks-install` and `just check` run the commands above. The full check,
 build and test recipes require Linux. For individual checks, use
 `just docs-check` or `just memory-check`. Run `just skills-install` to restore
-the locked project skills.
+the locked project skills. Save any local edits before a frozen restore.
+
+Preview a Bevy skill update with `just skills-update --check` (0 unchanged,
+1 available, 2 error). Run `just skills-update` in a terminal to review the
+diff and confirm. Check the Bevy API baseline against `Cargo.toml` before
+committing `skills-lock.json`. Pull and run `just skills-install` elsewhere.
+The prek hook checks pins and ignore rules offline. Upgrade [REA](docs/runbooks/rea-tooling.md)
+and [Hindsight](docs/runbooks/memory-service.md) with their runtimes.
 
 Rules for agents and people are in [`.agents/rules/`](.agents/rules/): project
 workflow in `project.md`, knowledge and documentation in `memory.md`. Rust checks

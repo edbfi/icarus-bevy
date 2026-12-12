@@ -56,6 +56,13 @@ repos:
 
   - repo: local
     hooks:
+      - id: skills-lock
+        name: Validate project skill pins and ignore rules offline
+        language: system
+        entry: python3 tools/skills_update.py --validate
+        pass_filenames: false
+        always_run: true
+
       - id: just-check
         name: Check just recipes and formatting
         language: python

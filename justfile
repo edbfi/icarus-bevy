@@ -9,6 +9,12 @@ default:
 hooks-install:
     prek install
 
+# Preview bevy updates with --check or review and apply interactively
+[no-exit-message]
+[positional-arguments]
+skills-update *args:
+    @python3 tools/skills_update.py "$@"
+
 # Restore locked project skills for Codex and Claude Code
 skills-install:
     tools/skills_install
