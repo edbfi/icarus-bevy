@@ -80,4 +80,4 @@ Original code authored for this project by edbfi is licensed under the
 [GNU Affero General Public License](LICENSE), version 3 or (at your option) any
 later version (`AGPL-3.0-or-later`). Third-party dependencies, vendored tools and
 copied skills retain their own licenses and notices, including the
-[MIT-licensed reverse-engineer-anything skill](.agents/skills/reverse-engineer-anything/LICENSE).
+[MIT-licensed reverse-engineer-anything skill](.agents/rea/LICENSE).

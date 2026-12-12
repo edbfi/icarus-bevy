@@ -16,6 +16,13 @@
       "skillPath": "skills/hindsight-docs/SKILL.md",
       "source": "hindsightai/hindsight",
       "sourceType": "github"
+    },
+    "reverse-engineer-anything": {
+      "computedHash": "41abf59988463c085f534ecea11e9b42fbe611a094ecb541d59152a50db3b29e",
+      "skillPath": "skills/reverse-engineer-anything/SKILL.md",
+      "source": "https://registry.npmjs.org/rea-agents/-/rea-agents-7.0.0.tgz",
+      "sourceType": "download",
+      "sourceUrl": "https://registry.npmjs.org/rea-agents/-/rea-agents-7.0.0.tgz"
     }
   }
 }
