@@ -65,6 +65,12 @@ prek install
 prek run --all-files --hook-stage manual
 ```
 
+With [just](https://just.systems/) installed, run `just` to list shortcuts.
+`just hooks-install` and `just check` run the commands above. The full check,
+build and test recipes require Linux. For individual checks, use
+`just docs-check` or `just memory-check`. Run `just skills-install` to restore
+the locked project skills.
+
 Rules for agents and people are in [`.agents/rules/`](.agents/rules/): project
 workflow in `project.md`, knowledge and documentation in `memory.md`. Rust checks
 use `--locked`; Python helpers pass basedpyright in recommended mode; commits are

@@ -56,6 +56,14 @@ repos:
 
   - repo: local
     hooks:
+      - id: just-check
+        name: Check just recipes and formatting
+        language: python
+        additional_dependencies: [just-bin==1.59.0]
+        entry: sh -ec 'just --list >/dev/null; just --fmt --check'
+        files: ^justfile$
+        pass_filenames: false
+
       - id: rea-launcher-tests
         name: Test REA launcher JDK selection
         entry: node --test tools/tests/rea_launcher.test.cjs
