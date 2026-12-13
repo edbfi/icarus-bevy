@@ -145,6 +145,8 @@ pub enum C001PreparationPlan {
     Prepared { inspection: C001InertInspection },
 }
 
+const RECORDER_CLASS: &str = "ComponentClassName";
+
 pub(super) fn prepare(
     candidate: &DecodedImportCandidate,
     source_map: &[u16],
@@ -155,24 +157,42 @@ pub(super) fn prepare(
     issues: &mut IssueCollector,
 ) -> Option<C001PreparationPlan> {
     let contract = bindings.prepare.as_ref()?;
-    if !blockers.is_empty() {
-        return Some(C001PreparationPlan::BlockedByPlan);
-    }
-    let result = prepare_verified(candidate, source_map, bindings, catalog, targets, contract);
-    Some(match result {
-        Ok(inspection) => C001PreparationPlan::Prepared { inspection },
-        Err(error) => {
-            blockers.push(ImportBlocker::C001InertPreparation {
-                category: error.category,
-            });
+    let status = if blockers.is_empty() {
+        let error =
+            match prepare_verified(candidate, source_map, bindings, catalog, targets, contract) {
+                Ok(inspection) => return Some(C001PreparationPlan::Prepared { inspection }),
+                Err(error) => error,
+            };
+        blockers.push(ImportBlocker::C001InertPreparation {
+            category: error.category,
+        });
+        if error.field != RECORDER_CLASS {
             issues.push(
                 error.recorder_index,
                 error.field,
                 ImportIssueCategory::C001InertPreparation,
             );
-            C001PreparationPlan::Rejected
         }
-    })
+        C001PreparationPlan::Rejected
+    } else {
+        C001PreparationPlan::BlockedByPlan
+    };
+
+    // Class support is known even if a different check stopped preparation.
+    // Report the first class rejection here too, so each ordinal counts once.
+    let mut unsupported = 0;
+    for recorder in candidate.recorders() {
+        if recorder.decision().retained && !is_inert_c001_class(recorder.class_units()) {
+            unsupported += 1;
+            issues.push(
+                Some(recorder.source_index()),
+                RECORDER_CLASS,
+                ImportIssueCategory::C001InertPreparation,
+            );
+        }
+    }
+    issues.report.unsupported_c001_inert_recorders = std::num::NonZeroUsize::new(unsupported);
+    Some(status)
 }
 
 fn prepare_verified(
@@ -205,7 +225,7 @@ fn prepare_verified(
         if !is_inert_c001_class(recorder.class_units()) {
             return Err(error(
                 index,
-                "ComponentClassName",
+                RECORDER_CLASS,
                 SemanticImportCategory::Unsupported,
             ));
         }

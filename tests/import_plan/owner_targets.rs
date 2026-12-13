@@ -756,11 +756,15 @@ fn normal_import_prepares_only_qualified_sparse_c001_owners() {
             Some((3, "ActorTransform")),
         ),
         (
-            vec![first.clone(), valid, first],
+            vec![first.clone(), valid, first, direct.clone()],
             Some((2, "owner.identity")),
         ),
         (
-            vec![recorder_fields(NO_RECORDER, &[]), direct],
+            vec![
+                recorder_fields(NO_RECORDER, &[]),
+                direct.clone(),
+                direct.clone(),
+            ],
             Some((1, "ComponentClassName")),
         ),
         (saturated, Some((cap + 1, "ActorTransform"))),
@@ -772,6 +776,11 @@ fn normal_import_prepares_only_qualified_sparse_c001_owners() {
         let coverage = fixture.plan(&source, &content, Some(&native_text));
         assert_eq!(coverage["importable"], true);
         assert!(coverage.get("c001_inert_preparation").is_none());
+        assert!(
+            coverage["issues"]
+                .get("unsupported_c001_inert_recorders")
+                .is_none()
+        );
         let report = fixture.plan(&source, &opted_in, Some(&native_text));
         assert_eq!(
             report["native_owner_targets"],
@@ -791,6 +800,26 @@ fn normal_import_prepares_only_qualified_sparse_c001_owners() {
                 assert!(report["blockers"].as_array().unwrap().contains(&json!({
                     "blocker": "c001_inert_preparation", "category": "unsupported"
                 })));
+                let blocked = fixture.plan(&source, &opted_in, None);
+                assert_eq!(
+                    blocked["c001_inert_preparation"]["status"],
+                    "blocked_by_plan"
+                );
+                for plan in [&report, &blocked] {
+                    assert_eq!(plan["issues"]["unsupported_c001_inert_recorders"], 2);
+                    let ordinals: Vec<_> = plan["issues"]["issues"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter(|issue| issue["field"] == "ComponentClassName")
+                        .map(|issue| issue["recorder_index"].as_u64().unwrap())
+                        .collect();
+                    assert_eq!(ordinals, [1, 2]);
+                }
+            }
+            if field == "owner.identity" {
+                assert_issue(&report, Some(3), "c001_inert_preparation");
+                assert_eq!(report["issues"]["unsupported_c001_inert_recorders"], 1);
             }
             if index > cap {
                 assert_eq!(report["issues"]["issues"].as_array().unwrap().len(), cap);
@@ -838,4 +867,15 @@ fn normal_import_prepares_only_qualified_sparse_c001_owners() {
         }
         assert!(!report.to_string().contains(&digest));
     }
+
+    let source = prospect(MAP, &vec![direct; cap + 1]);
+    let opted_in = preparation_catalog(&content, &"0".repeat(64));
+    let report = fixture.plan(&source, &opted_in, Some(&native_text));
+    assert_eq!(
+        report["issues"]["unsupported_c001_inert_recorders"],
+        cap + 1
+    );
+    assert_eq!(report["issues"]["issues"].as_array().unwrap().len(), cap);
+    assert_eq!(report["issues"]["omitted"], 1);
+    assert_issue(&report, Some(cap - 1), "c001_inert_preparation");
 }
