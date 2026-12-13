@@ -640,23 +640,29 @@ fn owner_bindings_refuse_wrong_targets_policies_and_top_level_identity() {
         }
     }
 
-    let source = prospect(
-        MAP,
-        &[
-            recorder_fields(NO_RECORDER, &[]),
-            recorder_fields(ACTOR, &identity(SECOND_PATH, "None", 0, 2)),
-        ],
-    );
-    let report = fixture.plan(&source, &content, Some(NATIVE));
-    assert_eq!(report["native_owner_targets"]["unresolved_recorders"], 1);
-    assert_eq!(
-        invalid_owner_fields(&report, 1),
-        ["owner.object_name", "owner.guid"]
-    );
-    let refused = fixture.run(&source, &content, Some(NATIVE), false);
-    assert!(!refused.status.success());
-    let fatal: Value = serde_json::from_slice(&refused.stderr).unwrap();
-    assert_eq!(fatal["issues"], report["issues"]);
+    for dropped in [1, MAX_IMPORT_ISSUES] {
+        let mut records = vec![recorder_fields(NO_RECORDER, &[]); dropped];
+        records.push(recorder_fields(ACTOR, &identity(SECOND_PATH, "None", 0, 2)));
+        let source = prospect(MAP, &records);
+        let report = fixture.plan(&source, &content, Some(NATIVE));
+        assert_eq!(report["native_owner_targets"]["unresolved_recorders"], 1);
+        assert_eq!(
+            invalid_owner_fields(&report, dropped),
+            ["owner.object_name", "owner.guid"]
+        );
+        let kept = dropped.min(MAX_IMPORT_ISSUES - 2);
+        assert_eq!(report["issues"]["omitted"], dropped - kept);
+        let details = report["issues"]["issues"].as_array().unwrap();
+        assert_eq!(details.len(), kept + 2);
+        for (index, notice) in details[2..].iter().enumerate() {
+            assert_eq!(notice["category"], "dropped_recorder");
+            assert_eq!(notice["recorder_index"], index);
+        }
+        let refused = fixture.run(&source, &content, Some(NATIVE), false);
+        assert!(!refused.status.success());
+        let fatal: Value = serde_json::from_slice(&refused.stderr).unwrap();
+        assert_eq!(fatal["issues"], report["issues"]);
+    }
 }
 
 fn invalid_owner_fields(report: &Value, ordinal: usize) -> Vec<&str> {
