@@ -22,6 +22,11 @@ static FIXTURE_LOCK: Mutex<()> = Mutex::new(());
 
 fn inputs(root: &Path) -> fixture::Fixture {
     let fixture = fixture::fixture();
+    write_inputs(root, &fixture);
+    fixture
+}
+
+fn write_inputs(root: &Path, fixture: &fixture::Fixture) {
     fs::write(root.join("source.json"), &fixture.envelope).unwrap();
     fs::write(
         root.join("catalog.json"),
@@ -51,7 +56,6 @@ fn inputs(root: &Path) -> fixture::Fixture {
         .unwrap(),
     )
     .unwrap();
-    fixture
 }
 
 fn execute(command: &mut Command) -> Output {
@@ -139,9 +143,20 @@ fn private_safe(output: &Output) {
 #[test]
 fn creation_dry_run_and_autosave_keep_source_receipt_without_source_files() {
     let _guard = FIXTURE_LOCK.lock().unwrap();
+    check_publication(fixture::fixture(), [0, 1, 2]);
+}
+
+#[test]
+fn sparse_lifecycle_owners_keep_source_ordinals_and_payload_after_restart() {
+    let _guard = FIXTURE_LOCK.lock().unwrap();
+    let mut fixture = fixture::fixture();
+    fixture.rebuild_with_gap(Some((1, fixture::dropped_marker())));
+    check_publication(fixture, [0, 2, 3]);
+}
+
+fn check_publication(fixture: fixture::Fixture, ordinals: [usize; 3]) {
     let root = tempfile::tempdir().unwrap();
-    let fixture = inputs(root.path());
-    let expected = fixture.snapshot();
+    write_inputs(root.path(), &fixture);
     let before = files(root.path());
     let dry = execute(&mut command(root.path(), true));
     assert!(
@@ -162,13 +177,40 @@ fn creation_dry_run_and_autosave_keep_source_receipt_without_source_files() {
     assert_eq!(report["schema_version"], 8);
     assert_eq!(report["world_imported"], false);
     assert_eq!(report["gameplay_ready"], false);
+    let dry_report: Value = serde_json::from_slice(&dry.stdout).unwrap();
+    assert_eq!(dry_report["inspection"], report["inspection"]);
+    assert_eq!(
+        report["inspection"]["recorders"],
+        fixture.candidate().recorders().len()
+    );
+    for field in ["bindings", "slots", "live_owners"] {
+        assert_eq!(report["inspection"][field], 3);
+    }
+    for field in ["attached", "spawned", "replaced"] {
+        assert_eq!(report["inspection"][field], 1);
+    }
     let stored = SnapshotStore::open(&root.path().join("world"))
         .unwrap()
         .load()
         .unwrap()
         .unwrap()
         .snapshot;
+    let expected = fixture.snapshot();
     assert_eq!(stored, expected);
+    let metadata = stored.native_owner_import.as_ref().unwrap();
+    assert_eq!(metadata.owners.len(), 3);
+    for (owner, (index, id)) in metadata
+        .owners
+        .iter()
+        .zip(ordinals.into_iter().zip([3, 1, 2]))
+    {
+        assert_eq!((owner.source_index, owner.id.0), (index, id));
+    }
+    let preserved = stored.preserved_prospect.as_ref().unwrap();
+    assert_eq!(
+        preserved.decode().unwrap().to_inner_payload().unwrap(),
+        fixture.payload
+    );
     for name in [
         "source",
         "catalog",
@@ -303,24 +345,27 @@ fn invalid_final_binding_never_touches_absent_or_existing_destination() {
 fn supported_subset_is_never_published_after_last_recorder_rejection() {
     let _guard = FIXTURE_LOCK.lock().unwrap();
     let root = tempfile::tempdir().unwrap();
-    let mut fixture = inputs(root.path());
+    let mut fixture = fixture::fixture();
     fixture
         .owners
         .last_mut()
         .unwrap()
         .push(fixture::Tag::integer("UnsupportedOwnerValue", 1));
-    fixture.rebuild_source();
-    fs::write(root.path().join("source.json"), &fixture.envelope).unwrap();
-    fs::write(
-        root.path().join("bindings.json"),
-        serde_json::to_vec(&fixture.bindings).unwrap(),
-    )
-    .unwrap();
-    for dry in [false, true] {
-        let output = execute(&mut command(root.path(), dry));
-        assert!(!output.status.success());
-        private_safe(&output);
-        assert!(!root.path().join("world").exists());
+    for (gap, index) in [(None, 2), (Some((1, fixture::dropped_marker())), 3)] {
+        fixture.rebuild_with_gap(gap);
+        write_inputs(root.path(), &fixture);
+        let before = files(root.path());
+        for dry in [false, true] {
+            let output = execute(&mut command(root.path(), dry));
+            assert!(!output.status.success());
+            private_safe(&output);
+            assert!(
+                String::from_utf8_lossy(&output.stderr)
+                    .contains(&format!("recorder Some({index})"))
+            );
+            assert!(!root.path().join("world").exists());
+            assert_eq!(files(root.path()), before);
+        }
     }
 }
 
