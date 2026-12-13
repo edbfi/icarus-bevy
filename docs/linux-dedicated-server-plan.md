@@ -242,8 +242,8 @@ In priority order.
    count and retained the edit after a request-free restart (F-1406).
    Four read-only native plans typed all 2,743 retained recorders in one
    supplied Olympus save and all 2,742 in its resave from official build
-   27051353. The cause of the count difference is unknown. Adding the pinned
-   public server's row catalog reduced distinct unmapped names from 3,772 to
+   27051353. The cause of the count difference is unknown. Adding the public
+   row catalog for build 27051353 reduced distinct unmapped names from 3,772 to
    3,211 in the supplied save and from 3,770 to 3,208 in the resave (M-1966).
    A name can occur in multiple roles. For the resave, the catalog mapped 563
    of 699 distinct data-row names. All 2,742 distinct actor paths and 190
