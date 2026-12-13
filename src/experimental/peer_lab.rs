@@ -7224,6 +7224,9 @@ impl PeerLab {
         if let Some(plan) = &self.player_state_open {
             paths.extend([plan.archetype.as_slice(), plan.level.as_slice()]);
         }
+        if let Some(plan) = &self.connected_players {
+            paths.push(plan.record_class.as_slice());
+        }
         for plan in self
             .manager_opens
             .iter()
@@ -7257,21 +7260,20 @@ impl PeerLab {
         }
         let mut identities = BTreeMap::new();
         for chain in paths {
-            for (index, segment) in chain.iter().enumerate() {
-                // Match NetGuidCache::assign_static: every suffix has its own
-                // key, containing path strings only. Metadata must agree even
-                // when only an outer/package is shared with another chain.
-                let key: Vec<_> = chain[index..]
-                    .iter()
-                    .map(|part| part.path.as_str())
-                    .collect();
+            // NetGuidCache keys each suffix by its path strings. Intern the
+            // outers first so long chains need only one entry per segment.
+            let mut outer = None;
+            for segment in chain.iter().rev() {
+                let next = identities.len();
                 let identity = (segment.checksum, segment.no_load);
+                let (id, previous) = *identities
+                    .entry((outer, segment.path.as_str()))
+                    .or_insert((next, identity));
                 ensure!(
-                    identities
-                        .insert(key, identity)
-                        .is_none_or(|previous| previous == identity),
+                    previous == identity,
                     "configured static path identity conflict"
                 );
+                outer = Some(id);
             }
         }
         Ok(())

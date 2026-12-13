@@ -213,6 +213,37 @@ fn entry_preflight_cli_checks_catalog_only_host_without_opening_state_or_listene
     );
     assert_eq!(fs::read(&receipt_path).unwrap(), initial_receipt);
 
+    // The map and class exports share a static identity cache even when
+    // there is no authored replication declaration. A level package uses
+    // no_load, unlike the controller package with the same spelling.
+    let mut conflicting = config.clone();
+    conflicting.network.hosting.as_mut().unwrap().map_url = release
+        .player_controller
+        .as_ref()
+        .unwrap()
+        .archetype
+        .last()
+        .unwrap()
+        .path
+        .clone();
+    assert_failed_preflight(check(&conflicting), "inputs");
+
+    // A connected-player record can also conflict with the outer of a
+    // different class. The disabled plan must not contribute any paths.
+    let mut profile: toml::Value = toml::from_str(
+        &fs::read_to_string(config.network.release_profile.as_ref().unwrap()).unwrap(),
+    )
+    .unwrap();
+    let outer = &mut profile["game_state"]["connected_player_record"][1]["no_load"];
+    *outer = toml::Value::Boolean(!outer.as_bool().unwrap());
+    let profile_path = directory.path().join("conflicting.toml");
+    fs::write(&profile_path, toml::to_string(&profile).unwrap()).unwrap();
+    let mut records = config.clone();
+    records.network.release_profile = Some(profile_path);
+    assert_failed_preflight(check(&records), "inputs");
+    records.network.connected_player_records = false;
+    assert_failed_preflight(check(&records), "entry_plan");
+
     // Independent library callers may install legacy returning characters.
     // They still need modifier values when the catalog contains the table.
     let prepare_legacy = || {
