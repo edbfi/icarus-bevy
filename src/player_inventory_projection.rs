@@ -170,8 +170,12 @@ impl PlayerInventoryProjectionBinding {
     }
 }
 
-/// The index of the only row named `name`; missing or repeated rows refuse.
+/// The unique index of a nonempty row name.
 fn unique_row(rows: &[String], table: &str, name: &str, limit: usize) -> Result<usize> {
+    ensure!(
+        !name.is_empty(),
+        "network.player_inventory_projection: empty {table} row name"
+    );
     let mut found = rows
         .iter()
         .enumerate()
