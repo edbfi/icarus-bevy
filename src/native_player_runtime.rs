@@ -29,6 +29,9 @@ pub struct PlayerRegistry {
     epoch_high_water: u64,
     leaves: BTreeMap<PlayerKey, leave::LeaveOperation>,
     writer_failed: bool,
+    // At most one validated edit per stored player. An orderly close ends
+    // the attachment even if another entity prevents generation capture.
+    deferred_close_locations: BTreeMap<PlayerKey, (PlayerRecord, [f64; 3])>,
     orderly_close_save: Option<std::sync::Arc<()>>,
     close_write_failed_at: Option<std::time::Instant>,
     checkpoint_capture_refused_at: Option<std::time::Instant>,
@@ -67,6 +70,7 @@ impl PlayerRegistry {
             epoch_high_water: 0,
             leaves: BTreeMap::new(),
             writer_failed: false,
+            deferred_close_locations: BTreeMap::new(),
             orderly_close_save: None,
             close_write_failed_at: None,
             checkpoint_capture_refused_at: None,
@@ -238,6 +242,8 @@ impl PlayerRegistry {
             self.snapshot.high_water = r.id;
         }
         self.epoch_high_water = epoch;
+        // A new reservation supersedes the old close, even if later cancelled.
+        self.deferred_close_locations.remove(&key);
         self.attachments.insert(
             epoch,
             Attachment {
@@ -2390,6 +2396,84 @@ impl PlayerRegistry {
         }
         (edits, outcomes)
     }
+
+    /// Pin only edits authorized at the close boundary, before detaching.
+    /// No peer, attachment or generation is held for retry.
+    pub(crate) fn defer_close_locations(&mut self, closed: &[LocationSave]) {
+        let (_, outcomes) = self.prepare_location_saves(closed);
+        for (save, outcome) in closed.iter().zip(outcomes) {
+            if outcome == LocationSaveOutcome::Refused {
+                continue;
+            }
+            if let Ok(index) = self
+                .snapshot
+                .records
+                .binary_search_by_key(&save.key, |r| r.key)
+            {
+                self.deferred_close_locations.insert(
+                    save.key,
+                    (self.snapshot.records[index].clone(), save.location_cm),
+                );
+            }
+        }
+    }
+}
+
+/// Return (saved, refused) for the periodic location pass or teardown.
+/// Only another incomplete capture keeps the edits for a later pass.
+pub(crate) fn retry_close_locations(world: &mut World) -> (u64, u64) {
+    let Some(registry) = world.get_resource::<PlayerRegistry>() else {
+        return (0, 0);
+    };
+    let count = registry.deferred_close_locations.len() as u64;
+    if count == 0 {
+        return (0, 0);
+    }
+    let result = commit_deferred_locations(world);
+    let mut registry = world.resource_mut::<PlayerRegistry>();
+    if !matches!(&result, Err(error) if error.is::<crate::simulation::IncompleteDomainEntity>()) {
+        registry.deferred_close_locations.clear();
+    }
+    result.unwrap_or((0, count))
+}
+
+fn commit_deferred_locations(world: &mut World) -> anyhow::Result<(u64, u64)> {
+    let registry = world.resource::<PlayerRegistry>();
+    registry.proof_health()?;
+    anyhow::ensure!(
+        registry.has_inventory()
+            && !registry.writer_failed
+            && registry.private_leave_proof.is_none(),
+        "deferred location checkpoint unavailable"
+    );
+    let mut players = registry.snapshot();
+    let mut saved = 0;
+    let mut refused = 0;
+    for (before, location) in registry.deferred_close_locations.values() {
+        let Ok(index) = players.records.binary_search_by_key(&before.key, |r| r.key) else {
+            refused += 1;
+            continue;
+        };
+        let record = &mut players.records[index];
+        if record != before || registry.leaves.contains_key(&before.key) {
+            refused += 1;
+            continue;
+        }
+        if record.checkpoint.location_cm != *location {
+            let mut next = record.checkpoint;
+            next.location_cm = *location;
+            record.revision = prepare_checkpoint_edit(record, before.revision, &next)?;
+            record.checkpoint = next;
+            saved += 1;
+        }
+    }
+    if refused < registry.deferred_close_locations.len() as u64 {
+        commit_inventory_locations(world, players)?;
+        world
+            .resource_mut::<PlayerRegistry>()
+            .request_orderly_close_save();
+    }
+    Ok((saved, refused))
 }
 
 /// Commit session locations into their players' checkpoints
@@ -2438,12 +2522,17 @@ pub(crate) fn save_player_locations(
         return Ok(outcomes);
     };
     commit(&mut players);
+    commit_inventory_locations(world, players)?;
+    Ok(outcomes)
+}
+
+fn commit_inventory_locations(world: &mut World, players: PlayerSnapshot) -> anyhow::Result<()> {
     let mut generation = crate::simulation::capture(world)?;
     generation.native_players = Some(players);
     crate::persistence::SnapshotStore::preflight(&generation)?;
     world.resource_mut::<PlayerRegistry>().snapshot =
         generation.native_players.expect("preflight players");
-    Ok(outcomes)
+    Ok(())
 }
 
 #[cfg(test)]

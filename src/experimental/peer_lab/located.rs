@@ -448,6 +448,10 @@ impl PeerLab {
         };
         if periodic {
             self.last_location_save_at = Some(now);
+            let (saved, refused) = crate::native_player_runtime::retry_close_locations(world);
+            let counts = &mut self.stats.checkpoint_saved_locations;
+            counts.saved = counts.saved.saturating_add(saved);
+            counts.refused = counts.refused.saturating_add(refused);
         }
         let mut addresses: Vec<_> = self.peers.keys().copied().collect();
         addresses.sort_unstable();
@@ -494,6 +498,12 @@ impl PeerLab {
         let outcomes = (!saves.is_empty()).then(|| save_player_locations(world, &saves));
         if !closed_locations.is_empty() {
             let mut registry = world.resource_mut::<PlayerRegistry>();
+            if close_saves != 0
+                && let Some(Err(error)) = &outcomes
+                && error.is::<crate::simulation::IncompleteDomainEntity>()
+            {
+                registry.defer_close_locations(&saves[..close_saves]);
+            }
             for epoch in closed_locations.iter().filter_map(ClosedLocation::epoch) {
                 registry.detach(epoch);
             }

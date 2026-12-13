@@ -1893,6 +1893,29 @@ fn saved_locations_preflight_the_bag_world_and_project_nothing() {
     }
 }
 
+#[test]
+fn a_new_reservation_supersedes_a_deferred_close_even_if_cancelled() {
+    use crate::native_player_runtime::{LocationSave, retry_close_locations};
+    let mut lab = projected_lab(true);
+    let mut app = inventory_world(false);
+    let session = join(&mut lab, &mut app, 1, ACCOUNT);
+    let epoch = session.epoch(&lab);
+    let key = PlayerKey::new(ACCOUNT, 3).unwrap();
+    let before = capture(app.world_mut()).unwrap();
+    let mut registry = app.world_mut().resource_mut::<PlayerRegistry>();
+    let checkpoint = registry.projection(epoch).unwrap().checkpoint;
+    registry.defer_close_locations(&[LocationSave {
+        key,
+        epoch,
+        location_cm: [110.0, 200.0, 300.0],
+    }]);
+    assert!(registry.detach(epoch));
+    registry.reserve(key, epoch + 1, checkpoint).unwrap();
+    assert!(registry.cancel(epoch + 1));
+    assert_eq!(retry_close_locations(app.world_mut()), (0, 0));
+    assert_eq!(capture(app.world_mut()).unwrap(), before);
+}
+
 /// On a schema 15 or 16 world, a location batch whose full-generation step
 /// fails returns an error and leaves the registry (players and bags) and the
 /// store exactly as before, including a batch mixing a valid save with an
