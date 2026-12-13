@@ -207,6 +207,10 @@ In priority order.
    schemas 5 and 6 reopened without the input files and kept the owners’
    original ordinals and actor IDs. The schema-6 world retained its declared
    foundation link (F-1401).
+   The schema-8 lifecycle fixture now restores owners after a dropped record.
+   The dense and sparse inputs each attached one owner, spawned one and
+   replaced one. Both kept their full payloads and original owner indices
+   through a source-free restart and 3,601 ticks (N-051, F-1411).
    For schema 10, the earlier executable refused an authored sparse input at
    owner coverage. The revised executable published the same input and kept
    ordinals 0, 2 and 3 bound to native IDs 3, 1 and 2, four stacks, and the
