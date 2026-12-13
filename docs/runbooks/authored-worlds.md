@@ -215,12 +215,20 @@ save; post-publication errors leave durability uncertain.
 
 ## Authored C001 owners
 
-`create-c001-owner-fixture`, binding mode `c001_authored_owners_v1`: lifecycle
-ID, one recorder/binding per slot; explicit placement/class, lookup name, GUID,
-creation permission/presence/incarnation/prior-binding expectations. Inert
-restrictions except `FindOnly`, `FindOrRespawn` (default), `RespawnOnly`; no
-policy/pose overrides. Sequence-1 detached restore completes all owners.
-Independent `--relationships`; no `--restore`.
+`create-c001-owner-fixture` uses binding mode `c001_authored_owners_v1`. Supply a
+lifecycle ID and one retained recorder and binding per slot. Each binding names
+the placement, class, lookup name and GUID. It specifies creation permission
+and the expected presence, incarnation and prior binding. The inert restrictions
+apply except that the owner policies can be `FindOnly`, `FindOrRespawn` (default)
+or `RespawnOnly`. Policy and pose overrides are forbidden. Sequence-1 detached
+restore completes all owners. You can supply `--relationships` independently.
+The command does not accept `--restore`.
+
+The inspection counts every source record in `recorders`. Only retained owners
+count toward `bindings`, `slots` and `live_owners`. Staging can drop a record
+without renumbering later owners. The importer checks every wrapper and class
+encoding and preserves the entire payload. On reopen it verifies each original
+owner index against that payload (F-1411).
 
 Schema 8 keeps immutable provenance/completed lifecycle (F-927). Load verifies
 the initial receipt in a temporary world, then activates current state. Edits

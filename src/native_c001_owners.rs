@@ -2,10 +2,10 @@
 //! provenance; detached lifecycle restores alone decide initial owner outcomes.
 use crate::{
     experimental::{
-        archive::{ByteOrder, decode_string, encode_string},
+        archive::{ByteOrder, decode_string},
         component::MAX_BOUNDED_COMPONENT_BYTES,
         recorders::{
-            StagedRecorderDecision, StagedRootValues, read_recorders,
+            MAX_RECORDERS, StagedRecorderDecision, StagedRootValues, read_recorders,
             stage_prospect_save_state_with_root_values,
         },
         restore_rules::OwnerResolvePolicy,
@@ -15,8 +15,8 @@ use crate::{
     native_import::{
         AuthoredCoordinatesV1, C001RootPresence, SemanticImportCategory, SemanticImportError,
         c001_source::{
-            C001SourceProfile, SourceOwner, source_owner, validate_root, validate_source_headers,
-            validate_wrapper,
+            C001SourceProfile, SourceOwner, canonical_source_string, source_owner, validate_root,
+            validate_source_headers, validate_wrapper,
         },
     },
     native_lifecycle::{
@@ -449,7 +449,7 @@ impl C001OwnerImportMetadataV1 {
             .map_err(|_| anyhow::anyhow!("C001 owner preserved reconstruction invalid"))?;
         let roots = read_root(&payload, PROFILE)
             .map_err(|_| anyhow::anyhow!("C001 owner source root invalid"))?;
-        let (_, root, decisions) = stage_prospect_save_state_with_root_values(
+        let (staged, root, decisions) = stage_prospect_save_state_with_root_values(
             &roots.tags,
             PROFILE,
             MAX_BOUNDED_COMPONENT_BYTES,
@@ -466,38 +466,47 @@ impl C001OwnerImportMetadataV1 {
         let recorders = read_recorders(&roots.tags, PROFILE)
             .map_err(|_| anyhow::anyhow!("C001 owner source recorders invalid"))?;
         ensure!(
-            recorders.records().len() == self.owners.len() && decisions.len() == self.owners.len(),
+            recorders.records().len() == decisions.len()
+                && staged.retained_recorder_count == self.owners.len(),
             "C001 owner source coverage mismatch"
         );
         let by_index: BTreeMap<_, _> = self.owners.iter().map(|o| (o.source_index, o)).collect();
         ensure!(
-            by_index.len() == self.owners.len()
-                && by_index.keys().copied().eq(0..self.owners.len()),
+            by_index.len() == self.owners.len(),
             "C001 owner source ordinals invalid"
         );
         let mut commands = Vec::with_capacity(self.owners.len());
-        for (index, record) in recorders.records().iter().enumerate() {
+        for (index, (record, decision)) in recorders.records().iter().zip(&decisions).enumerate() {
             let class = decode_string(record.class_value, ByteOrder::Little)
                 .map_err(|_| anyhow::anyhow!("C001 owner source class invalid"))?;
             ensure!(
                 class.consumed == record.class_value.len()
-                    && exact(&class.units, C001)
-                    && encode_string(&class.units, ByteOrder::Little)
-                        .is_ok_and(|v| v == record.class_value),
+                    && canonical_source_string(record.class_value, &class.units),
                 "C001 owner source class unsupported"
             );
             validate_wrapper(record.record, index)
                 .map_err(|_| anyhow::anyhow!("C001 owner wrapper unsupported"))?;
+            if !decision.retained {
+                continue;
+            }
+            ensure!(
+                exact(&class.units, C001),
+                "C001 owner source class unsupported"
+            );
+            // Equal counts and unique keys require one binding for each
+            // retained ordinal, including those after a gap in the source.
+            let owner = by_index
+                .get(&index)
+                .context("C001 owner retained source ordinal missing")?;
             let source = source_owner(
                 record.binary_data,
                 index,
                 C001SourceProfile::AuthoredOwnersV1,
             )
             .map_err(|_| anyhow::anyhow!("C001 owner source owner unsupported"))?;
-            let owner = by_index[&index];
             ensure!(
                 source_matches(&source, &owner.binding)
-                    && decision_policy(&decisions[index], &source)? == owner.source_policy,
+                    && decision_policy(decision, &source)? == owner.source_policy,
                 "C001 owner immutable source mismatch"
             );
             commands.push(recorder(source, owner));
@@ -650,7 +659,7 @@ impl C001OwnerImportMetadataV1 {
                 .context("C001 owner class missing")?;
             let actor = actors.get(&owner.id).context("C001 owner actor missing")?;
             ensure!(
-                owner.source_index < self.owners.len()
+                owner.source_index < MAX_RECORDERS
                     && owner.id == DomainId(*rank as u64 + 1)
                     && ids.insert(owner.id)
                     && declaration.placement == b.native_placement
@@ -786,7 +795,7 @@ pub fn prepare_c001_owner_import(
     for owner in &binding.owners {
         binding_bounds(owner, &mut names).map_err(|_| fail("c001_owners.source_names", Limit))?;
     }
-    let count = candidate.recorders().len();
+    let count = candidate.staged().retained_recorder_count;
     if count == 0 || count > MAX_NATIVE_PLACEMENTS {
         return Err(fail("c001_owners.recorders", Limit));
     }
@@ -808,7 +817,24 @@ pub fn prepare_c001_owner_import(
     let mut commands = Vec::with_capacity(count);
     for (index, record) in candidate.recorders().iter().enumerate() {
         let fail_at = |field, category| error(Some(index), field, category);
-        if record.source_index() != index || !exact(record.class_units(), C001) {
+        if record.source_index() != index
+            || !candidate
+                .recorder_class_encoding(index)
+                .is_some_and(|encoded| canonical_source_string(encoded, record.class_units()))
+        {
+            return Err(fail_at("c001_owners.component_class", Unsupported));
+        }
+        validate_wrapper(
+            candidate
+                .recorder_bytes(index)
+                .ok_or_else(|| fail_at("c001_owners.recorder", Validation))?,
+            index,
+        )
+        .map_err(source_error)?;
+        if !record.decision().retained {
+            continue;
+        }
+        if !exact(record.class_units(), C001) {
             return Err(fail_at("c001_owners.component_class", Unsupported));
         }
         let (_, summary) = record
@@ -818,13 +844,6 @@ pub fn prepare_c001_owner_import(
         if summary.uninterpreted != 0 {
             return Err(fail_at("c001_owners.typing", Unsupported));
         }
-        validate_wrapper(
-            candidate
-                .recorder_bytes(index)
-                .ok_or_else(|| fail_at("c001_owners.recorder", Validation))?,
-            index,
-        )
-        .map_err(source_error)?;
         let source = source_owner(
             candidate
                 .recorder_binary_data(index)
@@ -898,7 +917,7 @@ pub fn prepare_c001_owner_import(
     let metadata_bytes = encoded_size(&metadata, MAX_C001_OWNER_METADATA_BYTES)
         .map_err(|_| fail("c001_owners.metadata", Limit))?;
     let inspection = C001OwnerInspection {
-        recorders: count,
+        recorders: candidate.recorders().len(),
         bindings: count,
         slots: count,
         live_owners: count,

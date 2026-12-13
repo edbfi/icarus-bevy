@@ -565,6 +565,39 @@ fn later_guid_retirement_at_same_or_greater_incarnation_reloads() {
 }
 
 #[test]
+fn sparse_owner_replay_requires_the_exact_retained_source_indices() {
+    let mut f = fixture();
+    f.rebuild_with_gap(Some((0, c001_owners::dropped_marker())));
+    let snapshot = f.snapshot();
+    snapshot.validate().unwrap();
+    // Redirect the first retained owner to the gap, another live owner, or
+    // beyond the source. None can stand in for the missing original ordinal.
+    for index in [0, 2, 4, usize::MAX] {
+        let mut changed = snapshot.clone();
+        changed.native_owner_import.as_mut().unwrap().owners[0].source_index = index;
+        assert!(changed.validate().is_err());
+    }
+
+    // A skipped instance still needs a canonical wrapper. Check both the
+    // candidate path and independent reconstruction from a pinned sidecar.
+    let mut marker = c001_owners::dropped_marker();
+    marker[0].property_guid();
+    f.rebuild_with_gap(Some((0, marker)));
+    let error = prepare(&f).unwrap_err();
+    assert_eq!(error.recorder_index, Some(0));
+    let mut changed = snapshot;
+    changed
+        .native_owner_import
+        .as_mut()
+        .unwrap()
+        .source_payload_sha256 = f.bindings.expected_payload_sha256.clone();
+    changed.preserved_prospect = Some(Arc::new(
+        PreservedSection::from_inner_payload(&f.payload, PreserveLimits::default()).unwrap(),
+    ));
+    assert!(changed.validate().is_err());
+}
+
+#[test]
 fn provenance_receipts_and_current_incarnation_floor_are_authoritative() {
     let good = fixture().snapshot();
     let reject = |edit: fn(&mut C001OwnerImportMetadataV1)| {
