@@ -394,6 +394,10 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   without `--dry-run` refuse writes (F-898). If the rejected plan includes
   `issues`, the fatal JSON on stderr includes the same fields and omitted
   count. Both outputs omit `issues` when the report is empty (N-028, F-1341).
+  Blocking fields take priority in the 4,096-detail list. Dropped recorder
+  notices follow in source order. `issues.omitted` counts all excess details,
+  including notices. `recorders.dropped_by_validate` gives the full drop count
+  in the dry run (N-058, F-1418).
   In the dry run, `content.roles` reports `unmapped_references` for every
   unresolved occurrence in each role, including repeats. `unmapped_distinct`
   counts each spelling once per role if any of its occurrences is unresolved.

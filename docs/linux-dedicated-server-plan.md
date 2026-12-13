@@ -285,6 +285,10 @@ In priority order.
    reported both the invalid object name and the zero GUID at source ordinal 1.
    The dry run counted one unresolved recorder. The write refusal returned
    the same issues (N-056, F-1416).
+   With 4,096 dropped records before the same invalid actor, the ordinary
+   placement plan now reports both fields at ordinal 4,096. The dry run
+   and refused write kept 4,094 notices and counted two omissions
+   (N-058, F-1418).
    All-or-nothing import still needs overrides, source-backed owner and subclass bindings, and
    coordinates. Publication stays closed (F-660). See the
    [procedures](runbooks/authored-worlds.md) and costs F-926.
