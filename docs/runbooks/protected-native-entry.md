@@ -20,8 +20,8 @@ cleanup plan. Keep the case directory mode 0700 and configuration and logs mode
 client. Any Steam download used for preparation belongs in the case scope as
 well as the connected window for hosting and joining.
 
-- Use REL-3.0.39 with dedicated-server build `27051353` and stock-client build
-  `27051540` (M-1740, M-1741, M-1742). The owner checks `buildid` in
+- Use REL-3.1.0 with dedicated-server build `27305548` and stock-client build
+  `27305688` (M-2063, M-2064, M-2065). The owner checks `buildid` in
   `steamapps/appmanifest_1149460.acf` in the Steam library that holds the client.
   Check immediately before launching the client and again at the main menu
   before **Join Session**. A missing or different build ends the attempt.
@@ -40,6 +40,7 @@ well as the connected window for hosting and joining.
   the placement provenance privately in the case (F-1139, F-1140, U-079).
   For the two Olympus readings, follow the
   [placement evidence procedure](connected-scenarios.md#olympus-placement-observations).
+  Recheck the 3.0.39 observations against the current release.
   Bind the map and prospect, the verified coordinate source and frame
   (axis order, directions, units, origin and height reference), and the
   surface and clearance evidence for both spots before selecting one. Retain
@@ -210,7 +211,7 @@ PY
   report=$(./icarus-server check-config --config server.toml --preflight-entry \
     2> entry-preflight.stderr.log)
   jq -e '.event == "entry_preflight"
-    and .release_build_id == 27051353
+    and .release_build_id == 27305548
     and .catalog_source == "installed_rows"
     and .hosting == true
     and .player_persistence == false' <<< "$report" > /dev/null
@@ -262,7 +263,7 @@ and before the recorded latest server start. Leave the stop terminal available.
 ```
 
 Wait for `network_listening` in `server.stderr.log`. Check `release_build_id`
-is `27051353`, `max_players` is `1`, `join_password` is `true`,
+is `27305548`, `max_players` is `1`, `join_password` is `true`,
 `controller_startup` is `["restart-pawn"]`, `spawn_points` is `1`, and
 `row_identity_catalog` resolves from the case directory to
 `state/official/row-identities.json`. After those checks, send the owner the
