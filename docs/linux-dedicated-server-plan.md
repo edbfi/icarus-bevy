@@ -96,7 +96,11 @@ In priority order.
    Offline entry preflight accepted an authored hosted configuration using
    installed rows with both UDP ports occupied. It rejected a damaged catalog
    receipt, a missing prospect row and an incomplete entry plan before
-   opening world storage (F-1359). With authored installed rows, fresh hosted
+   opening world storage (F-1359). Without a replication declaration, hosted
+   preflight now rejects conflicting load flags on a package shared by the
+   map and controller or by an enabled connected-player record and another
+   class. Both authored conflicts previously passed (N-052, F-1412).
+   With authored installed rows, fresh hosted
    entry and native checkpoints accepted recipes that omitted values used only
    to restore legacy pawns. A loopback player recovered its bag counts and
    weight after a catalog-only restart with an authored base inventory

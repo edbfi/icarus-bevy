@@ -3113,6 +3113,7 @@ fn prepare_installation(
 }
 
 fn validate_static_installation(bound: &mut BoundNetwork, network: &NetworkConfig) -> Result<()> {
+    let saved_managers = bound.saved_managers.iter().map(|(_, plan)| plan);
     if bound.declaration.is_some() {
         ensure!(
             network.enabled,
@@ -3177,13 +3178,16 @@ fn validate_static_installation(bound: &mut BoundNetwork, network: &NetworkConfi
         bound.lab.validate_static_paths(
             std::iter::once(session.level.as_slice())
                 .chain(authored_paths.iter().map(Vec::as_slice)),
-            bound.saved_managers.iter().map(|(_, plan)| plan),
+            saved_managers,
         )?;
         ensure!(
             declaration.first_channel >= session.first_channel
                 && declaration.first_channel < bound.lab.config().packet.packet.limits.max_channels,
             "native replication channel floor invalid or reserved"
         );
+    } else {
+        // Normal hosted entry also shares one static GUID cache across opens.
+        bound.lab.validate_static_paths([], saved_managers)?;
     }
     Ok(())
 }

@@ -114,6 +114,11 @@ python3 tools/cargo_guard.py --hold-target -- target/release/icarus-server \
 The check prepares the configured network inputs, player entry plans and
 hosting advert when enabled. Inspect `release_build_id` and `catalog_source`
 in the JSON result. On refusal, `stage` identifies where the check failed.
+If `stage` is `inputs`, check whether the map URL reuses a class package
+path. Enabled plans must agree on the checksum and `no_load` flag for
+each shared static path, including outer packages. This check also covers
+connected-player records and deferred managers, even without an authored
+replication declaration (N-052, F-1412).
 The server can run with networking or frozen movement release disabled.
 The player entry check requires both and reports `entry_plan` if either is off.
 A malformed value attached to the preflight flag reports `arguments` and
