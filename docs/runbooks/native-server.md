@@ -507,6 +507,16 @@ the compiled catalog's exact key order. The report omits names, paths and
 poses. A verified link identifies a fixed placement and leaves owner
 incarnation, subclass restore, and publication unresolved.
 
+With a verified native map and catalog, each missing or invalid typed owner
+field gets an `invalid_native_owner_identity` issue at the original recorder
+index. The labels are `base.actor_class`, `base.actor_path`,
+`owner.object_name`, `owner.guid`, `base.owner_policy` and `owner.skip_default`.
+The last two apply only to explicit overrides. A recorder that cannot be
+typed losslessly keeps the general `owner.native_target` label. Up to six
+identity issues per actor share the 4,096-detail limit. Check `issues.omitted`
+for excess details and `native_owner_targets.unresolved_recorders` for the
+number of affected actors, counted once per recorder (N-056, F-1416).
+
 #### Prepare inert C001 placements
 
 For an independently authored source, add a `prepare` table inside the

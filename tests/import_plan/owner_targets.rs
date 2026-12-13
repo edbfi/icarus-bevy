@@ -475,24 +475,33 @@ fn malformed_explicit_policy_withholds_otherwise_exact_competing_links() {
     let fixture = Fixture::new();
     let content = content(CompiledNativeCatalog::parse(NATIVE).unwrap().identity());
     let extension = [vec![1], vec![7; 16]].concat();
-    for malformed in [
-        tag(
-            "OwnerResolvePolicy",
-            "ByteProperty",
-            &[fstring("None"), extension.clone()].concat(),
-            &[0],
+    for (malformed, field) in [
+        (
+            tag(
+                "OwnerResolvePolicy",
+                "ByteProperty",
+                &[fstring("None"), extension.clone()].concat(),
+                &[0],
+            ),
+            "base.owner_policy",
         ),
-        tag(
-            "OwnerResolvePolicy",
-            "ByteProperty",
-            &[fstring("WrongEnum"), vec![0]].concat(),
-            &[0],
+        (
+            tag(
+                "OwnerResolvePolicy",
+                "ByteProperty",
+                &[fstring("WrongEnum"), vec![0]].concat(),
+                &[0],
+            ),
+            "base.owner_policy",
         ),
-        tag(
-            "bSkipDefaultOwnerResolution",
-            "BoolProperty",
-            &[vec![0], extension].concat(),
-            &[],
+        (
+            tag(
+                "bSkipDefaultOwnerResolution",
+                "BoolProperty",
+                &[vec![0], extension].concat(),
+                &[],
+            ),
+            "owner.skip_default",
         ),
     ] {
         let mut competing = first();
@@ -511,7 +520,7 @@ fn malformed_explicit_policy_withholds_otherwise_exact_competing_links() {
         assert_eq!(links.len(), 1);
         assert_eq!(links[0]["recorder_index"], 2);
         assert_issue(&report, Some(0), "conflicting_native_owner_identity");
-        assert_issue(&report, Some(1), "invalid_native_owner_identity");
+        assert_eq!(invalid_owner_fields(&report, 1), [field]);
     }
 }
 
@@ -619,11 +628,48 @@ fn owner_bindings_refuse_wrong_targets_policies_and_top_level_identity() {
         let source = prospect(MAP, &[recorder_fields(ACTOR, &fields)]);
         let report = fixture.plan(&source, &content, Some(NATIVE));
         assert_eq!(report["native_owner_targets"]["links"], json!([]));
-        assert_issue(&report, Some(0), "invalid_native_owner_identity");
+        let expected = [
+            "base.actor_class",
+            "base.actor_path",
+            "owner.object_name",
+            "owner.guid",
+        ];
+        assert_eq!(invalid_owner_fields(&report, 0), [expected[index]]);
         if index < 2 {
             assert_issue(&report, Some(0), "unexpected_base_field_type");
         }
     }
+
+    let source = prospect(
+        MAP,
+        &[
+            recorder_fields(NO_RECORDER, &[]),
+            recorder_fields(ACTOR, &identity(SECOND_PATH, "None", 0, 2)),
+        ],
+    );
+    let report = fixture.plan(&source, &content, Some(NATIVE));
+    assert_eq!(report["native_owner_targets"]["unresolved_recorders"], 1);
+    assert_eq!(
+        invalid_owner_fields(&report, 1),
+        ["owner.object_name", "owner.guid"]
+    );
+    let refused = fixture.run(&source, &content, Some(NATIVE), false);
+    assert!(!refused.status.success());
+    let fatal: Value = serde_json::from_slice(&refused.stderr).unwrap();
+    assert_eq!(fatal["issues"], report["issues"]);
+}
+
+fn invalid_owner_fields(report: &Value, ordinal: usize) -> Vec<&str> {
+    report["issues"]["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|issue| {
+            issue["category"] == "invalid_native_owner_identity"
+                && issue["recorder_index"] == ordinal
+        })
+        .map(|issue| issue["field"].as_str().unwrap())
+        .collect()
 }
 
 #[test]

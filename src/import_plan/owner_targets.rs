@@ -239,7 +239,7 @@ fn prepare_verified(
         let identity = recorder
             .typing()
             .lossless()
-            .and_then(|(component, _)| exact_identity(&component.tree))
+            .and_then(|(component, _)| identity_fields(&component.tree).exact())
             .ok_or_else(|| error(index, "owner.identity", Validation))?;
         let binding = bindings
             .owners
@@ -381,13 +381,7 @@ fn valid_identity_name(units: &[u16]) -> bool {
 
 // Staging supplies the effective policy, including constructor defaults. For
 // an explicit override also verify the descriptor and excluded extensions.
-fn policy_headers_valid(tree: &TypedTree) -> bool {
-    if let Some(skip) = tree.get("bSkipDefaultOwnerResolution")
-        && !(matches!(skip.value, Value::Scalar(Scalar::Bool(_)))
-            && header_valid(&skip.header, TagKind::Bool))
-    {
-        return false;
-    }
+fn policy_header_valid(tree: &TypedTree) -> bool {
     let Some(policy) = tree.get("OwnerResolvePolicy") else {
         return true;
     };
@@ -406,42 +400,77 @@ fn policy_headers_valid(tree: &TypedTree) -> bool {
         })
 }
 
+// Keep failed checks separate until resolution so each rejected actor counts
+// once and the bounded diagnostics stay in source order.
+#[derive(Clone, Copy)]
+struct IdentityFields<'a> {
+    class: Option<&'a [u16]>,
+    path: Option<&'a [u16]>,
+    object_name: Option<&'a [u16]>,
+    guid: Option<i32>,
+    policy_valid: bool,
+    skip_valid: bool,
+}
+
+impl<'a> IdentityFields<'a> {
+    fn exact(self) -> Option<SourceIdentity<'a>> {
+        if !self.policy_valid || !self.skip_valid {
+            return None;
+        }
+        Some(SourceIdentity {
+            class: self.class?,
+            path: self.path?,
+            object_name: self.object_name?,
+            guid: self.guid?,
+        })
+    }
+
+    fn report_invalid(self, index: usize, issues: &mut IssueCollector) {
+        for (field, valid) in [
+            ("base.actor_class", self.class.is_some()),
+            ("base.actor_path", self.path.is_some()),
+            ("owner.object_name", self.object_name.is_some()),
+            ("owner.guid", self.guid.is_some()),
+            ("base.owner_policy", self.policy_valid),
+            ("owner.skip_default", self.skip_valid),
+        ] {
+            if !valid {
+                issues.push(
+                    Some(index),
+                    field,
+                    ImportIssueCategory::InvalidNativeOwnerIdentity,
+                );
+            }
+        }
+    }
+}
+
 // Candidate staging has already required exact top-level uniqueness and
 // zero array indices. TypedTree::get does not search nested properties.
-fn exact_identity(tree: &TypedTree) -> Option<SourceIdentity<'_>> {
-    let name = |field: &str| {
+fn identity_fields(tree: &TypedTree) -> IdentityFields<'_> {
+    let text = |field: &str, kind: TagKind| {
         let p = tree.get(field)?;
-        match &p.value {
-            Value::Scalar(Scalar::Name(units))
-                if valid_identity_name(units) && header_valid(&p.header, p.kind) =>
-            {
-                Some(units.as_slice())
-            }
+        let units = match (kind, &p.value) {
+            (TagKind::Name, Value::Scalar(Scalar::Name(units)))
+            | (TagKind::String, Value::Scalar(Scalar::Str(units))) => units,
+            _ => return None,
+        };
+        (valid_identity_name(units) && header_valid(&p.header, p.kind)).then_some(units.as_slice())
+    };
+    IdentityFields {
+        class: text(ACTOR_CLASS, TagKind::Name),
+        path: text(ACTOR_PATH, TagKind::String),
+        object_name: text(OBJECT_NAME, TagKind::Name),
+        guid: tree.get("IcarusActorGUID").and_then(|p| match p.value {
+            Value::Scalar(Scalar::Int(id)) if id > 0 && header_valid(&p.header, p.kind) => Some(id),
             _ => None,
-        }
-    };
-    let path = tree.get(ACTOR_PATH)?;
-    let guid = tree.get("IcarusActorGUID")?;
-    let Value::Scalar(Scalar::Str(units)) = &path.value else {
-        return None;
-    };
-    let Value::Scalar(Scalar::Int(id)) = guid.value else {
-        return None;
-    };
-    if id <= 0
-        || !valid_identity_name(units)
-        || !header_valid(&path.header, path.kind)
-        || !header_valid(&guid.header, guid.kind)
-        || !policy_headers_valid(tree)
-    {
-        return None;
+        }),
+        policy_valid: policy_header_valid(tree),
+        skip_valid: tree.get("bSkipDefaultOwnerResolution").is_none_or(|skip| {
+            matches!(skip.value, Value::Scalar(Scalar::Bool(_)))
+                && header_valid(&skip.header, TagKind::Bool)
+        }),
     }
-    Some(SourceIdentity {
-        class: name(ACTOR_CLASS)?,
-        path: units,
-        object_name: name(OBJECT_NAME)?,
-        guid: id,
-    })
 }
 
 // A record can dispute a declared target even when typed decoding could not
@@ -564,10 +593,11 @@ pub(super) fn assess(
         .filter(|r| r.decision().retained)
     {
         let actor = recorder.defaults().is_some_and(|d| d.is_actor_recorder);
-        let identity = recorder
+        let fields = recorder
             .typing()
             .lossless()
-            .and_then(|(component, _)| exact_identity(&component.tree));
+            .map(|(component, _)| identity_fields(&component.tree));
+        let identity = fields.and_then(IdentityFields::exact);
         if let Some(owner) = identity {
             claim(&mut paths, owner.path, identity);
             claim(&mut guids, owner.guid, identity);
@@ -586,13 +616,25 @@ pub(super) fn assess(
         // Direct state recorders can also carry actor GUIDs. They participate
         // in ambiguity checks, but only actor recorders request a placement.
         if actor {
-            observations.push((recorder, identity));
+            observations.push((recorder, fields));
         }
     }
 
-    for (recorder, identity) in observations {
+    for (recorder, fields) in observations {
+        let Some(identity) = fields.and_then(IdentityFields::exact) else {
+            plan.unresolved_recorders += 1;
+            if let Some(fields) = fields {
+                fields.report_invalid(recorder.source_index(), issues);
+            } else {
+                issues.push(
+                    Some(recorder.source_index()),
+                    "owner.native_target",
+                    InvalidNativeOwnerIdentity,
+                );
+            }
+            continue;
+        };
         let resolve = || {
-            let identity = identity.ok_or(InvalidNativeOwnerIdentity)?;
             if paths[identity.path].is_none() || guids[&identity.guid].is_none() {
                 return Err(ConflictingNativeOwnerIdentity);
             }
