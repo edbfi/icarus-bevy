@@ -345,7 +345,9 @@ fn rows_resolve_to_catalog_positions_and_open_empty_at_the_captured_key() {
 
 #[test]
 fn unknown_duplicate_ambiguous_or_missing_bindings_refuse() {
-    let catalog = Catalog::new();
+    let mut catalog = Catalog::new();
+    catalog.infos.push(String::new());
+    catalog.queries.push(String::new());
     let recipe = recipe();
     let check = |change: &dyn Fn(&mut PlayerInventoryProjectionBinding), expected: &str| {
         let mut changed = binding();
@@ -355,6 +357,14 @@ fn unknown_duplicate_ambiguous_or_missing_bindings_refuse() {
         assert!(message.starts_with("network.player_inventory_projection"));
     };
     check(&|b| b.format = 3, "format must be 1 or 2");
+    check(
+        &|b| b.inventories[0].info_row.clear(),
+        "empty D_InventoryInfo row name",
+    );
+    check(
+        &|b| b.inventories[1].slot_queries[2].clear(),
+        "empty D_TagQueries row name",
+    );
     check(
         &|b| b.inventories[0].inventory = "pocket".into(),
         "unknown recipe inventory \"pocket\"",

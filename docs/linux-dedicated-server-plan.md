@@ -104,6 +104,10 @@ In priority order.
    prospect second in a list of distinct names. It refused a duplicate or
    empty name even when the recipe omitted the table. Both malformed lists
    previously passed (N-055, F-1415).
+   Hosted preparation now refuses an empty item name even when one row
+   has that name. A named item in the same authored table still passed.
+   The binding compiler also refused empty inventory and slot query names
+   (N-057, F-1417).
    With authored installed rows, fresh hosted
    entry and native checkpoints accepted recipes that omitted values used only
    to restore legacy pawns. A loopback player recovered its bag counts and

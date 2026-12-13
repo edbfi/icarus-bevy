@@ -3488,7 +3488,7 @@ mod authored_preparation_tests {
             fresh_join_pak_with(&[
                 (
                     "Items/D_ItemsStatic.json",
-                    table_json(&["ItemZero", "AuthoredWater", "Twice", "Twice"]),
+                    table_json(&["ItemZero", "AuthoredWater", "Twice", "Twice", ""]),
                 ),
                 (
                     "Prospects/D_ProspectList.json",
@@ -3538,6 +3538,16 @@ mod authored_preparation_tests {
             // Pure preparation: the occupied game port is never bound.
             assert!(lab.local_addr().is_err());
         }
+        // The configured table has exactly one empty name. It cannot
+        // identify an item even when the binding repeats it.
+        network.player_inventory_projection = Some(write_binding(&directory, "Unused", ""));
+        let error = prepare_run_with_tick_hz(&network, peer_lab_config(&network), 30)
+            .err()
+            .expect("an unnamed item must not get a row handle");
+        assert!(
+            error.to_string().contains("empty D_ItemsStatic row name"),
+            "{error:#}"
+        );
     }
 
     #[test]

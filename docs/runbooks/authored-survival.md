@@ -147,9 +147,11 @@ excluding global revision/allocator; unrelated transfers remain settleable.
 `network.player_inventory_projection = "BINDING.json"` (default absent; needs
 player persistence and `player_inventory`; F-1202) sends each owner's bag to its
 own client: bound inventories open empty, then slot deltas precede the record.
-The binding names pak rows per recipe key (example:
-`config/player-inventory-projection.example.json`); unknown, duplicate or
-ambiguous rows, changeable slot counts and overflow refuse at startup.
+The binding names rows per recipe key (see
+`config/player-inventory-projection.example.json`). Each inventory, slot query
+and item must select a nonempty name that occurs exactly once in its table
+(N-057, F-1417). Startup also rejects duplicate bindings, changeable slot
+counts and overflow.
 
 Format 1 omits `unit_weight` and sends slots only. Format 2 requires an
 independently authored integer `unit_weight` from 0 to 2,147,483,647 for each
