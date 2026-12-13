@@ -100,6 +100,10 @@ In priority order.
    preflight now rejects conflicting load flags on a package shared by the
    map and controller or by an enabled connected-player record and another
    class. Both authored conflicts previously passed (N-052, F-1412).
+   Hosted preflight accepted a configured authored package with the requested
+   prospect second in a list of distinct names. It refused a duplicate or
+   empty name even when the recipe omitted the table. Both malformed lists
+   previously passed (N-055, F-1415).
    With authored installed rows, fresh hosted
    entry and native checkpoints accepted recipes that omitted values used only
    to restore legacy pawns. A loopback player recovered its bag counts and

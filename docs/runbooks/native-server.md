@@ -119,6 +119,10 @@ path. Enabled plans must agree on the checksum and `no_load` flag for
 each shared static path, including outer packages. This check also covers
 connected-player records and deferred managers, even without an authored
 replication declaration (N-052, F-1412).
+For hosted entry, check that `prospect_row` matches a name in
+`D_ProspectList` exactly. Every name in the list must be nonempty and
+unique. This also applies to a configured `data_pak` when the authored
+gameplay recipe omits the table (N-055, F-1415).
 The server can run with networking or frozen movement release disabled.
 The player entry check requires both and reports `entry_plan` if either is off.
 A malformed value attached to the preflight flag reports `arguments` and

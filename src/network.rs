@@ -3013,17 +3013,16 @@ fn prepare_session_inputs(
     }
     if let Some(hosting) = &network.hosting {
         lab.set_authored_map_url(hosting.map_url.clone())?;
-        let prospect = hosting.prospect();
         let tables = tables
             .as_mut()
             .context("hosting protocol catalog missing")?;
         ensure!(
             tables
-                .row_index(PROSPECT_LIST_TABLE, &prospect.prospect_dt_key)?
-                .is_some(),
+                .validated_rows(PROSPECT_LIST_TABLE)?
+                .contains(&hosting.prospect_row),
             "authored hosting prospect row absent from protocol catalog"
         );
-        lab.refresh_active_prospect(&prospect)?;
+        lab.refresh_active_prospect(&hosting.prospect())?;
     }
     let declaration = network
         .authored_replication
