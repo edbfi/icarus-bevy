@@ -98,6 +98,15 @@ goes idle first, the previous checkpoint remains in effect. A failed write
 delays close-triggered retries for five seconds. Periodic saves, authored
 leaves and shutdown retain their own schedules. The position is durable once
 its snapshot commits (F-1398, F-1399, F-1400).
+
+In inventory worlds, an entity missing its position can prevent a complete
+snapshot at close. The player disconnects immediately. The server keeps the
+eligible final position in memory and retries at the next 10-second location
+pass or at teardown. Each failed pass counts as a refusal. A new reservation
+for the same player cancels the pending edit, even if the reservation is
+later cancelled. Recovery requires the original checkpoint to be unchanged
+and the full snapshot to pass validation (N-054, F-1414).
+
 Location saves require the pawn's position to descend from the stored one
 (new checkpoint, pawn opened there, or relocation applied). Otherwise the stored
 location is kept. `network.checkpoint_location_correction` (default false; needs

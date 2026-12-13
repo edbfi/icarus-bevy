@@ -266,7 +266,9 @@ Use 5–3600 s with `release_profile`. Choose generously given unknown client
 timing and spectator behavior. `--private-leave-proof` refuses it.
 F-1208 rehearses entry/leave/restart/rejoin on loopback with stubbed Steam.
 `checkpoint_saved_locations` (F-1206) counts `saved`, `saved_at_leave`, and
-`refused`/`withheld` per save pass (periodic, leave cut-off or teardown).
+`refused`/`withheld` per save pass (periodic, orderly close, leave cut-off or
+teardown). An incomplete inventory capture can count a refusal on each pass
+before the final position is saved (F-1414).
 `checkpoint_relocation` (F-1207): `started`,
 `corrections_{sent,deferred}`, `correction_errors`, `applied`, `failed`,
 `moves_held`; gauges `pending`, `releases_held`. Neither shows that a client

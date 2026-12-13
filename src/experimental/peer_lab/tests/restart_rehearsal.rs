@@ -2249,13 +2249,25 @@ fn rehearsal_fresh_checkpoint_consumption_through_own_record_ack() {
 
 #[test]
 fn orderly_client_close_checkpoints_location_before_periodic_save_and_reopens() {
+    check_orderly_close(None);
+}
+
+#[test]
+fn orderly_client_close_recovers_inventory_location_after_incomplete_capture() {
+    for transfers in [false, true] {
+        check_orderly_close(Some(transfers));
+    }
+}
+
+fn check_orderly_close(inventory_transfers: Option<bool>) {
     let release = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
-    let inputs = Inputs::with_release(false, None, &release, &[]);
+    let inputs = Inputs::with_release(inventory_transfers.is_some(), None, &release, &[]);
     let key = PlayerKey::new(ACCOUNT, SLOT).unwrap();
     let limit = Duration::from_secs(5);
     let mut config = Server::resolve_config(&inputs.config);
     // Keep survival debits from advancing the revision measured at close.
     config.network.player_consumption = None;
+    config.network.player_inventory_transfers = inventory_transfers.unwrap_or(false);
     config.network.pause_when_empty = true;
     config.autosave_seconds = 3600;
     let start = || Server::try_start_config(&config, None, SnapshotMode::Durable, None).unwrap();
@@ -2279,11 +2291,23 @@ fn orderly_client_close_checkpoints_location_before_periodic_save_and_reopens() 
     });
     let before = server.stored(key).unwrap();
     assert_eq!(before.checkpoint.location_cm, SPAWN.map(f64::from));
+    let inventory = server.registry().inventory_snapshot();
+    assert_eq!(
+        inventory.as_ref().map(|bags| bags.as_v2().is_some()),
+        inventory_transfers
+    );
     let location = [first[0] + 1.0, first[1], first[2]];
     // Capture the old location; the runner has yet to observe its result.
     let writer = server.writer.as_mut().unwrap();
     writer.submit(server.app.world_mut()).unwrap();
     assert!(writer.is_busy());
+    let incomplete = inventory_transfers.map(|_| {
+        server
+            .app
+            .world_mut()
+            .spawn(crate::simulation::DomainId(42))
+            .id()
+    });
     client.queue_close();
     client.exchange(
         &mut server,
@@ -2299,10 +2323,31 @@ fn orderly_client_close_checkpoints_location_before_periodic_save_and_reopens() 
     assert_eq!(sessions.active_peers, 0);
     assert!(server.registry().active_epochs().is_empty());
     assert_eq!(server.lab().last_location_save_at, Some(last_periodic));
-    let counts = sessions.checkpoint_saved_locations.unwrap();
+    if let Some(incomplete) = incomplete {
+        assert_eq!(server.stored(key), Some(before));
+        assert_eq!(server.registry().inventory_snapshot(), inventory);
+        assert_eq!(sessions.checkpoint_saved_locations.unwrap().refused, 1);
+        assert_eq!(server.save_submissions, 0);
+        // Make each normal location pass due without waiting for wall time.
+        let retry = |server: &mut Server| {
+            server
+                .app
+                .world_mut()
+                .resource_mut::<PeerLab>()
+                .last_location_save_at = None;
+            server.step();
+        };
+        retry(&mut server);
+        assert_eq!(server.stored(key), Some(before));
+        assert_eq!(server.save_submissions, 0);
+        server.app.world_mut().despawn(incomplete);
+        retry(&mut server);
+        assert!(server.registry().active_epochs().is_empty());
+    }
+    let counts = server.sessions().checkpoint_saved_locations.unwrap();
     assert_eq!(
         (counts.saved, counts.saved_at_leave, counts.refused),
-        (1, 0, 0)
+        (1, 0, if incomplete.is_some() { 2 } else { 0 })
     );
     let saved = server.stored(key).unwrap();
     let mut expected = before;
@@ -2337,7 +2382,9 @@ fn orderly_client_close_checkpoints_location_before_periodic_save_and_reopens() 
         server.save_submissions, 1,
         "one runner-initiated close save"
     );
-    assert_eq!(server.lab().last_location_save_at, Some(last_periodic));
+    if incomplete.is_none() {
+        assert_eq!(server.lab().last_location_save_at, Some(last_periodic));
+    }
 
     // Drop the process harness without a final save. Only the acknowledged
     // worker submission can put the last location in the reopened generation.
@@ -2347,6 +2394,7 @@ fn orderly_client_close_checkpoints_location_before_periodic_save_and_reopens() 
     let mut server = start();
     assert!(server.reopened);
     assert_eq!(server.stored(key), Some(saved));
+    assert_eq!(server.registry().inventory_snapshot(), inventory);
     let mut returning = StockClient::connect(&mut server, &inputs, ACCOUNT, true);
     returning.until(
         &mut server,
