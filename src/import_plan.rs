@@ -856,7 +856,6 @@ pub fn plan_decoded_import(
         .world
         .as_ref()
         .and_then(|world| world.native_owner_bindings(&map));
-    let defer_drop_notices = bindings.is_some_and(|bindings| bindings.prepares_inert_owners());
     if catalog.world.is_some() && map.is_empty() {
         plan.blockers.push(ImportBlocker::MissingWorldMap);
         issues.push(None, "root.map", ImportIssueCategory::MissingWorldMap);
@@ -958,13 +957,6 @@ pub fn plan_decoded_import(
         if !decision.retained {
             plan.recorders.dropped_by_validate += 1;
             class_plan.dropped += 1;
-            if !defer_drop_notices {
-                issues.push(
-                    Some(recorder_index),
-                    "recorder",
-                    ImportIssueCategory::DroppedRecorder,
-                );
-            }
             continue;
         }
         let defaults = recorder
@@ -1237,9 +1229,9 @@ pub fn plan_decoded_import(
         }
         plan.native_owner_targets = Some(targets);
     }
-    // A dropped recorder is informational. Fill the bounded report with
-    // actionable preparation errors before spending its remaining slots on notices.
-    if defer_drop_notices {
+    // Reserve the bounded detail list for blocking fields before adding
+    // informational notices in their original source order.
+    if plan.recorders.dropped_by_validate != 0 {
         for recorder in candidate
             .recorders()
             .iter()

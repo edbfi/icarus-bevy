@@ -79,10 +79,6 @@ pub(super) struct NativeOwnerBindings {
 }
 
 impl NativeOwnerBindings {
-    pub(super) fn prepares_inert_owners(&self) -> bool {
-        self.prepare.is_some()
-    }
-
     pub(super) fn compile(file: NativeMapFile) -> Result<Self> {
         ensure!(
             crate::native_import::digest_valid(&file.catalog_id),
