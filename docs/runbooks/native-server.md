@@ -528,7 +528,14 @@ can pass target verification and still fail preparation.
 `prepared`. A prepared report includes only aggregate inspection counts
 and byte lengths. Rejections include a semantic category in `blockers` and
 the redacted field and original recorder ordinal in `issues`. Read the
-owner links separately for the IDs and original ordinals. Omitting `prepare`
+owner links separately for the IDs and original ordinals.
+
+When the inert adapter cannot handle a retained recorder's class, both the
+dry run and the write refusal include `issues.unsupported_c001_inert_recorders`.
+This counts every such recorder, including repeats, even under `blocked_by_plan`.
+The issue list reports original ordinals up to its shared 4,096-entry limit.
+`issues.omitted` counts all details beyond that limit. Dropped records do
+not contribute to the unsupported count (N-053, F-1413). Omitting `prepare`
 keeps the existing coverage-only report. Whole-save requirements remain open
 and `import-save` refuses publication (F-1409).
 

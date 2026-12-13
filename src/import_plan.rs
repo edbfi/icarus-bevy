@@ -11,6 +11,7 @@
 //! source values from its report.
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
+use std::num::NonZeroUsize;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -543,11 +544,16 @@ pub const MAX_IMPORT_ISSUES: usize = 4096;
 pub struct ImportIssueReport {
     pub issues: Vec<ImportIssue>,
     pub omitted: usize,
+    /// Retained records outside the selected inert adapter, including omitted issues.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unsupported_c001_inert_recorders: Option<NonZeroUsize>,
 }
 
 impl ImportIssueReport {
     pub fn is_empty(&self) -> bool {
-        self.issues.is_empty() && self.omitted == 0
+        self.issues.is_empty()
+            && self.omitted == 0
+            && self.unsupported_c001_inert_recorders.is_none()
     }
 }
 

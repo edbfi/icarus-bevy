@@ -269,6 +269,10 @@ In priority order.
    class at its original ordinal and kept the blocking transform field visible
    at the 4,096-issue limit. The write command preserved the destination
    (F-1409, N-048).
+   On authored inputs, the inert planner now reports unsupported retained
+   classes even after a duplicate owner or missing catalog blocks preparation.
+   The dry run counted all 4,097 unsupported records with 4,096 details and
+   one omission (N-053, F-1413).
    All-or-nothing import still needs overrides, source-backed owner and subclass bindings, and
    coordinates. Publication stays closed (F-660). See the
    [procedures](runbooks/authored-worlds.md) and costs F-926.
