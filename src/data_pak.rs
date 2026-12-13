@@ -680,8 +680,7 @@ impl DataTables {
                 objects.len() <= MAX_TABLE_ROWS,
                 "authored gameplay row limit"
             );
-            let rows = tables.rows(&name)?;
-            validate_catalog_rows(&name, rows)?;
+            let rows = tables.validated_rows(&name)?;
             let objects = if profile.schema_version == 1 {
                 ensure!(
                     rows.len() == objects.len()
@@ -757,6 +756,14 @@ impl DataTables {
             }
             TableIdentitySource::Installed(catalog) => catalog.rows(table),
         }
+    }
+
+    /// Require unambiguous runtime identities even for tables omitted from
+    /// the authored gameplay recipe.
+    pub(crate) fn validated_rows(&mut self, table: &str) -> Result<&[String]> {
+        let rows = self.rows(table)?;
+        validate_catalog_rows(table, rows)?;
+        Ok(rows)
     }
 
     /// The row index of `name` (UTF-16) in `table`, if listed.

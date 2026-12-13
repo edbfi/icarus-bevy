@@ -67,19 +67,11 @@ fn entry_preflight_cli_redacts_rejected_arguments_and_configuration() {
     assert_failed_preflight(output, "configuration");
 }
 
-fn catalog_only_host(
-    game_port: u16,
-    query_port: u16,
-) -> (tempfile::TempDir, ServerConfig, Value, Value) {
-    let directory = tempfile::tempdir().unwrap();
-    let data_dir = directory.path().join("state");
-    let official = data_dir.join(network::OFFICIAL_DIR);
-    fs::create_dir_all(&official).unwrap();
-    let staged = directory.path().join("staged.pak");
-    let bytes = pak_writer::fresh_join_pak_with(&[
+fn host_pak(prospects: &[&str]) -> Vec<u8> {
+    pak_writer::fresh_join_pak_with(&[
         (
             "Prospects/D_ProspectList.json",
-            pak_writer::table_json(&["AuthoredWorkshop"]),
+            pak_writer::table_json(prospects),
         ),
         (
             "Items/D_ItemsStatic.json",
@@ -89,7 +81,19 @@ fn catalog_only_host(
             "Modifiers/D_ModifierStates.json",
             pak_writer::table_json(&["Overburdened"]),
         ),
-    ]);
+    ])
+}
+
+fn catalog_only_host(
+    game_port: u16,
+    query_port: u16,
+) -> (tempfile::TempDir, ServerConfig, Value, Value) {
+    let directory = tempfile::tempdir().unwrap();
+    let data_dir = directory.path().join("state");
+    let official = data_dir.join(network::OFFICIAL_DIR);
+    fs::create_dir_all(&official).unwrap();
+    let staged = directory.path().join("staged.pak");
+    let bytes = host_pak(&["AuthoredWorkshop"]);
     fs::write(&staged, &bytes).unwrap();
     let release_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
     let release = ReleaseProfile::load(&release_path).unwrap();
@@ -212,6 +216,25 @@ fn entry_preflight_cli_checks_catalog_only_host_without_opening_state_or_listene
         })
     );
     assert_eq!(fs::read(&receipt_path).unwrap(), initial_receipt);
+
+    // The recipe omits the prospect table. A matching row in a configured
+    // pak must not hide a second occurrence or an empty name.
+    assert!(recipe["tables"].get(network::PROSPECT_LIST_TABLE).is_none());
+    let pak = directory.path().join("explicit.pak");
+    let mut explicit = config.clone();
+    explicit.network.installed_row_catalog = false;
+    explicit.network.data_pak = Some(pak.clone());
+    fs::write(&pak, host_pak(&["OtherWorkshop", "AuthoredWorkshop"])).unwrap();
+    let valid = check(&explicit);
+    assert!(valid.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&valid.stdout).unwrap()["catalog_source"],
+        "configured_pak"
+    );
+    for extra in ["AuthoredWorkshop", ""] {
+        fs::write(&pak, host_pak(&["AuthoredWorkshop", extra])).unwrap();
+        assert_failed_preflight(check(&explicit), "inputs");
+    }
 
     // The map and class exports share a static identity cache even when
     // there is no authored replication declaration. A level package uses
