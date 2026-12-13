@@ -8,8 +8,9 @@ For the independent server, see the [protected native entry trial](protected-nat
 ## B: server here
 
 1. Install: a kept build, selected by its manifest record with
-   `--reference-input M-<digits>` (pin 27051353: M-1740; 26860960: M-1654;
-   26635895: M-1606 on 2026-12-06). Session and `scope.md` bind it and the
+   `--reference-input M-<digits>`. On 2026-12-13 use M-2063 for the pin
+   (27305548), M-1740 for 27051353 or M-1654 for 26860960.
+   Session and `scope.md` bind it and the
    launcher verifies the whole tree as the
    [offline intake](original-server-launcher.md#kept-build-intake) does, then
    rechecks it in the container. Complete installs are kept only for the pin
@@ -63,10 +64,10 @@ The earlier trial ended with placement incomplete (F-1402).
 Ask the owner to describe each spot and, if they remember it, the control they
 used. Record their recollection privately. For an authorized observation,
 confirm the map, prospect and pinned client build
-`27051540`. Record the actual menu path, control label or key, and whether it
+`27305688` (REL-3.1.0). Record the actual menu path, control label or key, and whether it
 copies the location. The Escape-menu copy button documented in REF-038 was
-for build `15834284`. Its presence and the source of the two readings on the
-pin remain unverified (F-1402, M-1999).
+for build `15834284`. Its presence on the pin and the source of the two
+readings on build `27051540` remain unverified (F-1402, M-1999).
 
 For each spot, stand still and privately retain the exact copied text, or the
 displayed text and how it was obtained. Label it with the spot and time. Pair

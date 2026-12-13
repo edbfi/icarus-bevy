@@ -74,14 +74,14 @@ For a new offline case under F-1175, choose the reference install by the
 evidence record of a kept build's complete sha256 manifest:
 `--reference-input M-<digits>`. Under the install
 retention decision (F-1297) complete installs are kept only for the pinned
-build and the two builds below it, each at `work/<case>/official`. On
-2026-12-06 these are:
+build and the two builds below it, each at `work/<case>/official`.
+The table lists the three builds selected on 2026-12-13.
 
 | Build | Selection | Manifest record |
 | --- | --- | --- |
-| 27051353 (pin) | `--reference-input M-1740` | M-1740 |
+| 27305548 (pin) | `--reference-input M-2063` | M-2063 |
+| 27051353 | `--reference-input M-1740` | M-1740 |
 | 26860960 | `--reference-input M-1654` | M-1654 |
-| 26635895 | `--reference-input M-1606` | M-1606 |
 
 Older installs, including the repository-root `icarus-server-<buildid>`
 directories, retain the server executable, PDB, Steam app manifest and version

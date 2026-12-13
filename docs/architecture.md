@@ -62,7 +62,7 @@ A complete profile carries protocol values; its build id selects none.
   production refusal and the [visibility gate](gates.md#before-enabling-visibility-dispatch-or-effects).
   Inbound `fixed_component_bounds_v1` on 3.0.32/3.0.34 keeps complete identity/
   framing checks and bounds 149/27/8 (F-1015, F-1016, M-1197); output is metadata
-  only, unknown components opaque. The 3.0.39 profile omits these capabilities.
+  only, unknown components opaque. The 3.1.0 profile omits these capabilities.
 - Controller `selected_controller_v1` binds identity/pin/versions/bounds.
   F-1197 qualifies the 3.0.36 codec only. The
   [default-off leave experiment](runbooks/authored-survival.md#checkpoint-leave)
@@ -79,12 +79,16 @@ A complete profile carries protocol values; its build id selects none.
   both builds; pin-only reads remain possible. Clearing it does not transfer
   capabilities: their bindings must also validate. Other sections still depend
   on review of hand edits without the marker.
-- The active 3.0.39.161024 profile (Steam build 27051353) retains the class
-  bounds and row-width index sets after static package comparison. Its tag
-  dictionary is 130 cooked rows plus 1,983 INI declarations, 2,412 expanded
-  nodes and hash `0x070f1f86` (F-1328, F-1329, F-1332). The survival pawn
-  keeps its replication layout. The only change in its cooked exports is the
-  element size of a local field in a non-network function (F-1331).
+- The active 3.1.0.161510 profile (Steam build 27305548, REL-3.1.0) uses
+  130 cooked rows and 1,985 INI declarations, 2,414 expanded tag nodes and
+  hash `0x2139bf29` for the selected sources. One external tag declaration
+  remains unresolved and three settings remain unrecognized (F-1419).
+  All 297 tables retain their indices. Row order within tables is unverified.
+  Tables 6 and 25 now use two bytes for the row index and table 165 uses
+  one (F-1420). The selected network identities, class bounds and survival
+  pawn layout remain unchanged despite 15 native field offsets moving by
+  96 bytes and a change to the cooked mount base (F-1421, F-1422). This
+  comparison covers static metadata. Stock-client entry remains open (U-038).
 - A weekly bump requires deriving and qualifying each retained section from
   allowed inputs, updating or removing capability declarations, clearing the
   marker and rerunning compatibility scenarios. No Rust change is needed

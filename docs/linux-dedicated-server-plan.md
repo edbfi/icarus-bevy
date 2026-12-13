@@ -89,7 +89,14 @@ changes, citing the records that justify it.
 
 In priority order.
 
-1. Data F-828/F-829/F-831/F-832/F-993; saved rows F-861/F-866. On the 3.0.39 profile, native startup verifies the installed row catalog and refuses stale receipts before opening a listener (F-1334, authored fixtures). With the source pak removed, the projected catalog produced the same fresh-pawn payload and the sole authored peer acknowledged its player record (F-1337, F-1338). Empty clocks F-1271/F-1272; native opt-in pause F-1286 (off by default, 3.0.37 behaviour unobserved). Crop key comparison F-1274; gameplay fidelity open. No client dependency or packaged values.
+1. Data F-828/F-829/F-831/F-832/F-993 and saved rows F-861/F-866.
+   REL-3.1.0 pins public server build 27305548 and identifies client build
+   27305688 from public branch metadata (M-2063, M-2064, M-2065).
+   Rebuild installed catalogs for this pin. The tag dictionary and three
+   row widths changed (F-1419, F-1420). The selected class identities
+   remain stable (F-1421, F-1422). Verify native entry with current rows
+   before a matched stock-client trial (U-038).
+   On the previous 3.0.39 profile, native startup verifies the installed row catalog and refuses stale receipts before opening a listener (F-1334, authored fixtures). With the source pak removed, the projected catalog produced the same fresh-pawn payload and the sole authored peer acknowledged its player record (F-1337, F-1338). Empty clocks F-1271/F-1272; native opt-in pause F-1286 (off by default, 3.0.37 behaviour unobserved). Crop key comparison F-1274; gameplay fidelity open. No client dependency or packaged values.
    After both authored pak paths were removed, the fresh-player profile
    generator reproduced the complete recipe bytes and all five movement stat
    row positions from the installed catalog (F-1355).
@@ -113,7 +120,7 @@ In priority order.
    to restore legacy pawns. A loopback player recovered its bag counts and
    weight after a catalog-only restart with an authored base inventory
    (N-036, F-1362). The native installer verified the data package fetched
-   from the pinned public server build. Staging just its row projection and
+   from public server build 27051353. Staging just its row projection and
    receipt reproduced the fresh-player recipe generated with the package
    present. Offline hosted preflight passed with the Olympus prospect and
    no explicit spawn (F-1363). Authored native hosting reserves the game UDP
@@ -164,7 +171,7 @@ In priority order.
    spots, remain unverified (F-1402). The owner recalled copying the coordinates
    while standing at both spots, and the UI control and coordinate source remain
    unknown (F-1402, M-1999). A bounded offline search for a local manifest for
-   pinned client build 27051540 found only a build 25793767 manifest in the
+   client build 27051540 found only a build 25793767 manifest in the
    installations searched (U-038, M-2000). Native stock-client entry remains
    open (U-038).
 2. Import U-045/U-025. Restoration remains unproven (F-766/F-916).
@@ -295,14 +302,15 @@ In priority order.
    Reopening without a shutdown save recovered the final position and the
    unchanged bag. The returning peer applied the correction (N-054, F-1414).
    Stock-client qualification remains open.
-4. Network bounds F-841/F-975/F-1015/F-1016; restore F-973/F-978 to F-993/F-1054 to F-1056/F-1063/F-1064/F-1066; ticks F-995 to F-1000. Entry F-1185; failed leave F-1186. F-1197 conditional leave codec retains inherited-layout/old-trace limits. F-1188 adds default-off private leave/restart checks; client proof remains open. F-1265 compares both entry paths through the first record ACK. Authored REL-3.0.38 food consumption is qualified by F-1311. Leave/rejoin need a codec bound for the current 3.0.39 profile. F-1280 covers 3.0.37 only; Begin limit F-1209; membership F-1171. F-1177 active; preserved-world hosting refuses; U-069/U-070/U-076 open.
+4. Network bounds F-841/F-975/F-1015/F-1016; restore F-973/F-978 to F-993/F-1054 to F-1056/F-1063/F-1064/F-1066; ticks F-995 to F-1000. Entry F-1185; failed leave F-1186. F-1197 conditional leave codec retains inherited-layout/old-trace limits. F-1188 adds default-off private leave/restart checks; client proof remains open. F-1265 compares both entry paths through the first record ACK. Authored REL-3.0.38 food consumption is qualified by F-1311. Leave/rejoin need a codec bound for the current 3.1.0 profile. F-1280 covers 3.0.37 only; Begin limit F-1209; membership F-1171. F-1177 active; preserved-world hosting refuses; U-069/U-070/U-076 open.
 5. Replication replay/scheduling F-762/F-761, lifecycle/costs F-938/F-952. Authored speed stats accompany stock-client locomotion F-1185; authoritative motion/physics, collision, audio and stat UI remain unqualified (U-025/U-080). Corrections: layout F-1204, codec F-1205. REL-3.0.38 authored spawn placement reaches both controller and pawn opens, with invalid points refused before admission (F-1316). The authored checkpoint path persists an accepted location, withholds pre-correction moves, applies one correction and accepts a later replacement (F-1318). An authored pawn-channel field reaches the production receive path and its bounded diagnostic metadata survives client close and server shutdown (F-1319). These findings cover native placement, checkpoint and parser accounting. Inventory-action field semantics and stock-client behavior remain open. Protocol: REF-001; [configuration](runbooks/native-server.md#network-sessions-experimental).
 6. Reliability F-1029/F-1030/F-872/F-873/F-875/F-833/F-932/M-1055/F-877. REL-3.0.38 authored durability covers corrupt-generation recovery F-1302, worker-termination recovery F-1303, SIGKILL recovery F-1304, and 24 alternating termination cycles across a 10,000-entity campaign F-1306. Matched-tick synthetic runs add native evidence F-1305. The first paced 72-hour synthetic hold failed its zero-miss target with six misses. It verified the final snapshot and met the numeric tick targets. Retained RSS grew 1.78%, below the 5% bound, with an unexplained upward trend of 6.04 KiB/hour (F-1326). The three-run heavy stability gate, physical power loss U-035, and matched ICARUS performance proof F-871 remain open.
    In an authored native recovery test, a transient missing position left the
    active peer and published manifest intact. The next periodic save committed
    after the fault cleared, and the new generation reopened. A pending leave
    retained its original deadline through the refusal (F-1410, N-049).
-7. Current 3.0.39 pin/tags/classes/rows/pawn F-1328 to F-1332. Qualify matched native entry before testing leave or rejoin. Offline authored captures yield two scoped walking positions (F-1365, F-1366), including after reuse of a closed pawn channel (F-1367). A scoped launcher check received one local game-port challenge on an authored active map and sent no request after another map had loaded (F-1371). Across twelve matched authored replays, the launcher withheld eight stale invitations and preserved both valid readiness signals after the map-lifetime check was added (F-1372). Use the two official readings to select a native spawn only after verifying both their coordinate frame (axis order, units, origin and height reference) and clear ground at both spots. Check existing offline evidence first. If more ground evidence is needed, obtain a separately authorized observation. Matched native entry requires fresh connected-run authorization (F-1402, U-038). Prior 3.0.36 entry F-1185, failed leave F-1186; placement and properties/poses U-038/U-025. Visibility remains gated; the probe-switch run is not scheduled. [Gates](gates.md).
+7. REL-3.1.0 static profile F-1419 to F-1422. Previous 3.0.39 profile
+   F-1328 to F-1332. Qualify matched native entry before testing leave or rejoin. Offline authored captures yield two scoped walking positions (F-1365, F-1366), including after reuse of a closed pawn channel (F-1367). A scoped launcher check received one local game-port challenge on an authored active map and sent no request after another map had loaded (F-1371). Across twelve matched authored replays, the launcher withheld eight stale invitations and preserved both valid readiness signals after the map-lifetime check was added (F-1372). Use the two 3.0.39 readings to select a native spawn only after verifying their applicability to 3.1.0, their coordinate frame (axis order, units, origin and height reference) and clear ground at both spots. Check existing offline evidence first. If more ground evidence is needed, obtain a separately authorized observation. Matched native entry requires fresh connected-run authorization (F-1402, U-038). Prior 3.0.36 entry F-1185, failed leave F-1186; placement and properties/poses U-038/U-025. Visibility remains gated; the probe-switch run is not scheduled. [Gates](gates.md).
 
 ## Validation and release gates
 
