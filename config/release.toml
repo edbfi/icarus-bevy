@@ -9,27 +9,26 @@
 # the file until they are qualified and that key is removed. The checksum is
 # derived and checked.
 
-# The Steam build, version and network checksum are recorded in M-1741.
-# The release profile is derived from the public 27051353 install recorded in
-# M-1740. Retained class identity evidence is summarized in F-1330 and F-1332.
+# The public 27305548 install and version comparison are M-2063 and M-2064.
+# F-1421 and F-1422 cover the retained native and cooked class identities.
 [release]
 app_id = 2089300
-build_id = 27051353
-project_version = "3.0.39.161024-rel-DangerousHorizons"
-network_checksum = 3722109934
+build_id = 27305548
+project_version = "3.1.0.161510-rel-Ursa"
+network_checksum = 190935261
 
-# `UGameplayTagsManager` net-index metadata (F-1328).
+# `UGameplayTagsManager` net-index metadata (F-1419).
 [tags]
 data_table_tag_count = 130
-ini_tag_count = 1983
-unique_node_count = 2412
+ini_tag_count = 1985
+unique_node_count = 2414
 total_bits = 12
 configured_first_segment = 16
 effective_first_segment = 0
 container_bits = 6
-net_index_hash = 0x070f1f86
+net_index_hash = 0x2139bf29
 
-# `FClassNetCache` field-index bounds (F-1332).
+# `FClassNetCache` field-index bounds (F-1421, F-1422).
 [class_net_cache]
 stat_container = 5
 inventory = 11
@@ -40,12 +39,12 @@ bp_mount_horse = 85
 bp_tame_base = 86
 bp_icarus_player_controller_survival = 183
 
-# `FRowHandle` registry and row widths (F-1329).
+# `FRowHandle` registry and row widths (F-1420).
 [row_handles]
 table_count = 297
-zero_row_tables = [63, 165, 167, 184]
+zero_row_tables = [63, 167, 184]
 two_byte_row_tables = [
-    0, 30, 55, 65, 66, 75, 82, 86, 94, 114, 136, 137, 138, 150, 154, 180, 181, 205,
+    0, 6, 25, 30, 55, 65, 66, 75, 82, 86, 94, 114, 136, 137, 138, 150, 154, 180, 181, 205,
     211, 213, 219, 234, 238, 241, 252, 256, 258, 282,
 ]
 
@@ -95,7 +94,7 @@ connected_player_record = [
     { path = "/Script/Icarus", checksum = 0, no_load = false },
 ]
 
-# Survival pawn layout and component identities (F-1008, F-1331).
+# Survival pawn layout and component identities (F-1008, F-1421, F-1422).
 [pawn]
 layout_version = "reworked_character"
 archetype = [
@@ -128,7 +127,7 @@ inventory_class = [
     { path = "/Script/Icarus", checksum = 0, no_load = false },
 ]
 
-# World managers and retained class identities (F-1332).
+# World managers and retained class identities (F-1421, F-1422).
 [managers]
 quest_manager = [
     { path = "Default__QuestManager", checksum = 3539440926, no_load = false },
