@@ -273,6 +273,10 @@ In priority order.
    classes even after a duplicate owner or missing catalog blocks preparation.
    The dry run counted all 4,097 unsupported records with 4,096 details and
    one omission (N-053, F-1413).
+   On an authored input with a dropped recorder, the native placement check
+   reported both the invalid object name and the zero GUID at source ordinal 1.
+   The dry run counted one unresolved recorder. The write refusal returned
+   the same issues (N-056, F-1416).
    All-or-nothing import still needs overrides, source-backed owner and subclass bindings, and
    coordinates. Publication stays closed (F-660). See the
    [procedures](runbooks/authored-worlds.md) and costs F-926.
