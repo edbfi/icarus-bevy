@@ -3848,9 +3848,62 @@ fn cosmetic_item_rows_use_the_first_ascii_match_and_reject_the_native_sentinel()
     }
 }
 
+#[test]
+fn quest_actor_guids_must_be_positive_and_unique() {
+    let guid = |id| int_tag("IcarusActorGUID", id);
+    let quest = |field: Option<Vec<u8>>| {
+        let mut fields = vec![name_field("QuestName", ROW)];
+        fields.extend(field);
+        recorder_with_fields(QUEST, &fields)
+    };
+    let catalog =
+        ContentCatalog::parse(&format!("format = 1\n[row_tables]\nD_Quests = ['{ROW}']")).unwrap();
+    let mut records = vec![
+        recorder_fields(NO_RECORDER, &[]),
+        quest(Some(guid(1))),
+        recorder_with_fields(QUEST_MANAGER, &[guid(1)]),
+        quest(Some(guid(2))),
+    ];
+    let plan =
+        |records: &[Vec<u8>]| plan_import(envelope(2, records).as_slice(), &catalog).unwrap();
+    assert!(plan(&records).importable);
+    records.extend([
+        quest(None),
+        quest(Some(guid(0))),
+        quest(Some(guid(-1))),
+        quest(Some(tag(
+            "IcarusActorGUID",
+            "UInt32Property",
+            &[0],
+            &3_u32.to_le_bytes(),
+        ))),
+        quest(Some(guid(1))),
+    ]);
+    let report = plan(&records);
+    assert!(!report.importable);
+    assert_eq!(report.content.roles[&ContentRole::DataRow].references, 7);
+    assert_eq!(report.content.unmapped_references, 0);
+    assert_eq!(
+        serde_json::to_value(&report.blockers).unwrap(),
+        json!([{"blocker":"invalid_quest_actor_guids","recorders":6}])
+    );
+    assert_eq!(report.issues.issues.len(), 7); // Six GUID issues plus the dropped recorder notice.
+    for (issue, index) in report.issues.issues.iter().zip([1, 4, 5, 6, 7, 8]) {
+        assert_eq!(issue.recorder_index, Some(index));
+        assert_eq!(issue.field, "quest.actor_guid");
+        assert_eq!(issue.category, ImportIssueCategory::InvalidQuestActorGuid);
+    }
+}
+
 fn quest_row_recorders(quest: &str, mission: &str) -> [Vec<u8>; 2] {
     [
-        recorder_with_fields(QUEST, &[name_field("QuestName", quest)]),
+        recorder_with_fields(
+            QUEST,
+            &[
+                int_tag("IcarusActorGUID", 1),
+                name_field("QuestName", quest),
+            ],
+        ),
         recorder_with_fields(QUEST_MANAGER, &[name_field("FactionMissionName", mission)]),
     ]
 }
@@ -3959,6 +4012,7 @@ fn recorder_rows_qualify_only_the_expected_top_level_name_property() {
             recorder_with_fields(
                 QUEST,
                 &[
+                    int_tag("IcarusActorGUID", 1),
                     name_field("FactionMissionName", ROW),
                     name_field("QuestName", "None"),
                     struct_tag(
@@ -3992,7 +4046,7 @@ fn recorder_rows_qualify_only_the_expected_top_level_name_property() {
     let absent = envelope(
         2,
         &[
-            recorder_with_fields(QUEST, &[]),
+            recorder_with_fields(QUEST, &[int_tag("IcarusActorGUID", 1)]),
             recorder_with_fields(QUEST_MANAGER, &[]),
         ],
     );
@@ -4415,7 +4469,13 @@ fn recorder_rows_import_cli_reports_wrong_wire_kinds_without_disclosure() {
         let bytes = envelope(
             2,
             &[
-                recorder_with_fields(QUEST, &[tag("QuestName", kind, &[0], &payload)]),
+                recorder_with_fields(
+                    QUEST,
+                    &[
+                        int_tag("IcarusActorGUID", 1),
+                        tag("QuestName", kind, &[0], &payload),
+                    ],
+                ),
                 recorder_with_fields(
                     QUEST_MANAGER,
                     &[tag("FactionMissionName", kind, &[0], &payload)],

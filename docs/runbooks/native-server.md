@@ -434,6 +434,11 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   lookup rule. Quests, character items and modifiers fold ASCII case.
   Faction missions, inventory names and container items match case exactly.
   A disagreement blocks references that use the affected lookup rule.
+  Each retained, typed C019 quest actor needs a positive `IcarusActorGUID`
+  of type `IntProperty`, unique among those actors. The
+  `invalid_quest_actor_guids` blocker counts affected recorders, including
+  every actor sharing an ID. Look for `quest.actor_guid` at the original
+  recorder indices. This check leaves quest links and restoration unverified.
   Each saved container needs one index-zero `InventoryInfo` of type
   `NameProperty`, even when it holds no items. An unoccupied position
   has no saved element. A missing name blocks import without adding a

@@ -486,6 +486,8 @@ pub enum ImportBlocker {
     UnexpectedContainerFieldTypes { fields: usize },
     /// Managers with a repeated or impossible item slot within a container.
     InvalidContainerItemLocations { recorders: usize },
+    /// Retained quest actors without a unique positive integer GUID.
+    InvalidQuestActorGuids { recorders: usize },
     /// Present actor variable identities that could not be read as names.
     UnexpectedClassVariableFieldTypes { fields: usize },
     /// Actor transforms with a non-finite component.
@@ -523,6 +525,7 @@ pub enum ImportIssueCategory {
     UnexpectedCharacterFieldType,
     UnexpectedContainerFieldType,
     InvalidContainerItemLocation,
+    InvalidQuestActorGuid,
     UnexpectedClassVariableFieldType,
     UnexpectedBaseFieldType,
     NonFiniteTransform,
@@ -975,6 +978,8 @@ pub fn plan_decoded_import(
     let mut valid_container_recorders = 0;
     let mut invalid_container_recorders = 0;
     let mut container_topology = None;
+    let mut quest_guids = BTreeMap::new();
+    let mut invalid_quests = BTreeSet::new();
     for (recorder_index, recorder) in candidate.recorders().iter().enumerate() {
         let decision = recorder.decision();
         // A version-0 save drops every recorder unevaluated; its exact class
@@ -1057,6 +1062,21 @@ pub fn plan_decoded_import(
         if row_scope == Some(RecorderRowScope::Character) {
             unexpected_character_types +=
                 character_fields(&typed.tree, &mut issues, recorder_index);
+        }
+        // stitch_saved_quests indexes C019 actors by positive GUID. A duplicate
+        // invalidates every claimant, including the first one.
+        if row_scope == Some(RecorderRowScope::Quest) {
+            match typed.tree.get("IcarusActorGUID").map(|p| &p.value) {
+                Some(Value::Scalar(Scalar::Int(id))) if *id > 0 => {
+                    if let Some(previous) = quest_guids.insert(*id, recorder_index) {
+                        invalid_quests.insert(previous);
+                        invalid_quests.insert(recorder_index);
+                    }
+                }
+                _ => {
+                    invalid_quests.insert(recorder_index);
+                }
+            }
         }
         if defaults.is_actor_recorder {
             plan.actors.actor_recorders += 1;
@@ -1223,6 +1243,18 @@ pub fn plan_decoded_import(
             .push(ImportBlocker::InvalidContainerItemLocations {
                 recorders: invalid_item_locations,
             });
+    }
+    if !invalid_quests.is_empty() {
+        plan.blockers.push(ImportBlocker::InvalidQuestActorGuids {
+            recorders: invalid_quests.len(),
+        });
+        for index in invalid_quests {
+            issues.push(
+                Some(index),
+                "quest.actor_guid",
+                ImportIssueCategory::InvalidQuestActorGuid,
+            );
+        }
     }
     if unexpected_class_variable_types > 0 {
         plan.blockers
