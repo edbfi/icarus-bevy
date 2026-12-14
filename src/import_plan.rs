@@ -488,6 +488,8 @@ pub enum ImportBlocker {
     InvalidContainerItemLocations { recorders: usize },
     /// Retained quest actors without a unique positive integer GUID.
     InvalidQuestActorGuids { recorders: usize },
+    /// Retained quest actors with unreadable or inconsistent child links.
+    InvalidQuestLinks { recorders: usize },
     /// Retained quest managers that are repeated, unreadable or cannot link their initial actor.
     InvalidQuestManagers { recorders: usize },
     /// Present actor variable identities that could not be read as names.
@@ -528,6 +530,7 @@ pub enum ImportIssueCategory {
     UnexpectedContainerFieldType,
     InvalidContainerItemLocation,
     InvalidQuestActorGuid,
+    InvalidQuestLink,
     InvalidQuestManager,
     UnexpectedClassVariableFieldType,
     UnexpectedBaseFieldType,
@@ -982,6 +985,7 @@ pub fn plan_decoded_import(
     let mut invalid_container_recorders = 0;
     let mut container_topology = None;
     let mut quest_guids = BTreeMap::new();
+    let mut quest_actors = Vec::new();
     let mut quest_managers = Vec::new();
     let mut invalid_quests = BTreeSet::new();
     for (recorder_index, recorder) in candidate.recorders().iter().enumerate() {
@@ -1073,6 +1077,7 @@ pub fn plan_decoded_import(
         // stitch_saved_quests indexes C019 actors by positive GUID. A duplicate
         // invalidates every claimant, including the first one.
         if row_scope == Some(RecorderRowScope::Quest) {
+            quest_actors.push((recorder_index, &typed.tree));
             match typed.tree.get("IcarusActorGUID").map(|p| &p.value) {
                 Some(Value::Scalar(Scalar::Int(id))) if *id > 0 => {
                     if let Some(previous) = quest_guids.insert(*id, recorder_index) {
@@ -1263,17 +1268,28 @@ pub fn plan_decoded_import(
             );
         }
     }
-    if let Some(field) = quest_manager_failure(
-        candidate,
-        &quest_managers,
-        &quest_guids,
-        plan.classes.get("C019").map_or(0, |class| class.retained),
-    ) {
+    let retained_quests = plan.classes.get("C019").map_or(0, |class| class.retained);
+    if let Some(field) =
+        quest_manager_failure(candidate, &quest_managers, &quest_guids, retained_quests)
+    {
         plan.blockers.push(ImportBlocker::InvalidQuestManagers {
             recorders: quest_managers.len(),
         });
         for index in quest_managers {
             issues.push(Some(index), field, ImportIssueCategory::InvalidQuestManager);
+        }
+    }
+    let bad_links = invalid_quest_links(&quest_actors, &quest_guids, retained_quests);
+    if !bad_links.is_empty() {
+        plan.blockers.push(ImportBlocker::InvalidQuestLinks {
+            recorders: bad_links.len(),
+        });
+        for index in bad_links {
+            issues.push(
+                Some(index),
+                "quest.subquests",
+                ImportIssueCategory::InvalidQuestLink,
+            );
         }
     }
     if unexpected_class_variable_types > 0 {
@@ -1394,6 +1410,84 @@ fn owner_resolution(decision: &StagedRecorderDecision) -> &'static str {
         OwnerResolvePolicy::FindOrRespawn => "find_or_respawn",
         OwnerResolvePolicy::ManuallyResolved => "manually_resolved",
     }
+}
+
+// Check the source links used by stitch_saved_quests (F-934). Child classes
+// must match exactly, even when empty. A missing class reads as empty.
+fn invalid_quest_links(
+    actors: &[(usize, &TypedTree)],
+    guids: &BTreeMap<i32, usize>,
+    retained: usize,
+) -> BTreeSet<usize> {
+    use crate::experimental::prospect_info::saved_subquests;
+
+    let classes: BTreeMap<_, _> = actors
+        .iter()
+        .filter_map(|&(index, tree)| {
+            let class = match tree.get(ACTOR_CLASS).map(|p| &p.value) {
+                Some(Value::Scalar(Scalar::Name(class))) => class.as_slice(),
+                None => &[],
+                _ => return None, // Already reported as base.actor_class.
+            };
+            Some((index, class))
+        })
+        .collect();
+    let mut invalid = BTreeSet::new();
+    let mut parents = BTreeMap::new();
+    for &(parent, tree) in actors {
+        let Ok(links) = saved_subquests(tree) else {
+            invalid.insert(parent);
+            continue;
+        };
+        for link in links {
+            let Ok(link) = link else {
+                invalid.insert(parent);
+                continue;
+            };
+            if link.icarus_uid <= 0 {
+                invalid.insert(parent);
+                continue;
+            }
+            // A missing or ambiguous GUID index already blocks import.
+            if guids.len() != retained {
+                continue;
+            }
+            let Some(&child) = guids.get(&link.icarus_uid) else {
+                invalid.insert(parent);
+                continue;
+            };
+            if parent == child
+                || classes
+                    .get(&child)
+                    .is_some_and(|class| *class != link.class_name.as_slice())
+            {
+                invalid.insert(parent);
+            }
+            // A second claim is invalid even from the same parent. Keep a
+            // disputed child out of the cycle check, regardless of save order.
+            if let Some(previous) = parents.insert(child, Some(parent)) {
+                invalid.extend(previous);
+                invalid.insert(parent);
+                parents.insert(child, None);
+            }
+        }
+    }
+
+    // Consume each parent pointer once. A repeated node on this path starts
+    // a cycle. Nodes leading into the cycle are not members.
+    let mut path = Vec::new();
+    while let Some(&start) = parents.keys().next() {
+        path.clear();
+        let mut cursor = start;
+        while let Some(Some(parent)) = parents.remove(&cursor) {
+            path.push(cursor);
+            cursor = parent;
+        }
+        if let Some(first) = path.iter().position(|&index| index == cursor) {
+            invalid.extend(path[first..].iter().copied());
+        }
+    }
+    invalid
 }
 
 // Apply the native decoder's single-manager rule to retained recorders.

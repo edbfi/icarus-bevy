@@ -655,6 +655,27 @@ impl std::fmt::Debug for SavedQuestActor {
     }
 }
 
+/// Read C019 links in saved order so planning can check one at a time (F-934).
+pub(crate) fn saved_subquests(
+    tree: &TypedTree,
+) -> Result<impl Iterator<Item = Result<SavedSubQuest>> + '_> {
+    let fields = Fields {
+        tree,
+        what: "IcarusQuestRecorderComponent",
+    };
+    Ok(fields.structs("SubQuestRecords")?.iter().map(|tree| {
+        let fields = Fields {
+            tree,
+            what: "SubQuestRecord",
+        };
+        Ok(SavedSubQuest {
+            class_name: fields.string("SubQuestName")?,
+            row_name: fields.name("SubQuestRowName")?,
+            icarus_uid: fields.int("RelevantActorIcarusUID")?,
+        })
+    }))
+}
+
 impl SavedQuestActor {
     /// Type a `C019` (`UIcarusQuestRecorderComponent`) component's tagged
     /// properties.
@@ -672,21 +693,7 @@ impl SavedQuestActor {
                 ),
                 None => ([0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], [1.0, 1.0, 1.0]),
             };
-        let subquests = fields
-            .structs("SubQuestRecords")?
-            .iter()
-            .map(|tree| {
-                let fields = Fields {
-                    tree,
-                    what: "SubQuestRecord",
-                };
-                Ok(SavedSubQuest {
-                    class_name: fields.string("SubQuestName")?,
-                    row_name: fields.name("SubQuestRowName")?,
-                    icarus_uid: fields.int("RelevantActorIcarusUID")?,
-                })
-            })
-            .collect::<Result<_>>()?;
+        let subquests = saved_subquests(tree)?.collect::<Result<_>>()?;
         let variables = fields
             .structs("VariableRecords")?
             .iter()
