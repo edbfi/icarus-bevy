@@ -59,6 +59,18 @@ const CONTAINER_MANAGER: &str = "/Script/Icarus.IcarusContainerManagerRecorderCo
 const STOMACH_CONTENTS: &str = "StomachContents";
 const STOMACH_ENTRY: &str = "StomachContentSaveData";
 const STOMACH_MODIFIER: &str = "ModifierName";
+const CHARACTER_ROW_LISTS: [(&str, &str, RecorderRowScope); 2] = [
+    (
+        STOMACH_CONTENTS,
+        STOMACH_ENTRY,
+        RecorderRowScope::StomachEntry,
+    ),
+    (
+        "Modifiers",
+        "ModifierStateSaveData",
+        RecorderRowScope::Modifier,
+    ),
+];
 /// `UActorStateRecorderComponent::ObjectFName` (recorder `+0x148`): the
 /// owner's object name at record time (F-897).
 const OBJECT_NAME: &str = "ObjectFName";
@@ -751,8 +763,8 @@ pub struct RoleCount {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct ContentPlan {
-    /// Saved name occurrences. Cosmetic armour and inventory info lookups
-    /// include explicit empty and `None` names.
+    /// Saved name occurrences. Item, modifier state and inventory info
+    /// lookups include explicit empty and `None` names.
     pub name_references: usize,
     /// String values naming a `/Game/` or `/Script/` package path.
     /// Excludes classified string references without a package prefix.
@@ -1522,10 +1534,11 @@ impl References {
                 continue;
             }
             if row_scope == Some(RecorderRowScope::Character)
-                && is_name(&property.name, STOMACH_CONTENTS)
+                && let Some((list, element_type, scope)) = CHARACTER_ROW_LISTS
+                    .into_iter()
+                    .find(|(name, ..)| is_name(&property.name, name))
             {
-                let scope = RecorderRowScope::StomachEntry;
-                match saved_struct_array(property, STOMACH_CONTENTS, STOMACH_ENTRY) {
+                match saved_struct_array(property, list, element_type) {
                     Ok((type_name, entries)) => {
                         for entry in entries {
                             self.tree(entry, Some(type_name), Some(scope));
@@ -1603,6 +1616,7 @@ impl References {
             (
                 RecorderRowScope::Quest
                 | RecorderRowScope::FactionMission
+                | RecorderRowScope::Modifier
                 | RecorderRowScope::InventoryInfo,
                 Value::Scalar(name @ Scalar::Name(_)),
             ) => self.scalar(ContentRole::DataRow, Some(table), field, name),
@@ -1667,7 +1681,11 @@ impl References {
             Scalar::Name(units)
                 if matches!(
                     row_table,
-                    Some(RecorderRowTable::ItemsStatic | RecorderRowTable::InventoryInfo)
+                    Some(
+                        RecorderRowTable::ItemsStatic
+                            | RecorderRowTable::InventoryInfo
+                            | RecorderRowTable::ModifierStates
+                    )
                 ) || (!units.is_empty() && !is_none(units)) =>
             {
                 self.names += 1;

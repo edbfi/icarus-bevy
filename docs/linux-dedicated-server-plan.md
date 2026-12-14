@@ -287,6 +287,11 @@ In priority order.
    and an unreadable modifier list independently. A separate unsigned link
    to an occupied position blocked inventory readback and still counted
    as one unknown item (N-068, F-1440).
+   On an authored C026 character, a flat list and a matching quest row
+   could not satisfy a saved modifier reference. The dry run and refused
+   write reported both occurrences at recorder index 1. The ordered
+   modifier table resolved both. Modifier effects remain unverified
+   (N-069, F-1441).
    On an authored C016 input, the dry run and refused write reported two
    container names covered only by a flat catalog. The ordered inventory
    table resolved both. A separate fixture accepted row 255 and rejected

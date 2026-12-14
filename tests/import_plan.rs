@@ -3181,6 +3181,87 @@ fn character_state_fields_require_the_native_restore_shapes() {
     );
 }
 
+fn saved_modifiers(fields: &[Vec<u8>]) -> Vec<u8> {
+    struct_array(
+        "Modifiers",
+        "ModifierStateSaveData",
+        &[struct_element(fields)],
+    )
+}
+
+#[test]
+fn character_modifier_names_require_the_modifier_table() {
+    let install = TempDir::new().unwrap();
+    let profile = row_profile();
+    publish_rows(
+        &install,
+        &profile,
+        &[
+            ("D_Quests.json", pak_writer::table_json(&["Other"])),
+            (
+                "D_ModifierStates.json",
+                pak_writer::table_json(&["Warm", "Cool"]),
+            ),
+        ],
+    )
+    .unwrap();
+    let catalog = |tables: &str| {
+        ContentCatalog::parse(&format!(
+            "format = 1\n[references]\ndata_row = ['Other']\n{tables}"
+        ))
+        .unwrap()
+        .with_installed_row_catalog(install.path(), &profile)
+        .unwrap()
+    };
+    let plan = |field, catalog: &ContentCatalog| {
+        let source = link_prospect(
+            2,
+            &[
+                recorder_fields(NO_RECORDER, &[]),
+                character_with_fields(CHARACTER, 1, vec![field]),
+            ],
+        );
+        plan_import(source.as_slice(), catalog).unwrap()
+    };
+    let row = |name| name_field("RowName", name);
+    let installed = catalog("");
+    for name in ["Other", "", "None"] {
+        let report = plan(saved_modifiers(&[row(name)]), &installed);
+        assert!(!report.importable, "{name:?}");
+        assert_eq!(report.content.unmapped_references, 1);
+        let issue = &report.issues.issues[0];
+        assert_eq!(issue.recorder_index, Some(1));
+        assert_eq!(issue.field, "row.modifier_state");
+        assert_eq!(issue.category, ImportIssueCategory::UnmappedContent);
+    }
+    assert!(plan(row("Other"), &installed).importable);
+    assert!(plan(saved_modifiers(&[]), &installed).importable);
+    assert!(plan(saved_modifiers(&[row("WARM")]), &installed).importable);
+    let matching = catalog("[row_tables]\nD_ModifierStates = ['warm', 'Cool']");
+    for field in [
+        saved_modifiers(&[row("Warm"), row("Cool")]),
+        struct_array("Modifiers", "OtherType", &[struct_element(&[row("Other")])]),
+    ] {
+        let report = plan(field, &matching);
+        assert_eq!(
+            report.blockers,
+            [ImportBlocker::UnexpectedRecorderRowFieldTypes { fields: 1 }]
+        );
+        assert_eq!(report.content.roles[&ContentRole::DataRow].references, 1);
+    }
+    let reversed = catalog("[row_tables]\nD_ModifierStates = ['Cool', 'Warm']");
+    assert_eq!(
+        plan(saved_modifiers(&[row("Warm")]), &reversed).blockers,
+        [
+            ImportBlocker::UnmappedContent {
+                distinct: 1,
+                references: 1,
+            },
+            ImportBlocker::ConflictingRecorderRowTables { references: 1 },
+        ]
+    );
+}
+
 #[test]
 fn saved_food_rows_require_a_direct_index_zero_name() {
     let catalog = ContentCatalog::parse(
@@ -3393,12 +3474,15 @@ fn cosmetic_item_rows_use_the_first_ascii_match_and_reject_the_native_sentinel()
         .collect();
     rows[sentinel - 1] = "LastAuthoredItem".into();
     rows[sentinel] = "SentinelAuthoredItem".into();
+    // The modifier table uses the full u16 range even when the item
+    // table reserves its last index.
+    let modifiers = serde_json::to_string(&rows).unwrap();
     for duplicate in [false, true] {
         if duplicate {
             rows[0] = "sentinelauthoreditem".into();
         }
         let catalog = ContentCatalog::parse(&format!(
-            "format = 1\n[row_tables]\nD_ItemsStatic = {}\n",
+            "format = 1\n[row_tables]\nD_ItemsStatic = {}\nD_ModifierStates = {modifiers}\n",
             serde_json::to_string(&rows).unwrap()
         ))
         .unwrap();
@@ -3413,11 +3497,12 @@ fn cosmetic_item_rows_use_the_first_ascii_match_and_reject_the_native_sentinel()
                         &["LASTAUTHOREDITEM", "SENTINELAUTHOREDITEM"],
                     ),
                     stomach(&[name_field("FoodRowName", "SENTINELAUTHOREDITEM")]),
+                    saved_modifiers(&[name_field("RowName", "SENTINELAUTHOREDITEM")]),
                 ],
             )],
         );
         let plan = plan_import(source.as_slice(), &catalog).unwrap();
-        assert_eq!(plan.content.roles[&ContentRole::DataRow].references, 3);
+        assert_eq!(plan.content.roles[&ContentRole::DataRow].references, 4);
         assert_eq!(
             plan.content.unmapped_references,
             2 * usize::from(!duplicate)
