@@ -653,6 +653,84 @@ fn container_positions_plan_counts_sparse_and_defaulted_slots() {
 }
 
 #[test]
+fn container_state_fields_must_be_readable_before_import() {
+    use icarus_bevy::prospect::saved_prospect_from_payload;
+
+    let catalog = ContentCatalog::parse(
+        "format = 1\n[references]\ndata_row = ['World', 'Tool']\n[row_tables]\nD_InventoryInfo = ['Bag']\nD_ItemsStatic = ['Tool']\n",
+    ).unwrap();
+    let check = |tick, value, expected: &[&str]| {
+        let dynamic = struct_array(
+            "DynamicData",
+            "InventorySlotDynamicData",
+            &[struct_element(&[int_tag("Index", 7), value])],
+        );
+        let slot = struct_element(&[name_field("ItemStaticData", "Tool"), dynamic]);
+        let inventory = struct_tag(
+            "InventorySaveData",
+            "InventorySaveData",
+            &struct_element(&[struct_array("Slots", "InventorySlotSaveData", &[slot])]),
+        );
+        let container = struct_element(&[name_field("InventoryInfo", "Bag"), tick, inventory]);
+        let manager = recorder_fields(
+            CONTAINER_MANAGER,
+            &[
+                inventory_count(1),
+                saved_inventory_containers(CONTAINER_DATA, &[container]),
+            ],
+        );
+        let source = envelope_with_prospect_keys(
+            2,
+            &[recorder_fields(NO_RECORDER, &[]), manager],
+            Some("World"),
+            None,
+        );
+        let candidate = DecodedImportCandidate::decode(source.as_slice()).unwrap();
+        let saved = saved_prospect_from_payload(candidate.payload());
+        assert_eq!(saved.is_ok(), expected.is_empty());
+        if let Ok(saved) = saved {
+            let manager = saved.inventory_containers.unwrap();
+            assert!(manager.containers[0].wants_tick);
+        }
+        let report = plan_decoded_import(&candidate, &catalog).unwrap();
+        assert_eq!(report.importable, expected.is_empty());
+        assert_eq!(report.container_positions.unwrap().occupied, 1);
+        assert_eq!(report.content.name_references, 2);
+        assert_eq!(report.content.unmapped_references, 0);
+        if !expected.is_empty() {
+            assert_eq!(
+                report.blockers,
+                [ImportBlocker::UnexpectedContainerFieldTypes {
+                    fields: expected.len(),
+                }]
+            );
+        }
+        let fields = report
+            .issues
+            .issues
+            .iter()
+            .filter(|issue| issue.category == ImportIssueCategory::UnexpectedContainerFieldType)
+            .map(|issue| {
+                assert_eq!(issue.recorder_index, Some(1));
+                issue.field
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(fields, expected);
+    };
+    let tick = || tag("bInventoryWantsTick", "BoolProperty", &[1, 0], &[]);
+    let bad_tick = || int_tag("bInventoryWantsTick", 1);
+    let bad_item = || tag("Value", "UInt32Property", &[0], &4_u32.to_le_bytes());
+    check(tick(), int_tag("Value", 4), &[]);
+    check(bad_tick(), int_tag("Value", 4), &["container.wants_tick"]);
+    check(tick(), bad_item(), &["container.items"]);
+    check(
+        bad_tick(),
+        bad_item(),
+        &["container.wants_tick", "container.items"],
+    );
+}
+
+#[test]
 fn container_positions_plan_blocks_unassessable_fields() {
     let invalid_cases = [
         vec![tag("NumInventories", "BoolProperty", &[0, 0], &[])],
