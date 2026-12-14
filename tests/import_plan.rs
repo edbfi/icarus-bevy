@@ -3853,12 +3853,13 @@ fn quest_actor_state_must_decode_and_fit_native_stitching() {
     use icarus_bevy::prospect::saved_prospect_from_payload;
 
     let catalog = ContentCatalog::parse(
-        "format = 1\n[references]\ndata_row = ['World']\n[row_tables]\nD_Quests = ['Task']\n",
+        "format = 1\n[references]\nactor_class = ['QuestClass']\ndata_row = ['World']\n[row_tables]\nD_Quests = ['Task']\n",
     )
     .unwrap();
     let check = |extra: Vec<Vec<u8>>, readable: bool, expected: &[&str]| {
         let mut fields = vec![
             int_tag("IcarusActorGUID", 1),
+            name_field("ActorClassName", "QuestClass"),
             name_field("QuestName", "Task"),
         ];
         fields.extend(extra);
@@ -3947,16 +3948,22 @@ fn quest_actor_state_must_decode_and_fit_native_stitching() {
 fn quest_actor_guids_must_be_positive_and_unique() {
     let guid = |id| int_tag("IcarusActorGUID", id);
     let quest = |field: Option<Vec<u8>>| {
-        let mut fields = vec![name_field("QuestName", ROW)];
+        let mut fields = vec![
+            name_field("ActorClassName", "QuestClass"),
+            name_field("QuestName", ROW),
+        ];
         fields.extend(field);
         recorder_with_fields(QUEST, &fields)
     };
     let catalog =
-        ContentCatalog::parse(&format!("format = 1\n[row_tables]\nD_Quests = ['{ROW}']")).unwrap();
+        ContentCatalog::parse(&format!("format = 1\n[references]\nactor_class = ['QuestClass']\n[row_tables]\nD_FactionMissions = ['Mission']\nD_Quests = ['{ROW}']")).unwrap();
     let mut records = vec![
         recorder_fields(NO_RECORDER, &[]),
         quest(Some(guid(1))),
-        recorder_with_fields(QUEST_MANAGER, &[guid(1)]),
+        recorder_with_fields(
+            QUEST_MANAGER,
+            &[guid(1), name_field("FactionMissionName", "Mission")],
+        ),
         quest(Some(guid(2))),
     ];
     let plan =
@@ -3976,7 +3983,7 @@ fn quest_actor_guids_must_be_positive_and_unique() {
     ]);
     let report = plan(&records);
     assert!(!report.importable);
-    assert_eq!(report.content.roles[&ContentRole::DataRow].references, 7);
+    assert_eq!(report.content.roles[&ContentRole::DataRow].references, 8);
     assert_eq!(report.content.unmapped_references, 0);
     assert_eq!(
         serde_json::to_value(&report.blockers).unwrap(),
@@ -3993,7 +4000,7 @@ fn quest_actor_guids_must_be_positive_and_unique() {
 #[test]
 fn saved_subquests_require_distinct_children_and_acyclic_links() {
     let catalog = ContentCatalog::parse(
-        "format = 1\n[references]\nactor_class = ['QuestClass']\ndata_row = ['ChildRow']\n",
+        "format = 1\n[references]\nactor_class = ['QuestClass']\ndata_row = ['ChildRow']\n[row_tables]\nD_Quests = ['Task']\n",
     )
     .unwrap();
     let link = |id, class: &str| {
@@ -4010,6 +4017,7 @@ fn saved_subquests_require_distinct_children_and_acyclic_links() {
             &[
                 int_tag("IcarusActorGUID", id),
                 name_field("ActorClassName", "QuestClass"),
+                name_field("QuestName", "Task"),
                 struct_array("SubQuestRecords", "SubQuestSaveRecord", links),
             ],
         )
@@ -4023,7 +4031,7 @@ fn saved_subquests_require_distinct_children_and_acyclic_links() {
         quest(3, &[]),
     ]);
     assert!(valid.importable);
-    assert_eq!(valid.content.roles[&ContentRole::DataRow].references, 2);
+    assert_eq!(valid.content.roles[&ContentRole::DataRow].references, 5);
 
     let bad_id = struct_element(&[
         tag(
@@ -4058,7 +4066,7 @@ fn saved_subquests_require_distinct_children_and_acyclic_links() {
         quest(8, &[]),
     ]);
     assert!(!report.importable);
-    assert_eq!(report.content.roles[&ContentRole::DataRow].references, 7);
+    assert_eq!(report.content.roles[&ContentRole::DataRow].references, 15);
     assert_eq!(report.content.unmapped_references, 0);
     let parents = [1, 2, 4, 5, 7];
     assert_eq!(
@@ -4083,6 +4091,7 @@ fn quest_row_recorders(quest: &str, mission: &str) -> [Vec<u8>; 2] {
             QUEST,
             &[
                 int_tag("IcarusActorGUID", 1),
+                name_field("ActorClassName", "QuestClass"),
                 name_field("QuestName", quest),
             ],
         ),
@@ -4125,7 +4134,7 @@ fn recorder_rows_require_their_own_tables_and_keep_per_occurrence_counts() {
         // Each case uses a new install so the prior receipt never needs its pak.
         let install = TempDir::new_in(root.path()).unwrap();
         publish_rows(&install, &profile, &members).unwrap();
-        let catalog = ContentCatalog::from_references([ROW])
+        let catalog = ContentCatalog::from_references([ROW, "QuestClass"])
             .with_installed_row_catalog(install.path(), &profile)
             .unwrap();
         let plan = plan_import(source.as_slice(), &catalog).unwrap();
@@ -4135,13 +4144,13 @@ fn recorder_rows_require_their_own_tables_and_keep_per_occurrence_counts() {
         assert_eq!(
             plan.catalog_references,
             if quest_row == Some("OtherQuest") {
-                3
+                4
             } else {
-                1
+                2
             }
         );
-        assert_eq!(plan.content.distinct, 1);
-        assert_eq!(plan.content.name_references, 3);
+        assert_eq!(plan.content.distinct, 2);
+        assert_eq!(plan.content.name_references, 4);
         assert_eq!(plan.content.unmapped_references, unmapped);
         assert_eq!(
             plan.classes["C019"].unmapped_references,
@@ -4178,7 +4187,7 @@ fn recorder_rows_require_their_own_tables_and_keep_per_occurrence_counts() {
 #[test]
 fn recorder_rows_qualify_only_the_expected_top_level_name_property() {
     let catalog = ContentCatalog::parse(&format!(
-        "format = 1\n[references]\ndata_row = [\"{ROW}\"]\nunclassified = [\"{ROW}\"]\n"
+        "format = 1\n[references]\nactor_class = ['QuestClass']\ndata_row = [\"{ROW}\"]\nunclassified = [\"{ROW}\"]\n"
     ))
     .unwrap();
     let source = envelope(
@@ -4195,6 +4204,7 @@ fn recorder_rows_qualify_only_the_expected_top_level_name_property() {
                 QUEST,
                 &[
                     int_tag("IcarusActorGUID", 1),
+                    name_field("ActorClassName", "QuestClass"),
                     name_field("FactionMissionName", ROW),
                     name_field("QuestName", "None"),
                     struct_tag(
@@ -4219,23 +4229,83 @@ fn recorder_rows_qualify_only_the_expected_top_level_name_property() {
         ],
     );
     let plan = plan_import(source.as_slice(), &catalog).unwrap();
-    assert!(plan.importable, "{:?}", plan.blockers);
-    assert_eq!(plan.recorders.typed, 3);
-    assert_eq!(plan.content.roles[&ContentRole::DataRow].references, 4);
-    assert_eq!(plan.content.roles[&ContentRole::Unclassified].references, 2);
-    assert_eq!(plan.content.name_references, 6);
-
-    let absent = envelope(
-        2,
-        &[
-            recorder_with_fields(QUEST, &[int_tag("IcarusActorGUID", 1)]),
-            recorder_with_fields(QUEST_MANAGER, &[]),
-        ],
+    assert_eq!(
+        plan.blockers,
+        [ImportBlocker::UnmappedContent {
+            distinct: 2,
+            references: 2
+        }]
     );
-    let plan = plan_import(absent.as_slice(), &ContentCatalog::empty()).unwrap();
-    assert!(plan.importable, "{:?}", plan.blockers);
-    assert_eq!(plan.content.name_references, 0);
-    assert!(plan.content.roles.is_empty());
+    assert_eq!(plan.recorders.typed, 3);
+    assert_eq!(plan.content.roles[&ContentRole::DataRow].references, 6);
+    assert_eq!(plan.content.roles[&ContentRole::Unclassified].references, 2);
+    assert_eq!(plan.content.name_references, 9);
+    assert!(
+        plan.issues
+            .issues
+            .iter()
+            .map(|issue| (issue.recorder_index, issue.field))
+            .eq([(Some(1), "row.quests"), (Some(2), "row.faction_missions")])
+    );
+}
+
+#[test]
+fn quest_and_manager_identities_cannot_bypass_lookup() {
+    let catalog = ContentCatalog::parse(
+        "format = 1\n[references]\nactor_class = ['QuestClass']\n[row_tables]\nD_Quests = ['Task', 'None']\nD_FactionMissions = ['Mission', 'None']",
+    ).unwrap();
+    let plan = |class: Option<&str>, row: Option<&str>, mission: Option<&str>| {
+        let mut fields = vec![int_tag("IcarusActorGUID", 1)];
+        fields.extend(class.map(|value| name_field("ActorClassName", value)));
+        fields.extend(row.map(|value| name_field("QuestName", value)));
+        let mission = mission.map(|value| name_field("FactionMissionName", value));
+        let source = envelope(
+            2,
+            &[
+                recorder_fields(NO_RECORDER, &[]),
+                recorder_with_fields(QUEST, &fields),
+                recorder_with_fields(QUEST_MANAGER, mission.as_slice()),
+            ],
+        );
+        plan_import(source.as_slice(), &catalog).unwrap()
+    };
+    let class = Some("QuestClass");
+    let missing = plan(class, None, None);
+    assert!(!missing.importable);
+    assert_eq!(
+        missing.blockers,
+        [ImportBlocker::UnexpectedRecorderRowFieldTypes { fields: 2 }]
+    );
+    assert_eq!(missing.content.name_references, 1); // Only the class.
+    assert!(
+        missing
+            .issues
+            .issues
+            .iter()
+            .filter(|issue| issue.category == ImportIssueCategory::UnexpectedRecorderRowFieldType)
+            .map(|issue| (issue.recorder_index, issue.field))
+            .eq([(Some(1), "row.quests"), (Some(2), "row.faction_missions")])
+    );
+
+    let empty = plan(class, Some(""), Some(""));
+    assert_eq!(
+        empty.blockers,
+        [ImportBlocker::UnmappedContent {
+            distinct: 1,
+            references: 2
+        }]
+    );
+    let literal = plan(class, Some("None"), Some("None"));
+    assert!(literal.importable);
+    assert_eq!(literal.content.roles[&ContentRole::DataRow].references, 2);
+
+    for absent in [None, Some(""), Some("None")] {
+        let report = plan(absent, Some("Task"), Some("Mission"));
+        assert!(!report.importable);
+        assert_eq!(report.content.name_references, 2);
+        assert_eq!(report.issues.issues[0].recorder_index, Some(1));
+        assert_eq!(report.issues.issues[0].field, "quest.actor_class");
+    }
 }
 
 #[test]
@@ -4284,7 +4354,7 @@ fn recorder_rows_duplicate_or_indexed_tags_fail_during_staging() {
 #[test]
 fn quest_manager_must_be_unique_and_link_to_a_saved_quest() {
     let catalog = ContentCatalog::parse(
-        "format = 1\n[references]\nactor_class = ['QuestClass']\n[row_tables]\nD_FactionMissions = ['Mission']\n",
+        "format = 1\n[references]\nactor_class = ['QuestClass']\n[row_tables]\nD_Quests = ['Task']\nD_FactionMissions = ['Mission']\n",
     )
     .unwrap();
     let actor = || {
@@ -4293,6 +4363,7 @@ fn quest_manager_must_be_unique_and_link_to_a_saved_quest() {
             &[
                 int_tag("IcarusActorGUID", 7),
                 name_field("ActorClassName", "QuestClass"),
+                name_field("QuestName", "Task"),
             ],
         )
     };
@@ -4351,7 +4422,7 @@ fn quest_manager_must_be_unique_and_link_to_a_saved_quest() {
         assert!(!report.importable);
         assert_eq!(
             report.content.roles[&ContentRole::DataRow].references,
-            indices.len()
+            recorders.len() - 1 // Every retained quest and manager supplies one row.
         );
         assert_eq!(report.content.unmapped_references, 0);
         assert_eq!(
@@ -4400,7 +4471,7 @@ fn recorder_rows_apply_first_match_and_native_index_bounds() {
             ],
         )
         .unwrap();
-        let installed = ContentCatalog::empty()
+        let installed = ContentCatalog::from_references(["QuestClass"])
             .with_installed_row_catalog(install.path(), &profile)
             .unwrap();
         if duplicate_at_limit {
@@ -4408,7 +4479,7 @@ fn recorder_rows_apply_first_match_and_native_index_bounds() {
             missions[7] = "OverflowMission".into();
         }
         let authored = ContentCatalog::parse(&format!(
-            "format = 1\n[row_tables]\nD_Quests = {}\nD_FactionMissions = {}\n",
+            "format = 1\n[references]\nactor_class = ['QuestClass']\n[row_tables]\nD_Quests = {}\nD_FactionMissions = {}\n",
             serde_json::to_string(&quests).unwrap(),
             serde_json::to_string(&missions).unwrap(),
         ))
@@ -4439,7 +4510,7 @@ fn recorder_rows_authored_catalog_is_scoped_and_compatible_with_both_formats() {
     for (source, catalog) in [
         (
             envelope(2, &quest_row_recorders(ROW, ROW)),
-            format!("format = 1\n{declarations}"),
+            format!("format = 1\n[references]\nactor_class = ['QuestClass']\n{declarations}"),
         ),
         (
             envelope_with_root_content(
@@ -4451,7 +4522,9 @@ fn recorder_rows_authored_catalog_is_scoped_and_compatible_with_both_formats() {
                 None,
                 &[],
             ),
-            format!("format = 2\n[[world.maps]]\nname = \"AuthoredMap\"\n{declarations}"),
+            format!(
+                "format = 2\n[[world.classes]]\nname = 'QuestClass'\n[[world.maps]]\nname = \"AuthoredMap\"\n{declarations}"
+            ),
         ),
     ] {
         let catalog = ContentCatalog::parse(&catalog).unwrap();
@@ -4567,7 +4640,7 @@ fn recorder_rows_compare_authored_and_installed_order_using_each_tables_lookup()
         (&shorter, &shorter, true, true),
     ] {
         let catalog = ContentCatalog::parse(&format!(
-            "format = 1\n[row_tables]\nD_Quests = [{quest}]\nD_FactionMissions = [{mission}]"
+            "format = 1\n[references]\nactor_class = ['QuestClass']\n[row_tables]\nD_Quests = [{quest}]\nD_FactionMissions = [{mission}]"
         ))
         .unwrap();
         let catalog = catalog
@@ -4618,7 +4691,8 @@ fn recorder_rows_import_cli_checks_installed_or_authored_membership_without_writ
     fs::write(&source, &bytes).unwrap();
     fs::create_dir(&destination).unwrap();
     fs::write(&sentinel, b"prior world").unwrap();
-    let flat = format!("format = 1\n[references]\ndata_row = [\"{ROW}\"]\n");
+    let flat =
+        format!("format = 1\n[references]\nactor_class = ['QuestClass']\ndata_row = [\"{ROW}\"]\n");
     let authored =
         format!("{flat}[row_tables]\nD_Quests = [\"{ROW}\"]\nD_FactionMissions = [\"{ROW}\"]\n");
     let lower = ROW.to_ascii_lowercase();
@@ -4644,7 +4718,7 @@ fn recorder_rows_import_cli_checks_installed_or_authored_membership_without_writ
                 ("D_FactionMissions.json", pak_writer::table_json(&[ROW])),
             ],
             None,
-            0,
+            1, // The installed rows supply no actor classes.
             0,
         ),
         (
@@ -4684,7 +4758,11 @@ fn recorder_rows_import_cli_checks_installed_or_authored_membership_without_writ
         let report: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(report["importable"], unmapped == 0, "{report}");
         assert_eq!(report["world_imported"], false);
-        assert_eq!(report["content"]["distinct"], 1);
+        assert_eq!(report["content"]["distinct"], 2);
+        assert_eq!(
+            report["content"]["roles"]["data_row"]["unmapped_references"],
+            if declarations.is_none() { 0 } else { unmapped }
+        );
         let mut blockers = Vec::new();
         if unmapped != 0 {
             blockers.push(
@@ -4727,7 +4805,7 @@ fn recorder_rows_import_cli_reports_wrong_wire_kinds_without_disclosure() {
     fs::write(
         &catalog,
         format!(
-            "format = 1\n[references]\ndata_row = ['{PATH}']\n[row_tables]\nD_Quests = ['{PATH}']\nD_FactionMissions = ['{PATH}']"
+            "format = 1\n[references]\nactor_class = ['QuestClass']\ndata_row = ['{PATH}']\n[row_tables]\nD_Quests = ['{PATH}']\nD_FactionMissions = ['{PATH}']"
         ),
     )
     .unwrap();
@@ -4742,6 +4820,7 @@ fn recorder_rows_import_cli_reports_wrong_wire_kinds_without_disclosure() {
                     QUEST,
                     &[
                         int_tag("IcarusActorGUID", 1),
+                        name_field("ActorClassName", "QuestClass"),
                         tag("QuestName", kind, &[0], &payload),
                     ],
                 ),
@@ -4783,9 +4862,11 @@ fn recorder_rows_import_cli_reports_wrong_wire_kinds_without_disclosure() {
         assert_eq!(report["importable"], false);
         assert_eq!(report["world_imported"], false);
         assert_eq!(report["recorders"]["typed"], 2);
-        for count in ["distinct", "name_references", "path_references"] {
-            assert_eq!(report["content"][count], 0);
-        }
+        // The class is still counted, but neither wrong-kind field contributes a row.
+        assert_eq!(report["content"]["distinct"], 1);
+        assert_eq!(report["content"]["name_references"], 1);
+        assert_eq!(report["content"]["path_references"], 0);
+        assert!(report["content"]["roles"].get("data_row").is_none());
         assert_eq!(
             report["blockers"],
             json!([{"blocker": "unexpected_recorder_row_field_types", "fields": 2}])

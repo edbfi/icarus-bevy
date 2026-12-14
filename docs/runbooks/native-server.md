@@ -434,6 +434,14 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   lookup rule. Quests, character items and modifiers fold ASCII case.
   Faction missions, inventory names and container items match case exactly.
   A disagreement blocks references that use the affected lookup rule.
+  Each retained, typed C019 actor needs a `QuestName` and each C018
+  manager needs a `FactionMissionName`, both of type `NameProperty`.
+  An omission blocks import without adding a reference. An explicit empty
+  name fails lookup. A literal `None` requires a matching row. Check
+  `row.quests` and `row.faction_missions` at the original recorder indices.
+  C019 also needs an `ActorClassName`. A missing, empty or literal `None`
+  class blocks under `quest.actor_class`. The catalog checks class and row
+  names independently. Their pairing and class support remain unverified.
   Each retained, typed C019 quest actor needs a positive `IcarusActorGUID`
   of type `IntProperty`, unique among those actors. The
   `invalid_quest_actor_guids` blocker counts affected recorders, including
