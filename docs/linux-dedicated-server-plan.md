@@ -317,6 +317,12 @@ In priority order.
    dynamic item value and both errors together. In a separate case with
    three containers, the planner reported each error once for the manager
    and counted all six data row references (N-071, F-1443).
+   On two authored three-slot inventories, native restore accepted slot
+   zero in both containers. A collision within one container or a location
+   outside its capacity caused restore to skip the whole manager. Planning
+   now blocks collisions and locations outside 0 through 1,023. It still
+   accepted slots 3 and 1,023 in this example because the row catalog
+   cannot establish each inventory’s capacity (N-074, F-1446).
    Native schema-3 and schema-10 publication refused authored inputs that
    would be consumed by snapshot cleanup and preserved their bytes. With
    matching bytes behind a sidecar symlink, schema 3 published its own
