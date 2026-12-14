@@ -295,8 +295,12 @@ In priority order.
    On an authored C016 input, the dry run and refused write reported two
    container names covered only by a flat catalog. The ordered inventory
    table resolved both. A separate fixture accepted row 255 and rejected
-   row 256, a case mismatch and a match in an unrelated table. Omitted
-   names still need restore qualification (N-062, F-1432).
+   row 256, a case mismatch and a match in an unrelated table (N-062, F-1432).
+   In a separate authored pair, native restore skipped both containers
+   when either inventory name was missing, even on the empty container.
+   With both names present it restored both inventories and the stack of
+   four. The planner now blocks each missing name while retaining both
+   occupied positions and the character link in its report (N-073, F-1445).
    On an authored save, a flat item declaration left two slot items
    unmapped. The dry run and refused write reported both at their recorder
    indices. A case variant in the ordered item table resolved only the

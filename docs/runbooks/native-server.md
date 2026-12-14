@@ -434,16 +434,19 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   lookup rule. Quests, character items and modifiers fold ASCII case.
   Faction missions, inventory names and container items match case exactly.
   A disagreement blocks references that use the affected lookup rule.
-  Each saved container can supply one inventory name as an index-zero
-  `NameProperty`. The first exact match must be at row 0 through 255.
-  An omitted field contributes no reference. An explicit empty name fails
-  lookup, and a literal `None` needs a row with that name. Look for
-  `row.inventory_info` at the manager's original recorder index.
+  Each saved container needs one index-zero `InventoryInfo` of type
+  `NameProperty`, even when it holds no items. An unoccupied position
+  has no saved element. A missing name blocks import without adding a
+  reference. The first exact match must be at row 0 through 255.
+  An explicit empty name fails lookup, and a literal `None` needs a row
+  with that name. Look for `row.inventory_info` at the manager's original
+  recorder index.
   The planner also uses the native reader to check container tick flags
   and saved items independently. An unreadable flag or item blocks import
   under `unexpected_container_field_types`. Look for `container.wants_tick`
   and `container.items`, each reported at most once per manager. Omitted
-  fields keep their defaults. Position and row counts remain available.
+  tick flags and slot lists keep their defaults. Position and row counts
+  remain available.
   Each direct slot in a character's `SavedInventories` or a container's
   `InventorySaveData` must supply one index-zero `ItemStaticData` field
   of type `NameProperty`. An absent or empty `Slots` list has no items.
