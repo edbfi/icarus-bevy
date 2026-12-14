@@ -444,11 +444,13 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   under `unexpected_container_field_types`. Look for `container.wants_tick`
   and `container.items`, each reported at most once per manager. Omitted
   fields keep their defaults. Position and row counts remain available.
-  Direct slots in a character's `SavedInventories` or a container's
-  `InventorySaveData` can supply one index-zero `ItemStaticData` field
-  of type `NameProperty`.
+  Each direct slot in a character's `SavedInventories` or a container's
+  `InventorySaveData` must supply one index-zero `ItemStaticData` field
+  of type `NameProperty`. An absent or empty `Slots` list has no items.
+  A slot without a name blocks import without adding a reference. Character
+  restore can skip such an item and container restore can fail to load it.
   The first matching item row may be at index 0 through 65,535.
-  Omission adds no reference. An explicit empty name fails lookup and
+  An explicit empty name fails lookup and
   a literal `None` needs a matching row. Look for `row.slot_item` at the
   original recorder index. Malformed inventory or slot headers block
   import. The report still counts readable references and unknown links.

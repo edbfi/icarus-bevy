@@ -1189,23 +1189,42 @@ fn slot_item_rows_reconcile_spelling_per_reader() {
         .unwrap()
         .with_installed_row_catalog(install.path(), &profile)
         .unwrap();
+    let plan = |slots: &[Vec<u8>]| {
+        let character = character_with_inventories(CHARACTER, 1, character_inventories(slots));
+        let container = struct_element(&[container_inventory(slots)]);
+        let manager = recorder_fields(
+            CONTAINER_MANAGER,
+            &[
+                inventory_count(1),
+                saved_inventory_containers(CONTAINER_DATA, &[container]),
+            ],
+        );
+        let source = link_prospect(2, &[character, manager]);
+        plan_import(source.as_slice(), &catalog).unwrap()
+    };
+    // An empty list has no saved items. A slot carrying state needs an identity.
+    assert!(plan(&[]).importable);
+    let missing = plan(&[struct_element(&[dynamic_link(0)])]);
+    assert!(!missing.importable);
+    assert_eq!(
+        missing.blockers,
+        [ImportBlocker::UnexpectedRecorderRowFieldTypes { fields: 2 }]
+    );
+    assert_eq!(missing.content.name_references, 0);
+    assert_eq!(missing.content.unmapped_references, 0);
+    let issues = &missing.issues.issues;
+    assert_eq!(issues.len(), 2);
+    for (index, issue) in issues.iter().enumerate() {
+        assert_eq!(issue.recorder_index, Some(index));
+        assert_eq!(issue.field, "row.slot_item");
+        assert_eq!(
+            issue.category,
+            ImportIssueCategory::UnexpectedRecorderRowFieldType
+        );
+    }
+
     let item = name_field("ItemStaticData", "Food");
-    let slot = struct_element(std::slice::from_ref(&item));
-    let character = character_with_inventories(
-        CHARACTER,
-        1,
-        character_inventories(std::slice::from_ref(&slot)),
-    );
-    let container = struct_element(&[container_inventory(&[slot])]);
-    let manager = recorder_fields(
-        CONTAINER_MANAGER,
-        &[
-            inventory_count(1),
-            saved_inventory_containers(CONTAINER_DATA, &[container]),
-        ],
-    );
-    let source = link_prospect(2, &[character, manager]);
-    let report = plan_import(source.as_slice(), &catalog).unwrap();
+    let report = plan(&[struct_element(std::slice::from_ref(&item))]);
     assert_eq!(report.content.unmapped_references, 1);
     assert!(
         report
@@ -1239,13 +1258,13 @@ fn slot_item_rows_reconcile_spelling_per_reader() {
     );
     let report = plan_import(source.as_slice(), &catalog).unwrap();
     // Both duplicates, the nonzero index, the two explicit names and the
-    // mistyped string remain visible. The omitted name adds nothing.
+    // mistyped string remain visible. An omitted name blocks without a reference.
     assert_eq!(report.content.roles[&ContentRole::DataRow].references, 6);
     assert_eq!(report.content.unmapped_references, 2);
     assert!(
         report
             .blockers
-            .contains(&ImportBlocker::UnexpectedRecorderRowFieldTypes { fields: 3 })
+            .contains(&ImportBlocker::UnexpectedRecorderRowFieldTypes { fields: 4 })
     );
     assert_eq!(
         report
@@ -1256,6 +1275,7 @@ fn slot_item_rows_reconcile_spelling_per_reader() {
             .collect::<Vec<_>>(),
         [
             "character.inventories",
+            "row.slot_item",
             "row.slot_item",
             "row.slot_item",
             "row.slot_item",
