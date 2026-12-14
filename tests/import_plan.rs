@@ -1023,7 +1023,12 @@ fn character_with_inventories(class: &str, version: i32, inventories: Vec<u8>) -
     character_with_fields(class, version, vec![inventories])
 }
 
-fn character_with_fields(class: &str, version: i32, fields: Vec<Vec<u8>>) -> Vec<u8> {
+fn character_with_fields(class: &str, version: i32, mut fields: Vec<Vec<u8>>) -> Vec<u8> {
+    fields.push(int_tag("IcarusActorGUID", 1));
+    player_state_record(class, version, fields)
+}
+
+fn player_state_record(class: &str, version: i32, fields: Vec<Vec<u8>>) -> Vec<u8> {
     let mut component = vec![
         int_tag("PlayerStateRecorderVersion", version),
         struct_tag(
@@ -3424,6 +3429,38 @@ fn cosmetic_item_rows_import_cli_requires_the_ordered_item_table() {
 }
 
 #[test]
+fn returning_characters_need_a_positive_saved_uid() {
+    let character = |version, id: Option<i32>| {
+        let fields = id.map(|id| int_tag("IcarusActorGUID", id));
+        player_state_record(CHARACTER, version, fields.into_iter().collect())
+    };
+    let source = link_prospect(
+        2,
+        &[
+            character(0, None),
+            character(1, None),
+            character(1, Some(0)),
+            character(1, Some(-7)),
+            character(1, Some(12)),
+        ],
+    );
+    let plan = plan_import(source.as_slice(), &ContentCatalog::empty()).unwrap();
+    assert!(!plan.importable);
+    assert_eq!(
+        serde_json::to_value(&plan.blockers).unwrap(),
+        json!([{"blocker":"invalid_character_actor_guids","recorders":3}])
+    );
+    assert!(
+        plan.issues
+            .issues
+            .iter()
+            .filter(|issue| issue.field == "character.actor_guid")
+            .map(|issue| issue.recorder_index)
+            .eq([Some(1), Some(2), Some(3)])
+    );
+}
+
+#[test]
 fn character_state_fields_require_the_native_restore_shapes() {
     use icarus_bevy::prospect::saved_player_characters_from_payload;
 
@@ -3458,7 +3495,7 @@ fn character_state_fields_require_the_native_restore_shapes() {
             2,
             &[
                 recorder_fields(NO_RECORDER, &[]),
-                character_with_fields(CHARACTER, 1, fields),
+                player_state_record(CHARACTER, 1, fields),
             ],
         );
         DecodedImportCandidate::decode(source.as_slice()).unwrap()
