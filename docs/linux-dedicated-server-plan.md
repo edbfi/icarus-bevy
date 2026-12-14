@@ -344,6 +344,11 @@ In priority order.
    decoding. Inherited modifiers, nonidentity rotation or nonunit scale
    each caused the entire batch to be skipped. Planning now checks these
    constraints and counts each affected actor once (N-079, F-1453).
+   In the same historical fixture, omitting a quest name, its actor class
+   or the manager’s faction mission name skipped three quests and their
+   manager. Planning now requires those names. A literal `None` row name
+   resolved when its table contained that row. The catalog cannot verify
+   the pairing of a quest row with its class (N-080, F-1454).
    Quest restoration on 3.1.0 remains unverified.
    Native schema-3 and schema-10 publication refused authored inputs that
    would be consumed by snapshot cleanup and preserved their bytes. With
