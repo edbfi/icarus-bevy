@@ -112,9 +112,12 @@ Location saves require the pawn's position to descend from the stored one
 location is kept. `network.checkpoint_location_correction` (default false; needs
 `checkpoint_pawn_before_identity` and `pawn_move_acks`; F-1207) moves a
 returning player's live pawn to the stored location plus 50 cm with a Falling
-movement correction answering a client move: at most one per second, five
-attempts or 30 s, applied when a move reports within 300 cm; the frozen release
-waits at most 5 s. [Counters](network-readiness.md):
+movement correction answering a client move. The server sends at most one
+correction per second and stops after five attempts or 30 s. A valid move
+within 300 cm of the target can apply the correction only before the deadline.
+At timeout, the server withholds acknowledgement of the pending move and
+preserves the stored location for the rest of the session (N-059, F-1424).
+The frozen release waits at most 5 s. See the [counters](network-readiness.md)
 `sessions.checkpoint_saved_locations` and `sessions.checkpoint_relocation`.
 `--private-leave-proof` refuses both. On the 3.1.0 profile, the authored
 loopback rehearsal reopens the committed player checkpoint after normal

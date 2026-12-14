@@ -4261,11 +4261,15 @@ fn new_matched_and_applied_locations_are_saved() {
         let saved = lab.session_counts().checkpoint_saved_locations.unwrap();
         assert_eq!((saved.saved, saved.withheld), (1, 0));
     }
-    // Applied: the relocation applies, then the client's reports are saved.
+    // A report just inside the deadline still applies and saves.
     let mut lab = saving_lab(true);
     let mut world = registry_world(registry());
     let mut join = relocating_join(&mut lab, &mut world, [5000.0, 5000.0, 600.0]);
-    let start = Instant::now();
+    let start = lab.peers[&join.address]
+        .pawn_moves
+        .relocation
+        .unwrap()
+        .since;
     move_now(
         &mut lab,
         &join._socket,
@@ -4284,7 +4288,7 @@ fn new_matched_and_applied_locations_are_saved() {
         &join._socket,
         &mut join._client,
         Some(authored_move(2.7, [5000.0, 5000.0, 640.0], Some(3))),
-        start + Duration::from_millis(300),
+        start + RELOCATION_TIMEOUT - Duration::from_millis(1),
     );
     assert_eq!(lab.stats.checkpoint_relocation.applied, 1);
     assert!(lab.peers[&join.address].pawn_moves.saves_location);
@@ -4324,17 +4328,22 @@ fn a_move_held_when_its_relocation_fails_is_never_acknowledged() {
         move_responses(&lab, &first).as_slice(),
         [MoveResponse::Correction(_)]
     ));
-    // Held, then the same pass gives the relocation up.
+    // The same in-range report at the deadline must not enable saving,
+    // even though receive runs before the timeout pass.
+    let before = stored_checkpoint(&world);
     let held = lab.stats.checkpoint_relocation.moves_held;
     let failing = move_now(
         &mut lab,
         &join._socket,
         &mut join._client,
-        Some(authored_move(33.0, [90_000.0, 500.0, 600.0], Some(1))),
+        Some(authored_move(33.0, [5000.0, 5000.0, 640.0], Some(3))),
         since + RELOCATION_TIMEOUT,
     );
+    lab.flush_saved_locations(&mut world);
+    assert_eq!(stored_checkpoint(&world), before);
     assert_eq!(lab.stats.checkpoint_relocation.moves_held, held + 1);
     assert_eq!(lab.stats.checkpoint_relocation.failed, 1);
+    assert_eq!(lab.stats.checkpoint_relocation.applied, 0);
     assert!(move_responses(&lab, &failing).is_empty());
     assert!(!lab.peers[&join.address].pawn_moves.unacked);
     // Nothing is due later either, until a new move arrives.
