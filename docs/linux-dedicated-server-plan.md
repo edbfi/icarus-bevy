@@ -283,6 +283,10 @@ In priority order.
    had accepted. The revised plan flagged all eleven mistyped fields at
    recorder index 1, including swapped position and rotation types. Both
    paths accepted the correctly typed character (N-067, F-1439).
+   On another authored character the planner flagged an unreadable inventory
+   and an unreadable modifier list independently. A separate unsigned link
+   to an occupied position blocked inventory readback and still counted
+   as one unknown item (N-068, F-1440).
    On an authored C016 input, the dry run and refused write reported two
    container names covered only by a flat catalog. The ordered inventory
    table resolved both. A separate fixture accepted row 255 and rejected
