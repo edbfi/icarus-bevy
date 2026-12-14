@@ -279,6 +279,10 @@ In priority order.
    and integer modifier fields and an unknown stomach entry field. It kept the
    original recorder index for all four issues and counted all three readable
    modifier references (N-065, F-1437).
+   The native reader rejected an authored C026 character that the planner
+   had accepted. The revised plan flagged all eleven mistyped fields at
+   recorder index 1, including swapped position and rotation types. Both
+   paths accepted the correctly typed character (N-067, F-1439).
    On an authored C016 input, the dry run and refused write reported two
    container names covered only by a flat catalog. The ordered inventory
    table resolved both. A separate fixture accepted row 255 and rejected

@@ -3025,6 +3025,88 @@ fn cosmetic_item_rows_import_cli_requires_the_ordered_item_table() {
 }
 
 #[test]
+fn character_state_fields_require_the_native_restore_shapes() {
+    use icarus_bevy::prospect::saved_player_characters_from_payload;
+
+    let pose = |name, kind| struct_tag(name, kind, &floats(&[1.0, 2.0, 3.0]));
+    let flag = |name| tag(name, "BoolProperty", &[1, 0], &[]);
+    let mut valid = vec![
+        pose("Location", "Vector"),
+        pose("Rotation", "Rotator"),
+        flag("bIsAlive"),
+        flag("HasGrantedLoadout"),
+    ];
+    let mut invalid = vec![
+        pose("Location", "Rotator"),
+        pose("Rotation", "Vector"),
+        int_tag("bIsAlive", 1),
+        int_tag("HasGrantedLoadout", 1),
+    ];
+    for name in [
+        "Health",
+        "FoodLevel",
+        "WaterLevel",
+        "OxygenLevel",
+        "RadiationLevel",
+        "RespawnCount",
+        "IcarusActorGUID",
+    ] {
+        valid.push(int_tag(name, 1));
+        invalid.push(tag(name, "FloatProperty", &[0], &1.0_f32.to_le_bytes()));
+    }
+    let candidate = |fields| {
+        let source = link_prospect(
+            2,
+            &[
+                recorder_fields(NO_RECORDER, &[]),
+                character_with_fields(CHARACTER, 1, fields),
+            ],
+        );
+        DecodedImportCandidate::decode(source.as_slice()).unwrap()
+    };
+    let catalog = ContentCatalog::empty();
+    let good = candidate(valid);
+    assert_eq!(
+        saved_player_characters_from_payload(good.payload())
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(plan_decoded_import(&good, &catalog).unwrap().importable);
+    let bad = candidate(invalid);
+    assert!(saved_player_characters_from_payload(bad.payload()).is_err());
+    let report = plan_decoded_import(&bad, &catalog).unwrap();
+    assert!(!report.importable);
+    assert_eq!(
+        serde_json::to_value(&report.blockers).unwrap(),
+        json!([{"blocker":"unexpected_character_field_types","fields":11}])
+    );
+    let fields = report
+        .issues
+        .issues
+        .iter()
+        .filter(|issue| issue.recorder_index == Some(1))
+        .map(|issue| issue.field)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        fields,
+        [
+            "character.location",
+            "character.rotation",
+            "character.is_alive",
+            "character.has_granted_loadout",
+            "character.health",
+            "character.food",
+            "character.water",
+            "character.oxygen",
+            "character.radiation",
+            "character.respawn_count",
+            "character.actor_guid",
+        ]
+    );
+}
+
+#[test]
 fn saved_food_rows_require_a_direct_index_zero_name() {
     let catalog = ContentCatalog::parse(
         "format = 1\n[references]\ndata_row = ['Other']\n[row_tables]\nD_ItemsStatic = ['Meal']\n",

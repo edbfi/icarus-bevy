@@ -451,6 +451,12 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   modifier fields block the plan under `row.stomach_modifier`. Other fields
   in an entry block it under `row.stomach_entry`. The report still counts
   readable generic references in rejected entries.
+  For C026 characters the planner also checks the types of saved position,
+  rotation, survival levels, health, respawn count, actor ID and the alive
+  and loadout flags. Position requires a vector and rotation requires a
+  rotator even though the two have the same size. Look for
+  `unexpected_character_field_types` and `character.*` issues at the original
+  recorder index. Omissions remain valid. These checks cover field types only.
   A recorded actor transform requires one zero-indexed translation, rotation,
   and scale in any order. The dry run reports malformed shapes as
   `actor.transform` without projecting a pose. An absent transform stays
