@@ -323,6 +323,11 @@ In priority order.
    now blocks collisions and locations outside 0 through 1,023. It still
    accepted slots 3 and 1,023 in this example because the row catalog
    cannot establish each inventory’s capacity (N-074, F-1446).
+   In an authored test using the 3.0.32 profile, a nonpositive or repeated
+   quest actor ID caused native restore to skip all three quests and their
+   manager. Planning now requires a unique positive integer ID for each
+   retained, typed C019 actor. Quest links and 3.1.0 restoration remain
+   unverified (N-075, F-1449).
    Native schema-3 and schema-10 publication refused authored inputs that
    would be consumed by snapshot cleanup and preserved their bytes. With
    matching bytes behind a sidecar symlink, schema 3 published its own
