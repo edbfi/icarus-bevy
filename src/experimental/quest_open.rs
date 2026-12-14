@@ -301,7 +301,16 @@ fn validate_quest_transform(quest: &SavedQuestActor) -> Result<Option<[f32; 3]>>
             && quest.scale_3d.iter().all(|coord| coord.is_finite()),
         "saved quest actor has a non-finite transform"
     );
-    let [qx, qy, qz, qw] = quest.rotation;
+    validate_quest_rotation_scale(quest.rotation, quest.scale_3d)?;
+    let non_zero = quest
+        .translation
+        .iter()
+        .any(|coord| coord.abs() > LOCATION_TOLERANCE);
+    Ok(non_zero.then_some(quest.translation))
+}
+
+pub(crate) fn validate_quest_rotation_scale(rotation: [f32; 4], scale: [f32; 3]) -> Result<()> {
+    let [qx, qy, qz, qw] = rotation;
     let identity_rot = qx.abs() <= TRANSFORM_TOLERANCE
         && qy.abs() <= TRANSFORM_TOLERANCE
         && qz.abs() <= TRANSFORM_TOLERANCE
@@ -310,16 +319,12 @@ fn validate_quest_transform(quest: &SavedQuestActor) -> Result<Option<[f32; 3]>>
         identity_rot,
         "saved quest actor has a non-identity rotation"
     );
-    let [sx, sy, sz] = quest.scale_3d;
+    let [sx, sy, sz] = scale;
     let unit_scale = (sx - 1.0).abs() <= TRANSFORM_TOLERANCE
         && (sy - 1.0).abs() <= TRANSFORM_TOLERANCE
         && (sz - 1.0).abs() <= TRANSFORM_TOLERANCE;
     ensure!(unit_scale, "saved quest actor has a non-unit scale");
-    let non_zero = quest
-        .translation
-        .iter()
-        .any(|coord| coord.abs() > LOCATION_TOLERANCE);
-    Ok(non_zero.then_some(quest.translation))
+    Ok(())
 }
 
 fn resolve_quest_archetype(

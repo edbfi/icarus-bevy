@@ -542,20 +542,22 @@ impl std::fmt::Debug for RelevantQuestActor {
     }
 }
 
+fn relevant_quest_actor(tree: &TypedTree) -> Result<RelevantQuestActor> {
+    let fields = Fields {
+        tree,
+        what: "RelevantQuestActorRecord",
+    };
+    Ok(RelevantQuestActor {
+        key: fields.string("Key")?,
+        icarus_uid: fields.int("RelevantActorIcarusUID")?,
+    })
+}
+
 fn relevant_quest_actors(fields: &Fields<'_>, name: &str) -> Result<Vec<RelevantQuestActor>> {
     fields
         .structs(name)?
         .iter()
-        .map(|tree| {
-            let fields = Fields {
-                tree,
-                what: "RelevantQuestActorRecord",
-            };
-            Ok(RelevantQuestActor {
-                key: fields.string("Key")?,
-                icarus_uid: fields.int("RelevantActorIcarusUID")?,
-            })
-        })
+        .map(relevant_quest_actor)
         .collect()
 }
 
@@ -655,14 +657,70 @@ impl std::fmt::Debug for SavedQuestActor {
     }
 }
 
+fn quest_fields(tree: &TypedTree) -> Fields<'_> {
+    Fields {
+        tree,
+        what: "IcarusQuestRecorderComponent",
+    }
+}
+
+pub(crate) fn saved_quest_references<'a>(
+    tree: &'a TypedTree,
+    name: &str,
+) -> Result<impl Iterator<Item = Result<RelevantQuestActor>> + 'a> {
+    Ok(quest_fields(tree)
+        .structs(name)?
+        .iter()
+        .map(relevant_quest_actor))
+}
+
+pub(crate) fn saved_quest_variables(
+    tree: &TypedTree,
+) -> Result<impl Iterator<Item = Result<SavedQuestVariable>> + '_> {
+    Ok(quest_fields(tree)
+        .structs("VariableRecords")?
+        .iter()
+        .map(|tree| {
+            let fields = Fields {
+                tree,
+                what: "QuestVariableRecord",
+            };
+            Ok(SavedQuestVariable {
+                name: fields.string("VariableName")?,
+                bool_value: fields.bool("bVariable")?,
+                float_value: fields.float("fVariable")?,
+                int_value: fields.int("iVariable")?,
+            })
+        }))
+}
+
+pub(crate) fn quest_base_extras(tree: &TypedTree) -> usize {
+    [
+        "Modifiers",
+        "SavedInventories",
+        "IntVariables",
+        "BoolVariables",
+        "NameVariables",
+        "TextVariables",
+        "LinearColorVariables",
+    ]
+    .into_iter()
+    .filter(
+        |name| match tree.get(name).map(|property| &property.value) {
+            None => false,
+            Some(Value::StructArray { elements, .. }) => !elements.is_empty(),
+            Some(Value::ScalarArray { items, .. }) => !items.is_empty(),
+            Some(_) => true,
+        },
+    )
+    .count()
+}
+
 /// Read C019 links in saved order so planning can check one at a time (F-934).
 pub(crate) fn saved_subquests(
     tree: &TypedTree,
 ) -> Result<impl Iterator<Item = Result<SavedSubQuest>> + '_> {
-    let fields = Fields {
-        tree,
-        what: "IcarusQuestRecorderComponent",
-    };
+    let fields = quest_fields(tree);
     Ok(fields.structs("SubQuestRecords")?.iter().map(|tree| {
         let fields = Fields {
             tree,
@@ -680,10 +738,7 @@ impl SavedQuestActor {
     /// Type a `C019` (`UIcarusQuestRecorderComponent`) component's tagged
     /// properties.
     pub fn from_tree(tree: &TypedTree) -> Result<Self> {
-        let fields = Fields {
-            tree,
-            what: "IcarusQuestRecorderComponent",
-        };
+        let fields = quest_fields(tree);
         let (translation, rotation, scale_3d) =
             match fields.tagged("ActorTransform", "Transform")? {
                 Some(transform) => (
@@ -694,41 +749,8 @@ impl SavedQuestActor {
                 None => ([0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], [1.0, 1.0, 1.0]),
             };
         let subquests = saved_subquests(tree)?.collect::<Result<_>>()?;
-        let variables = fields
-            .structs("VariableRecords")?
-            .iter()
-            .map(|tree| {
-                let fields = Fields {
-                    tree,
-                    what: "QuestVariableRecord",
-                };
-                Ok(SavedQuestVariable {
-                    name: fields.string("VariableName")?,
-                    bool_value: fields.bool("bVariable")?,
-                    float_value: fields.float("fVariable")?,
-                    int_value: fields.int("iVariable")?,
-                })
-            })
-            .collect::<Result<_>>()?;
-        let base_extras = [
-            "Modifiers",
-            "SavedInventories",
-            "IntVariables",
-            "BoolVariables",
-            "NameVariables",
-            "TextVariables",
-            "LinearColorVariables",
-        ]
-        .into_iter()
-        .filter(
-            |name| match fields.tree.get(name).map(|property| &property.value) {
-                None => false,
-                Some(Value::StructArray { elements, .. }) => !elements.is_empty(),
-                Some(Value::ScalarArray { items, .. }) => !items.is_empty(),
-                Some(_) => true,
-            },
-        )
-        .count();
+        let variables = saved_quest_variables(tree)?.collect::<Result<_>>()?;
+        let base_extras = quest_base_extras(tree);
         Ok(Self {
             icarus_guid: fields.int("IcarusActorGUID")?,
             class_name: fields.name("ActorClassName")?,
@@ -738,8 +760,10 @@ impl SavedQuestActor {
             quest_name: fields.name("QuestName")?,
             subquests,
             variables,
-            relevant_actors: relevant_quest_actors(&fields, "RelevantActorRecords")?,
-            relevant_characters: relevant_quest_actors(&fields, "RelevantCharacterRecords")?,
+            relevant_actors: saved_quest_references(tree, "RelevantActorRecords")?
+                .collect::<Result<_>>()?,
+            relevant_characters: saved_quest_references(tree, "RelevantCharacterRecords")?
+                .collect::<Result<_>>()?,
             base_extras,
         })
     }

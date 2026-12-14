@@ -3849,6 +3849,101 @@ fn cosmetic_item_rows_use_the_first_ascii_match_and_reject_the_native_sentinel()
 }
 
 #[test]
+fn quest_actor_state_must_decode_and_fit_native_stitching() {
+    use icarus_bevy::prospect::saved_prospect_from_payload;
+
+    let catalog = ContentCatalog::parse(
+        "format = 1\n[references]\ndata_row = ['World']\n[row_tables]\nD_Quests = ['Task']\n",
+    )
+    .unwrap();
+    let check = |extra: Vec<Vec<u8>>, readable: bool, expected: &[&str]| {
+        let mut fields = vec![
+            int_tag("IcarusActorGUID", 1),
+            name_field("QuestName", "Task"),
+        ];
+        fields.extend(extra);
+        let source = envelope_with_prospect_keys(
+            2,
+            &[
+                recorder_fields(NO_RECORDER, &[]),
+                recorder_with_fields(QUEST, &fields),
+            ],
+            Some("World"),
+            None,
+        );
+        let candidate = DecodedImportCandidate::decode(source.as_slice()).unwrap();
+        assert_eq!(
+            saved_prospect_from_payload(candidate.payload()).is_ok(),
+            readable
+        );
+        let report = plan_decoded_import(&candidate, &catalog).unwrap();
+        assert_eq!(report.content.roles[&ContentRole::DataRow].references, 2);
+        if expected.is_empty() {
+            assert!(report.importable);
+            return;
+        }
+        assert!(!report.importable);
+        assert_eq!(
+            serde_json::to_value(&report.blockers).unwrap(),
+            json!([{"blocker":"invalid_quest_actor_states","recorders":1}])
+        );
+        let issues: Vec<_> = report
+            .issues
+            .issues
+            .iter()
+            .filter(|issue| issue.recorder_index == Some(1))
+            .map(|issue| issue.field)
+            .collect();
+        assert_eq!(issues, expected);
+    };
+    let transform = |x, scale| {
+        let mut parts = transform_children(&CLEAN);
+        parts[0] = struct_tag("Rotation", "Quat", &floats(&[x, 0.0, 0.0, -1.0]));
+        parts[2] = struct_tag("Scale3D", "Vector", &floats(&[1.0, scale, 1.0]));
+        transform_tag("Transform", parts)
+    };
+    let list = |name, field| struct_array(name, "Record", &[struct_element(&[field])]);
+    check(
+        vec![
+            list("VariableRecords", int_tag("iVariable", 7)),
+            list(
+                "RelevantActorRecords",
+                int_tag("RelevantActorIcarusUID", -1),
+            ),
+            struct_array("Modifiers", "ModifierStateSaveData", &[]),
+            transform(0.0001, 1.0),
+        ],
+        true,
+        &[],
+    );
+    check(vec![transform(0.001, 1.0)], true, &["quest.transform"]);
+    check(vec![transform(0.0, 2.0)], true, &["quest.transform"]);
+    check(
+        vec![
+            list("VariableRecords", int_tag("fVariable", 7)),
+            list("RelevantActorRecords", int_tag("Key", 8)),
+            list(
+                "RelevantCharacterRecords",
+                tag(
+                    "RelevantActorIcarusUID",
+                    "UInt32Property",
+                    &[0],
+                    &1_u32.to_le_bytes(),
+                ),
+            ),
+            struct_array("Modifiers", "ModifierStateSaveData", &[end()]),
+        ],
+        false,
+        &[
+            "quest.variables",
+            "quest.relevant_actors",
+            "quest.relevant_characters",
+            "quest.base_extras",
+        ],
+    );
+}
+
+#[test]
 fn quest_actor_guids_must_be_positive_and_unique() {
     let guid = |id| int_tag("IcarusActorGUID", id);
     let quest = |field: Option<Vec<u8>>| {
