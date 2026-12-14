@@ -76,13 +76,17 @@ fn struct_tag(name: &str, type_name: &str, payload: &[u8]) -> Vec<u8> {
 }
 
 fn struct_array(name: &str, element_type: &str, elements: &[Vec<u8>]) -> Vec<u8> {
-    let count = i32::try_from(elements.len()).unwrap().to_le_bytes();
     let shared = struct_tag(name, element_type, &elements.concat());
+    array_with_header(name, "StructProperty", elements.len(), &shared)
+}
+
+fn array_with_header(name: &str, inner_type: &str, count: usize, shared: &[u8]) -> Vec<u8> {
+    let count = i32::try_from(count).unwrap().to_le_bytes();
     tag(
         name,
         "ArrayProperty",
-        &[fstring("StructProperty"), vec![0]].concat(),
-        &[count.as_slice(), &shared].concat(),
+        &[fstring(inner_type), vec![0]].concat(),
+        &[count.as_slice(), shared].concat(),
     )
 }
 
@@ -317,16 +321,6 @@ fn inventory_index(index: i32) -> Vec<u8> {
 
 fn saved_inventory_containers(element_type: &str, elements: &[Vec<u8>]) -> Vec<u8> {
     struct_array(CONTAINER_LIST, element_type, elements)
-}
-
-fn inventory_container_array(inner_type: &str, count: usize, shared: &[u8]) -> Vec<u8> {
-    let count = i32::try_from(count).unwrap().to_le_bytes();
-    tag(
-        CONTAINER_LIST,
-        "ArrayProperty",
-        &[fstring(inner_type), vec![0]].concat(),
-        &[count.as_slice(), shared].concat(),
-    )
 }
 
 fn container_recorder(class: &str, count: Option<i32>, positions: &[Option<i32>]) -> Vec<u8> {
@@ -779,7 +773,7 @@ fn container_positions_plan_rejects_unqualified_array_headers() {
             &struct_element(&[name_field("InventoryInfo", "AuthoredContainerInfo")]),
         );
         assert_container_header_blocks_plan(
-            inventory_container_array(inner_type, 1, &shared),
+            array_with_header(CONTAINER_LIST, inner_type, 1, &shared),
             0,
             case,
         );
@@ -2874,6 +2868,14 @@ fn cosmetic_overrides(inner: &str, names: &[&str]) -> Vec<u8> {
     )
 }
 
+fn stomach(fields: &[Vec<u8>]) -> Vec<u8> {
+    struct_array(
+        "StomachContents",
+        "StomachContentSaveData",
+        &[struct_element(fields)],
+    )
+}
+
 #[test]
 fn cosmetic_item_rows_import_cli_requires_the_ordered_item_table() {
     const ITEM: &str = "PrivateAuthoredCosmetic";
@@ -2889,7 +2891,10 @@ fn cosmetic_item_rows_import_cli_requires_the_ordered_item_table() {
         &[character_with_fields(
             CHARACTER,
             1,
-            vec![cosmetic_overrides("NameProperty", &[ITEM, ITEM])],
+            vec![
+                cosmetic_overrides("NameProperty", &[ITEM, ITEM]),
+                stomach(&[name_field("FoodRowName", ITEM)]),
+            ],
         )],
     );
     fs::write(&source, &bytes).unwrap();
@@ -2920,15 +2925,15 @@ fn cosmetic_item_rows_import_cli_requires_the_ordered_item_table() {
     let reversed = format!("{flat}[row_tables]\nD_ItemsStatic = ['AuthoredOtherItem', '{ITEM}']\n");
 
     for (install, declaration, unmapped, conflicts) in [
-        (Some(&unrelated), Some(&flat), 2, 0),
+        (Some(&unrelated), Some(&flat), 3, 0),
         (None, Some(&authored), 0, 0),
         (Some(&installed), None, 0, 0),
         (Some(&installed), Some(&authored), 0, 0),
-        (Some(&installed), Some(&reversed), 2, 2),
+        (Some(&installed), Some(&reversed), 3, 3),
     ] {
         let mut command = Command::new(env!("CARGO_BIN_EXE_icarus-server"));
         command
-            .args(["import-save", "--dry-run", "--source"])
+            .args(["import-save", "--source"])
             .arg(&source)
             .arg("--destination")
             .arg(&destination);
@@ -2943,16 +2948,23 @@ fn cosmetic_item_rows_import_cli_requires_the_ordered_item_table() {
             fs::write(&catalog, declaration).unwrap();
             command.arg("--catalog").arg(&catalog);
         }
-        let output = command.output().unwrap();
+        let refusal = (unmapped != 0 && conflicts == 0).then(|| command.output().unwrap());
+        let output = command.arg("--dry-run").output().unwrap();
         assert!(output.status.success(), "{:?}", output.stderr);
         let report: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(report["recorders"]["typed"], 1, "{report}");
         assert_eq!(report["importable"], unmapped == 0, "{report}");
         assert_eq!(report["world_imported"], false);
         assert_eq!(report["content"]["distinct"], 1);
-        assert_eq!(report["content"]["name_references"], 2);
+        assert_eq!(report["content"]["name_references"], 3);
         assert_eq!(report["content"]["unmapped_references"], unmapped);
-        assert_eq!(report["content"]["roles"]["data_row"]["references"], 2);
+        assert_eq!(report["content"]["roles"]["data_row"]["references"], 3);
+        if let Some(refusal) = refusal {
+            assert!(!refusal.status.success());
+            let fatal: Value = serde_json::from_slice(&refusal.stderr).unwrap();
+            assert_eq!(fatal["issues"], report["issues"]);
+            assert!(!String::from_utf8_lossy(&refusal.stderr).contains(ITEM));
+        }
         let mut blockers = Vec::new();
         if unmapped > 0 {
             blockers.push(
@@ -2970,20 +2982,27 @@ fn cosmetic_item_rows_import_cli_requires_the_ordered_item_table() {
             .map(Vec::as_slice)
             .unwrap_or_default();
         assert_eq!(issues.len(), unmapped + conflicts);
-        for (category, count) in [
-            ("unmapped_content", unmapped),
-            ("conflicting_recorder_row_table", conflicts),
+        for (category, present) in [
+            ("unmapped_content", unmapped != 0),
+            ("conflicting_recorder_row_table", conflicts != 0),
         ] {
-            assert_eq!(
-                issues
-                    .iter()
-                    .filter(|issue| {
-                        issue["category"] == category
-                            && issue["field"] == "row.cosmetic_armour_overrides"
-                    })
-                    .count(),
-                count
-            );
+            let fields: Vec<_> = issues
+                .iter()
+                .filter(|issue| issue["category"] == category)
+                .map(|issue| issue["field"].as_str().unwrap())
+                .collect();
+            if present {
+                assert_eq!(
+                    fields,
+                    [
+                        "row.cosmetic_armour_overrides",
+                        "row.cosmetic_armour_overrides",
+                        "row.stomach_food"
+                    ]
+                );
+            } else {
+                assert!(fields.is_empty());
+            }
         }
         for stream in [&output.stdout, &output.stderr] {
             let text = String::from_utf8_lossy(stream).to_ascii_lowercase();
@@ -2991,6 +3010,7 @@ fn cosmetic_item_rows_import_cli_requires_the_ordered_item_table() {
                 ITEM,
                 "AuthoredOtherItem",
                 COSMETIC_OVERRIDES,
+                "FoodRowName",
                 CHARACTER,
                 LINK_PLAYER,
                 "AuthoredLinkProspect",
@@ -3002,6 +3022,74 @@ fn cosmetic_item_rows_import_cli_requires_the_ordered_item_table() {
         assert_eq!(fs::read(&sentinel).unwrap(), b"prior world");
         assert_eq!(fs::read_dir(&destination).unwrap().count(), 1);
     }
+}
+
+#[test]
+fn saved_food_rows_require_a_direct_index_zero_name() {
+    let catalog = ContentCatalog::parse(
+        "format = 1\n[references]\ndata_row = ['Other']\n[row_tables]\nD_ItemsStatic = ['Meal']\n",
+    )
+    .unwrap();
+    let food = |name| name_field("FoodRowName", name);
+    let plan = |field| {
+        let source = link_prospect(
+            2,
+            &[
+                recorder_fields(NO_RECORDER, &[]),
+                character_with_fields(CHARACTER, 1, vec![field]),
+            ],
+        );
+        plan_import(source.as_slice(), &catalog).unwrap()
+    };
+    for name in ["Other", "", "None"] {
+        let report = plan(stomach(&[food(name)]));
+        assert!(!report.importable, "{name:?}");
+        assert_eq!(report.content.unmapped_references, 1);
+        let issue = &report.issues.issues[0];
+        assert_eq!(issue.recorder_index, Some(1));
+        assert_eq!(issue.field, "row.stomach_food");
+        assert_eq!(issue.category, ImportIssueCategory::UnmappedContent);
+    }
+    for field in [
+        stomach(&[int_tag("FoodRowName", 1)]),
+        stomach(&[indexed_tag(
+            "FoodRowName",
+            "NameProperty",
+            1,
+            &[0],
+            &fstring("Meal"),
+        )]),
+        stomach(&[food("Meal"), food("Meal")]),
+    ] {
+        let report = plan(field);
+        assert_eq!(
+            report.blockers,
+            [ImportBlocker::UnexpectedRecorderRowFieldTypes { fields: 1 }]
+        );
+        assert_eq!(report.issues.issues[0].field, "row.stomach_food");
+    }
+    let modifier = name_field("ModifierName", "Other");
+    let shared = indexed_tag(
+        "StomachContents",
+        "StructProperty",
+        1,
+        &[fstring("StomachContentSaveData"), vec![0; 17]].concat(),
+        &struct_element(std::slice::from_ref(&modifier)),
+    );
+    let report = plan(array_with_header(
+        "StomachContents",
+        "StructProperty",
+        1,
+        &shared,
+    ));
+    assert_eq!(
+        report.blockers,
+        [ImportBlocker::UnexpectedRecorderRowFieldTypes { fields: 1 }]
+    );
+    assert_eq!(report.issues.issues[0].field, "row.stomach_food");
+    assert_eq!(report.content.roles[&ContentRole::DataRow].references, 1);
+    assert!(plan(food("Other")).importable);
+    assert!(plan(stomach(&[modifier])).importable);
 }
 
 #[test]
@@ -3121,15 +3209,21 @@ fn cosmetic_item_rows_use_the_first_ascii_match_and_reject_the_native_sentinel()
             &[character_with_fields(
                 CHARACTER,
                 1,
-                vec![cosmetic_overrides(
-                    "NameProperty",
-                    &["LASTAUTHOREDITEM", "SENTINELAUTHOREDITEM"],
-                )],
+                vec![
+                    cosmetic_overrides(
+                        "NameProperty",
+                        &["LASTAUTHOREDITEM", "SENTINELAUTHOREDITEM"],
+                    ),
+                    stomach(&[name_field("FoodRowName", "SENTINELAUTHOREDITEM")]),
+                ],
             )],
         );
         let plan = plan_import(source.as_slice(), &catalog).unwrap();
-        assert_eq!(plan.content.roles[&ContentRole::DataRow].references, 2);
-        assert_eq!(plan.content.unmapped_references, usize::from(!duplicate));
+        assert_eq!(plan.content.roles[&ContentRole::DataRow].references, 3);
+        assert_eq!(
+            plan.content.unmapped_references,
+            2 * usize::from(!duplicate)
+        );
         assert_eq!(plan.importable, duplicate, "{:?}", plan.blockers);
     }
 }

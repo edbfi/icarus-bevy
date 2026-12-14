@@ -840,45 +840,42 @@ fn container_manager_fields(tree: &TypedTree) -> Fields<'_> {
 }
 
 /// Qualify the array and shared element headers for position and row planning.
-pub(crate) fn saved_inventory_containers(tree: &TypedTree) -> Result<&[TypedTree]> {
+pub(crate) fn saved_struct_array<'a>(
+    property: &'a TypedProperty,
+    name: &str,
+    element_type: &str,
+) -> Result<(&'a [u16], &'a [TypedTree])> {
     let profile = TagProfile::MemoryArchive522;
-    let containers: &[TypedTree] = match tree.get(INVENTORY_CONTAINERS) {
-        Some(TypedProperty {
-            header,
-            value:
-                Value::StructArray {
-                    shared_header,
-                    elements,
-                    ..
-                },
-            ..
-        }) => {
-            let outer = read_framed_header(header, profile)?;
-            ensure!(
-                outer.kind == TagKind::Array
-                    && outer
-                        .extra
-                        .as_deref()
-                        .is_some_and(|name| is_name(name, "StructProperty")),
-                "{INVENTORY_CONTAINERS} must declare StructProperty elements"
-            );
-            let shared = read_framed_header(shared_header, profile)?;
-            ensure!(
-                shared.kind == TagKind::Struct
-                    && is_name(&shared.name, INVENTORY_CONTAINERS)
-                    && shared.index == 0
-                    && shared
-                        .extra
-                        .as_deref()
-                        .is_some_and(|name| is_name(name, INVENTORY_CONTAINER_TYPE)),
-                "{INVENTORY_CONTAINERS} has an unexpected shared struct header"
-            );
-            elements
-        }
-        None => &[],
-        _ => bail!("{INVENTORY_CONTAINERS} is not a struct array"),
+    let Value::StructArray {
+        type_name,
+        shared_header,
+        elements,
+        ..
+    } = &property.value
+    else {
+        bail!("{name} is not a struct array");
     };
-    Ok(containers)
+    let outer = read_framed_header(&property.header, profile)?;
+    ensure!(
+        outer.kind == TagKind::Array
+            && outer
+                .extra
+                .as_deref()
+                .is_some_and(|kind| is_name(kind, "StructProperty")),
+        "{name} must declare StructProperty elements"
+    );
+    let shared = read_framed_header(shared_header, profile)?;
+    ensure!(
+        shared.kind == TagKind::Struct
+            && is_name(&shared.name, name)
+            && shared.index == 0
+            && shared
+                .extra
+                .as_deref()
+                .is_some_and(|kind| is_name(kind, element_type)),
+        "{name} has an unexpected shared struct header"
+    );
+    Ok((type_name, elements))
 }
 
 /// Borrow the typed inputs for native position planning. Omitted integers
@@ -888,7 +885,12 @@ pub(crate) fn saved_container_positions(
 ) -> Result<(i32, impl Iterator<Item = Result<i32>> + '_)> {
     let count = container_manager_fields(tree).int("NumInventories")?;
     let profile = TagProfile::MemoryArchive522;
-    let containers = saved_inventory_containers(tree)?;
+    let containers = match tree.get(INVENTORY_CONTAINERS) {
+        Some(property) => {
+            saved_struct_array(property, INVENTORY_CONTAINERS, INVENTORY_CONTAINER_TYPE)?.1
+        }
+        None => &[],
+    };
     let positions = containers.iter().map(move |tree| {
         let mut indices = tree
             .properties

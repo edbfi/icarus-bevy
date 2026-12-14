@@ -19,8 +19,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
 use crate::experimental::prospect_info::{
-    INVENTORY_CONTAINER_TYPE, INVENTORY_CONTAINERS, saved_container_positions,
-    saved_inventory_containers,
+    INVENTORY_CONTAINER_TYPE, INVENTORY_CONTAINERS, saved_container_positions, saved_struct_array,
 };
 use crate::experimental::recorders::{
     StagedProspectSaveState, StagedRecorderDecision, StagedRootEnumField, recorder_class_label,
@@ -44,7 +43,7 @@ pub use container_links::ContainerLinkPlan;
 pub use owner_targets::{
     C001PreparationPlan, NativeOwnerLink, NativeOwnerTarget, NativeOwnerTargetPlan,
 };
-use recorder_rows::{RecorderRowTable, RecorderRowTablesFile, RecorderRows};
+use recorder_rows::{RecorderRowScope, RecorderRowTable, RecorderRowTablesFile, RecorderRows};
 use world_catalog::{WorldCatalog, WorldCatalogFile};
 
 /// Base recorder fields: the policy, class and path every class saves, the
@@ -56,6 +55,8 @@ const ACTOR_PATH: &str = "ActorPathName";
 const MOVED_TO_SUBLEVEL: &str = "bWasMovedToSubLevel";
 const ACTOR_TRANSFORM: &str = "ActorTransform";
 const CONTAINER_MANAGER: &str = "/Script/Icarus.IcarusContainerManagerRecorderComponent";
+const STOMACH_CONTENTS: &str = "StomachContents";
+const STOMACH_ENTRY: &str = "StomachContentSaveData";
 /// `UActorStateRecorderComponent::ObjectFName` (recorder `+0x148`): the
 /// owner's object name at record time (F-897).
 const OBJECT_NAME: &str = "ObjectFName";
@@ -94,11 +95,7 @@ const READ_FIELD_ROLES: [(&str, Option<&str>, ContentRole); 15] = [
     // lineages and genetic values, quests, faction missions, dynamic
     // mission prospects, prebuilt structures and session flags.
     ("Seed", Some("CultivationSaveData"), ContentRole::DataRow),
-    (
-        "ModifierName",
-        Some("StomachContentSaveData"),
-        ContentRole::DataRow,
-    ),
+    ("ModifierName", Some(STOMACH_ENTRY), ContentRole::DataRow),
     ("Lineage", None, ContentRole::DataRow),
     (
         "GeneticValueName",
@@ -955,7 +952,7 @@ pub fn plan_decoded_import(
         // identity remains in the candidate even when it is unregistered.
         let label = recorder_class_label(recorder.class_units())
             .unwrap_or_else(|| "unregistered".to_owned());
-        let row_table = RecorderRowTable::for_recorder(&label, recorder.class_units());
+        let row_scope = RecorderRowScope::for_recorder(&label, recorder.class_units());
         let class_plan = plan.classes.entry(label).or_default();
         if !decision.retained {
             plan.recorders.dropped_by_validate += 1;
@@ -1058,7 +1055,7 @@ pub fn plan_decoded_import(
             is_container_manager,
             ..References::default()
         };
-        references.tree(&typed.tree, None, row_table);
+        references.tree(&typed.tree, None, row_scope);
         unexpected_recorder_row_types += references.unexpected_row_fields.len();
         for field in &references.unexpected_row_fields {
             issues.push(
@@ -1418,41 +1415,56 @@ impl References {
         &mut self,
         tree: &TypedTree,
         within: Option<&[u16]>,
-        row_table: Option<RecorderRowTable>,
+        row_scope: Option<RecorderRowScope>,
     ) {
-        let mut seen_info = false;
+        let mut seen_row = false;
         for property in &tree.properties {
             // Only direct entries in the manager's saved list carry these
             // inventory identities (F-651, F-866). Keep unrelated fields generic.
             if self.is_container_manager
                 && within.is_none()
                 && is_name(&property.name, INVENTORY_CONTAINERS)
-                && let Value::StructArray { type_name, .. } = &property.value
-                && let Ok(elements) = saved_inventory_containers(tree)
+                && let Ok((type_name, elements)) =
+                    saved_struct_array(property, INVENTORY_CONTAINERS, INVENTORY_CONTAINER_TYPE)
             {
                 for container in elements {
                     self.tree(
                         container,
                         Some(type_name),
-                        Some(RecorderRowTable::InventoryInfo),
+                        Some(RecorderRowScope::InventoryInfo),
                     );
                 }
                 continue;
             }
-            if let Some(table) = row_table.filter(|table| is_name(&property.name, table.field())) {
+            if row_scope == Some(RecorderRowScope::Character)
+                && is_name(&property.name, STOMACH_CONTENTS)
+            {
+                let scope = RecorderRowScope::StomachEntry;
+                match saved_struct_array(property, STOMACH_CONTENTS, STOMACH_ENTRY) {
+                    Ok((type_name, entries)) => {
+                        for entry in entries {
+                            self.tree(entry, Some(type_name), Some(scope));
+                        }
+                        continue;
+                    }
+                    // Report the bad list but still count readable generic references.
+                    Err(_) => self.unexpected_row_fields.push(scope.diagnostic_field()),
+                }
+            }
+            if let Some(scope) = row_scope.filter(|scope| is_name(&property.name, scope.field())) {
                 // Staging already checks uniqueness and index zero at the top level.
-                if table == RecorderRowTable::InventoryInfo {
-                    let duplicate = seen_info;
-                    seen_info = true;
+                if within.is_some() {
+                    let duplicate = seen_row;
+                    seen_row = true;
                     if duplicate
                         || !read_framed_header(&property.header, TagProfile::MemoryArchive522)
                             .is_ok_and(|header| header.index == 0)
                     {
-                        self.unexpected_row_fields.push(table.diagnostic_field());
+                        self.unexpected_row_fields.push(scope.diagnostic_field());
                         continue;
                     }
                 }
-                self.recorder_row(table, &property.value);
+                self.recorder_row(scope, &property.value);
                 continue;
             }
             let role = ContentRole::of(&property.name, within);
@@ -1475,11 +1487,12 @@ impl References {
         }
     }
 
-    fn recorder_row(&mut self, table: RecorderRowTable, value: &Value) {
-        let field = table.diagnostic_field();
-        match (table, value) {
+    fn recorder_row(&mut self, scope: RecorderRowScope, value: &Value) {
+        let table = scope.table();
+        let field = scope.diagnostic_field();
+        match (scope, value) {
             (
-                RecorderRowTable::ItemsStatic,
+                RecorderRowScope::Character,
                 Value::ScalarArray {
                     inner: TagKind::Name,
                     items,
@@ -1493,10 +1506,15 @@ impl References {
                     self.scalar(ContentRole::DataRow, Some(table), field, item);
                 }
             }
+            (RecorderRowScope::StomachEntry, Value::Scalar(name @ Scalar::Name(units)))
+                if units.len() < MAX_HEADER_STRING_UNITS =>
+            {
+                self.scalar(ContentRole::DataRow, Some(table), field, name);
+            }
             (
-                RecorderRowTable::Quests
-                | RecorderRowTable::FactionMissions
-                | RecorderRowTable::InventoryInfo,
+                RecorderRowScope::Quest
+                | RecorderRowScope::FactionMission
+                | RecorderRowScope::InventoryInfo,
                 Value::Scalar(name @ Scalar::Name(_)),
             ) => self.scalar(ContentRole::DataRow, Some(table), field, name),
             _ => self.unexpected_row_fields.push(field),

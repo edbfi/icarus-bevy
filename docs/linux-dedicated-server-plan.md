@@ -270,6 +270,11 @@ In priority order.
    override to resolve in the ordered item table. Two repeated overrides that
    the baseline accepted through a flat catalog both blocked import when the
    matching row belonged to an unrelated table (N-045, F-1391).
+   On an authored C026 character, the dry run and refused write reported
+   an explicit food name alongside both cosmetic overrides when only an
+   unrelated table matched. All three resolved in the ordered item table.
+   A malformed stomach list blocked import while preserving a readable
+   modifier reference. Full entry restoration remains open (N-063, F-1435).
    On an authored C016 input, the dry run and refused write reported two
    container names covered only by a flat catalog. The ordered inventory
    table resolved both. A separate fixture accepted row 255 and rejected
