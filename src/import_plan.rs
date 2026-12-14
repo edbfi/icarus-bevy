@@ -20,7 +20,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::experimental::prospect_info::{
     INVENTORY_CONTAINER_TYPE, INVENTORY_CONTAINERS, saved_actor_inventories, saved_actor_modifiers,
-    saved_container_positions, saved_struct_array,
+    saved_container_items, saved_container_positions, saved_container_wants_tick,
+    saved_inventory_containers, saved_struct_array,
 };
 use crate::experimental::recorders::{
     StagedProspectSaveState, StagedRecorderDecision, StagedRootEnumField, recorder_class_label,
@@ -479,6 +480,8 @@ pub enum ImportBlocker {
     UnexpectedRecorderRowFieldTypes { fields: usize },
     /// Present character fields that the native restore reader cannot read.
     UnexpectedCharacterFieldTypes { fields: usize },
+    /// Unreadable tick flags and item collections, counted once each per manager.
+    UnexpectedContainerFieldTypes { fields: usize },
     /// Present actor variable identities that could not be read as names.
     UnexpectedClassVariableFieldTypes { fields: usize },
     /// Actor transforms with a non-finite component.
@@ -514,6 +517,7 @@ pub enum ImportIssueCategory {
     ConflictingRecorderRowTable,
     UnexpectedRecorderRowFieldType,
     UnexpectedCharacterFieldType,
+    UnexpectedContainerFieldType,
     UnexpectedClassVariableFieldType,
     UnexpectedBaseFieldType,
     NonFiniteTransform,
@@ -868,6 +872,7 @@ pub fn plan_decoded_import(
     let mut conflicting_recorder_rows = 0;
     let mut unexpected_recorder_row_types = 0;
     let mut unexpected_character_types = 0;
+    let mut unexpected_container_types = 0;
     let mut unexpected_class_variable_types = 0;
     let map = staged_import.prospect_map_name.clone();
     let bindings = catalog
@@ -1016,6 +1021,8 @@ pub fn plan_decoded_import(
         }
 
         if is_container_manager {
+            unexpected_container_types +=
+                container_fields(&typed.tree, &mut issues, recorder_index);
             if let Some(topology) = ContainerTopology::from_tree(&typed.tree) {
                 // The recorder cap (16,384) and i32 list lengths bound both totals.
                 let (occupied, empty) = topology.counts();
@@ -1198,6 +1205,12 @@ pub fn plan_decoded_import(
                 fields: unexpected_character_types,
             });
     }
+    if unexpected_container_types > 0 {
+        plan.blockers
+            .push(ImportBlocker::UnexpectedContainerFieldTypes {
+                fields: unexpected_container_types,
+            });
+    }
     if unexpected_class_variable_types > 0 {
         plan.blockers
             .push(ImportBlocker::UnexpectedClassVariableFieldTypes {
@@ -1318,16 +1331,46 @@ fn owner_resolution(decision: &StagedRecorderDecision) -> &'static str {
     }
 }
 
+/// Check one entry at a time and stop at the first unreadable entry.
+fn readable<T>(entries: Result<impl Iterator<Item = Result<T>>>) -> bool {
+    entries.is_ok_and(|mut entries| entries.all(|entry| entry.is_ok()))
+}
+
+fn container_fields(tree: &TypedTree, issues: &mut IssueCollector, index: usize) -> usize {
+    let Ok(containers) = saved_inventory_containers(tree) else {
+        // Position planning already reports an invalid array header.
+        return 0;
+    };
+    let mut invalid = 0;
+    let mut reject = |field| {
+        invalid += 1;
+        issues.push(
+            Some(index),
+            field,
+            ImportIssueCategory::UnexpectedContainerFieldType,
+        );
+    };
+    if containers
+        .iter()
+        .any(|tree| saved_container_wants_tick(tree).is_err())
+    {
+        reject("container.wants_tick");
+    }
+    if containers
+        .iter()
+        .any(|tree| !readable(saved_container_items(tree)))
+    {
+        reject("container.items");
+    }
+    invalid
+}
+
 /// Fields read by `read_saved_player_character` and
 /// `read_saved_player_state_field`. Omitted fields keep their defaults.
 fn character_fields(tree: &TypedTree, issues: &mut IssueCollector, index: usize) -> usize {
     fn pose(value: &Value, kind: &str) -> bool {
         matches!(value, Value::FixedStruct { type_name, value }
             if is_name(type_name, kind) && value.floats::<3>().is_some())
-    }
-
-    fn readable<T>(entries: Result<impl Iterator<Item = Result<T>>>) -> bool {
-        entries.is_ok_and(|mut entries| entries.all(|entry| entry.is_ok()))
     }
 
     let mut invalid = 0;

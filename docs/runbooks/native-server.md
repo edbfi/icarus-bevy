@@ -439,6 +439,11 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   An omitted field contributes no reference. An explicit empty name fails
   lookup, and a literal `None` needs a row with that name. Look for
   `row.inventory_info` at the manager's original recorder index.
+  The planner also uses the native reader to check container tick flags
+  and saved items independently. An unreadable flag or item blocks import
+  under `unexpected_container_field_types`. Look for `container.wants_tick`
+  and `container.items`, each reported at most once per manager. Omitted
+  fields keep their defaults. Position and row counts remain available.
   Direct slots in a character's `SavedInventories` or a container's
   `InventorySaveData` can supply one index-zero `ItemStaticData` field
   of type `NameProperty`.

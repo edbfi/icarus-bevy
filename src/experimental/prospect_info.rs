@@ -878,6 +878,16 @@ pub(crate) fn saved_struct_array<'a>(
     Ok((type_name, elements))
 }
 
+/// Only inspect container fields under the same array header as positions.
+pub(crate) fn saved_inventory_containers(tree: &TypedTree) -> Result<&[TypedTree]> {
+    match tree.get(INVENTORY_CONTAINERS) {
+        Some(property) => {
+            Ok(saved_struct_array(property, INVENTORY_CONTAINERS, INVENTORY_CONTAINER_TYPE)?.1)
+        }
+        None => Ok(&[]),
+    }
+}
+
 /// Borrow the typed inputs for native position planning. Omitted integers
 /// read as zero and an omitted container array reads as empty.
 pub(crate) fn saved_container_positions(
@@ -885,13 +895,7 @@ pub(crate) fn saved_container_positions(
 ) -> Result<(i32, impl Iterator<Item = Result<i32>> + '_)> {
     let count = container_manager_fields(tree).int("NumInventories")?;
     let profile = TagProfile::MemoryArchive522;
-    let containers = match tree.get(INVENTORY_CONTAINERS) {
-        Some(property) => {
-            saved_struct_array(property, INVENTORY_CONTAINERS, INVENTORY_CONTAINER_TYPE)?.1
-        }
-        None => &[],
-    };
-    let positions = containers.iter().map(move |tree| {
+    let positions = saved_inventory_containers(tree)?.iter().map(move |tree| {
         let mut indices = tree
             .properties
             .iter()
@@ -912,6 +916,27 @@ pub(crate) fn saved_container_positions(
     Ok((count, positions))
 }
 
+fn container_fields(tree: &TypedTree) -> Fields<'_> {
+    Fields {
+        tree,
+        what: INVENTORY_CONTAINER_TYPE,
+    }
+}
+
+pub(crate) fn saved_container_wants_tick(tree: &TypedTree) -> Result<bool> {
+    container_fields(tree).bool("bInventoryWantsTick")
+}
+
+pub(crate) fn saved_container_items(
+    tree: &TypedTree,
+) -> Result<impl Iterator<Item = Result<SavedItem>> + '_> {
+    let slots = match container_fields(tree).tagged("InventorySaveData", "InventorySaveData")? {
+        Some(data) => data.structs("Slots")?,
+        None => &[],
+    };
+    Ok(slots.iter().map(saved_item))
+}
+
 /// Type a `C016` (`IcarusContainerManagerRecorderComponent`) component's
 /// `NumInventories` and `SavedInventoryContainers`, in saved order;
 /// missing reads as empty.
@@ -921,22 +946,12 @@ pub fn saved_container_manager(tree: &TypedTree) -> Result<SavedContainerManager
         .structs(INVENTORY_CONTAINERS)?
         .iter()
         .map(|tree| {
-            let fields = Fields {
-                tree,
-                what: INVENTORY_CONTAINER_TYPE,
-            };
-            let items = match fields.tagged("InventorySaveData", "InventorySaveData")? {
-                Some(data) => data
-                    .structs("Slots")?
-                    .iter()
-                    .map(saved_item)
-                    .collect::<Result<_>>()?,
-                None => Vec::new(),
-            };
+            let fields = container_fields(tree);
+            let items = saved_container_items(tree)?.collect::<Result<_>>()?;
             Ok(SavedInventoryContainer {
                 index: fields.int(INVENTORY_INDEX)?,
                 info: fields.name("InventoryInfo")?,
-                wants_tick: fields.bool("bInventoryWantsTick")?,
+                wants_tick: saved_container_wants_tick(tree)?,
                 items,
             })
         })
