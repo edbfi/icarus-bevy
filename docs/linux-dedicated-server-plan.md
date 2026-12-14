@@ -297,6 +297,12 @@ In priority order.
    table resolved both. A separate fixture accepted row 255 and rejected
    row 256, a case mismatch and a match in an unrelated table. Omitted
    names still need restore qualification (N-062, F-1432).
+   On an authored save, a flat item declaration left two slot items
+   unmapped. The dry run and refused write reported both at their recorder
+   indices. A case variant in the ordered item table resolved only the
+   character slot. A later exact match also resolved the container slot.
+   In a separate fixture both paths accepted row 65,535. Placement and
+   full restoration remain open (N-070, F-1442).
    Native schema-3 and schema-10 publication refused authored inputs that
    would be consumed by snapshot cleanup and preserved their bytes. With
    matching bytes behind a sidecar symlink, schema 3 published its own

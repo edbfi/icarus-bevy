@@ -880,6 +880,13 @@ data_row = ["AuthoredContainerInfo", "AuthoredLinkedItem"]
 "#;
 const LINK_PLAYER: &str = "AuthoredLinkPlayer";
 
+fn link_catalog() -> ContentCatalog {
+    ContentCatalog::parse(&format!(
+        "{LINK_CATALOG}[row_tables]\nD_ItemsStatic = ['AuthoredLinkedItem']\n"
+    ))
+    .unwrap()
+}
+
 fn struct_element(fields: &[Vec<u8>]) -> Vec<u8> {
     [fields.concat(), end()].concat()
 }
@@ -968,6 +975,14 @@ fn dynamic_link(value: i32) -> Vec<u8> {
     )
 }
 
+fn container_inventory(slots: &[Vec<u8>]) -> Vec<u8> {
+    struct_tag(
+        "InventorySaveData",
+        "InventorySaveData",
+        &struct_element(&[struct_array("Slots", "InventorySlotSaveData", slots)]),
+    )
+}
+
 #[test]
 fn character_container_links_cli_counts_a_position_and_preserves_paths() {
     let root = TempDir::new().unwrap();
@@ -975,17 +990,15 @@ fn character_container_links_cli_counts_a_position_and_preserves_paths() {
     let destination = root.path().join("world");
     let catalog = root.path().join("rows.toml");
     let sentinel = destination.join("sentinel");
-    let containers = [0, 1].map(|position| {
-        struct_element(&[
-            inventory_index(position),
-            tag(
-                "InventoryInfo",
-                "NameProperty",
-                &[0],
-                &fstring("AuthoredContainerInfo"),
-            ),
-        ])
-    });
+    let info = name_field("InventoryInfo", "AuthoredContainerInfo");
+    let slot = struct_element(&[
+        name_field("ItemStaticData", "AuthoredLinkedItem"),
+        int_tag("ItemOwnerLookupId", -1),
+    ]);
+    let containers = [
+        struct_element(&[inventory_index(0), info.clone()]),
+        struct_element(&[inventory_index(1), info, container_inventory(&[slot])]),
+    ];
     let manager = recorder_fields(
         CONTAINER_MANAGER,
         &[
@@ -1017,12 +1030,31 @@ fn character_container_links_cli_counts_a_position_and_preserves_paths() {
     assert!(dry.status.success());
     let blocked: Value = serde_json::from_slice(&dry.stdout).unwrap();
     assert_eq!(blocked["importable"], false);
-    assert_eq!(blocked["content"]["unmapped_references"], 2);
+    assert_eq!(blocked["content"]["unmapped_references"], 4);
+    let item_issues = |report: &Value| {
+        report["issues"]["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|issue| issue["field"] == "row.slot_item")
+            .map(|issue| issue["recorder_index"].as_u64().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(item_issues(&blocked), [0, 1]);
     assert_eq!(fatal["issues"], blocked["issues"]);
     assert!(!String::from_utf8_lossy(&refusal.stderr).contains("Authored"));
     assert!(!destination.exists());
 
-    let rows = format!("{LINK_CATALOG}[row_tables]\nD_InventoryInfo = ['AuthoredContainerInfo']\n");
+    let info_rows =
+        format!("{LINK_CATALOG}[row_tables]\nD_InventoryInfo = ['AuthoredContainerInfo']\n");
+    let rows_for = |name: &str| format!("{info_rows}D_ItemsStatic = ['{name}']\n");
+    fs::write(&catalog, rows_for("authoredlinkeditem")).unwrap();
+    let folded = command.output().unwrap();
+    assert!(folded.status.success());
+    let folded: Value = serde_json::from_slice(&folded.stdout).unwrap();
+    assert_eq!(folded["content"]["unmapped_references"], 1);
+    assert_eq!(item_issues(&folded), [1]);
+    let rows = rows_for("AuthoredLinkedItem");
     fs::write(&catalog, &rows).unwrap();
     for existing in [false, true] {
         if existing {
@@ -1063,6 +1095,96 @@ fn character_container_links_cli_counts_a_position_and_preserves_paths() {
             assert_eq!(fs::read_dir(&destination).unwrap().count(), 1);
         }
     }
+}
+
+#[test]
+fn slot_item_rows_reconcile_spelling_per_reader() {
+    let install = TempDir::new().unwrap();
+    let profile = row_profile();
+    publish_rows(
+        &install,
+        &profile,
+        &[("D_ItemsStatic.json", pak_writer::table_json(&["FOOD"]))],
+    )
+    .unwrap();
+    let catalog = ContentCatalog::parse("format = 1\n[row_tables]\nD_ItemsStatic = ['Food']\n")
+        .unwrap()
+        .with_installed_row_catalog(install.path(), &profile)
+        .unwrap();
+    let item = name_field("ItemStaticData", "Food");
+    let slot = struct_element(std::slice::from_ref(&item));
+    let character = character_with_inventories(
+        CHARACTER,
+        1,
+        character_inventories(std::slice::from_ref(&slot)),
+    );
+    let container = struct_element(&[container_inventory(&[slot])]);
+    let manager = recorder_fields(
+        CONTAINER_MANAGER,
+        &[
+            inventory_count(1),
+            saved_inventory_containers(CONTAINER_DATA, &[container]),
+        ],
+    );
+    let source = link_prospect(2, &[character, manager]);
+    let report = plan_import(source.as_slice(), &catalog).unwrap();
+    assert_eq!(report.content.unmapped_references, 1);
+    assert!(
+        report
+            .blockers
+            .contains(&ImportBlocker::ConflictingRecorderRowTables { references: 1 })
+    );
+    assert_eq!(report.issues.issues[0].recorder_index, Some(1));
+    assert_eq!(report.issues.issues[0].field, "row.slot_item");
+
+    let slots = [
+        end(),
+        struct_element(&[item.clone(), item]),
+        struct_element(&[indexed_tag(
+            "ItemStaticData",
+            "NameProperty",
+            1,
+            &[0],
+            &fstring("Food"),
+        )]),
+        struct_element(&[name_field("ItemStaticData", "")]),
+        struct_element(&[name_field("ItemStaticData", "None")]),
+        struct_element(&[tag("ItemStaticData", "StrProperty", &[0], &fstring("Food"))]),
+    ];
+    let source = link_prospect(
+        2,
+        &[character_with_inventories(
+            CHARACTER,
+            1,
+            character_inventories(&slots),
+        )],
+    );
+    let report = plan_import(source.as_slice(), &catalog).unwrap();
+    // Both duplicates, the nonzero index, the two explicit names and the
+    // mistyped string remain visible. The omitted name adds nothing.
+    assert_eq!(report.content.roles[&ContentRole::DataRow].references, 6);
+    assert_eq!(report.content.unmapped_references, 2);
+    assert!(
+        report
+            .blockers
+            .contains(&ImportBlocker::UnexpectedRecorderRowFieldTypes { fields: 3 })
+    );
+    assert_eq!(
+        report
+            .issues
+            .issues
+            .iter()
+            .map(|issue| issue.field)
+            .collect::<Vec<_>>(),
+        [
+            "character.inventories",
+            "row.slot_item",
+            "row.slot_item",
+            "row.slot_item",
+            "row.slot_item",
+            "row.slot_item"
+        ]
+    );
 }
 
 #[test]
@@ -1164,11 +1286,7 @@ fn character_container_links_distinguish_sparse_positions_and_explicit_no_link()
         let character = character_with_inventories(CHARACTER, 1, character_inventories(&items));
         let manager = container_recorder(CONTAINER_MANAGER, Some(i32::MAX), positions);
         let source = link_prospect(2, &[manager, character]);
-        let plan = plan_import(
-            source.as_slice(),
-            &ContentCatalog::parse(LINK_CATALOG).unwrap(),
-        )
-        .unwrap();
+        let plan = plan_import(source.as_slice(), &link_catalog()).unwrap();
         assert!(plan.importable, "{plan:?}");
         assert!(!plan.world_imported);
         assert_eq!(plan.character_container_links, Some(expected));
@@ -1188,7 +1306,7 @@ fn character_container_links_require_one_assessable_retained_manager() {
     let manager = container_recorder(CONTAINER_MANAGER, Some(2), &[Some(1)]);
     let invalid = container_recorder(CONTAINER_MANAGER, Some(2), &[Some(1), Some(1)]);
     let lookalike = container_recorder(ACTOR, Some(2), &[Some(1)]);
-    let catalog = ContentCatalog::parse(LINK_CATALOG).unwrap();
+    let catalog = link_catalog();
     for (managers, blockers) in [
         (vec![], vec![]),
         (vec![lookalike], vec![]),
@@ -1241,7 +1359,7 @@ fn character_container_links_skip_dropped_and_other_recorders() {
 fn character_inherited_fields_must_be_readable_before_import() {
     use icarus_bevy::prospect::saved_player_characters_from_payload;
 
-    let catalog = ContentCatalog::parse(LINK_CATALOG).unwrap();
+    let catalog = link_catalog();
     let check = |fields, expected: &[&str]| {
         let source = link_prospect(
             2,
@@ -1361,12 +1479,24 @@ fn character_container_links_count_unqualified_shapes_as_unknown() {
         struct_array("SavedInventories", "OtherInventoryData", &[end()]),
     );
     let source = link_prospect(2, &[unqualified_character, character, manager]);
-    let plan = plan_import(
-        source.as_slice(),
-        &ContentCatalog::parse(LINK_CATALOG).unwrap(),
-    )
-    .unwrap();
-    assert!(plan.importable, "{plan:?}");
+    let plan = plan_import(source.as_slice(), &link_catalog()).unwrap();
+    assert!(!plan.importable);
+    assert_eq!(
+        plan.blockers,
+        [ImportBlocker::UnexpectedRecorderRowFieldTypes { fields: 2 }]
+    );
+    assert_eq!(
+        plan.issues
+            .issues
+            .iter()
+            .map(|issue| (issue.recorder_index, issue.field))
+            .collect::<Vec<_>>(),
+        [(Some(0), "row.slot_item"), (Some(1), "row.slot_item")]
+    );
+    assert_eq!(
+        plan.content.roles[&ContentRole::DataRow].references,
+        items.len() + 1
+    );
     assert_eq!(
         plan.character_container_links,
         Some(ContainerLinkPlan {
@@ -3474,8 +3604,8 @@ fn cosmetic_item_rows_use_the_first_ascii_match_and_reject_the_native_sentinel()
         .collect();
     rows[sentinel - 1] = "LastAuthoredItem".into();
     rows[sentinel] = "SentinelAuthoredItem".into();
-    // The modifier table uses the full u16 range even when the item
-    // table reserves its last index.
+    // Modifiers and inventory slots use the full u16 range. Cosmetic
+    // overrides and food reserve the last index.
     let modifiers = serde_json::to_string(&rows).unwrap();
     for duplicate in [false, true] {
         if duplicate {
@@ -3486,23 +3616,32 @@ fn cosmetic_item_rows_use_the_first_ascii_match_and_reject_the_native_sentinel()
             serde_json::to_string(&rows).unwrap()
         ))
         .unwrap();
-        let source = link_prospect(
-            2,
-            &[character_with_fields(
-                CHARACTER,
-                1,
-                vec![
-                    cosmetic_overrides(
-                        "NameProperty",
-                        &["LASTAUTHOREDITEM", "SENTINELAUTHOREDITEM"],
-                    ),
-                    stomach(&[name_field("FoodRowName", "SENTINELAUTHOREDITEM")]),
-                    saved_modifiers(&[name_field("RowName", "SENTINELAUTHOREDITEM")]),
-                ],
-            )],
+        let slots = ["LastAuthoredItem", "SentinelAuthoredItem"]
+            .map(|name| struct_element(&[name_field("ItemStaticData", name)]));
+        let container = struct_element(&[container_inventory(&slots)]);
+        let manager = recorder_fields(
+            CONTAINER_MANAGER,
+            &[
+                inventory_count(1),
+                saved_inventory_containers(CONTAINER_DATA, &[container]),
+            ],
         );
+        let character = character_with_fields(
+            CHARACTER,
+            1,
+            vec![
+                cosmetic_overrides(
+                    "NameProperty",
+                    &["LASTAUTHOREDITEM", "SENTINELAUTHOREDITEM"],
+                ),
+                stomach(&[name_field("FoodRowName", "SENTINELAUTHOREDITEM")]),
+                saved_modifiers(&[name_field("RowName", "SENTINELAUTHOREDITEM")]),
+                character_inventories(&slots),
+            ],
+        );
+        let source = link_prospect(2, &[character, manager]);
         let plan = plan_import(source.as_slice(), &catalog).unwrap();
-        assert_eq!(plan.content.roles[&ContentRole::DataRow].references, 4);
+        assert_eq!(plan.content.roles[&ContentRole::DataRow].references, 8);
         assert_eq!(
             plan.content.unmapped_references,
             2 * usize::from(!duplicate)
