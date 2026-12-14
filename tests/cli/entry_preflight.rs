@@ -8,6 +8,7 @@ use icarus_bevy::{
     gameplay_profile::{FreshPlayerValues, fresh_player_profile},
     native_hosting::HostingConfig,
     network,
+    spawn_placement::SpawnPoint,
 };
 use serde_json::{Value, json};
 
@@ -196,25 +197,38 @@ fn entry_preflight_cli_checks_catalog_only_host_without_opening_state_or_listene
         output
     };
 
-    let success = check(&config);
-    assert!(
-        success.status.success(),
-        "{}",
-        String::from_utf8_lossy(&success.stderr)
-    );
-    let report: Value = serde_json::from_slice(&success.stdout).unwrap();
-    assert_eq!(
-        report,
-        json!({
-            "event": "entry_preflight",
-            "release_build_id": release.pin.build_id,
-            "catalog_source": "installed_rows",
-            "hosting": true,
-            "player_persistence": false,
-            "icarus_compatible": false,
-            "gameplay_ready": false,
-        })
-    );
+    // Distinguish the default, one trial point and round-robin placement
+    // without printing any coordinates.
+    let point = |z| SpawnPoint {
+        x: 12345.0,
+        y: -6789.0,
+        z,
+        yaw: None,
+    };
+    let mut placed = config.clone();
+    for points in [vec![], vec![point(150.0)], vec![point(150.0), point(300.0)]] {
+        placed.network.spawn.points = points;
+        let success = check(&placed);
+        assert!(
+            success.status.success(),
+            "{}",
+            String::from_utf8_lossy(&success.stderr)
+        );
+        let report: Value = serde_json::from_slice(&success.stdout).unwrap();
+        assert_eq!(
+            report,
+            json!({
+                "event": "entry_preflight",
+                "release_build_id": release.pin.build_id,
+                "catalog_source": "installed_rows",
+                "hosting": true,
+                "spawn_points": placed.network.spawn.points.len(),
+                "player_persistence": false,
+                "icarus_compatible": false,
+                "gameplay_ready": false,
+            })
+        );
+    }
     assert_eq!(fs::read(&receipt_path).unwrap(), initial_receipt);
 
     // The recipe omits the prospect table. A matching row in a configured
