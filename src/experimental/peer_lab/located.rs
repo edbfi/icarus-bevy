@@ -91,7 +91,7 @@ pub struct CheckpointRelocationCounts {
     /// relocation up).
     pub correction_errors: u64,
     /// A client move within [`RELOCATION_TOLERANCE_CM`] of the target
-    /// arrived after a correction.
+    /// arrived after a correction and before the relocation deadline.
     pub applied: u64,
     /// Given up (attempts, time or an error); also counted in
     /// `checkpoint_locations_unapplied`.
@@ -129,6 +129,11 @@ impl Relocation {
         }
     }
 
+    /// Receive runs before the retry pass. Both must enforce the same deadline.
+    fn expired(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.since) >= RELOCATION_TIMEOUT
+    }
+
     /// Whether a frozen-movement release due at `due_at` is still held.
     fn holds_release(due_at: Option<Instant>, now: Instant) -> bool {
         due_at.is_some_and(|due| now < due + RELOCATION_RELEASE_HOLD)
@@ -142,12 +147,11 @@ pub(super) fn release_held(entry: &PeerEntry, now: Instant) -> bool {
         && Relocation::holds_release(entry.frozen_release.due_at, now)
 }
 
-/// A world move (no base, a movement mode) received while a relocation is
-/// pending: it applies the relocation when a correction has been sent and the
-/// move lies within [`RELOCATION_TOLERANCE_CM`] of the target (and passes the
-/// world checks); that client-reported location becomes the session location,
-/// from which F-1128's bounds resume. Otherwise it is neither stored nor
-/// speed-checked: the jump to the target must not be refused.
+/// A world move can apply a pending relocation after a correction is sent
+/// and before the deadline. The reported location must pass the world checks
+/// and be within [`RELOCATION_TOLERANCE_CM`] of the target. F-1128's bounds
+/// resume from that location. Other pending moves are held without storing
+/// them or checking the speed of the jump to the target.
 pub(super) fn relocating_move(
     state: &mut PawnMoves,
     stats: &mut PeerLabStats,
@@ -164,6 +168,7 @@ pub(super) fn relocating_move(
         .sum::<f64>()
         .sqrt();
     if relocation.sent > 0
+        && !relocation.expired(now)
         && check_move_location(None, location, now).is_ok()
         && distance <= RELOCATION_TOLERANCE_CM
     {
@@ -582,7 +587,7 @@ impl PeerLab {
             let Some(relocation) = moves.relocation else {
                 continue;
             };
-            if now.saturating_duration_since(relocation.since) >= RELOCATION_TIMEOUT {
+            if relocation.expired(now) {
                 exhausted.push(*address);
                 continue;
             }
