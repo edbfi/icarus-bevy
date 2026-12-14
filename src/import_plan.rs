@@ -464,6 +464,8 @@ pub enum ImportBlocker {
     ConflictingRecorderRowTables { references: usize },
     /// Present scoped recorder row fields with unexpected name or array framing.
     UnexpectedRecorderRowFieldTypes { fields: usize },
+    /// Present fixed character fields that the native restore reader cannot read.
+    UnexpectedCharacterFieldTypes { fields: usize },
     /// Present actor variable identities that could not be read as names.
     UnexpectedClassVariableFieldTypes { fields: usize },
     /// Actor transforms with a non-finite component.
@@ -498,6 +500,7 @@ pub enum ImportIssueCategory {
     UnmappedContent,
     ConflictingRecorderRowTable,
     UnexpectedRecorderRowFieldType,
+    UnexpectedCharacterFieldType,
     UnexpectedClassVariableFieldType,
     UnexpectedBaseFieldType,
     NonFiniteTransform,
@@ -851,6 +854,7 @@ pub fn plan_decoded_import(
     let mut issues = IssueCollector::default();
     let mut conflicting_recorder_rows = 0;
     let mut unexpected_recorder_row_types = 0;
+    let mut unexpected_character_types = 0;
     let mut unexpected_class_variable_types = 0;
     let map = staged_import.prospect_map_name.clone();
     let bindings = catalog
@@ -1023,6 +1027,10 @@ pub fn plan_decoded_import(
             &mut issues,
             recorder_index,
         );
+        if row_scope == Some(RecorderRowScope::Character) {
+            unexpected_character_types +=
+                character_fields(&typed.tree, &mut issues, recorder_index);
+        }
         if defaults.is_actor_recorder {
             plan.actors.actor_recorders += 1;
             if defaults.b_record_actor_transform == Some(true) {
@@ -1171,6 +1179,12 @@ pub fn plan_decoded_import(
                 fields: unexpected_recorder_row_types,
             });
     }
+    if unexpected_character_types > 0 {
+        plan.blockers
+            .push(ImportBlocker::UnexpectedCharacterFieldTypes {
+                fields: unexpected_character_types,
+            });
+    }
     if unexpected_class_variable_types > 0 {
         plan.blockers
             .push(ImportBlocker::UnexpectedClassVariableFieldTypes {
@@ -1289,6 +1303,52 @@ fn owner_resolution(decision: &StagedRecorderDecision) -> &'static str {
         OwnerResolvePolicy::FindOrRespawn => "find_or_respawn",
         OwnerResolvePolicy::ManuallyResolved => "manually_resolved",
     }
+}
+
+/// Fixed fields read by `read_saved_player_character` and
+/// `read_saved_player_state_field`. Omitted fields keep their defaults.
+fn character_fields(tree: &TypedTree, issues: &mut IssueCollector, index: usize) -> usize {
+    fn pose(value: &Value, kind: &str) -> bool {
+        matches!(value, Value::FixedStruct { type_name, value }
+            if is_name(type_name, kind) && value.floats::<3>().is_some())
+    }
+
+    let mut invalid = 0;
+    let mut check = |name, field, accepts: fn(&Value) -> bool| {
+        if let Some(property) = tree.get(name)
+            && !accepts(&property.value)
+        {
+            invalid += 1;
+            issues.push(
+                Some(index),
+                field,
+                ImportIssueCategory::UnexpectedCharacterFieldType,
+            );
+        }
+    };
+    check("Location", "character.location", |value| {
+        pose(value, "Vector")
+    });
+    check("Rotation", "character.rotation", |value| {
+        pose(value, "Rotator")
+    });
+    let flag = |value: &Value| matches!(value, Value::Scalar(Scalar::Bool(_)));
+    check("bIsAlive", "character.is_alive", flag);
+    check("HasGrantedLoadout", "character.has_granted_loadout", flag);
+    for (name, field) in [
+        ("Health", "character.health"),
+        ("FoodLevel", "character.food"),
+        ("WaterLevel", "character.water"),
+        ("OxygenLevel", "character.oxygen"),
+        ("RadiationLevel", "character.radiation"),
+        ("RespawnCount", "character.respawn_count"),
+        ("IcarusActorGUID", "character.actor_guid"),
+    ] {
+        check(name, field, |value| {
+            matches!(value, Value::Scalar(Scalar::Int(_)))
+        });
+    }
+    invalid
 }
 
 fn base_fields(
