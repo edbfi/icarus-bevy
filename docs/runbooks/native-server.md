@@ -425,11 +425,12 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   generic `data_row` lookup. Format-1 `ProspectMapName` uses
   `unclassified`. Scoped recorder fields use their own ordered tables,
   `D_Quests` for quest names, `D_FactionMissions` for faction mission names,
-  `D_InventoryInfo` for C016 container inventory names and `D_ItemsStatic`
-  for C026 cosmetic armour overrides and saved food. Include an authored
+  `D_InventoryInfo` for C016 container inventory names, `D_ItemsStatic`
+  for C026 cosmetic armour overrides and saved food, and `D_ModifierStates`
+  for C026 saved modifiers. Include an authored
   `[row_tables]` list when a scoped table is absent from the install. When
   both sources declare a table, the lists must agree in order under its
-  lookup rule. Quests and item rows fold ASCII case. Faction missions
+  lookup rule. Quests, items and modifiers fold ASCII case. Faction missions
   and inventory names match case exactly. A disagreement blocks references
   to that table.
   Each saved container can supply one inventory name as an index-zero
@@ -447,10 +448,16 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   food name adds no reference. A malformed list or food field blocks the
   plan. Look for `row.stomach_food` at the character's original recorder
   index. Each entry can also supply one index-zero modifier name as a
-  `NameProperty`. Modifier names use generic `data_row` lookup. Invalid
+  `NameProperty`. Stomach modifier names use generic `data_row` lookup. Invalid
   modifier fields block the plan under `row.stomach_modifier`. Other fields
   in an entry block it under `row.stomach_entry`. The report still counts
   readable generic references in rejected entries.
+  In the character's separate `Modifiers` list, each entry can supply one
+  index-zero `RowName` as a `NameProperty`. The first matching modifier row
+  must fit a 16-bit unsigned index. An omitted name adds no reference.
+  An explicit empty name fails lookup and a literal `None` needs a matching
+  row. Look for `row.modifier_state` at the original character index.
+  This checks row identity only. Modifier effects remain unverified.
   For C026 characters the planner also checks the types of saved position,
   rotation, survival levels, health, respawn count, actor ID and the alive
   and loadout flags. Position requires a vector and rotation requires a

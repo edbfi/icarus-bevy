@@ -9,7 +9,8 @@ use crate::data_pak::MAX_TABLE_ROWS;
 use crate::experimental::rep_layout::ICARUS_ROW_HANDLE_NONE;
 use crate::experimental::tagged::is_name;
 use crate::network::{
-    FACTION_MISSIONS_TABLE, INVENTORY_INFO_TABLE, ITEMS_STATIC_TABLE, QUESTS_TABLE,
+    FACTION_MISSIONS_TABLE, INVENTORY_INFO_TABLE, ITEMS_STATIC_TABLE, MODIFIER_STATES_TABLE,
+    QUESTS_TABLE,
 };
 
 use super::{MAX_CATALOG_REFERENCE_UNITS, ascii_lower_unit, fold_case};
@@ -25,6 +26,8 @@ pub(super) struct RecorderRowTablesFile {
     items_static: Option<Vec<String>>,
     #[serde(rename = "D_InventoryInfo")]
     inventory_info: Option<Vec<String>>,
+    #[serde(rename = "D_ModifierStates")]
+    modifier_states: Option<Vec<String>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -33,6 +36,7 @@ pub(super) enum RecorderRowTable {
     FactionMissions,
     ItemsStatic,
     InventoryInfo,
+    ModifierStates,
 }
 
 /// The recorder or direct array element that owns a table-specific reference.
@@ -43,6 +47,7 @@ pub(super) enum RecorderRowScope {
     Character,
     InventoryInfo,
     StomachEntry,
+    Modifier,
 }
 
 impl RecorderRowScope {
@@ -63,6 +68,7 @@ impl RecorderRowScope {
             Self::FactionMission => RecorderRowTable::FactionMissions,
             Self::Character | Self::StomachEntry => RecorderRowTable::ItemsStatic,
             Self::InventoryInfo => RecorderRowTable::InventoryInfo,
+            Self::Modifier => RecorderRowTable::ModifierStates,
         }
     }
 
@@ -73,6 +79,7 @@ impl RecorderRowScope {
             Self::Character => "CosmeticArmourOverrides",
             Self::InventoryInfo => "InventoryInfo",
             Self::StomachEntry => "FoodRowName",
+            Self::Modifier => "RowName",
         }
     }
 
@@ -83,6 +90,7 @@ impl RecorderRowScope {
             Self::Character => "row.cosmetic_armour_overrides",
             Self::InventoryInfo => "row.inventory_info",
             Self::StomachEntry => "row.stomach_food",
+            Self::Modifier => "row.modifier_state",
         }
     }
 }
@@ -94,6 +102,7 @@ impl RecorderRowTable {
             FACTION_MISSIONS_TABLE => Some(Self::FactionMissions),
             ITEMS_STATIC_TABLE => Some(Self::ItemsStatic),
             INVENTORY_INFO_TABLE => Some(Self::InventoryInfo),
+            MODIFIER_STATES_TABLE => Some(Self::ModifierStates),
             _ => None,
         }
     }
@@ -104,19 +113,20 @@ impl RecorderRowTable {
             Self::FactionMissions => FACTION_MISSIONS_TABLE,
             Self::ItemsStatic => ITEMS_STATIC_TABLE,
             Self::InventoryInfo => INVENTORY_INFO_TABLE,
+            Self::ModifierStates => MODIFIER_STATES_TABLE,
         }
     }
 
     fn row_key(self, name: &[u16]) -> Vec<u16> {
         match self {
-            Self::Quests | Self::ItemsStatic => fold_case(name),
+            Self::Quests | Self::ItemsStatic | Self::ModifierStates => fold_case(name),
             Self::FactionMissions | Self::InventoryInfo => name.to_vec(),
         }
     }
 
     fn same_row_name(self, left: &[u16], right: &[u16]) -> bool {
         match self {
-            Self::Quests | Self::ItemsStatic => left
+            Self::Quests | Self::ItemsStatic | Self::ModifierStates => left
                 .iter()
                 .copied()
                 .map(ascii_lower_unit)
@@ -128,6 +138,8 @@ impl RecorderRowTable {
     fn index_fits(self, index: usize) -> bool {
         match self {
             Self::Quests | Self::ItemsStatic => index < usize::from(ICARUS_ROW_HANDLE_NONE),
+            // modifier_restore_tables keeps the full u16 index.
+            Self::ModifierStates => u16::try_from(index).is_ok(),
             Self::FactionMissions | Self::InventoryInfo => u8::try_from(index).is_ok(),
         }
     }
@@ -170,6 +182,7 @@ impl RecorderRows {
             (RecorderRowTable::FactionMissions, tables.faction_missions),
             (RecorderRowTable::ItemsStatic, tables.items_static),
             (RecorderRowTable::InventoryInfo, tables.inventory_info),
+            (RecorderRowTable::ModifierStates, tables.modifier_states),
         ] {
             let Some(names) = names else { continue };
             let table_name = table.name();
@@ -240,12 +253,14 @@ impl RecorderRows {
             RecorderRowTable::FactionMissions => {
                 String::from_utf16_lossy(name).encode_utf16().collect()
             }
-            // Match the native pawn restore lookup. Historical restore
-            // evidence is scoped to 3.0.32 (F-1063).
-            RecorderRowTable::ItemsStatic => String::from_utf16_lossy(name)
-                .encode_utf16()
-                .map(ascii_lower_unit)
-                .collect(),
+            // Pawn and modifier restore fold ASCII after lossy conversion.
+            // Historical restore evidence is scoped to 3.0.32 (F-1063, F-980).
+            RecorderRowTable::ItemsStatic | RecorderRowTable::ModifierStates => {
+                String::from_utf16_lossy(name)
+                    .encode_utf16()
+                    .map(ascii_lower_unit)
+                    .collect()
+            }
         };
         Ok(rows
             .first_indices
