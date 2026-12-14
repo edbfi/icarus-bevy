@@ -457,7 +457,13 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   a literal `None` needs a matching row. Look for `row.slot_item` at the
   original recorder index. Malformed inventory or slot headers block
   import. The report still counts readable references and unknown links.
-  Placement, item effects and full restoration remain open.
+  Within each saved C016 container, item locations must be distinct and
+  in the native range 0 through 1,023. An omitted location means slot zero.
+  Look for `container.item_locations` once per affected manager under
+  `invalid_container_item_locations`. Character inventories can queue items
+  for automatic placement, so this check applies only to containers.
+  Row identities alone cannot establish a particular inventory's capacity.
+  Actual placement, item effects and full restoration remain open.
   Cosmetic armour overrides require `ArrayProperty<NameProperty>`. The
   planner checks each entry for a first matching item row at index 0 through
   65,534. An empty array contributes zero references. An empty name is
