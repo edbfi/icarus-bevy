@@ -3069,6 +3069,47 @@ fn saved_food_rows_require_a_direct_index_zero_name() {
         assert_eq!(report.issues.issues[0].field, "row.stomach_food");
     }
     let modifier = name_field("ModifierName", "Other");
+    let entries = |elements: &[Vec<u8>]| {
+        plan(struct_array(
+            "StomachContents",
+            "StomachContentSaveData",
+            elements,
+        ))
+    };
+    let valid = struct_element(&[food("Meal"), modifier.clone()]);
+    assert!(entries(&[valid.clone(), valid]).importable);
+    let report = entries(&[
+        struct_element(&[modifier.clone(), modifier.clone()]),
+        struct_element(&[indexed_tag(
+            "ModifierName",
+            "NameProperty",
+            1,
+            &[0],
+            &fstring("Other"),
+        )]),
+        struct_element(&[int_tag("ModifierName", 1)]),
+        struct_element(&[int_tag("PrivateUnknown", 1)]),
+    ]);
+    assert_eq!(
+        report.blockers,
+        [ImportBlocker::UnexpectedRecorderRowFieldTypes { fields: 4 }]
+    );
+    assert_eq!(report.content.roles[&ContentRole::DataRow].references, 3);
+    let issues = &report.issues.issues[..4];
+    for (issue, field) in issues.iter().zip([
+        "row.stomach_modifier",
+        "row.stomach_modifier",
+        "row.stomach_modifier",
+        "row.stomach_entry",
+    ]) {
+        assert_eq!(issue.recorder_index, Some(1));
+        assert_eq!(
+            issue.category,
+            ImportIssueCategory::UnexpectedRecorderRowFieldType
+        );
+        assert_eq!(issue.field, field);
+    }
+
     let shared = indexed_tag(
         "StomachContents",
         "StructProperty",

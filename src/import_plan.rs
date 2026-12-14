@@ -57,6 +57,7 @@ const ACTOR_TRANSFORM: &str = "ActorTransform";
 const CONTAINER_MANAGER: &str = "/Script/Icarus.IcarusContainerManagerRecorderComponent";
 const STOMACH_CONTENTS: &str = "StomachContents";
 const STOMACH_ENTRY: &str = "StomachContentSaveData";
+const STOMACH_MODIFIER: &str = "ModifierName";
 /// `UActorStateRecorderComponent::ObjectFName` (recorder `+0x148`): the
 /// owner's object name at record time (F-897).
 const OBJECT_NAME: &str = "ObjectFName";
@@ -95,7 +96,7 @@ const READ_FIELD_ROLES: [(&str, Option<&str>, ContentRole); 15] = [
     // lineages and genetic values, quests, faction missions, dynamic
     // mission prospects, prebuilt structures and session flags.
     ("Seed", Some("CultivationSaveData"), ContentRole::DataRow),
-    ("ModifierName", Some(STOMACH_ENTRY), ContentRole::DataRow),
+    (STOMACH_MODIFIER, Some(STOMACH_ENTRY), ContentRole::DataRow),
     ("Lineage", None, ContentRole::DataRow),
     (
         "GeneticValueName",
@@ -1408,6 +1409,15 @@ struct References {
     )>,
 }
 
+/// Nested row fields must occur at most once per entry, at index zero.
+fn first_at_index_zero(property: &TypedProperty, seen: &mut bool) -> bool {
+    let first = !*seen;
+    *seen = true;
+    first
+        && read_framed_header(&property.header, TagProfile::MemoryArchive522)
+            .is_ok_and(|header| header.index == 0)
+}
+
 impl References {
     /// Walk `tree`: a recorder's top level (`within` is `None`) or a struct
     /// of type `within` (empty when unknown).
@@ -1418,6 +1428,7 @@ impl References {
         row_scope: Option<RecorderRowScope>,
     ) {
         let mut seen_row = false;
+        let mut seen_modifier = false;
         for property in &tree.properties {
             // Only direct entries in the manager's saved list carry these
             // inventory identities (F-651, F-866). Keep unrelated fields generic.
@@ -1453,19 +1464,23 @@ impl References {
             }
             if let Some(scope) = row_scope.filter(|scope| is_name(&property.name, scope.field())) {
                 // Staging already checks uniqueness and index zero at the top level.
-                if within.is_some() {
-                    let duplicate = seen_row;
-                    seen_row = true;
-                    if duplicate
-                        || !read_framed_header(&property.header, TagProfile::MemoryArchive522)
-                            .is_ok_and(|header| header.index == 0)
-                    {
-                        self.unexpected_row_fields.push(scope.diagnostic_field());
-                        continue;
-                    }
+                if within.is_some() && !first_at_index_zero(property, &mut seen_row) {
+                    self.unexpected_row_fields.push(scope.diagnostic_field());
+                    continue;
                 }
                 self.recorder_row(scope, &property.value);
                 continue;
+            }
+            // Apart from food, parse_stomach_contents accepts only a modifier.
+            // Keep walking readable references even when the entry is invalid.
+            if row_scope == Some(RecorderRowScope::StomachEntry) {
+                if !is_name(&property.name, STOMACH_MODIFIER) {
+                    self.unexpected_row_fields.push("row.stomach_entry");
+                } else if !first_at_index_zero(property, &mut seen_modifier)
+                    || !matches!(&property.value, Value::Scalar(Scalar::Name(units)) if units.len() < MAX_HEADER_STRING_UNITS)
+                {
+                    self.unexpected_row_fields.push("row.stomach_modifier");
+                }
             }
             let role = ContentRole::of(&property.name, within);
             let field = role.diagnostic_field();
