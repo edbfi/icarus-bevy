@@ -92,10 +92,20 @@ In priority order.
 1. Data F-828/F-829/F-831/F-832/F-993 and saved rows F-861/F-866.
    REL-3.1.0 pins public server build 27305548 and identifies client build
    27305688 from public branch metadata (M-2063, M-2064, M-2065).
-   Rebuild installed catalogs for this pin. The tag dictionary and three
-   row widths changed (F-1419, F-1420). The selected class identities
-   remain stable (F-1421, F-1422). Verify native entry with current rows
-   before a matched stock-client trial (U-038).
+   The tag dictionary and three row widths changed (F-1419, F-1420).
+   The selected class identities remain stable (F-1421, F-1422).
+   For the offline entry case, the native publisher rebuilt the row catalog
+   from a verified copy of build 27305548. In an isolated filesystem and
+   network namespace without the package or checkout, the generator reproduced
+   the fresh-player recipe and all five movement row positions. Hosted
+   preflight used the Olympus map and prospect selected for 3.0.39 and
+   passed without an explicit spawn. A stale receipt and a missing prospect
+   each failed input validation (F-1426). In a separate case, the native
+   installer fetched the public data package for build 27305548 from Steam
+   and produced a byte-identical catalog. With only the new receipt and
+   catalog staged, the recipe and preflight output matched the offline case
+   (F-1427). Neither case launched a server or connected a client.
+   Verify placement before a matched stock-client trial (U-038).
    On the previous 3.0.39 profile, native startup verifies the installed row catalog and refuses stale receipts before opening a listener (F-1334, authored fixtures). With the source pak removed, the projected catalog produced the same fresh-pawn payload and the sole authored peer acknowledged its player record (F-1337, F-1338). Empty clocks F-1271/F-1272; native opt-in pause F-1286 (off by default, 3.0.37 behaviour unobserved). Crop key comparison F-1274; gameplay fidelity open. No client dependency or packaged values.
    After both authored pak paths were removed, the fresh-player profile
    generator reproduced the complete recipe bytes and all five movement stat
