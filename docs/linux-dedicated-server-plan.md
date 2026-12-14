@@ -265,6 +265,11 @@ In priority order.
    override to resolve in the ordered item table. Two repeated overrides that
    the baseline accepted through a flat catalog both blocked import when the
    matching row belonged to an unrelated table (N-045, F-1391).
+   On an authored C016 input, the dry run and refused write reported two
+   container names covered only by a flat catalog. The ordered inventory
+   table resolved both. A separate fixture accepted row 255 and rejected
+   row 256, a case mismatch and a match in an unrelated table. Omitted
+   names still need restore qualification (N-062, F-1432).
    Native schema-3 and schema-10 publication refused authored inputs that
    would be consumed by snapshot cleanup and preserved their bytes. With
    matching bytes behind a sidecar symlink, schema 3 published its own
