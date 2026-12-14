@@ -19,9 +19,9 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
 use crate::experimental::prospect_info::{
-    INVENTORY_CONTAINER_TYPE, INVENTORY_CONTAINERS, saved_actor_inventories, saved_actor_modifiers,
-    saved_container_items, saved_container_positions, saved_container_wants_tick,
-    saved_inventory_containers, saved_struct_array,
+    INVENTORY_CONTAINER_TYPE, INVENTORY_CONTAINERS, SavedQuestManager, saved_actor_inventories,
+    saved_actor_modifiers, saved_container_items, saved_container_positions,
+    saved_container_wants_tick, saved_inventory_containers, saved_struct_array,
 };
 use crate::experimental::recorders::{
     StagedProspectSaveState, StagedRecorderDecision, StagedRootEnumField, recorder_class_label,
@@ -488,6 +488,8 @@ pub enum ImportBlocker {
     InvalidContainerItemLocations { recorders: usize },
     /// Retained quest actors without a unique positive integer GUID.
     InvalidQuestActorGuids { recorders: usize },
+    /// Retained quest managers that are repeated, unreadable or cannot link their initial actor.
+    InvalidQuestManagers { recorders: usize },
     /// Present actor variable identities that could not be read as names.
     UnexpectedClassVariableFieldTypes { fields: usize },
     /// Actor transforms with a non-finite component.
@@ -526,6 +528,7 @@ pub enum ImportIssueCategory {
     UnexpectedContainerFieldType,
     InvalidContainerItemLocation,
     InvalidQuestActorGuid,
+    InvalidQuestManager,
     UnexpectedClassVariableFieldType,
     UnexpectedBaseFieldType,
     NonFiniteTransform,
@@ -979,6 +982,7 @@ pub fn plan_decoded_import(
     let mut invalid_container_recorders = 0;
     let mut container_topology = None;
     let mut quest_guids = BTreeMap::new();
+    let mut quest_managers = Vec::new();
     let mut invalid_quests = BTreeSet::new();
     for (recorder_index, recorder) in candidate.recorders().iter().enumerate() {
         let decision = recorder.decision();
@@ -1008,6 +1012,9 @@ pub fn plan_decoded_import(
         }
         let is_container_manager = is_name(recorder.class_units(), CONTAINER_MANAGER);
         container_recorders += usize::from(is_container_manager);
+        if row_scope == Some(RecorderRowScope::FactionMission) {
+            quest_managers.push(recorder_index);
+        }
         // Optional typing failures remain report blockers, not decode errors.
         let Some((typed, summary)) = recorder.typing().lossless() else {
             plan.recorders.untyped += 1;
@@ -1256,6 +1263,19 @@ pub fn plan_decoded_import(
             );
         }
     }
+    if let Some(field) = quest_manager_failure(
+        candidate,
+        &quest_managers,
+        &quest_guids,
+        plan.classes.get("C019").map_or(0, |class| class.retained),
+    ) {
+        plan.blockers.push(ImportBlocker::InvalidQuestManagers {
+            recorders: quest_managers.len(),
+        });
+        for index in quest_managers {
+            issues.push(Some(index), field, ImportIssueCategory::InvalidQuestManager);
+        }
+    }
     if unexpected_class_variable_types > 0 {
         plan.blockers
             .push(ImportBlocker::UnexpectedClassVariableFieldTypes {
@@ -1373,6 +1393,51 @@ fn owner_resolution(decision: &StagedRecorderDecision) -> &'static str {
         OwnerResolvePolicy::RespawnOnly => "respawn_only",
         OwnerResolvePolicy::FindOrRespawn => "find_or_respawn",
         OwnerResolvePolicy::ManuallyResolved => "manually_resolved",
+    }
+}
+
+// Apply the native decoder's single-manager rule to retained recorders.
+// Stitching checks the initial link only when there are saved quests (F-934).
+fn quest_manager_failure(
+    candidate: &DecodedImportCandidate,
+    managers: &[usize],
+    quests: &BTreeMap<i32, usize>,
+    retained_quests: usize,
+) -> Option<&'static str> {
+    let index = match managers {
+        [] => return None,
+        [index] => *index,
+        _ => return Some("quest.manager"),
+    };
+    let (typed, _) = candidate.recorders()[index].typing().lossless()?;
+    // The row walk already reports a mistyped faction mission.
+    if let Some(property) = typed.tree.get("FactionMissionName")
+        && !matches!(property.value, Value::Scalar(Scalar::Name(_)))
+    {
+        return None;
+    }
+    let Ok(manager) = SavedQuestManager::from_tree(&typed.tree) else {
+        return Some("quest.manager_state");
+    };
+    let uid = manager.initial_quest?;
+    // With no quests there is no target to validate. Ambiguous or unreadable
+    // identities have their own blockers and prevent a reliable link diagnosis.
+    if quests.is_empty() || quests.len() != retained_quests {
+        return None;
+    }
+    let Some(&target) = quests.get(&uid) else {
+        return Some("quest.initial_actor");
+    };
+    if manager.initial_quest_class.is_empty() {
+        return None;
+    }
+    let (actor, _) = candidate.recorders()[target].typing().lossless()?;
+    match actor.tree.get(ACTOR_CLASS).map(|p| &p.value) {
+        None => Some("quest.initial_actor"),
+        Some(Value::Scalar(Scalar::Name(class))) => {
+            (*class != manager.initial_quest_class).then_some("quest.initial_actor")
+        }
+        _ => None, // Already reported as base.actor_class.
     }
 }
 

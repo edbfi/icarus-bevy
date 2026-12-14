@@ -438,7 +438,17 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   of type `IntProperty`, unique among those actors. The
   `invalid_quest_actor_guids` blocker counts affected recorders, including
   every actor sharing an ID. Look for `quest.actor_guid` at the original
-  recorder indices. This check leaves quest links and restoration unverified.
+  recorder indices. The planner checks retained recorders only.
+  `invalid_quest_managers` counts every C018 manager when more than one
+  remains (`quest.manager`), or one for a single manager with unreadable
+  state (`quest.manager_state`) or an invalid link (`quest.initial_actor`).
+  A mistyped faction mission takes precedence and reports only its row
+  diagnostic for that check. With saved quests and all quest IDs resolved,
+  a positive initial ID must name a saved quest. Native stitching compares
+  any nonempty class exactly.
+  A missing or nonpositive ID means no link. With no saved quests, the
+  planner accepts a stale link. Native stitching clears it when `D_Quests`
+  is loaded. Other quest links and restoration remain unverified.
   Each saved container needs one index-zero `InventoryInfo` of type
   `NameProperty`, even when it holds no items. An unoccupied position
   has no saved element. A missing name blocks import without adding a

@@ -4100,6 +4100,93 @@ fn recorder_rows_duplicate_or_indexed_tags_fail_during_staging() {
 }
 
 #[test]
+fn quest_manager_must_be_unique_and_link_to_a_saved_quest() {
+    let catalog = ContentCatalog::parse(
+        "format = 1\n[references]\nactor_class = ['QuestClass']\n[row_tables]\nD_FactionMissions = ['Mission']\n",
+    )
+    .unwrap();
+    let actor = || {
+        recorder_with_fields(
+            QUEST,
+            &[
+                int_tag("IcarusActorGUID", 7),
+                name_field("ActorClassName", "QuestClass"),
+            ],
+        )
+    };
+    let manager = |id, class: &str| {
+        let initial = struct_element(&[
+            int_tag("RelevantActorIcarusUID", id),
+            tag("QuestActorName", "StrProperty", &[0], &fstring(class)),
+        ]);
+        recorder_with_fields(
+            QUEST_MANAGER,
+            &[
+                name_field("FactionMissionName", "Mission"),
+                struct_tag("InitialQuestRecord", "InitialQuestRecord", &initial),
+            ],
+        )
+    };
+    let plan = |items: &[Vec<u8>]| plan_import(envelope(2, items).as_slice(), &catalog).unwrap();
+    // With no saved quests, stitching clears a stale link.
+    assert!(plan(&[manager(9, "OldClass")]).importable);
+    for (id, class) in [(7, "QuestClass"), (7, ""), (0, "Other"), (-1, "Other")] {
+        assert!(plan(&[manager(id, class), actor()]).importable);
+    }
+    let dropped = || recorder_with_fields(NO_RECORDER, &[]);
+    for (recorders, field, indices) in [
+        (
+            vec![dropped(), manager(8, ""), actor()],
+            "quest.initial_actor",
+            vec![1],
+        ),
+        (
+            vec![dropped(), actor(), manager(7, "questclass")],
+            "quest.initial_actor",
+            vec![2],
+        ),
+        (
+            vec![dropped(), manager(7, ""), actor(), manager(7, "")],
+            "quest.manager",
+            vec![1, 3],
+        ),
+        (
+            vec![
+                dropped(),
+                recorder_with_fields(
+                    QUEST_MANAGER,
+                    &[
+                        name_field("FactionMissionName", "Mission"),
+                        int_tag("InitialQuestRecord", 7),
+                    ],
+                ),
+            ],
+            "quest.manager_state",
+            vec![1],
+        ),
+    ] {
+        let report = plan(&recorders);
+        assert!(!report.importable);
+        assert_eq!(
+            report.content.roles[&ContentRole::DataRow].references,
+            indices.len()
+        );
+        assert_eq!(report.content.unmapped_references, 0);
+        assert_eq!(
+            serde_json::to_value(&report.blockers).unwrap(),
+            json!([{"blocker":"invalid_quest_managers","recorders":indices.len()}])
+        );
+        let failures = report
+            .issues
+            .issues
+            .iter()
+            .filter(|issue| issue.category == ImportIssueCategory::InvalidQuestManager)
+            .map(|issue| (issue.recorder_index, issue.field));
+        assert!(failures.eq(indices.into_iter().map(|index| (Some(index), field))));
+    }
+}
+
+#[test]
 fn recorder_rows_apply_first_match_and_native_index_bounds() {
     use icarus_bevy::experimental::rep_layout::ICARUS_ROW_HANDLE_NONE;
 
