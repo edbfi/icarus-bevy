@@ -303,6 +303,11 @@ In priority order.
    character slot. A later exact match also resolved the container slot.
    In a separate fixture both paths accepted row 65,535. Placement and
    full restoration remain open (N-070, F-1442).
+   On an authored C016 manager, the planner and native reader agreed
+   on a valid container and rejected a mistyped tick flag, an unsigned
+   dynamic item value and both errors together. In a separate case with
+   three containers, the planner reported each error once for the manager
+   and counted all six data row references (N-071, F-1443).
    Native schema-3 and schema-10 publication refused authored inputs that
    would be consumed by snapshot cleanup and preserved their bytes. With
    matching bytes behind a sidecar symlink, schema 3 published its own
