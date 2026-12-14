@@ -1133,7 +1133,7 @@ fn a_saved_player_history_supplies_the_history() {
 /// server's data tables the faction mission maps to its row (F-861).
 #[test]
 fn a_saved_quest_manager_supplies_the_quest_manager_state() {
-    use icarus_bevy::experimental::prospect_info::RelevantQuestActor;
+    use icarus_bevy::experimental::prospect_info::{RelevantQuestActor, SavedQuestManager};
     let inner = payload(
         &prospect_info(),
         &[game_mode_recorder(150), quest_manager_recorder()],
@@ -1180,7 +1180,14 @@ fn a_saved_quest_manager_supplies_the_quest_manager_state() {
     let saved = icarus_bevy::network::saved_game_state(&section, Some(&mut tables)).unwrap();
     let (saved_quest, row) = saved.quest_manager.expect("a mapped quest manager");
     assert_eq!(row, 3);
-    assert_eq!(saved_quest, quest);
+    // No saved quest actors can supply the initial target, even without D_Quests.
+    assert_eq!(
+        saved_quest,
+        SavedQuestManager {
+            initial_quest: None,
+            ..quest
+        }
+    );
     assert!(saved.skipped_managers.is_empty());
     // A faction mission the tables lack skips the QuestManager, with a
     // reason.
@@ -1631,7 +1638,9 @@ fn run_replicates_a_preserved_worlds_prospect() {
     assert_eq!(quest.get(&19), Some(&RepValue::Byte(3)));
     assert_eq!(quest.get(&20), Some(&RepValue::Enum(2)));
     assert_eq!(quest.get(&24), Some(&RepValue::Bool(true)));
-    assert!(quest.contains_key(&21) && quest.contains_key(&25));
+    // The save has persistent actors but no quest actor for the initial link.
+    assert!(!quest.contains_key(&21));
+    assert!(quest.contains_key(&25));
     // The PlayerHistoryTracker open carries the saved history (F-862).
     let history = collected
         .replies

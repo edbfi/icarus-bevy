@@ -333,6 +333,9 @@ In priority order.
    readable. With saved quests and unambiguous IDs, it checks the initial
    link and any supplied class. Subquest links and 3.1.0 restoration
    remain unverified (N-076, F-1450).
+   In an authored loopback test with no saved quests and no quest table,
+   the manager packet kept its persistent actor references and omitted the
+   stale initial quest link. The decoded save kept the ID (N-077, F-1451).
    Native schema-3 and schema-10 publication refused authored inputs that
    would be consumed by snapshot cleanup and preserved their bytes. With
    matching bytes behind a sidecar symlink, schema 3 published its own

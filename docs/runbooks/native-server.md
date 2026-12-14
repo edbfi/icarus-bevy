@@ -447,8 +447,9 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   a positive initial ID must name a saved quest. Native stitching compares
   any nonempty class exactly.
   A missing or nonpositive ID means no link. With no saved quests, the
-  planner accepts a stale link. Native stitching clears it when `D_Quests`
-  is loaded. Other quest links and restoration remain unverified.
+  planner accepts a stale link. Native stitching clears it in the mapped
+  manager even without `D_Quests`. The decoded save keeps the original ID
+  (N-077, F-1451). Other quest links and full restoration remain unverified.
   Each saved container needs one index-zero `InventoryInfo` of type
   `NameProperty`, even when it holds no items. An unoccupied position
   has no saved element. A missing name blocks import without adding a
