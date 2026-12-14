@@ -369,6 +369,14 @@ In priority order.
    resolution and required stitching). It counted one unresolved recorder,
    withheld the link and returned identical issues on dry run and write
    refusal (N-060, F-1430).
+   A private offline native test checked owner identities in the historical
+   Olympus pair from F-1388 (3.0.39). Of 2,626 retained actor recorders in
+   the supplied save and 2,625 in its build 27051353 resave, 162 in each
+   had a zero GUID and four more had disputed GUIDs. Of the rest, owner
+   policy, skipped default resolution or required stitching excluded
+   1,767 and 1,766 respectively. In each save, 693 actors passed these
+   checks with distinct owner identities. Two were C001 recorders.
+   The test verified no native placements (F-1448).
    All-or-nothing import still needs overrides, source-backed owner and subclass bindings, and
    coordinates. Publication stays closed (F-660). See the
    [procedures](runbooks/authored-worlds.md) and costs F-926.
