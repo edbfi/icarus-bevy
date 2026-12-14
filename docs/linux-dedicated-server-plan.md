@@ -326,8 +326,13 @@ In priority order.
    In an authored test using the 3.0.32 profile, a nonpositive or repeated
    quest actor ID caused native restore to skip all three quests and their
    manager. Planning now requires a unique positive integer ID for each
-   retained, typed C019 actor. Quest links and 3.1.0 restoration remain
-   unverified (N-075, F-1449).
+   retained, typed C019 actor (N-075, F-1449).
+   In the same historical test profile, a missing initial quest target
+   or a case difference in its class also caused the whole batch to be
+   skipped. Planning now checks that a retained manager is unique and
+   readable. With saved quests and unambiguous IDs, it checks the initial
+   link and any supplied class. Subquest links and 3.1.0 restoration
+   remain unverified (N-076, F-1450).
    Native schema-3 and schema-10 publication refused authored inputs that
    would be consumed by snapshot cleanup and preserved their bytes. With
    matching bytes behind a sidecar symlink, schema 3 published its own
