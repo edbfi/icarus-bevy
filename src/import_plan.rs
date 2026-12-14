@@ -478,7 +478,7 @@ pub enum ImportBlocker {
     UnmappedContent { distinct: usize, references: usize },
     /// Unmapped recorder row references whose authored and installed tables disagree.
     ConflictingRecorderRowTables { references: usize },
-    /// Missing container or slot item names, or malformed scoped row fields and arrays.
+    /// Missing required row names, or malformed scoped row fields and arrays.
     UnexpectedRecorderRowFieldTypes { fields: usize },
     /// Present character fields that the native restore reader cannot read.
     UnexpectedCharacterFieldTypes { fields: usize },
@@ -784,8 +784,8 @@ pub struct RoleCount {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct ContentPlan {
-    /// Saved name occurrences. Item, modifier state and inventory info
-    /// lookups include explicit empty and `None` names.
+    /// Saved name occurrences. Scoped row lookups include explicit empty
+    /// and `None` names.
     pub name_references: usize,
     /// String values naming a `/Game/` or `/Script/` package path.
     /// Excludes classified string references without a package prefix.
@@ -1450,6 +1450,15 @@ fn invalid_quest_state(
             ImportIssueCategory::InvalidQuestActorState,
         );
     };
+    // Generic class lookup skips empty and None names. Native quest stitching
+    // needs a class even when no other quest or manager refers to this actor.
+    match tree.get(ACTOR_CLASS).map(|property| &property.value) {
+        None => reject("quest.actor_class"),
+        Some(Value::Scalar(Scalar::Name(name))) if name.is_empty() || is_none(name) => {
+            reject("quest.actor_class");
+        }
+        _ => {} // Other names use catalog lookup. Mistyped classes fail base.actor_class.
+    }
     if !readable(saved_quest_variables(tree)) {
         reject("quest.variables");
     }
@@ -1922,6 +1931,7 @@ impl References {
                         self.generic_property(property, within);
                     }
                 }
+                seen_row = true;
                 continue;
             }
             // Apart from food, parse_stomach_contents accepts only a modifier.
@@ -1937,13 +1947,15 @@ impl References {
             }
             self.generic_property(property, within);
         }
-        // Even a container with no items needs a row. A missing inventory
-        // name can skip the whole manager, and a missing item name can lose a stack.
+        // A missing quest or mission row can skip the entire quest batch.
+        // Even a container with no items needs an inventory row.
         if !seen_row
             && let Some(scope) = row_scope
             && matches!(
                 scope,
-                RecorderRowScope::InventoryInfo
+                RecorderRowScope::Quest
+                    | RecorderRowScope::FactionMission
+                    | RecorderRowScope::InventoryInfo
                     | RecorderRowScope::CharacterSlot
                     | RecorderRowScope::ContainerSlot
             )
@@ -2083,16 +2095,7 @@ impl References {
         scalar: &Scalar,
     ) {
         match scalar {
-            Scalar::Name(units)
-                if matches!(
-                    scope.map(RecorderRowScope::table),
-                    Some(
-                        RecorderRowTable::ItemsStatic
-                            | RecorderRowTable::InventoryInfo
-                            | RecorderRowTable::ModifierStates
-                    )
-                ) || (!units.is_empty() && !is_none(units)) =>
-            {
+            Scalar::Name(units) if scope.is_some() || (!units.is_empty() && !is_none(units)) => {
                 self.names += 1;
                 self.values.push((role, scope, field, units.clone()));
             }
