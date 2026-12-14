@@ -1385,7 +1385,13 @@ pub fn saved_game_state(
             }
             None
         }
-        _ => saved.quest_manager,
+        // Even without D_Quests, an empty batch must clear the manager's
+        // stale initial link. Stitching needs no rows for this case (F-934).
+        Some(_) => {
+            stitch_saved_quests(&[], saved.quest_manager.as_ref(), session_flags, &[])?
+                .quest_manager
+        }
+        None => None,
     };
     let quest_manager = match (effective_quest_manager, tables) {
         (Some(quest), Some(tables)) => {
