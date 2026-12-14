@@ -624,7 +624,18 @@ fn execute(cli: Cli) -> Result<()> {
             } else {
                 Some(store.save(&snapshot).map_err(|_|anyhow::anyhow!("save player inventory transfer failed; publication may be uncertain; reopen before retry"))?)
             };
-            let mut report = json!({"event":"player_inventory_transfer_result","outcome":"applied","dry_run":dry_run,"published":receipt.is_some(),"source_player_revision":result.source_player_revision,"source_bag_revision":result.source_bag_revision,"destination_player_revision":result.destination_player_revision,"destination_bag_revision":result.destination_bag_revision,"inventory_revision":result.inventory_revision});
+            let mut report = json!({
+                "event": "player_inventory_transfer_result",
+                "outcome": "applied",
+                "dry_run": dry_run,
+                "published": receipt.is_some(),
+                "recovered_previous": loaded.recovered_previous,
+                "source_player_revision": result.source_player_revision,
+                "source_bag_revision": result.source_bag_revision,
+                "destination_player_revision": result.destination_player_revision,
+                "destination_bag_revision": result.destination_bag_revision,
+                "inventory_revision": result.inventory_revision,
+            });
             if let Some(receipt) = receipt {
                 report["receipt"] = json!(receipt);
             }
@@ -668,7 +679,16 @@ fn execute(cli: Cli) -> Result<()> {
             } else {
                 None
             };
-            let mut report = json!({"event":"player_inventory_result","outcome":outcome,"dry_run":dry_run,"published":receipt.is_some(),"player_revision":player_revision,"bag_revision":bag.revision,"inventory_revision":inventory.revision()});
+            let mut report = json!({
+                "event": "player_inventory_result",
+                "outcome": outcome,
+                "dry_run": dry_run,
+                "published": receipt.is_some(),
+                "recovered_previous": loaded.recovered_previous,
+                "player_revision": player_revision,
+                "bag_revision": bag.revision,
+                "inventory_revision": inventory.revision(),
+            });
             if let Some(receipt) = receipt {
                 report["receipt"] = json!(receipt);
             }
