@@ -426,10 +426,10 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   `unclassified`. Scoped recorder fields use their own ordered tables,
   `D_Quests` for quest names, `D_FactionMissions` for faction mission names,
   `D_InventoryInfo` for C016 container inventory names and `D_ItemsStatic`
-  for C026 cosmetic armour overrides. Include an authored
+  for C026 cosmetic armour overrides and saved food. Include an authored
   `[row_tables]` list when a scoped table is absent from the install. When
   both sources declare a table, the lists must agree in order under its
-  lookup rule. Quests and cosmetic armour fold ASCII case. Faction missions
+  lookup rule. Quests and item rows fold ASCII case. Faction missions
   and inventory names match case exactly. A disagreement blocks references
   to that table.
   Each saved container can supply one inventory name as an index-zero
@@ -442,6 +442,11 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   65,534. An empty array contributes zero references. An empty name is
   unresolved. A literal `None` resolves if the item table has that row.
   The diagnostic field is `row.cosmetic_armour_overrides`.
+  Each saved stomach entry can supply one food name as an index-zero
+  `NameProperty`. The same item lookup and row limits apply. An omitted
+  food name adds no reference. A malformed list or food field blocks the
+  plan. Look for `row.stomach_food` at the character's original recorder
+  index. Modifier names still use generic `data_row` lookup.
   A recorded actor transform requires one zero-indexed translation, rotation,
   and scale in any order. The dry run reports malformed shapes as
   `actor.transform` without projecting a pose. An absent transform stays

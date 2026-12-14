@@ -35,36 +35,59 @@ pub(super) enum RecorderRowTable {
     InventoryInfo,
 }
 
-impl RecorderRowTable {
+/// The recorder or direct array element that owns a table-specific reference.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum RecorderRowScope {
+    Quest,
+    FactionMission,
+    Character,
+    InventoryInfo,
+    StomachEntry,
+}
+
+impl RecorderRowScope {
     pub(super) fn for_recorder(class_label: &str, class_units: &[u16]) -> Option<Self> {
         match class_label {
-            "C019" => Some(Self::Quests),
-            "C018" => Some(Self::FactionMissions),
+            "C019" => Some(Self::Quest),
+            "C018" => Some(Self::FactionMission),
             "C026" if is_name(class_units, "/Script/Icarus.PlayerStateRecorderComponent") => {
-                Some(Self::ItemsStatic)
+                Some(Self::Character)
             }
             _ => None,
         }
     }
 
+    pub(super) fn table(self) -> RecorderRowTable {
+        match self {
+            Self::Quest => RecorderRowTable::Quests,
+            Self::FactionMission => RecorderRowTable::FactionMissions,
+            Self::Character | Self::StomachEntry => RecorderRowTable::ItemsStatic,
+            Self::InventoryInfo => RecorderRowTable::InventoryInfo,
+        }
+    }
+
     pub(super) fn field(self) -> &'static str {
         match self {
-            Self::Quests => "QuestName",
-            Self::FactionMissions => "FactionMissionName",
-            Self::ItemsStatic => "CosmeticArmourOverrides",
+            Self::Quest => "QuestName",
+            Self::FactionMission => "FactionMissionName",
+            Self::Character => "CosmeticArmourOverrides",
             Self::InventoryInfo => "InventoryInfo",
+            Self::StomachEntry => "FoodRowName",
         }
     }
 
     pub(super) fn diagnostic_field(self) -> &'static str {
         match self {
-            Self::Quests => "row.quests",
-            Self::FactionMissions => "row.faction_missions",
-            Self::ItemsStatic => "row.cosmetic_armour_overrides",
+            Self::Quest => "row.quests",
+            Self::FactionMission => "row.faction_missions",
+            Self::Character => "row.cosmetic_armour_overrides",
             Self::InventoryInfo => "row.inventory_info",
+            Self::StomachEntry => "row.stomach_food",
         }
     }
+}
 
+impl RecorderRowTable {
     pub(super) fn for_table_name(name: &str) -> Option<Self> {
         match name {
             QUESTS_TABLE => Some(Self::Quests),
