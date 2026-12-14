@@ -339,7 +339,12 @@ In priority order.
    native stitching to skip three quests and their manager. Planning now
    checks readable child records and positive IDs. With unique, complete
    actor IDs it checks targets, classes, conflicting claims and cycles
-   (N-078, F-1452). Quest restoration on 3.1.0 remains unverified.
+   (N-078, F-1452).
+   In that fixture, mistyped quest variables or relevant records failed
+   decoding. Inherited modifiers, nonidentity rotation or nonunit scale
+   each caused the entire batch to be skipped. Planning now checks these
+   constraints and counts each affected actor once (N-079, F-1453).
+   Quest restoration on 3.1.0 remains unverified.
    Native schema-3 and schema-10 publication refused authored inputs that
    would be consumed by snapshot cleanup and preserved their bytes. With
    matching bytes behind a sidecar symlink, schema 3 published its own
