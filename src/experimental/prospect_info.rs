@@ -1037,46 +1037,57 @@ impl std::fmt::Debug for SavedModifierState {
 pub fn saved_actor_state(
     tree: &TypedTree,
 ) -> Result<(Vec<SavedActorInventory>, Vec<SavedModifierState>)> {
+    Ok((
+        saved_actor_inventories(tree)?.collect::<Result<_>>()?,
+        saved_actor_modifiers(tree)?.collect::<Result<_>>()?,
+    ))
+}
+
+// Planning can check each collection independently and discard each decoded
+// entry as it goes. Restore collects the same entries in saved order.
+pub(crate) fn saved_actor_inventories(
+    tree: &TypedTree,
+) -> Result<impl Iterator<Item = Result<SavedActorInventory>> + '_> {
     let fields = Fields {
         tree,
         what: "ActorStateRecorderComponent",
     };
-    let inventories = fields
-        .structs("SavedInventories")?
-        .iter()
-        .map(|tree| {
-            let fields = Fields {
-                tree,
-                what: "InventorySaveData",
-            };
-            Ok(SavedActorInventory {
-                id: fields.int("InventoryID")?,
-                items: fields
-                    .structs("Slots")?
-                    .iter()
-                    .map(saved_item)
-                    .collect::<Result<_>>()?,
-            })
+    Ok(fields.structs("SavedInventories")?.iter().map(|tree| {
+        let fields = Fields {
+            tree,
+            what: "InventorySaveData",
+        };
+        Ok(SavedActorInventory {
+            id: fields.int("InventoryID")?,
+            items: fields
+                .structs("Slots")?
+                .iter()
+                .map(saved_item)
+                .collect::<Result<_>>()?,
         })
-        .collect::<Result<_>>()?;
-    let modifiers = fields
-        .structs("Modifiers")?
-        .iter()
-        .map(|tree| {
-            let fields = Fields {
-                tree,
-                what: "ModifierStateSaveData",
-            };
-            Ok(SavedModifierState {
-                row_name: fields.name("RowName")?,
-                time_remaining: fields.float("TimeRemaining")?,
-                initial_lifetime: fields.float("InitialModifierLifeTime")?,
-                duration_buff: fields.float("DurationBuffModifier")?,
-                effectiveness: fields.int("ModifierEffectiveness")?,
-            })
+    }))
+}
+
+pub(crate) fn saved_actor_modifiers(
+    tree: &TypedTree,
+) -> Result<impl Iterator<Item = Result<SavedModifierState>> + '_> {
+    let fields = Fields {
+        tree,
+        what: "ActorStateRecorderComponent",
+    };
+    Ok(fields.structs("Modifiers")?.iter().map(|tree| {
+        let fields = Fields {
+            tree,
+            what: "ModifierStateSaveData",
+        };
+        Ok(SavedModifierState {
+            row_name: fields.name("RowName")?,
+            time_remaining: fields.float("TimeRemaining")?,
+            initial_lifetime: fields.float("InitialModifierLifeTime")?,
+            duration_buff: fields.float("DurationBuffModifier")?,
+            effectiveness: fields.int("ModifierEffectiveness")?,
         })
-        .collect::<Result<_>>()?;
-    Ok((inventories, modifiers))
+    }))
 }
 
 /// Type a `C013` (`FLODRecorderComponent`) component's `Record.NumTiles`,
