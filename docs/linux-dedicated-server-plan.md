@@ -311,6 +311,11 @@ In priority order.
    placement plan now reports both fields at ordinal 4,096. The dry run
    and refused write kept 4,094 notices and counted two omissions
    (N-058, F-1418).
+   On an authored actor at ordinal 1, the planner identified all three
+   unsupported decisions together (resolution policy, skipped default
+   resolution and required stitching). It counted one unresolved recorder,
+   withheld the link and returned identical issues on dry run and write
+   refusal (N-060, F-1430).
    All-or-nothing import still needs overrides, source-backed owner and subclass bindings, and
    coordinates. Publication stays closed (F-660). See the
    [procedures](runbooks/authored-worlds.md) and costs F-926.

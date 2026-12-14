@@ -566,22 +566,43 @@ fn owner_bindings_refuse_wrong_targets_policies_and_top_level_identity() {
         assert_eq!(fatal["issues"], report["issues"]);
     }
 
-    let mut skipped = second();
-    skipped.push(tag(
-        "bSkipDefaultOwnerResolution",
-        "BoolProperty",
-        &[1, 0],
-        &[],
-    ));
-    for fields in [
-        identity(SECOND_PATH, SECOND_NAME, 902, 1),
-        identity(SECOND_PATH, SECOND_NAME, 902, 3),
-        skipped,
+    let policy = "base.owner_policy";
+    let skip = "owner.skip_default";
+    let stitch = "owner.requires_stitching";
+    for (class, value, skipped, expected) in [
+        (ACTOR, 1, false, vec![policy]),
+        (ACTOR, 3, false, vec![policy]),
+        (ACTOR, 2, true, vec![skip]),
+        (QUEST_MANAGER, 2, false, vec![stitch]),
+        (QUEST_MANAGER, 1, true, vec![policy, skip, stitch]),
     ] {
-        let source = prospect(MAP, &[recorder_fields(ACTOR, &fields)]);
+        let mut fields = identity(SECOND_PATH, SECOND_NAME, 902, value);
+        if skipped {
+            fields.push(tag(
+                "bSkipDefaultOwnerResolution",
+                "BoolProperty",
+                &[1, 0],
+                &[],
+            ));
+        }
+        let source = prospect(
+            MAP,
+            &[
+                recorder_fields(NO_RECORDER, &[]),
+                recorder_fields(class, &fields),
+            ],
+        );
         let report = fixture.plan(&source, &content, Some(NATIVE));
         assert_eq!(report["native_owner_targets"]["links"], json!([]));
-        assert_issue(&report, Some(0), "unsupported_native_owner_policy");
+        assert_eq!(report["native_owner_targets"]["unresolved_recorders"], 1);
+        assert_eq!(
+            issue_fields(&report, 1, "unsupported_native_owner_policy"),
+            expected
+        );
+        let refused = fixture.run(&source, &content, Some(NATIVE), false);
+        assert!(!refused.status.success());
+        let fatal: Value = serde_json::from_slice(&refused.stderr).unwrap();
+        assert_eq!(fatal["issues"], report["issues"]);
     }
 
     let fields = second();
@@ -666,14 +687,15 @@ fn owner_bindings_refuse_wrong_targets_policies_and_top_level_identity() {
 }
 
 fn invalid_owner_fields(report: &Value, ordinal: usize) -> Vec<&str> {
+    issue_fields(report, ordinal, "invalid_native_owner_identity")
+}
+
+fn issue_fields<'a>(report: &'a Value, ordinal: usize, category: &str) -> Vec<&'a str> {
     report["issues"]["issues"]
         .as_array()
         .unwrap()
         .iter()
-        .filter(|issue| {
-            issue["category"] == "invalid_native_owner_identity"
-                && issue["recorder_index"] == ordinal
-        })
+        .filter(|issue| issue["category"] == category && issue["recorder_index"] == ordinal)
         .map(|issue| issue["field"].as_str().unwrap())
         .collect()
 }

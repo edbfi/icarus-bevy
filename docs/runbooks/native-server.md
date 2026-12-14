@@ -523,6 +523,15 @@ identity issues per actor share the 4,096-detail limit. Check `issues.omitted`
 for excess details and `native_owner_targets.unresolved_recorders` for the
 number of affected actors, counted once per recorder (N-056, F-1416).
 
+Once the identity and placement binding checks pass, the planner reports
+each unsupported effective decision as `unsupported_native_owner_policy`.
+`base.owner_policy` flags respawn-only or manual resolution,
+`owner.skip_default` flags skipped default resolution, and
+`owner.requires_stitching` flags a stitching requirement derived from the
+recorder class during staging. The policy and skip flag can come from
+recorder defaults. Multiple issues still count as one unresolved recorder
+and share the same detail limit.
+
 #### Prepare inert C001 placements
 
 For an independently authored source, add a `prepare` table inside the
