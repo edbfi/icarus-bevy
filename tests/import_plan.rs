@@ -323,12 +323,25 @@ fn saved_inventory_containers(element_type: &str, elements: &[Vec<u8>]) -> Vec<u
     struct_array(CONTAINER_LIST, element_type, elements)
 }
 
+const BAG_CATALOG: &str = "format = 1\n[row_tables]\nD_InventoryInfo = ['Bag']\n";
+
+fn bag_info() -> Vec<u8> {
+    name_field("InventoryInfo", "Bag")
+}
+
 fn container_recorder(class: &str, count: Option<i32>, positions: &[Option<i32>]) -> Vec<u8> {
     let mut fields: Vec<_> = count.map(inventory_count).into_iter().collect();
     if !positions.is_empty() {
         let elements: Vec<_> = positions
             .iter()
-            .map(|position| [position.map(inventory_index).unwrap_or_default(), end()].concat())
+            .map(|position| {
+                let info = if class == CONTAINER_MANAGER {
+                    bag_info()
+                } else {
+                    Vec::new()
+                };
+                struct_element(&[position.map(inventory_index).unwrap_or_default(), info])
+            })
             .collect();
         fields.push(saved_inventory_containers(CONTAINER_DATA, &elements));
     }
@@ -642,7 +655,11 @@ fn container_positions_plan_counts_sparse_and_defaulted_slots() {
             container_recorder(ACTOR, Some(-1), &[Some(-1)]),
         ],
     );
-    let plan = plan_import(source.as_slice(), &ContentCatalog::empty()).unwrap();
+    let plan = plan_import(
+        source.as_slice(),
+        &ContentCatalog::parse(BAG_CATALOG).unwrap(),
+    )
+    .unwrap();
     assert_eq!(plan.recorders.typed, 7);
     assert!(plan.blockers.is_empty(), "{plan:?}");
     assert!(plan.importable);
@@ -748,14 +765,21 @@ fn container_positions_plan_blocks_unassessable_fields() {
             inventory_count(1),
             saved_inventory_containers(
                 CONTAINER_DATA,
-                &[[tag("InventoryIndex", "BoolProperty", &[0, 0], &[]), end()].concat()],
+                &[struct_element(&[
+                    tag("InventoryIndex", "BoolProperty", &[0, 0], &[]),
+                    bag_info(),
+                ])],
             ),
         ],
         vec![
             inventory_count(2),
             saved_inventory_containers(
                 CONTAINER_DATA,
-                &[[inventory_index(0), inventory_index(1), end()].concat()],
+                &[struct_element(&[
+                    inventory_index(0),
+                    inventory_index(1),
+                    bag_info(),
+                ])],
             ),
         ],
     ];
@@ -768,7 +792,11 @@ fn container_positions_plan_blocks_unassessable_fields() {
             Some("AuthoredUnmappedProspect"),
             None,
         );
-        let plan = plan_import(source.as_slice(), &ContentCatalog::empty()).unwrap();
+        let plan = plan_import(
+            source.as_slice(),
+            &ContentCatalog::parse(BAG_CATALOG).unwrap(),
+        )
+        .unwrap();
         assert_eq!(plan.recorders.typed, 2);
         assert_eq!(plan.recorders.uninterpreted_leaves, 0);
         assert_eq!(
@@ -798,7 +826,7 @@ fn assert_container_header_blocks_plan(array: Vec<u8>, position: i32, case: &str
     assert_eq!(containers[0].index, position, "{case}");
 
     let catalog = ContentCatalog::parse(&format!(
-        "{LINK_CATALOG}unclassified = ['AuthoredContainerInfo']\n"
+        "{LINK_CATALOG}unclassified = ['AuthoredContainerInfo']\n[row_tables]\nD_InventoryInfo = ['Bag']\n"
     ))
     .unwrap();
     let plan = plan_decoded_import(&candidate, &catalog).unwrap();
@@ -867,13 +895,14 @@ fn container_positions_plan_rejects_nonzero_inventory_index_tag_index() {
         &[0],
         &1_i32.to_le_bytes(),
     );
-    let array = saved_inventory_containers(CONTAINER_DATA, &[[index, end()].concat()]);
+    let array = saved_inventory_containers(CONTAINER_DATA, &[struct_element(&[index, bag_info()])]);
     assert_container_header_blocks_plan(array, 1, "InventoryIndex tag index");
 }
 
 #[test]
 fn container_positions_cli_keeps_topology_plans_read_only() {
     let root = TempDir::new().unwrap();
+    fs::write(root.path().join("catalog.toml"), BAG_CATALOG).unwrap();
     let source_path = root.path().join("authored.json");
     let destination = root.path().join("world");
     fs::create_dir(&destination).unwrap();
@@ -883,7 +912,7 @@ fn container_positions_cli_keeps_topology_plans_read_only() {
         let mut command = Command::new(env!("CARGO_BIN_EXE_icarus-server"));
         command
             .current_dir(root.path())
-            .args(["import-save", "--source"])
+            .args(["import-save", "--catalog", "catalog.toml", "--source"])
             .arg(&source_path)
             .arg("--destination")
             .arg(&destination);
@@ -960,7 +989,7 @@ const LINK_PLAYER: &str = "AuthoredLinkPlayer";
 
 fn link_catalog() -> ContentCatalog {
     ContentCatalog::parse(&format!(
-        "{LINK_CATALOG}[row_tables]\nD_ItemsStatic = ['AuthoredLinkedItem']\n"
+        "{LINK_CATALOG}[row_tables]\nD_ItemsStatic = ['AuthoredLinkedItem']\nD_InventoryInfo = ['Bag']\n"
     ))
     .unwrap()
 }
@@ -1185,13 +1214,13 @@ fn slot_item_rows_reconcile_spelling_per_reader() {
         &[("D_ItemsStatic.json", pak_writer::table_json(&["FOOD"]))],
     )
     .unwrap();
-    let catalog = ContentCatalog::parse("format = 1\n[row_tables]\nD_ItemsStatic = ['Food']\n")
+    let catalog = ContentCatalog::parse(&format!("{BAG_CATALOG}D_ItemsStatic = ['Food']\n"))
         .unwrap()
         .with_installed_row_catalog(install.path(), &profile)
         .unwrap();
     let plan = |slots: &[Vec<u8>]| {
         let character = character_with_inventories(CHARACTER, 1, character_inventories(slots));
-        let container = struct_element(&[container_inventory(slots)]);
+        let container = struct_element(&[bag_info(), container_inventory(slots)]);
         let manager = recorder_fields(
             CONTAINER_MANAGER,
             &[
@@ -1210,7 +1239,7 @@ fn slot_item_rows_reconcile_spelling_per_reader() {
         missing.blockers,
         [ImportBlocker::UnexpectedRecorderRowFieldTypes { fields: 2 }]
     );
-    assert_eq!(missing.content.name_references, 0);
+    assert_eq!(missing.content.name_references, 1); // The container's inventory name.
     assert_eq!(missing.content.unmapped_references, 0);
     let issues = &missing.issues.issues;
     assert_eq!(issues.len(), 2);
@@ -1296,6 +1325,7 @@ fn container_info_rows_require_exact_byte_indices_in_the_inventory_table() {
         &profile,
         &[
             ("D_InventoryInfo.json", pak_writer::table_json(&rows)),
+            ("D_ItemsStatic.json", pak_writer::table_json(&["Tool"])),
             (
                 "D_Quests.json",
                 pak_writer::table_json(&["AuthoredContainerInfo"]),
@@ -1324,6 +1354,25 @@ fn container_info_rows_require_exact_byte_indices_in_the_inventory_table() {
         assert_eq!(issue.category, ImportIssueCategory::UnmappedContent);
     }
     assert!(plan(&[info("Bag255")], &catalog).importable);
+    // A saved container occupies a position even if it has no items.
+    let item = struct_element(&[name_field("ItemStaticData", "Tool")]);
+    for (fields, names) in [(vec![], 0), (vec![container_inventory(&[item])], 1)] {
+        let report = plan(&fields, &catalog);
+        assert_eq!(
+            report.blockers,
+            [ImportBlocker::UnexpectedRecorderRowFieldTypes { fields: 1 }]
+        );
+        assert_eq!(report.container_positions.unwrap().occupied, 1);
+        assert_eq!(report.content.name_references, names);
+        assert_eq!(report.content.unmapped_references, 0);
+        let issue = &report.issues.issues[0];
+        assert_eq!(issue.recorder_index, Some(1));
+        assert_eq!(issue.field, "row.inventory_info");
+        assert_eq!(
+            issue.category,
+            ImportIssueCategory::UnexpectedRecorderRowFieldType
+        );
+    }
     for fields in [
         vec![int_tag("InventoryInfo", 1)],
         vec![indexed_tag(
@@ -1434,7 +1483,7 @@ fn character_container_links_require_one_assessable_retained_manager() {
 
 #[test]
 fn character_container_links_skip_dropped_and_other_recorders() {
-    let catalog = ContentCatalog::parse(LINK_CATALOG).unwrap();
+    let catalog = link_catalog();
     for (root_version, character_version, class, retained) in
         [(0, 1, CHARACTER, 0), (2, 0, CHARACTER, 1), (2, 1, ACTOR, 2)]
     {
@@ -1593,7 +1642,7 @@ fn character_container_links_count_unqualified_shapes_as_unknown() {
     );
     assert_eq!(
         plan.content.roles[&ContentRole::DataRow].references,
-        items.len() + 1
+        items.len() + 1 + 2 // Slot names plus the two occupied inventory names.
     );
     assert_eq!(
         plan.character_container_links,
@@ -3710,13 +3759,13 @@ fn cosmetic_item_rows_use_the_first_ascii_match_and_reject_the_native_sentinel()
             rows[0] = "sentinelauthoreditem".into();
         }
         let catalog = ContentCatalog::parse(&format!(
-            "format = 1\n[row_tables]\nD_ItemsStatic = {}\nD_ModifierStates = {modifiers}\n",
+            "{BAG_CATALOG}D_ItemsStatic = {}\nD_ModifierStates = {modifiers}\n",
             serde_json::to_string(&rows).unwrap()
         ))
         .unwrap();
         let slots = ["LastAuthoredItem", "SentinelAuthoredItem"]
             .map(|name| struct_element(&[name_field("ItemStaticData", name)]));
-        let container = struct_element(&[container_inventory(&slots)]);
+        let container = struct_element(&[bag_info(), container_inventory(&slots)]);
         let manager = recorder_fields(
             CONTAINER_MANAGER,
             &[
@@ -3739,7 +3788,7 @@ fn cosmetic_item_rows_use_the_first_ascii_match_and_reject_the_native_sentinel()
         );
         let source = link_prospect(2, &[character, manager]);
         let plan = plan_import(source.as_slice(), &catalog).unwrap();
-        assert_eq!(plan.content.roles[&ContentRole::DataRow].references, 8);
+        assert_eq!(plan.content.roles[&ContentRole::DataRow].references, 9);
         assert_eq!(
             plan.content.unmapped_references,
             2 * usize::from(!duplicate)
