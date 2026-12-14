@@ -1843,6 +1843,7 @@ fn entry_preflight(options: &ConfigOptions) -> Result<serde_json::Value> {
         "release_build_id": release_build_id,
         "catalog_source": catalog_source,
         "hosting": hosting,
+        "spawn_points": prepared.session_mut().lab.spawn_point_count(),
         "player_persistence": players.is_some(),
         "icarus_compatible": false,
         "gameplay_ready": false,

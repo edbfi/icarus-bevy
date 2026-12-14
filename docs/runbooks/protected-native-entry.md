@@ -25,10 +25,8 @@ well as the connected window for hosting and joining.
   `steamapps/appmanifest_1149460.acf` in the Steam library that holds the client.
   Check immediately before launching the client and again at the main menu
   before **Join Session**. A missing or different build ends the attempt.
-- Use a native binary that supports `check-config --preflight-entry`. The
-  command is supplied by the offline native entry preflight change. Wait for a
-  build that includes it before scheduling this trial. Plain `check-config`
-  validates configuration shape only.
+- Use a native binary whose `check-config --preflight-entry` report includes
+  `spawn_points`. Plain `check-config` validates configuration shape only.
 - Supply a receipt-verified row projection for the pinned public
   dedicated-server distribution. Use only its row identities and independently
   authored gameplay values (F-828, F-993, F-1334, F-1355). Keep any retained pak
@@ -123,7 +121,8 @@ generator’s movement and vital value flags for other authored values named in
 the case.
 
 Set up `server.toml` in the case using the block below. Replace every
-`REPLACE_…` string and the three zero coordinates with the agreed values.
+`REPLACE_…` string with the agreed value. Replace the three quoted spawn
+placeholders, including their quotes, with numeric coordinates in centimetres.
 Set `network.port` and `network.hosting.query_port` to the agreed distinct UDP
 ports. `17777` and `27015` are examples.
 The case directory is the run’s working directory and relative paths are
@@ -156,7 +155,7 @@ seed_initialised = true
 flod_tile_count = 0
 
 [network.spawn]
-points = [{ x = 0.0, y = 0.0, z = 0.0 }]
+points = [{ x = "REPLACE_X_CM", y = "REPLACE_Y_CM", z = "REPLACE_Z_CM" }]
 
 [network.hosting]
 query_bind = "REPLACE_QUERY_BIND_IPV4"
@@ -210,21 +209,24 @@ if not valid:
 PY
   report=$(./icarus-server check-config --config server.toml --preflight-entry \
     2> entry-preflight.stderr.log)
+  printf '%s\n' "$report" > entry-preflight.json
   jq -e '.event == "entry_preflight"
     and .release_build_id == 27305548
     and .catalog_source == "installed_rows"
     and .hosting == true
-    and .player_persistence == false' <<< "$report" > /dev/null
-  printf '%s\n' "$report" > entry-preflight.json
+    and .spawn_points == 1
+    and .player_persistence == false' entry-preflight.json > /dev/null
   sha256sum icarus-server release.toml server.toml fresh-gameplay.json \
     state/official/install.json state/official/row-identities.json > entry-inputs.sha256
 )
 ```
 
-Stop preparation if any check fails. Preserve `entry-preflight.stderr.log`
-when the server refuses preflight. It gives the refusal stage. Retain the
-successful preflight JSON and keep the input manifest private because it hashes
-the password-bearing file.
+Stop preparation if any check fails. If the server refuses preflight,
+`entry-preflight.stderr.log` gives the refusal stage. If the trial checks
+fail after preflight, inspect `entry-preflight.json`. The point count alone
+cannot establish the coordinates or terrain clearance. Verify both privately.
+Retain the report and keep the input manifest private because it hashes the
+password-bearing file.
 Preflight prepares entry and the hosting advert offline. World-dependent
 preparation, listener binding, Steam listing and client entry are checked at
 launch or during the trial.
