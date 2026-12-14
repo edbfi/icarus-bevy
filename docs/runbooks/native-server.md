@@ -439,6 +439,15 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   `invalid_quest_actor_guids` blocker counts affected recorders, including
   every actor sharing an ID. Look for `quest.actor_guid` at the original
   recorder indices. The planner checks retained recorders only.
+  `invalid_quest_actor_states` counts each affected C019 actor once.
+  The native reader must be able to decode its variables and relevant
+  actor and character lists (`quest.variables`, `quest.relevant_actors`,
+  `quest.relevant_characters`). This checks field types only. Native
+  stitching also requires absent or empty base modifier, inventory and
+  variable arrays (`quest.base_extras`). A recorded transform may translate
+  the actor but must have identity rotation and unit scale within the
+  native tolerance (`quest.transform`). Malformed or nonfinite transforms
+  retain the general `actor.transform` diagnostic.
   For each retained C019 actor, the planner reads `SubQuestRecords` and
   requires positive child IDs. With complete, unique quest actor IDs,
   each link must name another saved quest and match its class exactly,

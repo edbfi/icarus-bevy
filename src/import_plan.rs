@@ -488,6 +488,8 @@ pub enum ImportBlocker {
     InvalidContainerItemLocations { recorders: usize },
     /// Retained quest actors without a unique positive integer GUID.
     InvalidQuestActorGuids { recorders: usize },
+    /// Retained C019 recorders with state that decoding or stitching rejects.
+    InvalidQuestActorStates { recorders: usize },
     /// Retained quest actors with unreadable or inconsistent child links.
     InvalidQuestLinks { recorders: usize },
     /// Retained quest managers that are repeated, unreadable or cannot link their initial actor.
@@ -530,6 +532,7 @@ pub enum ImportIssueCategory {
     UnexpectedContainerFieldType,
     InvalidContainerItemLocation,
     InvalidQuestActorGuid,
+    InvalidQuestActorState,
     InvalidQuestLink,
     InvalidQuestManager,
     UnexpectedClassVariableFieldType,
@@ -987,6 +990,7 @@ pub fn plan_decoded_import(
     let mut quest_guids = BTreeMap::new();
     let mut quest_actors = Vec::new();
     let mut quest_managers = Vec::new();
+    let mut invalid_quest_states = 0;
     let mut invalid_quests = BTreeSet::new();
     for (recorder_index, recorder) in candidate.recorders().iter().enumerate() {
         let decision = recorder.decision();
@@ -1090,6 +1094,7 @@ pub fn plan_decoded_import(
                 }
             }
         }
+        let mut recorded_transform = None;
         if defaults.is_actor_recorder {
             plan.actors.actor_recorders += 1;
             if defaults.b_record_actor_transform == Some(true) {
@@ -1106,6 +1111,7 @@ pub fn plan_decoded_import(
                 }
                 None => plan.actors.missing_transforms += 1,
                 Some(parts) if parts.iter().all(|part| part.is_finite()) => {
+                    recorded_transform = Some(parts);
                     plan.actors.recorded_transforms += 1;
                 }
                 Some(_) => {
@@ -1117,6 +1123,12 @@ pub fn plan_decoded_import(
                     );
                 }
             }
+        }
+
+        if row_scope == Some(RecorderRowScope::Quest)
+            && invalid_quest_state(&typed.tree, recorded_transform, &mut issues, recorder_index)
+        {
+            invalid_quest_states += 1;
         }
 
         let mut references = References {
@@ -1268,6 +1280,11 @@ pub fn plan_decoded_import(
             );
         }
     }
+    if invalid_quest_states > 0 {
+        plan.blockers.push(ImportBlocker::InvalidQuestActorStates {
+            recorders: invalid_quest_states,
+        });
+    }
     let retained_quests = plan.classes.get("C019").map_or(0, |class| class.retained);
     if let Some(field) =
         quest_manager_failure(candidate, &quest_managers, &quest_guids, retained_quests)
@@ -1410,6 +1427,47 @@ fn owner_resolution(decision: &StagedRecorderDecision) -> &'static str {
         OwnerResolvePolicy::FindOrRespawn => "find_or_respawn",
         OwnerResolvePolicy::ManuallyResolved => "manually_resolved",
     }
+}
+
+// The generic actor check already reports malformed and non-finite transforms.
+fn invalid_quest_state(
+    tree: &TypedTree,
+    transform: Option<[f32; 10]>,
+    issues: &mut IssueCollector,
+    index: usize,
+) -> bool {
+    use crate::experimental::prospect_info::{
+        quest_base_extras, saved_quest_references, saved_quest_variables,
+    };
+    use crate::experimental::quest_open::validate_quest_rotation_scale;
+
+    let mut invalid = false;
+    let mut reject = |field| {
+        invalid = true;
+        issues.push(
+            Some(index),
+            field,
+            ImportIssueCategory::InvalidQuestActorState,
+        );
+    };
+    if !readable(saved_quest_variables(tree)) {
+        reject("quest.variables");
+    }
+    if !readable(saved_quest_references(tree, "RelevantActorRecords")) {
+        reject("quest.relevant_actors");
+    }
+    if !readable(saved_quest_references(tree, "RelevantCharacterRecords")) {
+        reject("quest.relevant_characters");
+    }
+    if quest_base_extras(tree) != 0 {
+        reject("quest.base_extras");
+    }
+    if let Some([_, _, _, x, y, z, w, sx, sy, sz]) = transform
+        && validate_quest_rotation_scale([x, y, z, w], [sx, sy, sz]).is_err()
+    {
+        reject("quest.transform");
+    }
+    invalid
 }
 
 // Check the source links used by stitch_saved_quests (F-934). Child classes
