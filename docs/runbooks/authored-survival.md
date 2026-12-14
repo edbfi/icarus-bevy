@@ -182,6 +182,10 @@ owner's empty normal slot. Whole retains ID; partial allocates one; both player/
 bag revisions +1, aggregate +1, no NoChange. Live calls need two independently
 held key/epoch authorities after queued-auth reconciliation; IDs grant none.
 
+Both commands report `recovered_previous` on success, including dry runs.
+If true, the command used the preceding committed snapshot because the newest
+one was unusable. A receipt identifies the newly published generation.
+
 Lock spans load/save; Applied saves once. Dry-run/NoChange/rejection preserve
 bytes. Success prints SaveReceipt after publication, errors none; reopen before
 uncertain-write retry. Caps: 4 MiB recipe, 16 MiB section, 65536 stacks, 64 MiB

@@ -760,6 +760,20 @@ fn stopped_store_cli_lock_dry_run_apply_replay_and_reopen() {
     let saved = files(&state_dir);
     assert!(!run(false).status.success());
     assert_eq!(files(&state_dir), saved);
+
+    fs::write(state_dir.join("snapshot-2.json"), b"corrupt").unwrap();
+    let retry = run(false);
+    assert!(retry.status.success());
+    let recovered: serde_json::Value = serde_json::from_slice(&retry.stdout).unwrap();
+    assert_eq!(recovered["recovered_previous"], true);
+    assert_eq!(report["recovered_previous"], false);
+    assert_eq!(recovered["receipt"]["generation"], 3);
+    let loaded = reopen(&state_dir).load().unwrap().unwrap();
+    assert!(!loaded.recovered_previous);
+    assert_eq!(
+        loaded.snapshot,
+        prepare_transfer_offline(&before, &r).unwrap().0
+    );
 }
 
 fn set_player_revision(s: &mut WorldSnapshot, id: u64, revision: u64) {
