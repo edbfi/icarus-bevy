@@ -349,6 +349,17 @@ In priority order.
    authentication and a synthetic spawn. A private test patch adapted the
    setup and assertions for the map and prospect selected on 3.0.39
    (F-1427, F-1429).
+   A separate schema 15 test used the map and prospect selected on 3.0.39
+   and only the installed 27305548 receipt and catalog as official inputs.
+   The test selected item and query identities by row position and used
+   an authored recipe and weights. It invoked Use directly on the server.
+   The loopback peer acknowledged one update as the stack fell
+   from three to two and the bag weight from 22 to 17. On rejoin the owner
+   received the saved counts and weight before its player record and
+   acknowledged that record. Both apps saved the same edited inventory on
+   shutdown, first in generation 1 and then in generation 2. A private test
+   patch ran both apps in one process with test authentication and synthetic
+   placement (F-1427, F-1433).
    Stock-client qualification remains open.
 4. Network bounds F-841/F-975/F-1015/F-1016; restore F-973/F-978 to F-993/F-1054 to F-1056/F-1063/F-1064/F-1066; ticks F-995 to F-1000. Entry F-1185; failed leave F-1186. F-1197 conditional leave codec retains inherited-layout/old-trace limits. F-1188 adds default-off private leave/restart checks; client proof remains open. F-1265 compares both entry paths through the first record ACK. Authored REL-3.0.38 food consumption is qualified by F-1311. Leave/rejoin need a codec bound for the current 3.1.0 profile. F-1280 covers 3.0.37 only; Begin limit F-1209; membership F-1171. F-1177 active; preserved-world hosting refuses; U-069/U-070/U-076 open.
 5. Replication replay/scheduling F-762/F-761, lifecycle/costs F-938/F-952. Authored speed stats accompany stock-client locomotion F-1185; authoritative motion/physics, collision, audio and stat UI remain unqualified (U-025/U-080). Corrections: layout F-1204, codec F-1205. REL-3.0.38 authored spawn placement reaches both controller and pawn opens, with invalid points refused before admission (F-1316). The authored checkpoint path persists an accepted location, withholds pre-correction moves, applies one correction and accepts a later replacement (F-1318). An authored pawn-channel field reaches the production receive path and its bounded diagnostic metadata survives client close and server shutdown (F-1319). These findings cover native placement, checkpoint and parser accounting. Inventory-action field semantics and stock-client behavior remain open. Protocol: REF-001; [configuration](runbooks/native-server.md#network-sessions-experimental).
@@ -373,7 +384,15 @@ In priority order.
    growth row rebinding for two authored accounts sharing a character slot.
    A stale receipt on a separate copy failed the build check. All six file
    names and hashes on that copy matched before and after the refused start
-   (F-1428). Physical power loss remains open (U-035).
+   (F-1428).
+   In a separate offline test, the release CLI from `c0bd9493` (F-1428)
+   opened a copy of the full schema 15 generation 2 save from the later
+   `1e052c9f` rehearsal (F-1433). With the installed 27305548 catalog and
+   receipt, it committed generation 3 at tick 59 before SIGKILL. A fresh
+   process resumed there without fallback and shut down at tick 119.
+   The test made no new inventory edits. The parsed snapshots in
+   generations 3 through 5 matched generation 2 except for the tick
+   (F-1434). Physical power loss remains open (U-035).
 7. REL-3.1.0 static profile F-1419 to F-1422. Previous 3.0.39 profile
    F-1328 to F-1332. Qualify matched native entry before testing leave or rejoin. Offline authored captures yield two scoped walking positions (F-1365, F-1366), including after reuse of a closed pawn channel (F-1367). A scoped launcher check received one local game-port challenge on an authored active map and sent no request after another map had loaded (F-1371). Across twelve matched authored replays, the launcher withheld eight stale invitations and preserved both valid readiness signals after the map-lifetime check was added (F-1372). Use the two 3.0.39 readings to select a native spawn only after verifying their applicability to 3.1.0, their coordinate frame (axis order, units, origin and height reference) and clear ground at both spots. Check existing offline evidence first. If more ground evidence is needed, obtain a separately authorized observation. Matched native entry requires fresh connected-run authorization (F-1402, U-038). Prior 3.0.36 entry F-1185, failed leave F-1186; placement and properties/poses U-038/U-025. Visibility remains gated; the probe-switch run is not scheduled. [Gates](gates.md).
 
