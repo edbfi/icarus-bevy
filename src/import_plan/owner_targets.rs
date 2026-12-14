@@ -630,6 +630,18 @@ pub(super) fn assess(
             }
             continue;
         };
+        let decision = recorder.decision();
+        let unsupported = [
+            (
+                "base.owner_policy",
+                !matches!(
+                    decision.owner_resolve_policy,
+                    OwnerResolvePolicy::FindOnly | OwnerResolvePolicy::FindOrRespawn
+                ),
+            ),
+            ("owner.skip_default", decision.skip_default_owner_resolution),
+            ("owner.requires_stitching", decision.requires_stitching),
+        ];
         let resolve = || {
             if paths[identity.path].is_none() || guids[&identity.guid].is_none() {
                 return Err(ConflictingNativeOwnerIdentity);
@@ -641,14 +653,7 @@ pub(super) fn assess(
             if placements[binding.placement.as_str()].is_none() {
                 return Err(ConflictingNativeOwnerPlacement);
             }
-            let decision = recorder.decision();
-            if decision.skip_default_owner_resolution
-                || decision.requires_stitching
-                || !matches!(
-                    decision.owner_resolve_policy,
-                    OwnerResolvePolicy::FindOnly | OwnerResolvePolicy::FindOrRespawn
-                )
-            {
+            if unsupported.iter().any(|&(_, blocked)| blocked) {
                 return Err(UnsupportedNativeOwnerPolicy);
             }
             let rank = catalog
@@ -669,11 +674,17 @@ pub(super) fn assess(
             Ok(link) => plan.links.push(link),
             Err(category) => {
                 plan.unresolved_recorders += 1;
-                issues.push(
-                    Some(recorder.source_index()),
-                    "owner.native_target",
-                    category,
-                );
+                let mut report =
+                    |field| issues.push(Some(recorder.source_index()), field, category);
+                if category == UnsupportedNativeOwnerPolicy {
+                    for (field, blocked) in unsupported {
+                        if blocked {
+                            report(field);
+                        }
+                    }
+                } else {
+                    report("owner.native_target");
+                }
             }
         }
     }
