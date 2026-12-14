@@ -422,12 +422,19 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   `data_row` entry. `FactionMissionDTKey` and custom-setting rows use
   generic `data_row` lookup. Format-1 `ProspectMapName` uses
   `unclassified`. Scoped recorder fields use their own ordered tables,
-  `D_Quests` for quest names, `D_FactionMissions` for faction mission names
-  and `D_ItemsStatic` for C026 cosmetic armour overrides. Include an authored
+  `D_Quests` for quest names, `D_FactionMissions` for faction mission names,
+  `D_InventoryInfo` for C016 container inventory names and `D_ItemsStatic`
+  for C026 cosmetic armour overrides. Include an authored
   `[row_tables]` list when a scoped table is absent from the install. When
   both sources declare a table, the lists must agree in order under its
   lookup rule. Quests and cosmetic armour fold ASCII case. Faction missions
-  match case exactly. A disagreement blocks references to that table.
+  and inventory names match case exactly. A disagreement blocks references
+  to that table.
+  Each saved container can supply one inventory name as an index-zero
+  `NameProperty`. The first exact match must be at row 0 through 255.
+  An omitted field contributes no reference. An explicit empty name fails
+  lookup, and a literal `None` needs a row with that name. Look for
+  `row.inventory_info` at the manager's original recorder index.
   Cosmetic armour overrides require `ArrayProperty<NameProperty>`. The
   planner checks each entry for a first matching item row at index 0 through
   65,534. An empty array contributes zero references. An empty name is

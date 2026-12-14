@@ -725,7 +725,11 @@ fn assert_container_header_blocks_plan(array: Vec<u8>, position: i32, case: &str
     assert_eq!(containers.len(), 1, "{case}");
     assert_eq!(containers[0].index, position, "{case}");
 
-    let plan = plan_decoded_import(&candidate, &ContentCatalog::empty()).unwrap();
+    let catalog = ContentCatalog::parse(&format!(
+        "{LINK_CATALOG}unclassified = ['AuthoredContainerInfo']\n"
+    ))
+    .unwrap();
+    let plan = plan_decoded_import(&candidate, &catalog).unwrap();
     assert_eq!(
         plan.blockers,
         vec![ImportBlocker::InvalidContainerPositions { recorders: 1 }],
@@ -772,7 +776,7 @@ fn container_positions_plan_rejects_unqualified_array_headers() {
             "StructProperty",
             shared_index,
             &[fstring(struct_type), vec![0; 17]].concat(),
-            &end(),
+            &struct_element(&[name_field("InventoryInfo", "AuthoredContainerInfo")]),
         );
         assert_container_header_blocks_plan(
             inventory_container_array(inner_type, 1, &shared),
@@ -1002,23 +1006,36 @@ fn character_container_links_cli_counts_a_position_and_preserves_paths() {
     );
     let source = link_prospect(2, &[character, manager]);
     fs::write(&source_path, &source).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_icarus-server"));
+    command
+        .current_dir(root.path())
+        .args(["import-save", "--source"])
+        .arg(&source_path)
+        .arg("--destination")
+        .arg(&destination)
+        .arg("--catalog")
+        .arg(&catalog);
     fs::write(&catalog, LINK_CATALOG).unwrap();
+    let refusal = command.output().unwrap();
+    assert!(!refusal.status.success());
+    let fatal: Value = serde_json::from_slice(&refusal.stderr).unwrap();
+    let dry = command.arg("--dry-run").output().unwrap();
+    assert!(dry.status.success());
+    let blocked: Value = serde_json::from_slice(&dry.stdout).unwrap();
+    assert_eq!(blocked["importable"], false);
+    assert_eq!(blocked["content"]["unmapped_references"], 2);
+    assert_eq!(fatal["issues"], blocked["issues"]);
+    assert!(!String::from_utf8_lossy(&refusal.stderr).contains("Authored"));
+    assert!(!destination.exists());
+
+    let rows = format!("{LINK_CATALOG}[row_tables]\nD_InventoryInfo = ['AuthoredContainerInfo']\n");
+    fs::write(&catalog, &rows).unwrap();
     for existing in [false, true] {
         if existing {
             fs::create_dir(&destination).unwrap();
             fs::write(&sentinel, b"prior world").unwrap();
         }
-        let output = Command::new(env!("CARGO_BIN_EXE_icarus-server"))
-            .current_dir(root.path())
-            .args(["import-save", "--source"])
-            .arg(&source_path)
-            .arg("--destination")
-            .arg(&destination)
-            .arg("--catalog")
-            .arg(&catalog)
-            .arg("--dry-run")
-            .output()
-            .unwrap();
+        let output = command.output().unwrap();
         assert!(output.status.success(), "{:?}", output.stderr);
         assert!(output.stderr.is_empty());
         let report: Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -1045,13 +1062,80 @@ fn character_container_links_cli_counts_a_position_and_preserves_paths() {
         );
         assert!(!String::from_utf8_lossy(&output.stdout).contains("Authored"));
         assert_eq!(fs::read(&source_path).unwrap(), source);
-        assert_eq!(fs::read(&catalog).unwrap(), LINK_CATALOG.as_bytes());
+        assert_eq!(fs::read(&catalog).unwrap(), rows.as_bytes());
         assert_eq!(destination.exists(), existing);
         if existing {
             assert_eq!(fs::read(&sentinel).unwrap(), b"prior world");
             assert_eq!(fs::read_dir(&destination).unwrap().count(), 1);
         }
     }
+}
+
+#[test]
+fn container_info_rows_require_exact_byte_indices_in_the_inventory_table() {
+    let install = TempDir::new().unwrap();
+    let profile = row_profile();
+    let names: Vec<_> = (0..=256).map(|i| format!("Bag{i}")).collect();
+    let rows: Vec<_> = names.iter().map(String::as_str).collect();
+    publish_rows(
+        &install,
+        &profile,
+        &[
+            ("D_InventoryInfo.json", pak_writer::table_json(&rows)),
+            (
+                "D_Quests.json",
+                pak_writer::table_json(&["AuthoredContainerInfo"]),
+            ),
+        ],
+    )
+    .unwrap();
+    let catalog = ContentCatalog::parse(LINK_CATALOG)
+        .unwrap()
+        .with_installed_row_catalog(install.path(), &profile)
+        .unwrap();
+    let info = |name| name_field("InventoryInfo", name);
+    let plan = |fields: &[Vec<u8>], catalog: &ContentCatalog| {
+        let containers = saved_inventory_containers(CONTAINER_DATA, &[struct_element(fields)]);
+        let manager = recorder_fields(CONTAINER_MANAGER, &[inventory_count(1), containers]);
+        let source = envelope(2, &[recorder_fields(NO_RECORDER, &[]), manager]);
+        plan_import(source.as_slice(), catalog).unwrap()
+    };
+    for name in ["AuthoredContainerInfo", "Bag256", "bag255", "", "None"] {
+        let report = plan(&[info(name)], &catalog);
+        assert!(!report.importable, "{name}");
+        assert_eq!(report.content.unmapped_references, 1);
+        let issue = &report.issues.issues[0];
+        assert_eq!(issue.recorder_index, Some(1));
+        assert_eq!(issue.field, "row.inventory_info");
+        assert_eq!(issue.category, ImportIssueCategory::UnmappedContent);
+    }
+    assert!(plan(&[info("Bag255")], &catalog).importable);
+    for fields in [
+        vec![int_tag("InventoryInfo", 1)],
+        vec![indexed_tag(
+            "InventoryInfo",
+            "NameProperty",
+            1,
+            &[0],
+            &fstring("Bag1"),
+        )],
+        vec![info("Bag1"), info("Bag2")],
+    ] {
+        let report = plan(&fields, &catalog);
+        assert_eq!(
+            report.blockers,
+            [ImportBlocker::UnexpectedRecorderRowFieldTypes { fields: 1 }]
+        );
+    }
+    let conflict = ContentCatalog::parse("format = 1\n[row_tables]\nD_InventoryInfo = ['Bag0']\n")
+        .unwrap()
+        .with_installed_row_catalog(install.path(), &profile)
+        .unwrap();
+    assert!(
+        plan(&[info("Bag0")], &conflict)
+            .blockers
+            .contains(&ImportBlocker::ConflictingRecorderRowTables { references: 1 })
+    );
 }
 
 #[test]
