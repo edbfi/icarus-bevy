@@ -113,7 +113,9 @@ python3 tools/cargo_guard.py --hold-target -- target/release/icarus-server \
 
 The check prepares the configured network inputs, player entry plans and
 hosting advert when enabled. Inspect `release_build_id` and `catalog_source`
-in the JSON result. On refusal, `stage` identifies where the check failed.
+in the JSON result. `spawn_points` counts configured points in the prepared
+session without exposing coordinates. Zero means no configured points.
+On refusal, `stage` identifies where the check failed.
 If `stage` is `inputs`, check whether the map URL reuses a class package
 path. Enabled plans must agree on the checksum and `no_load` flag for
 each shared static path, including outer packages. This check also covers

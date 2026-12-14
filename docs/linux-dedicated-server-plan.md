@@ -105,6 +105,11 @@ In priority order.
    and produced a byte-identical catalog. With only the new receipt and
    catalog staged, the recipe and preflight output matched the offline case
    (F-1427). Neither case launched a server or connected a client.
+   In an offline check with those installed identities, the protected entry
+   procedure wrote its launch manifest only for one explicit spawn point.
+   It kept the redacted preflight report for zero or two points and rejected
+   the unchanged template. The count cannot establish terrain clearance
+   (N-061, F-1431).
    Verify placement before a matched stock-client trial (U-038).
    On the previous 3.0.39 profile, native startup verifies the installed row catalog and refuses stale receipts before opening a listener (F-1334, authored fixtures). With the source pak removed, the projected catalog produced the same fresh-pawn payload and the sole authored peer acknowledged its player record (F-1337, F-1338). Empty clocks F-1271/F-1272; native opt-in pause F-1286 (off by default, 3.0.37 behaviour unobserved). Crop key comparison F-1274; gameplay fidelity open. No client dependency or packaged values.
    After both authored pak paths were removed, the fresh-player profile
