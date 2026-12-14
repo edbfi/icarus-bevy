@@ -336,6 +336,15 @@ In priority order.
    On REL-3.1.0, after SIGKILL following a save commit, the offline native
    store reopened a generation newer than its seed and recovered the same
    authored player checkpoint without fallback (F-1423).
+   In one offline schema 14 case, the only official inputs to an isolated
+   native release build were the installed 27305548 row catalog and receipt.
+   After SIGKILL, the store reopened generation 2 at tick 30. A fresh process
+   committed generation 5 at tick 90 during normal shutdown. Both reads
+   selected the latest generation and matched the full player snapshot after
+   growth row rebinding for two authored accounts sharing a character slot.
+   A stale receipt on a separate copy failed the build check. All six file
+   names and hashes on that copy matched before and after the refused start
+   (F-1428). Physical power loss remains open (U-035).
 7. REL-3.1.0 static profile F-1419 to F-1422. Previous 3.0.39 profile
    F-1328 to F-1332. Qualify matched native entry before testing leave or rejoin. Offline authored captures yield two scoped walking positions (F-1365, F-1366), including after reuse of a closed pawn channel (F-1367). A scoped launcher check received one local game-port challenge on an authored active map and sent no request after another map had loaded (F-1371). Across twelve matched authored replays, the launcher withheld eight stale invitations and preserved both valid readiness signals after the map-lifetime check was added (F-1372). Use the two 3.0.39 readings to select a native spawn only after verifying their applicability to 3.1.0, their coordinate frame (axis order, units, origin and height reference) and clear ground at both spots. Check existing offline evidence first. If more ground evidence is needed, obtain a separately authorized observation. Matched native entry requires fresh connected-run authorization (F-1402, U-038). Prior 3.0.36 entry F-1185, failed leave F-1186; placement and properties/poses U-038/U-025. Visibility remains gated; the probe-switch run is not scheduled. [Gates](gates.md).
 
