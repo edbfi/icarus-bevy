@@ -476,7 +476,7 @@ pub enum ImportBlocker {
     UnmappedContent { distinct: usize, references: usize },
     /// Unmapped recorder row references whose authored and installed tables disagree.
     ConflictingRecorderRowTables { references: usize },
-    /// Present scoped recorder row fields with unexpected name or array framing.
+    /// Missing slot item names or malformed scoped row fields and arrays.
     UnexpectedRecorderRowFieldTypes { fields: usize },
     /// Present character fields that the native restore reader cannot read.
     UnexpectedCharacterFieldTypes { fields: usize },
@@ -1648,6 +1648,14 @@ impl References {
                 }
             }
             self.generic_property(property, within);
+        }
+        // Every direct saved slot decodes to an item. Without a name, character
+        // restore can skip it and container restore can fail the row lookup.
+        if !seen_row
+            && let Some(scope @ (RecorderRowScope::CharacterSlot | RecorderRowScope::ContainerSlot)) =
+                row_scope
+        {
+            self.unexpected_row_fields.push(scope.diagnostic_field());
         }
     }
 
