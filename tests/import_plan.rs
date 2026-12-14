@@ -3895,6 +3895,93 @@ fn quest_actor_guids_must_be_positive_and_unique() {
     }
 }
 
+#[test]
+fn saved_subquests_require_distinct_children_and_acyclic_links() {
+    let catalog = ContentCatalog::parse(
+        "format = 1\n[references]\nactor_class = ['QuestClass']\ndata_row = ['ChildRow']\n",
+    )
+    .unwrap();
+    let link = |id, class: &str| {
+        struct_element(&[
+            int_tag("RelevantActorIcarusUID", id),
+            tag("SubQuestName", "StrProperty", &[0], &fstring(class)),
+            name_field("SubQuestRowName", "ChildRow"),
+        ])
+    };
+    let child = |id| link(id, "QuestClass");
+    let quest = |id, links: &[Vec<u8>]| {
+        recorder_with_fields(
+            QUEST,
+            &[
+                int_tag("IcarusActorGUID", id),
+                name_field("ActorClassName", "QuestClass"),
+                struct_array("SubQuestRecords", "SubQuestSaveRecord", links),
+            ],
+        )
+    };
+    let plan =
+        |records: &[Vec<u8>]| plan_import(envelope(2, records).as_slice(), &catalog).unwrap();
+    // Two distinct children can share the same row and class, in either save order.
+    let valid = plan(&[
+        quest(2, &[]),
+        quest(1, &[child(2), child(3)]),
+        quest(3, &[]),
+    ]);
+    assert!(valid.importable);
+    assert_eq!(valid.content.roles[&ContentRole::DataRow].references, 2);
+
+    let bad_id = struct_element(&[
+        tag(
+            "RelevantActorIcarusUID",
+            "UInt32Property",
+            &[0],
+            &2u32.to_le_bytes(),
+        ),
+        tag("SubQuestName", "StrProperty", &[0], &fstring("QuestClass")),
+    ]);
+    for bad in [
+        child(0),
+        child(1),
+        child(999),
+        link(2, "questclass"),
+        link(2, ""),
+        bad_id,
+    ] {
+        let report = plan(&[quest(1, &[bad]), quest(2, &[])]);
+        assert!(!report.importable);
+        assert_eq!(report.issues.issues[0].field, "quest.subquests");
+    }
+    let report = plan(&[
+        recorder_with_fields(NO_RECORDER, &[]),
+        quest(1, &[child(2), child(3)]),
+        quest(2, &[child(1)]), // Cycle with 1. Its sibling 3 is outside the cycle.
+        quest(3, &[]),
+        quest(4, &[child(6)]),
+        quest(5, &[child(6)]), // Both parents are responsible.
+        quest(6, &[]),
+        quest(7, &[child(8), child(8)]),
+        quest(8, &[]),
+    ]);
+    assert!(!report.importable);
+    assert_eq!(report.content.roles[&ContentRole::DataRow].references, 7);
+    assert_eq!(report.content.unmapped_references, 0);
+    let parents = [1, 2, 4, 5, 7];
+    assert_eq!(
+        serde_json::to_value(&report.blockers).unwrap(),
+        json!([{"blocker":"invalid_quest_links","recorders":parents.len()}])
+    );
+    let issues = report
+        .issues
+        .issues
+        .iter()
+        .filter(|issue| issue.field == "quest.subquests");
+    assert!(
+        issues
+            .map(|issue| issue.recorder_index)
+            .eq(parents.map(Some))
+    );
+}
+
 fn quest_row_recorders(quest: &str, mission: &str) -> [Vec<u8>; 2] {
     [
         recorder_with_fields(

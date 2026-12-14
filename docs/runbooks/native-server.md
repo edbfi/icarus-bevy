@@ -439,6 +439,14 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   `invalid_quest_actor_guids` blocker counts affected recorders, including
   every actor sharing an ID. Look for `quest.actor_guid` at the original
   recorder indices. The planner checks retained recorders only.
+  For each retained C019 actor, the planner reads `SubQuestRecords` and
+  requires positive child IDs. With complete, unique quest actor IDs,
+  each link must name another saved quest and match its class exactly,
+  even when the link class is empty. A child can be claimed only once.
+  The planner checks unambiguous parent links for cycles.
+  `invalid_quest_links` counts each offending parent once, including all
+  parents claiming the same child and all actors in a cycle. Issues use
+  `quest.subquests` at the parent's original recorder index.
   `invalid_quest_managers` counts every C018 manager when more than one
   remains (`quest.manager`), or one for a single manager with unreadable
   state (`quest.manager_state`) or an invalid link (`quest.initial_actor`).
