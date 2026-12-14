@@ -331,11 +331,15 @@ In priority order.
    or a case difference in its class also caused the whole batch to be
    skipped. Planning now checks that a retained manager is unique and
    readable. With saved quests and unambiguous IDs, it checks the initial
-   link and any supplied class. Subquest links and 3.1.0 restoration
-   remain unverified (N-076, F-1450).
+   link and any supplied class (N-076, F-1450).
    In an authored loopback test with no saved quests and no quest table,
    the manager packet kept its persistent actor references and omitted the
    stale initial quest link. The decoded save kept the ID (N-077, F-1451).
+   In the historical 3.0.32 fixture, eight child link errors each caused
+   native stitching to skip three quests and their manager. Planning now
+   checks readable child records and positive IDs. With unique, complete
+   actor IDs it checks targets, classes, conflicting claims and cycles
+   (N-078, F-1452). Quest restoration on 3.1.0 remains unverified.
    Native schema-3 and schema-10 publication refused authored inputs that
    would be consumed by snapshot cleanup and preserved their bytes. With
    matching bytes behind a sidecar symlink, schema 3 published its own
