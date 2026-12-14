@@ -34,7 +34,9 @@ use crate::experimental::tagged::{
 use crate::experimental::typed_value::{Item, Scalar, TypedProperty, TypedTree, Value};
 use crate::import_candidate::DecodedImportCandidate;
 use crate::native_world::CompiledNativeCatalog;
-use crate::network::{PROSPECT_LIST_TABLE, RUNTIME_ROW_TABLES, installed_row_catalog};
+use crate::network::{
+    MAX_STARTING_SLOTS, PROSPECT_LIST_TABLE, RUNTIME_ROW_TABLES, installed_row_catalog,
+};
 use crate::prospect::EnvelopeInspection;
 
 mod container_links;
@@ -482,6 +484,8 @@ pub enum ImportBlocker {
     UnexpectedCharacterFieldTypes { fields: usize },
     /// Unreadable tick flags and item collections, counted once each per manager.
     UnexpectedContainerFieldTypes { fields: usize },
+    /// Managers with a repeated or impossible item slot within a container.
+    InvalidContainerItemLocations { recorders: usize },
     /// Present actor variable identities that could not be read as names.
     UnexpectedClassVariableFieldTypes { fields: usize },
     /// Actor transforms with a non-finite component.
@@ -518,6 +522,7 @@ pub enum ImportIssueCategory {
     UnexpectedRecorderRowFieldType,
     UnexpectedCharacterFieldType,
     UnexpectedContainerFieldType,
+    InvalidContainerItemLocation,
     UnexpectedClassVariableFieldType,
     UnexpectedBaseFieldType,
     NonFiniteTransform,
@@ -873,6 +878,7 @@ pub fn plan_decoded_import(
     let mut unexpected_recorder_row_types = 0;
     let mut unexpected_character_types = 0;
     let mut unexpected_container_types = 0;
+    let mut invalid_item_locations = 0;
     let mut unexpected_class_variable_types = 0;
     let map = staged_import.prospect_map_name.clone();
     let bindings = catalog
@@ -1021,8 +1027,9 @@ pub fn plan_decoded_import(
         }
 
         if is_container_manager {
-            unexpected_container_types +=
-                container_fields(&typed.tree, &mut issues, recorder_index);
+            let (types, bad_locations) = container_fields(&typed.tree, &mut issues, recorder_index);
+            unexpected_container_types += types;
+            invalid_item_locations += usize::from(bad_locations);
             if let Some(topology) = ContainerTopology::from_tree(&typed.tree) {
                 // The recorder cap (16,384) and i32 list lengths bound both totals.
                 let (occupied, empty) = topology.counts();
@@ -1211,6 +1218,12 @@ pub fn plan_decoded_import(
                 fields: unexpected_container_types,
             });
     }
+    if invalid_item_locations > 0 {
+        plan.blockers
+            .push(ImportBlocker::InvalidContainerItemLocations {
+                recorders: invalid_item_locations,
+            });
+    }
     if unexpected_class_variable_types > 0 {
         plan.blockers
             .push(ImportBlocker::UnexpectedClassVariableFieldTypes {
@@ -1336,10 +1349,11 @@ fn readable<T>(entries: Result<impl Iterator<Item = Result<T>>>) -> bool {
     entries.is_ok_and(|mut entries| entries.all(|entry| entry.is_ok()))
 }
 
-fn container_fields(tree: &TypedTree, issues: &mut IssueCollector, index: usize) -> usize {
+/// Count unreadable fields and report whether this manager has impossible item locations.
+fn container_fields(tree: &TypedTree, issues: &mut IssueCollector, index: usize) -> (usize, bool) {
     let Ok(containers) = saved_inventory_containers(tree) else {
         // Position planning already reports an invalid array header.
-        return 0;
+        return (0, false);
     };
     let mut invalid = 0;
     let mut reject = |field| {
@@ -1356,13 +1370,38 @@ fn container_fields(tree: &TypedTree, issues: &mut IssueCollector, index: usize)
     {
         reject("container.wants_tick");
     }
-    if containers
-        .iter()
-        .any(|tree| !readable(saved_container_items(tree)))
-    {
+    let mut unreadable = false;
+    let mut bad_locations = false;
+    for container in containers {
+        let Ok(items) = saved_container_items(container) else {
+            unreadable = true;
+            continue;
+        };
+        // container_inventories needs a vacant starting slot. Row identities
+        // alone cannot establish the smaller capacity of a particular inventory.
+        let mut occupied = BTreeSet::new();
+        for item in items {
+            let Ok(item) = item else {
+                unreadable = true;
+                continue;
+            };
+            if !(0..MAX_STARTING_SLOTS).contains(&item.location) || !occupied.insert(item.location)
+            {
+                bad_locations = true;
+            }
+        }
+    }
+    if unreadable {
         reject("container.items");
     }
-    invalid
+    if bad_locations {
+        issues.push(
+            Some(index),
+            "container.item_locations",
+            ImportIssueCategory::InvalidContainerItemLocation,
+        );
+    }
+    (invalid, bad_locations)
 }
 
 /// Fields read by `read_saved_player_character` and

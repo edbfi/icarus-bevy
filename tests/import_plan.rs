@@ -1091,6 +1091,53 @@ fn container_inventory(slots: &[Vec<u8>]) -> Vec<u8> {
 }
 
 #[test]
+fn container_slot_locations_must_be_distinct_and_within_native_bounds() {
+    let catalog =
+        ContentCatalog::parse(&format!("{BAG_CATALOG}D_ItemsStatic = ['Tool']\n")).unwrap();
+    let plan = |second: i32| {
+        let item = || name_field("ItemStaticData", "Tool");
+        let first = struct_element(&[item()]); // Omitted Location defaults to zero.
+        let other = struct_element(&[item(), int_tag("Location", second)]);
+        let containers = [
+            struct_element(&[bag_info(), container_inventory(&[first.clone(), other])]),
+            struct_element(&[
+                inventory_index(1),
+                bag_info(),
+                container_inventory(&[first]),
+            ]),
+        ];
+        let manager = recorder_fields(
+            CONTAINER_MANAGER,
+            &[
+                inventory_count(2),
+                saved_inventory_containers(CONTAINER_DATA, &containers),
+            ],
+        );
+        let source = envelope(2, &[recorder_fields(NO_RECORDER, &[]), manager]);
+        plan_import(source.as_slice(), &catalog).unwrap()
+    };
+    // Both containers can use slot zero. Capacity below the native bound is unknown.
+    assert!(plan(1023).importable);
+    for location in [0, -1, 1024] {
+        let report = plan(location);
+        assert!(!report.importable, "location {location}");
+        assert_eq!(
+            report.blockers,
+            [ImportBlocker::InvalidContainerItemLocations { recorders: 1 }]
+        );
+        assert_eq!(report.container_positions.unwrap().occupied, 2);
+        assert_eq!(report.content.name_references, 5);
+        assert_eq!(report.content.unmapped_references, 0);
+        assert_eq!(report.issues.issues[0].recorder_index, Some(1));
+        assert_eq!(report.issues.issues[0].field, "container.item_locations");
+        assert_eq!(
+            report.issues.issues[0].category,
+            ImportIssueCategory::InvalidContainerItemLocation
+        );
+    }
+}
+
+#[test]
 fn character_container_links_cli_counts_a_position_and_preserves_paths() {
     let root = TempDir::new().unwrap();
     let source_path = root.path().join("link.json");
@@ -3763,8 +3810,12 @@ fn cosmetic_item_rows_use_the_first_ascii_match_and_reject_the_native_sentinel()
             serde_json::to_string(&rows).unwrap()
         ))
         .unwrap();
-        let slots = ["LastAuthoredItem", "SentinelAuthoredItem"]
-            .map(|name| struct_element(&[name_field("ItemStaticData", name)]));
+        let slots = [(0, "LastAuthoredItem"), (1, "SentinelAuthoredItem")].map(|(slot, name)| {
+            struct_element(&[
+                int_tag("Location", slot),
+                name_field("ItemStaticData", name),
+            ])
+        });
         let container = struct_element(&[bag_info(), container_inventory(&slots)]);
         let manager = recorder_fields(
             CONTAINER_MANAGER,

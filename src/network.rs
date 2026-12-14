@@ -1090,7 +1090,7 @@ pub fn container_inventories(
 }
 
 /// The most starting slots one inventory may list.
-const MAX_STARTING_SLOTS: i32 = 1_024;
+pub(crate) const MAX_STARTING_SLOTS: i32 = 1_024;
 
 /// A fresh player's vitals (F-836): full at the maxima the starting stats
 /// grant (`BaseMaximum{Health,Stamina,Oxygen,Water,Food}_+`), the growth
