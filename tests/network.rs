@@ -9695,7 +9695,7 @@ fn authored_world_join_sends_seed_and_flod_without_duplicate_managers() {
             packet::{BitWriter, Payload, read_packet},
             peer_lab::PeerLabAdmission,
             rep_layout::{RepLayoutCodec, RepValue, read_rep_properties},
-            sequencing::{PartialBunchReassembler, PartialReceive},
+            sequencing::{PartialBunchReassembler, PartialReceive, reconstruct_reliable_sequence},
         },
     };
     let profile = ReleaseProfile::load(&release_toml()).unwrap();
@@ -9724,7 +9724,7 @@ fn authored_world_join_sends_seed_and_flod_without_duplicate_managers() {
     };
     // Exports carry the opening header; the following partial contains the
     // body. Reassemble per channel instead of requiring open on the body part.
-    let mut partials = std::collections::BTreeMap::<u32, PartialBunchReassembler>::new();
+    let mut partials = std::collections::BTreeMap::new();
     let mut opens = std::collections::BTreeMap::new();
     for bytes in &datagrams {
         for bunch in read_packet(bytes, &packet_config).unwrap().bunches {
@@ -9736,15 +9736,15 @@ fn authored_world_join_sends_seed_and_flod_without_duplicate_managers() {
                 } else {
                     &bunch.payload
                 };
-                match partials
+                // A reliable continuation can wrap from 1023 to 0 on the wire.
+                let raw = bunch.header.reliable_sequence_raw.unwrap();
+                let (last, parts) = partials
                     .entry(channel)
-                    .or_default()
-                    .receive_part(
-                        i64::from(bunch.header.reliable_sequence_raw.unwrap()),
-                        &bunch.header,
-                        payload,
-                        Some(65536),
-                    )
+                    .or_insert_with(|| (raw, PartialBunchReassembler::new()));
+                let sequence = reconstruct_reliable_sequence(raw, *last).unwrap();
+                *last = u32::try_from(sequence).unwrap();
+                match parts
+                    .receive_part(sequence, &bunch.header, payload, Some(65536))
                     .unwrap()
                 {
                     PartialReceive::Complete { bunch, .. } => Some(bunch),
@@ -9766,7 +9766,7 @@ fn authored_world_join_sends_seed_and_flod_without_duplicate_managers() {
             }
         }
     }
-    assert!(partials.values().all(|partial| !partial.in_progress()));
+    assert!(partials.values().all(|(_, partial)| !partial.in_progress()));
     let body = opens
         .get(&GAME_STATE_CHANNEL_INDEX)
         .expect("assembled GameState open body");
