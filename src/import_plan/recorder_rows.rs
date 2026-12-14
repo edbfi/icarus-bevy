@@ -8,7 +8,9 @@ use serde::Deserialize;
 use crate::data_pak::MAX_TABLE_ROWS;
 use crate::experimental::rep_layout::ICARUS_ROW_HANDLE_NONE;
 use crate::experimental::tagged::is_name;
-use crate::network::{FACTION_MISSIONS_TABLE, ITEMS_STATIC_TABLE, QUESTS_TABLE};
+use crate::network::{
+    FACTION_MISSIONS_TABLE, INVENTORY_INFO_TABLE, ITEMS_STATIC_TABLE, QUESTS_TABLE,
+};
 
 use super::{MAX_CATALOG_REFERENCE_UNITS, ascii_lower_unit, fold_case};
 
@@ -21,6 +23,8 @@ pub(super) struct RecorderRowTablesFile {
     faction_missions: Option<Vec<String>>,
     #[serde(rename = "D_ItemsStatic")]
     items_static: Option<Vec<String>>,
+    #[serde(rename = "D_InventoryInfo")]
+    inventory_info: Option<Vec<String>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -28,6 +32,7 @@ pub(super) enum RecorderRowTable {
     Quests,
     FactionMissions,
     ItemsStatic,
+    InventoryInfo,
 }
 
 impl RecorderRowTable {
@@ -47,6 +52,7 @@ impl RecorderRowTable {
             Self::Quests => "QuestName",
             Self::FactionMissions => "FactionMissionName",
             Self::ItemsStatic => "CosmeticArmourOverrides",
+            Self::InventoryInfo => "InventoryInfo",
         }
     }
 
@@ -55,6 +61,7 @@ impl RecorderRowTable {
             Self::Quests => "row.quests",
             Self::FactionMissions => "row.faction_missions",
             Self::ItemsStatic => "row.cosmetic_armour_overrides",
+            Self::InventoryInfo => "row.inventory_info",
         }
     }
 
@@ -63,6 +70,7 @@ impl RecorderRowTable {
             QUESTS_TABLE => Some(Self::Quests),
             FACTION_MISSIONS_TABLE => Some(Self::FactionMissions),
             ITEMS_STATIC_TABLE => Some(Self::ItemsStatic),
+            INVENTORY_INFO_TABLE => Some(Self::InventoryInfo),
             _ => None,
         }
     }
@@ -72,13 +80,14 @@ impl RecorderRowTable {
             Self::Quests => QUESTS_TABLE,
             Self::FactionMissions => FACTION_MISSIONS_TABLE,
             Self::ItemsStatic => ITEMS_STATIC_TABLE,
+            Self::InventoryInfo => INVENTORY_INFO_TABLE,
         }
     }
 
     fn row_key(self, name: &[u16]) -> Vec<u16> {
         match self {
             Self::Quests | Self::ItemsStatic => fold_case(name),
-            Self::FactionMissions => name.to_vec(),
+            Self::FactionMissions | Self::InventoryInfo => name.to_vec(),
         }
     }
 
@@ -89,14 +98,14 @@ impl RecorderRowTable {
                 .copied()
                 .map(ascii_lower_unit)
                 .eq(right.iter().copied().map(ascii_lower_unit)),
-            Self::FactionMissions => left == right,
+            Self::FactionMissions | Self::InventoryInfo => left == right,
         }
     }
 
     fn index_fits(self, index: usize) -> bool {
         match self {
             Self::Quests | Self::ItemsStatic => index < usize::from(ICARUS_ROW_HANDLE_NONE),
-            Self::FactionMissions => u8::try_from(index).is_ok(),
+            Self::FactionMissions | Self::InventoryInfo => u8::try_from(index).is_ok(),
         }
     }
 }
@@ -137,6 +146,7 @@ impl RecorderRows {
             (RecorderRowTable::Quests, tables.quests),
             (RecorderRowTable::FactionMissions, tables.faction_missions),
             (RecorderRowTable::ItemsStatic, tables.items_static),
+            (RecorderRowTable::InventoryInfo, tables.inventory_info),
         ] {
             let Some(names) = names else { continue };
             let table_name = table.name();
@@ -200,8 +210,9 @@ impl RecorderRows {
             return Ok(false);
         };
         let key = match table {
-            // Valid UTF-16 table names cannot match an invalid quest name.
-            RecorderRowTable::Quests => fold_case(name),
+            // info_inventory requires valid UTF-16 even after finding the row.
+            // Compare the original units exactly against the UTF-8 catalog.
+            RecorderRowTable::InventoryInfo | RecorderRowTable::Quests => table.row_key(name),
             // DataTables::row_index compares the lossy conversion exactly.
             RecorderRowTable::FactionMissions => {
                 String::from_utf16_lossy(name).encode_utf16().collect()

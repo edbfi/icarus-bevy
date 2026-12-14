@@ -828,8 +828,8 @@ pub struct SavedContainerManager {
     pub containers: Vec<SavedInventoryContainer>,
 }
 
-const INVENTORY_CONTAINERS: &str = "SavedInventoryContainers";
-const INVENTORY_CONTAINER_TYPE: &str = "SavedInventoryContainerData";
+pub(crate) const INVENTORY_CONTAINERS: &str = "SavedInventoryContainers";
+pub(crate) const INVENTORY_CONTAINER_TYPE: &str = "SavedInventoryContainerData";
 const INVENTORY_INDEX: &str = "InventoryIndex";
 
 fn container_manager_fields(tree: &TypedTree) -> Fields<'_> {
@@ -839,13 +839,8 @@ fn container_manager_fields(tree: &TypedTree) -> Fields<'_> {
     }
 }
 
-/// Borrow the typed inputs for native position planning. Omitted integers
-/// read as zero and an omitted container array reads as empty.
-pub(crate) fn saved_container_positions(
-    tree: &TypedTree,
-) -> Result<(i32, impl Iterator<Item = Result<i32>> + '_)> {
-    let fields = container_manager_fields(tree);
-    let count = fields.int("NumInventories")?;
+/// Qualify the array and shared element headers for position and row planning.
+pub(crate) fn saved_inventory_containers(tree: &TypedTree) -> Result<&[TypedTree]> {
     let profile = TagProfile::MemoryArchive522;
     let containers: &[TypedTree] = match tree.get(INVENTORY_CONTAINERS) {
         Some(TypedProperty {
@@ -883,6 +878,17 @@ pub(crate) fn saved_container_positions(
         None => &[],
         _ => bail!("{INVENTORY_CONTAINERS} is not a struct array"),
     };
+    Ok(containers)
+}
+
+/// Borrow the typed inputs for native position planning. Omitted integers
+/// read as zero and an omitted container array reads as empty.
+pub(crate) fn saved_container_positions(
+    tree: &TypedTree,
+) -> Result<(i32, impl Iterator<Item = Result<i32>> + '_)> {
+    let count = container_manager_fields(tree).int("NumInventories")?;
+    let profile = TagProfile::MemoryArchive522;
+    let containers = saved_inventory_containers(tree)?;
     let positions = containers.iter().map(move |tree| {
         let mut indices = tree
             .properties

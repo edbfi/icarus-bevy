@@ -18,7 +18,10 @@ use std::sync::Arc;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
-use crate::experimental::prospect_info::saved_container_positions;
+use crate::experimental::prospect_info::{
+    INVENTORY_CONTAINER_TYPE, INVENTORY_CONTAINERS, saved_container_positions,
+    saved_inventory_containers,
+};
 use crate::experimental::recorders::{
     StagedProspectSaveState, StagedRecorderDecision, StagedRootEnumField, recorder_class_label,
 };
@@ -77,7 +80,7 @@ const READ_FIELD_ROLES: [(&str, Option<&str>, ContentRole); 15] = [
     // The container manager saves each inventory's info row name (F-651).
     (
         "InventoryInfo",
-        Some("SavedInventoryContainerData"),
+        Some(INVENTORY_CONTAINER_TYPE),
         ContentRole::DataRow,
     ),
     // The world boss recorder writes name i into boss i's row handle (F-654).
@@ -746,8 +749,8 @@ pub struct RoleCount {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct ContentPlan {
-    /// Saved name occurrences. Includes empty and `None` cosmetic armour
-    /// override entries, which are excluded in other fields.
+    /// Saved name occurrences. Cosmetic armour and inventory info lookups
+    /// include explicit empty and `None` names.
     pub name_references: usize,
     /// String values naming a `/Game/` or `/Script/` package path.
     /// Excludes classified string references without a package prefix.
@@ -1052,10 +1055,10 @@ pub fn plan_decoded_import(
         }
 
         let mut references = References {
-            row_table,
+            is_container_manager,
             ..References::default()
         };
-        references.tree(&typed.tree, None);
+        references.tree(&typed.tree, None, row_table);
         unexpected_recorder_row_types += references.unexpected_row_fields.len();
         for field in &references.unexpected_row_fields {
             issues.push(
@@ -1395,7 +1398,7 @@ pub fn actor_transform(tree: &TypedTree) -> Option<[f32; 10]> {
 /// References with the role of the nearest enclosing property.
 #[derive(Default)]
 struct References {
-    row_table: Option<RecorderRowTable>,
+    is_container_manager: bool,
     unexpected_row_fields: Vec<&'static str>,
     unexpected_class_variable_types: usize,
     names: usize,
@@ -1411,14 +1414,44 @@ struct References {
 impl References {
     /// Walk `tree`: a recorder's top level (`within` is `None`) or a struct
     /// of type `within` (empty when unknown).
-    fn tree(&mut self, tree: &TypedTree, within: Option<&[u16]>) {
+    fn tree(
+        &mut self,
+        tree: &TypedTree,
+        within: Option<&[u16]>,
+        row_table: Option<RecorderRowTable>,
+    ) {
+        let mut seen_info = false;
         for property in &tree.properties {
-            // Staging enforces unique top-level names and index zero. Match
-            // the exact top-level field for this recorder's dedicated table.
-            if let Some(table) = self
-                .row_table
-                .filter(|table| within.is_none() && is_name(&property.name, table.field()))
+            // Only direct entries in the manager's saved list carry these
+            // inventory identities (F-651, F-866). Keep unrelated fields generic.
+            if self.is_container_manager
+                && within.is_none()
+                && is_name(&property.name, INVENTORY_CONTAINERS)
+                && let Value::StructArray { type_name, .. } = &property.value
+                && let Ok(elements) = saved_inventory_containers(tree)
             {
+                for container in elements {
+                    self.tree(
+                        container,
+                        Some(type_name),
+                        Some(RecorderRowTable::InventoryInfo),
+                    );
+                }
+                continue;
+            }
+            if let Some(table) = row_table.filter(|table| is_name(&property.name, table.field())) {
+                // Staging already checks uniqueness and index zero at the top level.
+                if table == RecorderRowTable::InventoryInfo {
+                    let duplicate = seen_info;
+                    seen_info = true;
+                    if duplicate
+                        || !read_framed_header(&property.header, TagProfile::MemoryArchive522)
+                            .is_ok_and(|header| header.index == 0)
+                    {
+                        self.unexpected_row_fields.push(table.diagnostic_field());
+                        continue;
+                    }
+                }
                 self.recorder_row(table, &property.value);
                 continue;
             }
@@ -1461,7 +1494,9 @@ impl References {
                 }
             }
             (
-                RecorderRowTable::Quests | RecorderRowTable::FactionMissions,
+                RecorderRowTable::Quests
+                | RecorderRowTable::FactionMissions
+                | RecorderRowTable::InventoryInfo,
                 Value::Scalar(name @ Scalar::Name(_)),
             ) => self.scalar(ContentRole::DataRow, Some(table), field, name),
             _ => self.unexpected_row_fields.push(field),
@@ -1478,12 +1513,14 @@ impl References {
                         .for_each(|item| self.scalar(role, None, field, item));
                 }
             }
-            Value::TaggedStruct { type_name, tree } => self.tree(tree, Some(type_name)),
+            Value::TaggedStruct { type_name, tree } => self.tree(tree, Some(type_name), None),
             Value::StructArray {
                 type_name,
                 elements,
                 ..
-            } => elements.iter().for_each(|e| self.tree(e, Some(type_name))),
+            } => elements
+                .iter()
+                .for_each(|e| self.tree(e, Some(type_name), None)),
             Value::Map { removed, entries } => {
                 removed.iter().for_each(|item| self.item(role, field, item));
                 for (key, value) in entries {
@@ -1507,7 +1544,7 @@ impl References {
     fn item(&mut self, role: ContentRole, field: &'static str, item: &Item) {
         match item {
             Item::Scalar(scalar) => self.scalar(role, None, field, scalar),
-            Item::Struct(tree) => self.tree(tree, Some(&[])),
+            Item::Struct(tree) => self.tree(tree, Some(&[]), None),
             Item::UnnamedStruct(_) => {}
         }
     }
@@ -1521,8 +1558,10 @@ impl References {
     ) {
         match scalar {
             Scalar::Name(units)
-                if row_table == Some(RecorderRowTable::ItemsStatic)
-                    || (!units.is_empty() && !is_none(units)) =>
+                if matches!(
+                    row_table,
+                    Some(RecorderRowTable::ItemsStatic | RecorderRowTable::InventoryInfo)
+                ) || (!units.is_empty() && !is_none(units)) =>
             {
                 self.names += 1;
                 self.values.push((role, row_table, field, units.clone()));
