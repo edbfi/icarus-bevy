@@ -456,7 +456,11 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   and loadout flags. Position requires a vector and rotation requires a
   rotator even though the two have the same size. Look for
   `unexpected_character_field_types` and `character.*` issues at the original
-  recorder index. Omissions remain valid. These checks cover field types only.
+  recorder index. Omitted fields keep their defaults.
+  The planner also reads the character's saved inventories and modifiers
+  independently. An unreadable collection blocks import with one
+  `character.inventories` or `character.modifiers` issue, even if several
+  entries fail. The save-local container link counts remain available.
   A recorded actor transform requires one zero-indexed translation, rotation,
   and scale in any order. The dry run reports malformed shapes as
   `actor.transform` without projecting a pose. An absent transform stays

@@ -1238,6 +1238,85 @@ fn character_container_links_skip_dropped_and_other_recorders() {
 }
 
 #[test]
+fn character_inherited_fields_must_be_readable_before_import() {
+    use icarus_bevy::prospect::saved_player_characters_from_payload;
+
+    let catalog = ContentCatalog::parse(LINK_CATALOG).unwrap();
+    let check = |fields, expected: &[&str]| {
+        let source = link_prospect(
+            2,
+            &[
+                recorder_fields(NO_RECORDER, &[]),
+                character_with_fields(CHARACTER, 1, fields),
+                container_recorder(CONTAINER_MANAGER, Some(2), &[Some(1)]),
+            ],
+        );
+        let candidate = DecodedImportCandidate::decode(source.as_slice()).unwrap();
+        let readable = saved_player_characters_from_payload(candidate.payload()).is_ok();
+        assert_eq!(readable, expected.is_empty());
+        let plan = plan_decoded_import(&candidate, &catalog).unwrap();
+        assert_eq!(plan.importable, readable);
+        let issues = plan
+            .issues
+            .issues
+            .iter()
+            .filter(|issue| issue.recorder_index == Some(1));
+        assert_eq!(
+            issues.map(|issue| issue.field).collect::<Vec<_>>(),
+            expected
+        );
+        plan
+    };
+    let float = |name| tag(name, "FloatProperty", &[0], &1.0_f32.to_le_bytes());
+    let modifiers = |time| {
+        struct_array(
+            "Modifiers",
+            "ModifierStateSaveData",
+            &[end(), struct_element(&[time])],
+        )
+    };
+    check(
+        vec![
+            character_inventories(&[]),
+            modifiers(float("TimeRemaining")),
+        ],
+        &[],
+    );
+    let inventory = struct_array(
+        "SavedInventories",
+        "InventorySaveData",
+        &[struct_element(&[float("InventoryID")])],
+    );
+    let modifier = modifiers(int_tag("TimeRemaining", 3));
+    let both = check(
+        vec![inventory, modifier.clone()],
+        &["character.inventories", "character.modifiers"],
+    );
+    assert_eq!(
+        both.blockers,
+        [ImportBlocker::UnexpectedCharacterFieldTypes { fields: 2 }]
+    );
+    check(vec![modifier], &["character.modifiers"]);
+
+    // An unsigned link value is still counted as unknown, even when it
+    // prevents the native reader from reading the enclosing inventory.
+    let link = struct_element(&[
+        int_tag("Index", 13),
+        tag("Value", "UInt32Property", &[0], &1_u32.to_le_bytes()),
+    ]);
+    let item = link_item(&[struct_array(
+        "DynamicData",
+        "InventorySlotDynamicData",
+        &[link],
+    )]);
+    let plan = check(
+        vec![character_inventories(&[item])],
+        &["character.inventories"],
+    );
+    assert_eq!(plan.character_container_links.unwrap().unknown_items, 1);
+}
+
+#[test]
 fn character_container_links_count_unqualified_shapes_as_unknown() {
     let manager = container_recorder(CONTAINER_MANAGER, Some(2), &[Some(0), Some(1)]);
     let dynamic =
@@ -1254,10 +1333,6 @@ fn character_container_links_count_unqualified_shapes_as_unknown() {
             struct_element(&[int_tag("Index", 13), int_tag("Value", 1)]),
         ])]),
         link_item(&[dynamic_link(1), dynamic_link(1)]),
-        link_item(&[dynamic(&[struct_element(&[
-            int_tag("Index", 13),
-            tag("Value", "UInt32Property", &[0], &1_u32.to_le_bytes()),
-        ])])]),
         link_item(&[dynamic(&[struct_element(&[
             int_tag("Index", 13),
             indexed_tag("Value", "IntProperty", 1, &[0], &0_i32.to_le_bytes()),

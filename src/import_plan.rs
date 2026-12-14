@@ -19,7 +19,8 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
 use crate::experimental::prospect_info::{
-    INVENTORY_CONTAINER_TYPE, INVENTORY_CONTAINERS, saved_container_positions, saved_struct_array,
+    INVENTORY_CONTAINER_TYPE, INVENTORY_CONTAINERS, saved_actor_inventories, saved_actor_modifiers,
+    saved_container_positions, saved_struct_array,
 };
 use crate::experimental::recorders::{
     StagedProspectSaveState, StagedRecorderDecision, StagedRootEnumField, recorder_class_label,
@@ -464,7 +465,7 @@ pub enum ImportBlocker {
     ConflictingRecorderRowTables { references: usize },
     /// Present scoped recorder row fields with unexpected name or array framing.
     UnexpectedRecorderRowFieldTypes { fields: usize },
-    /// Present fixed character fields that the native restore reader cannot read.
+    /// Present character fields that the native restore reader cannot read.
     UnexpectedCharacterFieldTypes { fields: usize },
     /// Present actor variable identities that could not be read as names.
     UnexpectedClassVariableFieldTypes { fields: usize },
@@ -1305,7 +1306,7 @@ fn owner_resolution(decision: &StagedRecorderDecision) -> &'static str {
     }
 }
 
-/// Fixed fields read by `read_saved_player_character` and
+/// Fields read by `read_saved_player_character` and
 /// `read_saved_player_state_field`. Omitted fields keep their defaults.
 fn character_fields(tree: &TypedTree, issues: &mut IssueCollector, index: usize) -> usize {
     fn pose(value: &Value, kind: &str) -> bool {
@@ -1313,17 +1314,24 @@ fn character_fields(tree: &TypedTree, issues: &mut IssueCollector, index: usize)
             if is_name(type_name, kind) && value.floats::<3>().is_some())
     }
 
+    fn readable<T>(entries: Result<impl Iterator<Item = Result<T>>>) -> bool {
+        entries.is_ok_and(|mut entries| entries.all(|entry| entry.is_ok()))
+    }
+
     let mut invalid = 0;
+    let mut reject = |field| {
+        invalid += 1;
+        issues.push(
+            Some(index),
+            field,
+            ImportIssueCategory::UnexpectedCharacterFieldType,
+        );
+    };
     let mut check = |name, field, accepts: fn(&Value) -> bool| {
         if let Some(property) = tree.get(name)
             && !accepts(&property.value)
         {
-            invalid += 1;
-            issues.push(
-                Some(index),
-                field,
-                ImportIssueCategory::UnexpectedCharacterFieldType,
-            );
+            reject(field);
         }
     };
     check("Location", "character.location", |value| {
@@ -1347,6 +1355,12 @@ fn character_fields(tree: &TypedTree, issues: &mut IssueCollector, index: usize)
         check(name, field, |value| {
             matches!(value, Value::Scalar(Scalar::Int(_)))
         });
+    }
+    if !readable(saved_actor_inventories(tree)) {
+        reject("character.inventories");
+    }
+    if !readable(saved_actor_modifiers(tree)) {
+        reject("character.modifiers");
     }
     invalid
 }
