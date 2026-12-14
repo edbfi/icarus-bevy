@@ -425,19 +425,29 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   generic `data_row` lookup. Format-1 `ProspectMapName` uses
   `unclassified`. Scoped recorder fields use their own ordered tables,
   `D_Quests` for quest names, `D_FactionMissions` for faction mission names,
-  `D_InventoryInfo` for C016 container inventory names, `D_ItemsStatic`
-  for C026 cosmetic armour overrides and saved food, and `D_ModifierStates`
-  for C026 saved modifiers. Include an authored
+  `D_InventoryInfo` for C016 container inventory names and `D_ModifierStates`
+  for C026 saved modifiers. `D_ItemsStatic` covers C026 cosmetic armour
+  overrides and saved food, plus inventory slots in C026 characters and
+  C016 containers. Include an authored
   `[row_tables]` list when a scoped table is absent from the install. When
   both sources declare a table, the lists must agree in order under its
-  lookup rule. Quests, items and modifiers fold ASCII case. Faction missions
-  and inventory names match case exactly. A disagreement blocks references
-  to that table.
+  lookup rule. Quests, character items and modifiers fold ASCII case.
+  Faction missions, inventory names and container items match case exactly.
+  A disagreement blocks references that use the affected lookup rule.
   Each saved container can supply one inventory name as an index-zero
   `NameProperty`. The first exact match must be at row 0 through 255.
   An omitted field contributes no reference. An explicit empty name fails
   lookup, and a literal `None` needs a row with that name. Look for
   `row.inventory_info` at the manager's original recorder index.
+  Direct slots in a character's `SavedInventories` or a container's
+  `InventorySaveData` can supply one index-zero `ItemStaticData` field
+  of type `NameProperty`.
+  The first matching item row may be at index 0 through 65,535.
+  Omission adds no reference. An explicit empty name fails lookup and
+  a literal `None` needs a matching row. Look for `row.slot_item` at the
+  original recorder index. Malformed inventory or slot headers block
+  import. The report still counts readable references and unknown links.
+  Placement, item effects and full restoration remain open.
   Cosmetic armour overrides require `ArrayProperty<NameProperty>`. The
   planner checks each entry for a first matching item row at index 0 through
   65,534. An empty array contributes zero references. An empty name is

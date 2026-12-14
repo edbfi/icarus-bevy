@@ -48,6 +48,8 @@ pub(super) enum RecorderRowScope {
     InventoryInfo,
     StomachEntry,
     Modifier,
+    CharacterSlot,
+    ContainerSlot,
 }
 
 impl RecorderRowScope {
@@ -66,7 +68,9 @@ impl RecorderRowScope {
         match self {
             Self::Quest => RecorderRowTable::Quests,
             Self::FactionMission => RecorderRowTable::FactionMissions,
-            Self::Character | Self::StomachEntry => RecorderRowTable::ItemsStatic,
+            Self::Character | Self::StomachEntry | Self::CharacterSlot | Self::ContainerSlot => {
+                RecorderRowTable::ItemsStatic
+            }
             Self::InventoryInfo => RecorderRowTable::InventoryInfo,
             Self::Modifier => RecorderRowTable::ModifierStates,
         }
@@ -80,6 +84,7 @@ impl RecorderRowScope {
             Self::InventoryInfo => "InventoryInfo",
             Self::StomachEntry => "FoodRowName",
             Self::Modifier => "RowName",
+            Self::CharacterSlot | Self::ContainerSlot => "ItemStaticData",
         }
     }
 
@@ -91,6 +96,20 @@ impl RecorderRowScope {
             Self::InventoryInfo => "row.inventory_info",
             Self::StomachEntry => "row.stomach_food",
             Self::Modifier => "row.modifier_state",
+            Self::CharacterSlot | Self::ContainerSlot => "row.slot_item",
+        }
+    }
+
+    fn index_fits(self, index: usize) -> bool {
+        match self {
+            Self::Quest | Self::Character | Self::StomachEntry => {
+                index < usize::from(ICARUS_ROW_HANDLE_NONE)
+            }
+            // Both saved slot readers and modifier_restore_tables use the full u16 range.
+            Self::CharacterSlot | Self::ContainerSlot | Self::Modifier => {
+                u16::try_from(index).is_ok()
+            }
+            Self::FactionMission | Self::InventoryInfo => u8::try_from(index).is_ok(),
         }
     }
 }
@@ -134,15 +153,6 @@ impl RecorderRowTable {
             Self::FactionMissions | Self::InventoryInfo => left == right,
         }
     }
-
-    fn index_fits(self, index: usize) -> bool {
-        match self {
-            Self::Quests | Self::ItemsStatic => index < usize::from(ICARUS_ROW_HANDLE_NONE),
-            // modifier_restore_tables keeps the full u16 index.
-            Self::ModifierStates => u16::try_from(index).is_ok(),
-            Self::FactionMissions | Self::InventoryInfo => u8::try_from(index).is_ok(),
-        }
-    }
 }
 
 pub(super) struct ConflictingTable;
@@ -151,6 +161,7 @@ pub(super) struct ConflictingTable;
 pub(super) struct RecorderRows {
     tables: BTreeMap<RecorderRowTable, OrderedRows>,
     conflicts: BTreeSet<RecorderRowTable>,
+    exact_items_conflict: bool,
 }
 
 #[derive(Clone)]
@@ -158,6 +169,9 @@ struct OrderedRows {
     authored: bool,
     names: Vec<Vec<u16>>,
     first_indices: BTreeMap<Vec<u16>, usize>,
+    // Container slots use exact item names. Index the same strings in
+    // spelling order, keeping equal names in their original row order.
+    exact_items: Vec<usize>,
 }
 
 impl OrderedRows {
@@ -166,10 +180,16 @@ impl OrderedRows {
         for (index, name) in names.iter().enumerate() {
             first_indices.entry(table.row_key(name)).or_insert(index);
         }
+        let mut exact_items = Vec::new();
+        if table == RecorderRowTable::ItemsStatic {
+            exact_items.extend(0..names.len());
+            exact_items.sort_by_key(|&index| &names[index]);
+        }
         Self {
             authored,
             names,
             first_indices,
+            exact_items,
         }
     }
 }
@@ -210,6 +230,7 @@ impl RecorderRows {
     pub(super) fn clear_installed(&mut self) {
         self.tables.retain(|_, rows| rows.authored);
         self.conflicts.clear();
+        self.exact_items_conflict = false;
     }
 
     /// Reconcile one verified table with its existing ordered declaration.
@@ -219,6 +240,9 @@ impl RecorderRows {
             .map(|name| name.encode_utf16().collect())
             .collect();
         if let Some(existing) = self.tables.get(&table) {
+            if table == RecorderRowTable::ItemsStatic && existing.names != names {
+                self.exact_items_conflict = true;
+            }
             if existing.names.len() != names.len()
                 || !existing
                     .names
@@ -236,15 +260,27 @@ impl RecorderRows {
 
     pub(super) fn contains(
         &self,
-        table: RecorderRowTable,
+        scope: RecorderRowScope,
         name: &[u16],
     ) -> Result<bool, ConflictingTable> {
-        if self.conflicts.contains(&table) {
+        let table = scope.table();
+        if self.conflicts.contains(&table)
+            || (scope == RecorderRowScope::ContainerSlot && self.exact_items_conflict)
+        {
             return Err(ConflictingTable);
         }
         let Some(rows) = self.tables.get(&table) else {
             return Ok(false);
         };
+        if scope == RecorderRowScope::ContainerSlot {
+            // Match DataTables::row_index without scanning the item table per slot.
+            let key: Vec<_> = String::from_utf16_lossy(name).encode_utf16().collect();
+            let first = rows.exact_items.partition_point(|&i| rows.names[i] < key);
+            return Ok(rows
+                .exact_items
+                .get(first)
+                .is_some_and(|&i| rows.names[i] == key && scope.index_fits(i)));
+        }
         let key = match table {
             // info_inventory requires valid UTF-16 even after finding the row.
             // Compare the original units exactly against the UTF-8 catalog.
@@ -265,7 +301,7 @@ impl RecorderRows {
         Ok(rows
             .first_indices
             .get(&key)
-            .is_some_and(|&index| table.index_fits(index)))
+            .is_some_and(|&index| scope.index_fits(index)))
     }
 
     pub(super) fn authored_references(&self) -> impl Iterator<Item = &[u16]> {

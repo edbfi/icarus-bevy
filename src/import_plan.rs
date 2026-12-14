@@ -1103,11 +1103,11 @@ pub fn plan_decoded_import(
             });
         plan.content.name_references += references.names;
         plan.content.path_references += references.paths;
-        for (role, row_table, field, reference) in references.values {
+        for (role, scope, field, reference) in references.values {
             let count = plan.content.roles.entry(role).or_default();
             count.references += 1;
-            let mapped = match row_table {
-                Some(table) => match catalog.recorder_rows.contains(table, &reference) {
+            let mapped = match scope {
+                Some(scope) => match catalog.recorder_rows.contains(scope, &reference) {
                     Ok(mapped) => mapped,
                     Err(_) => {
                         conflicting_recorder_rows += 1;
@@ -1489,7 +1489,7 @@ struct References {
     paths: usize,
     values: Vec<(
         ContentRole,
-        Option<RecorderRowTable>,
+        Option<RecorderRowScope>,
         &'static str,
         Vec<u16>,
     )>,
@@ -1515,6 +1515,7 @@ impl References {
     ) {
         let mut seen_row = false;
         let mut seen_modifier = false;
+        let mut seen_inventory = false;
         for property in &tree.properties {
             // Only direct entries in the manager's saved list carry these
             // inventory identities (F-651, F-866). Keep unrelated fields generic.
@@ -1532,6 +1533,34 @@ impl References {
                     );
                 }
                 continue;
+            }
+            // Only qualify slots on the two paths consumed by saved_item.
+            // A malformed list blocks import. Keep generic references and
+            // the independent unknown counts in container_links.
+            if row_scope == Some(RecorderRowScope::Character)
+                && is_name(&property.name, "SavedInventories")
+            {
+                if let Ok((kind, inventories)) =
+                    saved_struct_array(property, "SavedInventories", "InventorySaveData")
+                {
+                    for inventory in inventories {
+                        self.inventory(inventory, kind, RecorderRowScope::CharacterSlot);
+                    }
+                    continue;
+                }
+                self.unexpected_row_fields.push("row.slot_item");
+            }
+            if row_scope == Some(RecorderRowScope::InventoryInfo)
+                && is_name(&property.name, "InventorySaveData")
+            {
+                if first_at_index_zero(property, &mut seen_inventory)
+                    && let Value::TaggedStruct { type_name, tree } = &property.value
+                    && is_name(type_name, "InventorySaveData")
+                {
+                    self.inventory(tree, type_name, RecorderRowScope::ContainerSlot);
+                    continue;
+                }
+                self.unexpected_row_fields.push("row.slot_item");
             }
             if row_scope == Some(RecorderRowScope::Character)
                 && let Some((list, element_type, scope)) = CHARACTER_ROW_LISTS
@@ -1551,11 +1580,17 @@ impl References {
             }
             if let Some(scope) = row_scope.filter(|scope| is_name(&property.name, scope.field())) {
                 // Staging already checks uniqueness and index zero at the top level.
-                if within.is_some() && !first_at_index_zero(property, &mut seen_row) {
+                if (within.is_some() && !first_at_index_zero(property, &mut seen_row))
+                    || !self.recorder_row(scope, &property.value)
+                {
                     self.unexpected_row_fields.push(scope.diagnostic_field());
-                    continue;
+                    if matches!(
+                        scope,
+                        RecorderRowScope::CharacterSlot | RecorderRowScope::ContainerSlot
+                    ) {
+                        self.generic_property(property, within);
+                    }
                 }
-                self.recorder_row(scope, &property.value);
                 continue;
             }
             // Apart from food, parse_stomach_contents accepts only a modifier.
@@ -1569,28 +1604,51 @@ impl References {
                     self.unexpected_row_fields.push("row.stomach_modifier");
                 }
             }
-            let role = ContentRole::of(&property.name, within);
-            let field = role.diagnostic_field();
-            let needs_name = role == ContentRole::ClassVariable
-                && within.is_some_and(|record| {
-                    ACTOR_VARIABLE_NAME_RECORDS
-                        .iter()
-                        .any(|name| is_name(record, name))
-                });
-            if needs_name {
-                if let Value::Scalar(name @ Scalar::Name(_)) = &property.value {
-                    self.scalar(role, None, field, name);
-                } else {
-                    self.unexpected_class_variable_types += 1;
-                }
-            } else {
-                self.value(role, field, &property.value);
-            }
+            self.generic_property(property, within);
         }
     }
 
-    fn recorder_row(&mut self, scope: RecorderRowScope, value: &Value) {
-        let table = scope.table();
+    fn inventory(&mut self, inventory: &TypedTree, kind: &[u16], slot: RecorderRowScope) {
+        let mut seen_slots = false;
+        for property in &inventory.properties {
+            if is_name(&property.name, "Slots") {
+                if first_at_index_zero(property, &mut seen_slots)
+                    && let Ok((slot_type, items)) =
+                        saved_struct_array(property, "Slots", "InventorySlotSaveData")
+                {
+                    for item in items {
+                        self.tree(item, Some(slot_type), Some(slot));
+                    }
+                    continue;
+                }
+                self.unexpected_row_fields.push(slot.diagnostic_field());
+            }
+            self.generic_property(property, Some(kind));
+        }
+    }
+
+    fn generic_property(&mut self, property: &TypedProperty, within: Option<&[u16]>) {
+        let role = ContentRole::of(&property.name, within);
+        let field = role.diagnostic_field();
+        let needs_name = role == ContentRole::ClassVariable
+            && within.is_some_and(|record| {
+                ACTOR_VARIABLE_NAME_RECORDS
+                    .iter()
+                    .any(|name| is_name(record, name))
+            });
+        if needs_name {
+            if let Value::Scalar(name @ Scalar::Name(_)) = &property.value {
+                self.scalar(role, None, field, name);
+            } else {
+                self.unexpected_class_variable_types += 1;
+            }
+        } else {
+            self.value(role, field, &property.value);
+        }
+    }
+
+    /// Return false without recording references if the field has the wrong shape.
+    fn recorder_row(&mut self, scope: RecorderRowScope, value: &Value) -> bool {
         let field = scope.diagnostic_field();
         match (scope, value) {
             (
@@ -1605,23 +1663,26 @@ impl References {
             }) =>
             {
                 for item in items {
-                    self.scalar(ContentRole::DataRow, Some(table), field, item);
+                    self.scalar(ContentRole::DataRow, Some(scope), field, item);
                 }
             }
             (RecorderRowScope::StomachEntry, Value::Scalar(name @ Scalar::Name(units)))
                 if units.len() < MAX_HEADER_STRING_UNITS =>
             {
-                self.scalar(ContentRole::DataRow, Some(table), field, name);
+                self.scalar(ContentRole::DataRow, Some(scope), field, name);
             }
             (
                 RecorderRowScope::Quest
                 | RecorderRowScope::FactionMission
                 | RecorderRowScope::Modifier
+                | RecorderRowScope::CharacterSlot
+                | RecorderRowScope::ContainerSlot
                 | RecorderRowScope::InventoryInfo,
                 Value::Scalar(name @ Scalar::Name(_)),
-            ) => self.scalar(ContentRole::DataRow, Some(table), field, name),
-            _ => self.unexpected_row_fields.push(field),
+            ) => self.scalar(ContentRole::DataRow, Some(scope), field, name),
+            _ => return false,
         }
+        true
     }
 
     fn value(&mut self, role: ContentRole, field: &'static str, value: &Value) {
@@ -1673,14 +1734,14 @@ impl References {
     fn scalar(
         &mut self,
         role: ContentRole,
-        row_table: Option<RecorderRowTable>,
+        scope: Option<RecorderRowScope>,
         field: &'static str,
         scalar: &Scalar,
     ) {
         match scalar {
             Scalar::Name(units)
                 if matches!(
-                    row_table,
+                    scope.map(RecorderRowScope::table),
                     Some(
                         RecorderRowTable::ItemsStatic
                             | RecorderRowTable::InventoryInfo
@@ -1689,7 +1750,7 @@ impl References {
                 ) || (!units.is_empty() && !is_none(units)) =>
             {
                 self.names += 1;
-                self.values.push((role, row_table, field, units.clone()));
+                self.values.push((role, scope, field, units.clone()));
             }
             Scalar::Str(units) if !units.is_empty() && !is_none(units) => {
                 let package_path = is_package_path(units);
