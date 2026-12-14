@@ -890,6 +890,17 @@ fn durable_cli_applied_receipt_reopen_and_nonwrites() {
         assert!(!String::from_utf8_lossy(&output.stderr).contains("private_unknown"));
         assert_eq!(disk(&root), after);
     }
+
+    // The original request matches generation 1 again if generation 2 is lost.
+    fs::write(&req, serde_json::to_vec(&request).unwrap()).unwrap();
+    fs::write(root.join("snapshot-2.json"), b"corrupt").unwrap();
+    let damaged = disk(&root);
+    let preview = execute(&root, &req, true);
+    assert!(preview.status.success());
+    let recovered: serde_json::Value = serde_json::from_slice(&preview.stdout).unwrap();
+    assert_eq!(recovered["recovered_previous"], true);
+    assert_eq!(report["recovered_previous"], false);
+    assert_eq!(disk(&root), damaged);
 }
 #[test]
 fn positional_inventory_requests_are_rejected_without_publication() {
