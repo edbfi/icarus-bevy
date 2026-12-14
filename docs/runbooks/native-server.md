@@ -446,7 +446,11 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   `NameProperty`. The same item lookup and row limits apply. An omitted
   food name adds no reference. A malformed list or food field blocks the
   plan. Look for `row.stomach_food` at the character's original recorder
-  index. Modifier names still use generic `data_row` lookup.
+  index. Each entry can also supply one index-zero modifier name as a
+  `NameProperty`. Modifier names use generic `data_row` lookup. Invalid
+  modifier fields block the plan under `row.stomach_modifier`. Other fields
+  in an entry block it under `row.stomach_entry`. The report still counts
+  readable generic references in rejected entries.
   A recorded actor transform requires one zero-indexed translation, rotation,
   and scale in any order. The dry run reports malformed shapes as
   `actor.transform` without projecting a pose. An absent transform stays

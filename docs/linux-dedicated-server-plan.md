@@ -275,6 +275,10 @@ In priority order.
    unrelated table matched. All three resolved in the ordered item table.
    A malformed stomach list blocked import while preserving a readable
    modifier reference. Full entry restoration remains open (N-063, F-1435).
+   On another authored character, the planner rejected duplicate, nonzero-index
+   and integer modifier fields and an unknown stomach entry field. It kept the
+   original recorder index for all four issues and counted all three readable
+   modifier references (N-065, F-1437).
    On an authored C016 input, the dry run and refused write reported two
    container names covered only by a flat catalog. The ordered inventory
    table resolved both. A separate fixture accepted row 255 and rejected
