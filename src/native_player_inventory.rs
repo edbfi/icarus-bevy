@@ -1,5 +1,11 @@
 //! Fresh-store, independently authored player bags. No stock inventory protocol.
 //! Only the exclusive-world runtime adapter can commit live inventory changes.
+mod import;
+pub use import::{
+    CharacterInventoryBindings, CharacterInventoryTypes, PreparedCharacterInventory, SavedQuantity,
+};
+pub(crate) use import::{InventoryShape, inventory_shape};
+
 pub use crate::native_inventory::{
     PlayerBagV1, PlayerBagV2, PlayerConsumableV2, PlayerInventoryOwnerV1, PlayerInventoryRecipe,
     PlayerInventoryRecipeV1, PlayerInventoryRecipeV2, PlayerInventoryRevisionPairV1,

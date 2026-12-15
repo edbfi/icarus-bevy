@@ -807,3 +807,27 @@ An explicit death, nonpositive resulting health or a value outside the
 checkpoint bounds refuses the whole batch. This step neither derives
 maxima from equipment and modifiers nor verifies them against gameplay.
 It creates no account links and writes no checkpoints.
+
+`CompiledPlayerInventoryRecipe::prepare_character_inventory` converts
+one retained C026 record selected by its original recorder index. Supply
+one-to-one inventory ID and item row bindings to native recipe keys.
+Every saved inventory, including an empty one, needs a binding. Row
+spellings must match exactly. A singleton requires no dynamic properties.
+A counted row requires exactly one positive `ItemableStack` value
+(property 7 after byte narrowing, as in F-1459). The native stack limit
+still applies. Items with a GUID, owner lookup ID other than −1, stats,
+alterations or living slots refuse the entire conversion.
+Inventory, slot and dynamic property fields must be unique, use index
+zero and have the expected array headers. Supply the six exact element
+type names in `CharacterInventoryTypes` for `SavedInventories`, `Slots`,
+`DynamicData`, `AdditionalStats`, `Alterations` and `LivingItemSlots`.
+The converter checks every present header, including empty arrays.
+There is no built-in release layout. Unknown fields inside these structures
+prevent conversion. General player readback and preservation remain available.
+
+Items must fit their saved slots without moving or entering overflow.
+Native stack IDs follow saved item order within this character. The result
+keeps the saved record and preserved source available alongside the native
+slots and totals. No starter items are added. These totals describe the
+selected character only. They do not replace the shared starter baseline
+in player snapshots. The operation writes nothing and assigns no account.
