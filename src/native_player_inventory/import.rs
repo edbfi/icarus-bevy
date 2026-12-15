@@ -1,4 +1,4 @@
-//! Exact placement of the representable subset of one saved C026 inventory set.
+//! Exact placement of representable saved C026 inventories.
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result, bail, ensure};
@@ -15,10 +15,11 @@ use crate::{
     import_candidate::PreparedPlayerRecords,
     import_plan::MAX_CATALOG_REFERENCE_UNITS,
     native_inventory::{
-        CompiledInventoryContractsV1, InitialInventoryItemV1, InitialInventoryItemsV1,
-        InventoryInitialTotalsV1, InventoryLiveOwnersV1, InventoryStateV1,
-        prepare_initial_inventory,
+        Budget, CompiledInventoryContractsV1, InitialInventoryItemV1, InitialInventoryItemsV1,
+        InventoryDefinitionV1, InventoryInitialTotalsV1, InventoryLiveOwnersV1, InventoryStateV1,
+        MAX_INVENTORY_INSTANCES, MAX_INVENTORY_STACKS, prepare_initial_inventory_from,
     },
+    native_players::MAX_PLAYERS,
     preservation::PreservedSection,
 };
 
@@ -165,7 +166,7 @@ pub struct CharacterInventoryBindings<'a> {
     pub items: &'a [(&'a [u16], &'a str, SavedQuantity)],
 }
 
-/// A source-bound projection. Stack IDs and totals are local to this character.
+/// One character's projection. A standalone conversion starts stack IDs at one.
 pub struct PreparedCharacterInventory<'a> {
     pub source: &'a PreservedSection,
     pub recorder_index: usize,
@@ -173,6 +174,38 @@ pub struct PreparedCharacterInventory<'a> {
     pub recipe_id: &'a str,
     pub inventories: Vec<InventoryStateV1>,
     pub initial_totals: InventoryInitialTotalsV1,
+}
+
+/// All retained characters in source order. The borrowed bindings and verified
+/// source identify the inputs needed to reproduce this in-memory projection.
+pub struct PreparedCharacterInventories<'a> {
+    source: &'a PreservedSection,
+    bindings: &'a CharacterInventoryBindings<'a>,
+    recipe_id: &'a str,
+    characters: Vec<PreparedCharacterInventory<'a>>,
+    next_stack_id: u64,
+}
+
+impl PreparedCharacterInventories<'_> {
+    pub fn source(&self) -> &PreservedSection {
+        self.source
+    }
+
+    pub fn bindings(&self) -> &CharacterInventoryBindings<'_> {
+        self.bindings
+    }
+
+    pub fn recipe_id(&self) -> &str {
+        self.recipe_id
+    }
+
+    pub fn characters(&self) -> &[PreparedCharacterInventory<'_>] {
+        &self.characters
+    }
+
+    pub fn next_stack_id(&self) -> u64 {
+        self.next_stack_id
+    }
 }
 
 impl CompiledPlayerInventoryRecipe {
@@ -184,8 +217,72 @@ impl CompiledPlayerInventoryRecipe {
         recorder_index: usize,
         bindings: &CharacterInventoryBindings<'_>,
     ) -> Result<PreparedCharacterInventory<'a>> {
-        let saved = players.inventory_character(recorder_index, &bindings.types)?;
-        let recipe = self.recipe();
+        let router = CharacterRouter::new(self, bindings)?;
+        let budget = Budget::for_characters(&router.contracts, 0)?;
+        Ok(router.prepare(players, recorder_index, &budget, 1)?.0)
+    }
+
+    /// Keep a separate baseline for every retained recorder and one stack
+    /// allocator across all of them. A failure returns no partial results.
+    pub fn prepare_character_inventories<'a>(
+        &'a self,
+        players: &'a PreparedPlayerRecords<'_>,
+        bindings: &'a CharacterInventoryBindings<'a>,
+    ) -> Result<PreparedCharacterInventories<'a>> {
+        let count = players.characters().len();
+        ensure!(count <= MAX_PLAYERS, "character inventory player limit");
+        ensure!(
+            count
+                .checked_mul(self.recipe().inventories().len())
+                .is_some_and(|n| n <= MAX_INVENTORY_INSTANCES),
+            "character inventory instance limit"
+        );
+        // Every source occurrence must become exactly one stack.
+        let mut remaining = MAX_INVENTORY_STACKS;
+        for (_, saved) in players.characters() {
+            for inventory in &saved.inventories {
+                remaining = remaining
+                    .checked_sub(inventory.items.len())
+                    .context("character inventory stack limit")?;
+            }
+        }
+        let router = CharacterRouter::new(self, bindings)?;
+        let mut characters = Vec::with_capacity(count);
+        let storage = size_of::<PreparedCharacterInventories>()
+            + characters.capacity() * size_of::<PreparedCharacterInventory>();
+        let mut budget = Budget::for_characters(&router.contracts, storage)?;
+        let mut next_stack_id = 1;
+        for &(index, _) in players.characters() {
+            let (bag, next) = router.prepare(players, index, &budget, next_stack_id)?;
+            budget.retain(&bag.inventories, &bag.initial_totals)?;
+            next_stack_id = next;
+            characters.push(bag);
+        }
+        Ok(PreparedCharacterInventories {
+            source: players.source(),
+            bindings,
+            recipe_id: self.identity(),
+            characters,
+            next_stack_id,
+        })
+    }
+}
+
+struct CharacterRouter<'a, 'b> {
+    recipe_id: &'a str,
+    contracts: CompiledInventoryContractsV1,
+    types: &'b CharacterInventoryTypes<&'b str>,
+    inventories: BTreeMap<i32, &'a InventoryDefinitionV1>,
+    rows: BTreeMap<&'b [u16], (&'b str, SavedQuantity)>,
+}
+
+impl<'a, 'b> CharacterRouter<'a, 'b> {
+    fn new(
+        compiled: &'a CompiledPlayerInventoryRecipe,
+        bindings: &'b CharacterInventoryBindings<'b>,
+    ) -> Result<Self> {
+        let recipe = compiled.recipe();
+        InventoryShape::default().check(&bindings.types)?;
         ensure!(
             bindings.inventories.len() <= recipe.inventories().len()
                 && bindings.items.len() <= recipe.items().len(),
@@ -222,20 +319,47 @@ impl CompiledPlayerInventoryRecipe {
             );
         }
 
-        // Use the existing single-owner router. The temporary owner never
-        // leaves this call. Bound expansion by the compiled slot counts.
+        let recipe_id = compiled.identity();
+        Ok(Self {
+            recipe_id,
+            contracts: CompiledInventoryContractsV1::player_bound(
+                recipe,
+                [1].into_iter(),
+                recipe_id,
+            )?,
+            types: &bindings.types,
+            inventories,
+            rows,
+        })
+    }
+
+    fn prepare(
+        &self,
+        players: &'a PreparedPlayerRecords<'_>,
+        recorder_index: usize,
+        budget: &Budget,
+        start: u64,
+    ) -> Result<(PreparedCharacterInventory<'a>, u64)> {
+        let saved = players.inventory_character(recorder_index, self.types)?;
+        // Reuse one private owner. Each call routes into a fresh empty bag.
         let owner = handle(1);
-        let mut items = Vec::new();
+        let count = saved.inventories.iter().map(|inv| inv.items.len()).sum();
+        let mut routing = budget.with_items(count)?;
+        let mut items = Vec::with_capacity(count);
+        let mut seen = BTreeSet::new();
         for inventory in &saved.inventories {
-            let definition = inventories
-                .remove(&inventory.id)
+            let definition = self
+                .inventories
+                .get(&inventory.id)
+                .filter(|_| seen.insert(inventory.id))
                 .context("missing or repeated character inventory")?;
             ensure!(
                 inventory.items.len() <= usize::from(definition.initial_slots),
                 "character inventory exceeds initial capacity"
             );
             for item in &inventory.items {
-                let &(key, quantity) = rows
+                let &(key, quantity) = self
+                    .rows
                     .get(item.row_name.as_slice())
                     .context("unmapped character item")?;
                 let slot = u16::try_from(item.location).context("invalid character slot")?;
@@ -243,6 +367,7 @@ impl CompiledPlayerInventoryRecipe {
                     slot < definition.initial_slots,
                     "character slot outside inventory"
                 );
+                routing.add_keys(&definition.key, key)?;
                 items.push(InitialInventoryItemV1 {
                     owner: owner.id,
                     inventory: definition.key.clone(),
@@ -252,14 +377,14 @@ impl CompiledPlayerInventoryRecipe {
                 });
             }
         }
-        let contracts =
-            CompiledInventoryContractsV1::player_bound(recipe, [1].into_iter(), self.identity())?;
-        let prepared = prepare_initial_inventory(
-            &contracts,
+        let prepared = prepare_initial_inventory_from(
+            &self.contracts,
             &InventoryLiveOwnersV1 {
                 owners: vec![owner],
             },
             &InitialInventoryItemsV1 { items },
+            routing.bytes(),
+            start,
         )?;
         let (mut state, initial_totals, _) = prepared.into_parts();
         let inventories = state
@@ -272,13 +397,16 @@ impl CompiledPlayerInventoryRecipe {
             inventories.iter().all(|i| i.overflow.is_empty()),
             "character slot refused"
         );
-        Ok(PreparedCharacterInventory {
-            source: players.source(),
-            recorder_index,
-            saved,
-            recipe_id: self.identity(),
-            inventories,
-            initial_totals,
-        })
+        Ok((
+            PreparedCharacterInventory {
+                source: players.source(),
+                recorder_index,
+                saved,
+                recipe_id: self.recipe_id,
+                inventories,
+                initial_totals,
+            },
+            state.next_stack_id,
+        ))
     }
 }

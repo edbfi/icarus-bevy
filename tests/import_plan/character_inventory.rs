@@ -127,6 +127,103 @@ fn character_bag_keeps_source_order_counts_and_exact_slots_after_reopen() {
 }
 
 #[test]
+fn all_character_bags_share_one_allocator_but_keep_their_own_totals_on_reopen() {
+    use icarus_bevy::persistence::SnapshotStore;
+    let recipe = recipe();
+    let bindings = CharacterInventoryBindings {
+        types: item_types(),
+        inventories: &[(2, "bag")],
+        items: &[(&units("Ore"), "ore", SavedQuantity::ItemableStack)],
+    };
+    // Same saved identity throughout. Staging drops ordinal 1.
+    let input = |last| {
+        link_prospect(
+            2,
+            &[
+                character(&[slot(2, "Ore", &[(7, 2)])]),
+                character_with_inventories(CHARACTER, 0, character_inventories(&[])),
+                character(&[]),
+                character(&[slot(1, "Ore", &[(7, last)])]),
+            ],
+        )
+    };
+    let bytes = input(9);
+    let candidate = DecodedImportCandidate::decode(&bytes[..]).unwrap();
+    let players = candidate.prepare_players().unwrap();
+    let batch = recipe
+        .prepare_character_inventories(&players, &bindings)
+        .unwrap();
+    assert!(std::ptr::eq(batch.bindings(), &bindings));
+    assert_eq!(batch.recipe_id(), recipe.identity());
+    assert_eq!(batch.next_stack_id(), 3);
+    assert_eq!(batch.characters().len(), 3);
+    for (bag, (ordinal, slot, count, id)) in
+        batch
+            .characters()
+            .iter()
+            .zip([(0, 2, 2, 1), (2, 1, 0, 0), (3, 1, 9, 2)])
+    {
+        assert_eq!(bag.recorder_index, ordinal);
+        assert_eq!(bag.initial_totals.items[0].count, u64::from(count));
+        assert_eq!(bag.initial_totals.items[1].count, 0);
+        let slots = &bag.inventories[0].slots;
+        if count == 0 {
+            assert!(slots.iter().all(Option::is_none));
+        } else {
+            let stack = slots[slot].as_ref().unwrap();
+            assert_eq!((stack.id.get(), stack.count), (id, count));
+        }
+    }
+
+    let dir = TempDir::new().unwrap();
+    let source = dir.path().join("input");
+    let world = dir.path().join("world");
+    fs::write(&source, &bytes).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_icarus-server"))
+        .args(["preserve-save", "--source"])
+        .arg(&source)
+        .arg("--data-dir")
+        .arg(&world)
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    fs::remove_file(source).unwrap();
+    let loaded = SnapshotStore::open_existing(&world)
+        .unwrap()
+        .load()
+        .unwrap()
+        .unwrap();
+    let section = loaded.snapshot.preserved_prospect.unwrap();
+    let reopened = PreparedPlayerRecords::from_preserved(&section).unwrap();
+    let replay = recipe
+        .prepare_character_inventories(&reopened, &bindings)
+        .unwrap();
+    assert_eq!(
+        replay.source().payload_sha256(),
+        batch.source().payload_sha256()
+    );
+    assert_eq!(replay.next_stack_id(), batch.next_stack_id());
+    assert_eq!(replay.characters().len(), batch.characters().len());
+    for (a, b) in batch.characters().iter().zip(replay.characters()) {
+        assert_eq!(a.recorder_index, b.recorder_index);
+        assert_eq!(a.inventories, b.inventories);
+        assert_eq!(a.initial_totals, b.initial_totals);
+    }
+    let bad = DecodedImportCandidate::decode(&input(11)[..]).unwrap();
+    let players = bad.prepare_players().unwrap();
+    assert!(
+        recipe
+            .prepare_character_inventory(&players, 0, &bindings)
+            .is_ok()
+    );
+    assert!(
+        recipe
+            .prepare_character_inventories(&players, &bindings)
+            .is_err()
+    );
+}
+
+#[test]
 fn character_bag_rejects_unrepresentable_items_instead_of_deferring_them() {
     let recipe = recipe();
     let bindings = CharacterInventoryBindings {

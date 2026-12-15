@@ -37,7 +37,7 @@ pub const MAX_INVENTORY_STACKS: usize = 65536;
 pub const MAX_INVENTORY_STACK_COUNT: u32 = 1_000_000;
 
 #[derive(Default)]
-struct Budget(usize);
+pub(crate) struct Budget(usize);
 impl Budget {
     fn add(&mut self, n: usize) -> Result<()> {
         self.0 = self
@@ -1273,6 +1273,43 @@ impl InventoryRestoreRequestV1 {
 /// Composing requests must sum these charges with their other owned fields.
 pub fn inventory_collection_bytes(inventories: &Vec<InventoryStateV1>) -> Result<usize> {
     graph(inventories)
+}
+
+/// The copied contract and completed bags live throughout conversion.
+/// Translated inputs live only until the current bag has been routed.
+impl Budget {
+    pub(crate) fn for_characters(
+        contracts: &CompiledInventoryContractsV1,
+        storage: usize,
+    ) -> Result<Self> {
+        let mut budget = Budget(storage);
+        contracts.snapshot.as_ref().inventory_walk(&mut budget)?;
+        Ok(budget)
+    }
+
+    pub(crate) fn with_items(&self, count: usize) -> Result<Self> {
+        let mut budget = Budget(self.0);
+        budget.add(size_of::<InitialInventoryItemsV1>())?;
+        budget.vector::<InitialInventoryItemV1>(count, count)?;
+        Ok(budget)
+    }
+
+    pub(crate) fn add_keys(&mut self, inventory: &str, item: &str) -> Result<()> {
+        self.add(inventory.len() + item.len())
+    }
+
+    pub(crate) fn bytes(&self) -> usize {
+        self.0
+    }
+
+    pub(crate) fn retain(
+        &mut self,
+        inventories: &Vec<InventoryStateV1>,
+        totals: &InventoryInitialTotalsV1,
+    ) -> Result<()> {
+        inventories.walk(self)?;
+        totals.walk(self)
+    }
 }
 
 fn encoded(value: &impl Serialize, limit: usize) -> Result<usize> {
