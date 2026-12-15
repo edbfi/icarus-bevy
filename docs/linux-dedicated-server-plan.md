@@ -283,6 +283,11 @@ In priority order.
    had accepted. The revised plan flagged all eleven mistyped fields at
    recorder index 1, including swapped position and rotation types. Both
    paths accepted the correctly typed character (N-067, F-1439).
+   In an authored loopback test, a missing, zero or negative actor ID
+   prevented a returning character from receiving its saved ID. A zero
+   ID on the first matching record also hid a later positive ID. The
+   planner now blocks those saves and still allows repeated positive
+   IDs (N-081, F-1455).
    On another authored character the planner flagged an unreadable inventory
    and an unreadable modifier list independently. A separate unsigned link
    to an occupied position blocked inventory readback and still counted

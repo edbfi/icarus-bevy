@@ -530,7 +530,11 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   and loadout flags. Position requires a vector and rotation requires a
   rotator even though the two have the same size. Look for
   `unexpected_character_field_types` and `character.*` issues at the original
-  recorder index. Omitted fields keep their defaults.
+  recorder index. Each retained, typed C026 character needs a positive
+  `IcarusActorGUID` for native returning pawn restore. A missing or
+  nonpositive ID blocks under `invalid_character_actor_guids` with
+  `character.actor_guid` at that index. A wrong type keeps its existing
+  field type diagnostic. Other omitted fields keep their defaults.
   The planner also reads the character's saved inventories and modifiers
   independently. An unreadable collection blocks import with one
   `character.inventories` or `character.modifiers` issue, even if several

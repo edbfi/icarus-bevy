@@ -482,6 +482,8 @@ pub enum ImportBlocker {
     UnexpectedRecorderRowFieldTypes { fields: usize },
     /// Present character fields that the native restore reader cannot read.
     UnexpectedCharacterFieldTypes { fields: usize },
+    /// Retained player characters without a positive saved actor ID.
+    InvalidCharacterActorGuids { recorders: usize },
     /// Unreadable tick flags and item collections, counted once each per manager.
     UnexpectedContainerFieldTypes { fields: usize },
     /// Managers with a repeated or impossible item slot within a container.
@@ -529,6 +531,7 @@ pub enum ImportIssueCategory {
     ConflictingRecorderRowTable,
     UnexpectedRecorderRowFieldType,
     UnexpectedCharacterFieldType,
+    InvalidCharacterActorGuid,
     UnexpectedContainerFieldType,
     InvalidContainerItemLocation,
     InvalidQuestActorGuid,
@@ -889,6 +892,7 @@ pub fn plan_decoded_import(
     let mut conflicting_recorder_rows = 0;
     let mut unexpected_recorder_row_types = 0;
     let mut unexpected_character_types = 0;
+    let mut invalid_character_guids = 0;
     let mut unexpected_container_types = 0;
     let mut invalid_item_locations = 0;
     let mut unexpected_class_variable_types = 0;
@@ -1077,6 +1081,20 @@ pub fn plan_decoded_import(
         if row_scope == Some(RecorderRowScope::Character) {
             unexpected_character_types +=
                 character_fields(&typed.tree, &mut issues, recorder_index);
+            // restore_returning_pawn_uid needs a positive ID. Wrong wire types
+            // already fail character_fields. Restore skips IDs that a live
+            // peer holds, so repeated positive IDs remain valid.
+            if matches!(
+                typed.tree.get("IcarusActorGUID").map(|p| &p.value),
+                None | Some(Value::Scalar(Scalar::Int(..=0)))
+            ) {
+                invalid_character_guids += 1;
+                issues.push(
+                    Some(recorder_index),
+                    "character.actor_guid",
+                    ImportIssueCategory::InvalidCharacterActorGuid,
+                );
+            }
         }
         // stitch_saved_quests indexes C019 actors by positive GUID. A duplicate
         // invalidates every claimant, including the first one.
@@ -1254,6 +1272,12 @@ pub fn plan_decoded_import(
         plan.blockers
             .push(ImportBlocker::UnexpectedCharacterFieldTypes {
                 fields: unexpected_character_types,
+            });
+    }
+    if invalid_character_guids > 0 {
+        plan.blockers
+            .push(ImportBlocker::InvalidCharacterActorGuids {
+                recorders: invalid_character_guids,
             });
     }
     if unexpected_container_types > 0 {
