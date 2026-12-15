@@ -750,3 +750,18 @@ memory outside the candidate decode allowance. It leaves individual
 controllers and characters unpaired. Gameplay mappings and import
 readiness remain unverified.
 Existing startup and native player checkpoint behavior are unchanged.
+
+`PreparedPlayerRecords::prepare_character_vitals` takes a native player
+context and one baseline checkpoint per retained character in source
+order. It checks each original recorder index, baseline and growth row.
+It copies recorded health, oxygen, water and food exactly. Omission
+and −1 keep the baseline value (historical rules in F-648 and F-1063,
+the latter from 3.0.32). The result borrows the saved record so callers
+can distinguish these cases. Placement, stamina, maxima and row indices
+come from the baseline. Radiation stays in the borrowed saved record
+because the native checkpoint has no radiation field.
+
+An explicit death, nonpositive resulting health or a value outside the
+checkpoint bounds refuses the whole batch. This step neither derives
+maxima from equipment and modifiers nor verifies them against gameplay.
+It creates no account links and writes no checkpoints.

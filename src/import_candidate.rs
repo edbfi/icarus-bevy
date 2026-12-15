@@ -23,13 +23,14 @@ use crate::{
             StagedRecorderDecision, StagedRootValues, lookup_recorder_ctor_defaults,
             read_recorders, stage_prospect_save_state_for_import,
         },
-        restore_rules::{RecorderCtorDefaults, names_match},
+        restore_rules::{RecorderCtorDefaults, names_match, recorded_level},
         struct_array::MAX_BOUNDED_STRUCT_ARRAY_BYTES,
         tagged::{TagProfile, read_root},
         typed_value::{
             TypedBudgetExceeded, TypedComponent, TypedSummary, TypingBudget, typing_requirement,
         },
     },
+    native_players::{PlayerCheckpoint, PlayerContext},
     preservation::{PreserveLimits, PreservedSection},
     prospect::{EnvelopeInspection, decode_envelope},
 };
@@ -516,6 +517,14 @@ impl DecodedImportCandidate {
     }
 }
 
+/// A numeric projection only. The borrowed record retains field presence,
+/// sentinel values and all state outside these four vitals.
+pub struct PreparedCharacterVitals<'a> {
+    pub recorder_index: usize,
+    pub saved: &'a SavedPlayerCharacter,
+    pub checkpoint: PlayerCheckpoint,
+}
+
 /// Private player state bound to the exact preserved source. Indices are
 /// zero-based positions in its recorder array, before filtering. Keep
 /// repeated identities and slots in saved order, without pairing the lists.
@@ -620,6 +629,53 @@ impl<'a> PreparedPlayerRecords<'a> {
     /// Source indices of C026 characters excluded by staging, in save order.
     pub fn dropped_characters(&self) -> &[usize] {
         &self.dropped.characters
+    }
+
+    /// Apply the four shared C026 vitals to independently supplied checkpoints
+    /// in retained source order. The caller supplies the bounds and placement.
+    /// No account lookup, live attachment or publication takes place here.
+    pub fn prepare_character_vitals(
+        &self,
+        context: &PlayerContext,
+        baselines: &[(usize, PlayerCheckpoint)],
+    ) -> Result<Vec<PreparedCharacterVitals<'_>>> {
+        ensure!(
+            baselines.len() == self.characters.len(),
+            "expected one baseline per retained character"
+        );
+        let mut prepared = Vec::with_capacity(baselines.len());
+        for (&(index, mut checkpoint), (ordinal, saved)) in baselines.iter().zip(&self.characters) {
+            ensure!(index == *ordinal, "character baseline index mismatch");
+            checkpoint.validate()?;
+            context.check_rows(&checkpoint)?;
+
+            // Omission and -1 leave the baseline intact (F-648, F-1063 from
+            // 3.0.32). Refuse values that would need clamping.
+            let state = &saved.state;
+            ensure!(
+                state.is_alive != Some(false),
+                "saved death needs a transition"
+            );
+            let v = &mut checkpoint.vitals;
+            for (field, level) in [
+                (&mut v.health, state.health),
+                (&mut v.oxygen, state.oxygen_level),
+                (&mut v.water, state.water_level),
+                (&mut v.food, state.food_level),
+            ] {
+                if let Some(value) = level.and_then(recorded_level) {
+                    *field = value;
+                }
+            }
+            ensure!(v.health > 0, "expected a living character");
+            checkpoint.validate()?;
+            prepared.push(PreparedCharacterVitals {
+                recorder_index: index,
+                saved,
+                checkpoint,
+            });
+        }
+        Ok(prepared)
     }
 
     /// Group retained records by signed slot and saved ID as in native

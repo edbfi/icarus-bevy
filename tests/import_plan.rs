@@ -2984,6 +2984,118 @@ fn player_roster_keeps_repeats_and_unmatched_saved_identities() {
 }
 
 #[test]
+fn character_vitals_require_exact_values_and_complete_baselines() {
+    use icarus_bevy::{
+        experimental::pawn_open::CharacterVitals,
+        import_candidate::PreparedPlayerRecords,
+        native_players::{PlayerCheckpoint, PlayerContext, PlayerInputs},
+    };
+
+    let context = PlayerContext::new(
+        units("AuthoredLinkProspect"),
+        "/Map".into(),
+        PlayerInputs {
+            authored_gameplay: [1; 32],
+            spawn: [2; 32],
+            authored_world: [3; 32],
+            declaration: [4; 32],
+            initial_values: [5; 32],
+        },
+        vec!["Growth".into()],
+    )
+    .unwrap();
+    let base = PlayerCheckpoint {
+        location_cm: [1.5, 2.5, 3.5],
+        vitals: CharacterVitals {
+            health: 80,
+            max_health: 190,
+            stamina: 52,
+            max_stamina: 70,
+            oxygen: 70,
+            max_oxygen: 201,
+            water: 60,
+            max_water: 302,
+            food: 50,
+            max_food: 403,
+            biome_row: 0,
+            growth_row: 0,
+        },
+    };
+    let candidate = |last| {
+        let records = [
+            character_with_fields(CHARACTER, 0, vec![int_tag("Health", 0)]),
+            character_with_fields(
+                CHARACTER,
+                1,
+                vec![
+                    int_tag("Health", 190),
+                    int_tag("OxygenLevel", 0),
+                    int_tag("WaterLevel", 301),
+                    int_tag("FoodLevel", 402),
+                ],
+            ),
+            character_with_fields(CHARACTER, 1, vec![last]),
+        ];
+        DecodedImportCandidate::decode(&link_prospect(2, &records)[..]).unwrap()
+    };
+    let input = candidate(int_tag("Health", -1));
+    let mut second_base = base;
+    second_base.vitals.health = 34;
+    let baselines = [(1, base), (2, second_base)];
+    for players in [
+        input.prepare_players().unwrap(),
+        PreparedPlayerRecords::from_preserved(input.preserved()).unwrap(),
+    ] {
+        let prepared = players
+            .prepare_character_vitals(&context, &baselines)
+            .unwrap();
+        let [first, second] = prepared.as_slice() else {
+            panic!("expected two characters")
+        };
+        assert_eq!((first.recorder_index, second.recorder_index), (1, 2));
+        assert_eq!(first.checkpoint.location_cm, base.location_cm);
+        assert_eq!(
+            first.checkpoint.vitals,
+            CharacterVitals {
+                health: 190,
+                oxygen: 0,
+                water: 301,
+                food: 402,
+                ..base.vitals
+            }
+        );
+        assert!(second.checkpoint == second_base);
+        assert_eq!(second.saved.state.health, Some(-1));
+        assert_eq!(second.saved.state.oxygen_level, None);
+    }
+
+    let players = input.prepare_players().unwrap();
+    let refuses = |rows: &[_]| players.prepare_character_vitals(&context, rows).is_err();
+    assert!(refuses(&baselines[..1]));
+    assert!(refuses(&[(1, base), (1, base)]));
+    let mut invalid = base;
+    invalid.vitals.health = 191; // A saved replacement must not hide an invalid baseline.
+    assert!(refuses(&[(1, invalid), (2, base)]));
+    invalid = base;
+    invalid.vitals.growth_row = 1;
+    assert!(refuses(&[(1, base), (2, invalid)]));
+    for last in [
+        tag("bIsAlive", "BoolProperty", &[0, 0], &[]),
+        int_tag("Health", 0),
+        int_tag("OxygenLevel", -2),
+        int_tag("WaterLevel", 303),
+    ] {
+        let input = candidate(last);
+        let players = input.prepare_players().unwrap();
+        assert!(
+            players
+                .prepare_character_vitals(&context, &baselines)
+                .is_err()
+        );
+    }
+}
+
+#[test]
 fn prepared_players_keep_source_order_and_reopen_without_the_envelope() {
     use icarus_bevy::{import_candidate::PreparedPlayerRecords, persistence::SnapshotStore};
 
