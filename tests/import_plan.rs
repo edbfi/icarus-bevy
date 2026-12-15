@@ -1710,6 +1710,61 @@ fn populated_character_inventories_need_possible_row_indices() {
 }
 
 #[test]
+fn character_items_must_fit_returning_inventory_restore() {
+    let character =
+        |items: &[Vec<u8>]| character_with_inventories(CHARACTER, 1, character_inventories(items));
+    let dynamic = |index| {
+        struct_array(
+            "DynamicData",
+            "InventorySlotDynamicData",
+            &[struct_element(&[
+                int_tag("Index", index),
+                int_tag("Value", -1),
+            ])],
+        )
+    };
+    let stats = |index| {
+        struct_array(
+            "AdditionalStats",
+            "InventorySlotStatData",
+            &[struct_element(&[int_tag("Index", index)])],
+        )
+    };
+    // Character restore narrows dynamic indices to a byte and keeps alterations.
+    let valid = character(&[link_item(&[
+        dynamic(269),
+        stats(-1),
+        struct_array("Alterations", "InventorySlotAlterationData", &[end()]),
+    ])]);
+    let catalog = link_catalog();
+    let plan =
+        |records: &[Vec<u8>]| plan_import(link_prospect(2, records).as_slice(), &catalog).unwrap();
+    assert!(plan(std::slice::from_ref(&valid)).importable);
+    let living = struct_array("LivingItemSlots", "InventorySlotSaveData", &[end()]);
+    let report = plan(&[
+        recorder_fields(NO_RECORDER, &[]),
+        character(&[link_item(&[dynamic(270)])]),
+        valid,
+        character(&[link_item(&[stats(0)])]),
+        character(&[link_item(&[living])]),
+        character(&[link_item(&[dynamic(14)]), link_item(&[stats(1)])]),
+    ]);
+    assert_eq!(
+        serde_json::to_value(&report.blockers).unwrap(),
+        json!([{"blocker":"unsupported_character_items","recorders":4}])
+    );
+    let indices: Vec<_> = report
+        .issues
+        .issues
+        .iter()
+        .filter(|issue| issue.field == "character.item_state")
+        .map(|issue| issue.recorder_index)
+        .collect();
+    assert_eq!(indices, [Some(1), Some(3), Some(4), Some(5)]);
+    assert_eq!(report.content.roles[&ContentRole::DataRow].references, 6);
+}
+
+#[test]
 fn character_inherited_fields_must_be_readable_before_import() {
     use icarus_bevy::prospect::saved_player_characters_from_payload;
 
