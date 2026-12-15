@@ -2865,10 +2865,18 @@ fn player_check_save(last_health: Vec<u8>) -> Vec<u8> {
         )
     };
     let controller = |slot| {
-        recorder_fields(
-            "/Script/Icarus.PlayerRecorderComponent",
-            &[player(slot), int_tag("PlayerRecorderVersion", 1)],
-        )
+        let mut fields = vec![player(slot), int_tag("PlayerRecorderVersion", 1)];
+        match slot {
+            5 => fields.extend([
+                int_tag("AssignedDropshipSpawnUID", 801),
+                int_tag("AssignedDropshipUID", 802),
+                int_tag("AssignedGravestoneUID", 0),
+            ]),
+            3 => fields.push(int_tag("AssignedGravestoneUID", -7)),
+            // Staging excludes this controller before assignment readback.
+            _ => fields.push(tag("AssignedDropshipUID", "UInt32Property", &[0], &[0; 4])),
+        }
+        recorder_fields("/Script/Icarus.PlayerRecorderComponent", &fields)
     };
     let character = |slot, uid, version, health| {
         recorder_fields(
@@ -3037,6 +3045,16 @@ fn prepared_players_keep_source_order_and_reopen_without_the_envelope() {
         candidate.payload()
     );
     assert_eq!(reopened.controllers(), players.controllers());
+    assert!(reopened.controller_assignments() == players.controller_assignments());
+    let [(0, first), (3, second)] = reopened.controller_assignments() else {
+        panic!("expected assignments at retained controller indices");
+    };
+    assert_eq!(first.dropship_spawn_uid, Some(801));
+    assert_eq!(first.dropship_uid, Some(802));
+    assert_eq!(first.gravestone_uid, Some(0));
+    assert_eq!(second.dropship_spawn_uid, None);
+    assert_eq!(second.dropship_uid, None);
+    assert_eq!(second.gravestone_uid, Some(-7));
     assert_eq!(reopened.characters(), players.characters());
     assert_eq!(
         reopened.dropped_controllers(),
@@ -3047,6 +3065,31 @@ fn prepared_players_keep_source_order_and_reopen_without_the_envelope() {
         player_ordinals(&reopened),
         [(vec![0], vec![4]), (vec![3], vec![2, 5])]
     );
+}
+
+#[test]
+fn malformed_controller_assignment_refuses_preparation_but_keeps_history_identities() {
+    let controller = |link| {
+        recorder_fields(
+            "/Script/Icarus.PlayerRecorderComponent",
+            &[int_tag("PlayerRecorderVersion", 1), link],
+        )
+    };
+    for bad in [
+        tag("AssignedDropshipUID", "UInt32Property", &[0], &[0; 4]),
+        tag("AssignedDropshipUID", "IntProperty", &[0], &[1, 2]),
+    ] {
+        let records = [
+            controller(int_tag("AssignedDropshipUID", 11)),
+            controller(bad),
+        ];
+        let bytes = envelope_with_prospect_info(2, &records, &end(), None, None);
+        let candidate = DecodedImportCandidate::decode(&bytes[..]).unwrap();
+        let history =
+            icarus_bevy::prospect::saved_players_from_payload(candidate.payload()).unwrap();
+        assert_eq!(history.controllers.unwrap().len(), 2);
+        assert!(candidate.prepare_players().is_err());
+    }
 }
 
 #[test]

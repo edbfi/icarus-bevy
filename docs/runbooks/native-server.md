@@ -739,7 +739,13 @@ establish neither account ownership nor permission to restore a player.
 `DecodedImportCandidate::prepare_players` keeps each list in saved order
 with its original recorder indices and a reference to the preserved section.
 `PreparedPlayerRecords::from_preserved` repeats the same bounded read after
-reopen. Unknown fields stay in the section. Preparation uses additional
+reopen. `controller_assignments()` keeps each retained controller’s saved
+dropship spawn, dropship and gravestone IDs at its original recorder index.
+Missing fields stay absent. Explicit zero and other signed 32-bit values
+stay intact. A mistyped assignment prevents preparation of both lists,
+including in `--player-check`. The command prints no IDs. This read does
+not resolve actors or change the identity lookup used at startup.
+Unknown fields stay in the section. Preparation uses additional
 memory outside the candidate decode allowance. It leaves individual
 controllers and characters unpaired. Gameplay mappings and import
 readiness remain unverified.

@@ -1793,6 +1793,15 @@ impl std::fmt::Debug for SavedPlayerController {
     }
 }
 
+/// Unresolved C025 actor references for migration. An explicit zero remains
+/// distinct from an omitted field (F-1465).
+#[derive(Default, PartialEq, Eq)]
+pub struct SavedControllerAssignments {
+    pub dropship_spawn_uid: Option<i32>,
+    pub dropship_uid: Option<i32>,
+    pub gravestone_uid: Option<i32>,
+}
+
 /// Player data read after shared strict staging. Each class yields a complete
 /// list in saved order or its own readback error.
 pub struct SavedPlayers {
@@ -1826,6 +1835,7 @@ fn read_saved_player_controller(
     recorder: &Recorder<'_>,
     profile: TagProfile,
     component_byte_limit: usize,
+    mut assignments: Option<&mut SavedControllerAssignments>,
 ) -> Result<SavedPlayerController> {
     let component =
         read_base_component_with_limit(recorder.binary_data, profile, component_byte_limit)?;
@@ -1840,6 +1850,17 @@ fn read_saved_player_controller(
         if is_name(&prop.name, "PlayerCharacterID") {
             (identity.player_id, identity.chr_slot) =
                 parse_player_character_id_struct(prop.tag.payload, profile)?;
+        } else if let Some(links) = assignments.as_deref_mut() {
+            let target = if is_name(&prop.name, "AssignedDropshipSpawnUID") {
+                &mut links.dropship_spawn_uid
+            } else if is_name(&prop.name, "AssignedDropshipUID") {
+                &mut links.dropship_uid
+            } else if is_name(&prop.name, "AssignedGravestoneUID") {
+                &mut links.gravestone_uid
+            } else {
+                continue;
+            };
+            *target = Some(int_tag_value(&prop, "invalid saved controller assignment")?);
         }
     }
     Ok(identity)
@@ -2015,14 +2036,26 @@ impl<'a> StagedPlayerRecorders<'a> {
     }
 
     fn controllers(&self) -> Result<Vec<SavedPlayerController>> {
-        self.controllers_with(|_, controller| controller)
+        // History needs only the identity, even when migration cannot read a link.
+        self.read_class(
+            CONTROLLER_RECORDER,
+            |r, profile, limit| read_saved_player_controller(r, profile, limit, None),
+            |_, identity| identity,
+        )
     }
 
-    pub(crate) fn controllers_with<T>(
+    pub(crate) fn controller_states(
         &self,
-        bind: impl Fn(usize, SavedPlayerController) -> T,
-    ) -> Result<Vec<T>> {
-        self.read_class(CONTROLLER_RECORDER, read_saved_player_controller, bind)
+    ) -> Result<Vec<(usize, SavedPlayerController, SavedControllerAssignments)>> {
+        self.read_class(
+            CONTROLLER_RECORDER,
+            |r, profile, limit| {
+                let mut links = SavedControllerAssignments::default();
+                let identity = read_saved_player_controller(r, profile, limit, Some(&mut links))?;
+                Ok((identity, links))
+            },
+            |index, (identity, links)| (index, identity, links),
+        )
     }
 
     fn read_class<T, U>(

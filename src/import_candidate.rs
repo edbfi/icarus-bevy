@@ -18,10 +18,10 @@ use crate::{
         component::MAX_BOUNDED_COMPONENT_BYTES,
         property_tree::{BaseComponentTree, MAX_TREE_DEPTH, MAX_TREE_NODES, TreeLimits},
         recorders::{
-            DroppedPlayerIndices, SavedPlayerCharacter, SavedPlayerController,
-            StagedPlayerRecorders, StagedProspectSaveState, StagedRecorderDecision,
-            StagedRootValues, lookup_recorder_ctor_defaults, read_recorders,
-            stage_prospect_save_state_for_import,
+            DroppedPlayerIndices, SavedControllerAssignments, SavedPlayerCharacter,
+            SavedPlayerController, StagedPlayerRecorders, StagedProspectSaveState,
+            StagedRecorderDecision, StagedRootValues, lookup_recorder_ctor_defaults,
+            read_recorders, stage_prospect_save_state_for_import,
         },
         restore_rules::{RecorderCtorDefaults, names_match},
         struct_array::MAX_BOUNDED_STRUCT_ARRAY_BYTES,
@@ -523,6 +523,7 @@ pub struct PreparedPlayerRecords<'a> {
     source: &'a PreservedSection,
     dropped: DroppedPlayerIndices,
     controllers: Vec<(usize, SavedPlayerController)>,
+    controller_assignments: Vec<(usize, SavedControllerAssignments)>,
     characters: Vec<(usize, SavedPlayerCharacter)>,
 }
 
@@ -579,10 +580,16 @@ impl<'a> PreparedPlayerRecords<'a> {
         let roots = read_root(payload, PROFILE)?;
         let staged =
             StagedPlayerRecorders::stage(&roots.tags, PROFILE, MAX_BOUNDED_COMPONENT_BYTES)?;
+        let (controllers, controller_assignments) = staged
+            .controller_states()?
+            .into_iter()
+            .map(|(index, identity, links)| ((index, identity), (index, links)))
+            .unzip();
         Ok(Self {
             source,
             dropped: staged.dropped_players()?,
-            controllers: staged.controllers_with(|index, controller| (index, controller))?,
+            controllers,
+            controller_assignments,
             characters: staged.characters_with(|index, character| (index, character))?,
         })
     }
@@ -593,6 +600,12 @@ impl<'a> PreparedPlayerRecords<'a> {
 
     pub fn controllers(&self) -> &[(usize, SavedPlayerController)] {
         &self.controllers
+    }
+
+    /// One set of saved links per retained controller, in source order.
+    /// Use the original recorder index even when several controllers share an identity.
+    pub fn controller_assignments(&self) -> &[(usize, SavedControllerAssignments)] {
+        &self.controller_assignments
     }
 
     pub fn characters(&self) -> &[(usize, SavedPlayerCharacter)] {
