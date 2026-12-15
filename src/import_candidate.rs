@@ -18,9 +18,10 @@ use crate::{
         component::MAX_BOUNDED_COMPONENT_BYTES,
         property_tree::{BaseComponentTree, MAX_TREE_DEPTH, MAX_TREE_NODES, TreeLimits},
         recorders::{
-            SavedPlayerCharacter, SavedPlayerController, StagedPlayerRecorders,
-            StagedProspectSaveState, StagedRecorderDecision, StagedRootValues,
-            lookup_recorder_ctor_defaults, read_recorders, stage_prospect_save_state_for_import,
+            DroppedPlayerIndices, SavedPlayerCharacter, SavedPlayerController,
+            StagedPlayerRecorders, StagedProspectSaveState, StagedRecorderDecision,
+            StagedRootValues, lookup_recorder_ctor_defaults, read_recorders,
+            stage_prospect_save_state_for_import,
         },
         restore_rules::{RecorderCtorDefaults, names_match},
         struct_array::MAX_BOUNDED_STRUCT_ARRAY_BYTES,
@@ -520,6 +521,7 @@ impl DecodedImportCandidate {
 /// repeated identities and slots in saved order, without pairing the lists.
 pub struct PreparedPlayerRecords<'a> {
     source: &'a PreservedSection,
+    dropped: DroppedPlayerIndices,
     controllers: Vec<(usize, SavedPlayerController)>,
     characters: Vec<(usize, SavedPlayerCharacter)>,
 }
@@ -579,6 +581,7 @@ impl<'a> PreparedPlayerRecords<'a> {
             StagedPlayerRecorders::stage(&roots.tags, PROFILE, MAX_BOUNDED_COMPONENT_BYTES)?;
         Ok(Self {
             source,
+            dropped: staged.dropped_players()?,
             controllers: staged.controllers_with(|index, controller| (index, controller))?,
             characters: staged.characters_with(|index, character| (index, character))?,
         })
@@ -594,6 +597,16 @@ impl<'a> PreparedPlayerRecords<'a> {
 
     pub fn characters(&self) -> &[(usize, SavedPlayerCharacter)] {
         &self.characters
+    }
+
+    /// Source indices of C025 controllers excluded by staging, in save order.
+    pub fn dropped_controllers(&self) -> &[usize] {
+        &self.dropped.controllers
+    }
+
+    /// Source indices of C026 characters excluded by staging, in save order.
+    pub fn dropped_characters(&self) -> &[usize] {
+        &self.dropped.characters
     }
 
     /// Group retained records by signed slot and saved ID as in native
