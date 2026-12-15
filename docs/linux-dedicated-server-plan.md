@@ -366,6 +366,11 @@ In priority order.
    kept the saved slots, counts and totals without starter items. The
    other 36 refused conversion. Stack IDs and totals apply only to the
    selected character. Saving inventory changes remains open (F-1472).
+   A separate test prepared every retained character together with one
+   stack allocator and separate totals per character. Eight authored
+   batches passed and ten failed as a unit. After the source file was
+   removed, a preserved store reproduced the initial slots, totals and
+   stack IDs with the same external recipe and bindings (F-1474).
    In an authored loopback test, a missing, zero or negative actor ID
    prevented a returning character from receiving its saved ID. A zero
    ID on the first matching record also hid a later positive ID. The

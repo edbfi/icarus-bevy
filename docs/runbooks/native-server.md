@@ -839,3 +839,17 @@ keeps the saved record and preserved source available alongside the native
 slots and totals. No starter items are added. These totals describe the
 selected character only. They do not replace the shared starter baseline
 in player snapshots. The operation writes nothing and assigns no account.
+
+Use `prepare_character_inventories` on the same recipe to prepare every
+retained character together. Repeated identities stay separate. Each
+character keeps its original recorder index, slots and per-item totals.
+Stack IDs start at one and advance in saved order across the batch. Empty
+bags use no IDs. The batch borrows its verified source and bindings and
+exposes the recipe identity and the next unused stack ID.
+
+Any invalid character or breach of the native player, inventory instance,
+stack or allocation limits rejects the whole batch. The 64 MiB inventory
+budget includes the copied contract, prepared bags and totals, and the
+current character's translated items during routing. Reopening a preserved
+store and supplying the same recipe and bindings reproduces the initial
+bags. The store does not retain those inputs or subsequent inventory edits.

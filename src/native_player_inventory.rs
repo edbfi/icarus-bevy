@@ -2,7 +2,8 @@
 //! Only the exclusive-world runtime adapter can commit live inventory changes.
 mod import;
 pub use import::{
-    CharacterInventoryBindings, CharacterInventoryTypes, PreparedCharacterInventory, SavedQuantity,
+    CharacterInventoryBindings, CharacterInventoryTypes, PreparedCharacterInventories,
+    PreparedCharacterInventory, SavedQuantity,
 };
 pub(crate) use import::{InventoryShape, inventory_shape};
 
