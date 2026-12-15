@@ -2112,7 +2112,7 @@ fn run(
     if let (Some(bound), Some(section)) = (&mut bound, &snapshot.preserved_prospect)
         && bound.lab.has_actor_uids()
     {
-        let payload = section.decode()?.to_inner_payload()?;
+        let payload = section.verified_payload()?;
         let uids = icarus_bevy::prospect::saved_actor_uids_from_payload(&payload)
             .context("read the loaded world's actor UID namespace")?;
         bound

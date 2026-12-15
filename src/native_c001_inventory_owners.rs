@@ -1528,8 +1528,7 @@ impl C001InventoryOwnerImportMetadataV1 {
             "inventory preserved identity mismatch"
         );
         let payload = preserved
-            .decode()
-            .and_then(|p| p.to_inner_payload())
+            .verified_payload()
             .map_err(|_| anyhow::anyhow!("inventory source reconstruction invalid"))?;
         let roots = read_root(&payload, PROFILE)
             .map_err(|_| anyhow::anyhow!("inventory source root invalid"))?;

@@ -1308,7 +1308,7 @@ pub fn saved_game_state(
     section: &PreservedSection,
     mut tables: Option<&mut DataTables>,
 ) -> Result<SavedGameState> {
-    let payload = section.decode()?.to_inner_payload()?;
+    let payload = section.verified_payload()?;
     let saved = crate::prospect::saved_prospect_from_payload(&payload)?;
     let level_time = saved
         .game_mode

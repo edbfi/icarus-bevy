@@ -482,6 +482,12 @@ In priority order.
    One prepared the same two inert placements. The others again rejected
    a stale payload digest and an invalid rotation. Each retained its
    original sidecar and manifest (F-1469).
+   On an authored fixture with 16,384 recorders, the streaming reader
+   and full tree decoder reproduced the same 16,087,693 bytes. Over
+   five fresh processes per reader after warm-up, median peak memory
+   was 38,048 KiB for streaming and 135,432 KiB for tree decoding.
+   This measured the debug readers only (F-1471). Server performance
+   remains unqualified.
    On authored inputs, the inert planner now reports unsupported retained
    classes even after a duplicate owner or missing catalog blocks preparation.
    The dry run counted all 4,097 unsupported records with 4,096 details and

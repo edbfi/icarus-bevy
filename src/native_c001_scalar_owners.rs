@@ -561,8 +561,7 @@ impl C001ScalarOwnerImportMetadataV1 {
             "scalar preserved digest mismatch"
         );
         let payload = preserved
-            .decode()
-            .and_then(|tree| tree.to_inner_payload())
+            .verified_payload()
             .map_err(|_| anyhow::anyhow!("scalar source reconstruction invalid"))?;
         let roots = read_root(&payload, PROFILE)
             .map_err(|_| anyhow::anyhow!("scalar source root invalid"))?;

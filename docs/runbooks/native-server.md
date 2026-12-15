@@ -740,8 +740,13 @@ including dropped records; RSS unbounded (F-920).
 Headroom cannot guarantee another recorder's preflight. Meanings/original round trips
 unvalidated; [workload](synthetic-workload.md).
 
+`PreservedSection::verified_payload` reconstructs the inner bytes during
+verification. It checks the encoding and payload digests, length and
+structural summary before returning any bytes. Loading a section alone
+keeps only the encoding and its metadata. Use `decode()` for the full tree.
+
 `DecodedImportCandidate::from_preserved` takes the snapshot’s shared
-`PreservedSection` and verifies it again. It rebuilds the inner payload,
+`PreservedSection` and calls `verified_payload()`. It then
 repeats staging and typing, and keeps the original sidecar encoding.
 Use `plan_decoded_import` with the rebuilt candidate and the intended catalog.
 `from_preserved_with_limits` charges the entire section even when shared.
