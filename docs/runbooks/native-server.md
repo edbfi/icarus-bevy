@@ -740,6 +740,17 @@ including dropped records; RSS unbounded (F-920).
 Headroom cannot guarantee another recorder's preflight. Meanings/original round trips
 unvalidated; [workload](synthetic-workload.md).
 
+`DecodedImportCandidate::from_preserved` takes the snapshot’s shared
+`PreservedSection` and verifies it again. It rebuilds the inner payload,
+repeats staging and typing, and keeps the original sidecar encoding.
+Use `plan_decoded_import` with the rebuilt candidate and the intended catalog.
+`from_preserved_with_limits` charges the entire section even when shared.
+Its size can differ from the opaque encoding used by `decode`.
+The Rust accessor `envelope()` and `ImportPlan.envelope` now return optional
+inspection data. Plans from files keep the existing JSON. Plans from
+snapshots omit `envelope` because compressed lengths and the original
+checksum result are unavailable. Reopening grants no publication authority.
+
 `inspect-save --player-check --source prospect.json` reads the retained
 controllers (C025) and characters (C026) together. It verifies the preserved
 payload in memory without typing unrelated recorders. It reports only counts
