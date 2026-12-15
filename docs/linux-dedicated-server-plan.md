@@ -316,6 +316,13 @@ In priority order.
    groups with one controller and one character apiece. The characters
    in each save had 234 item entries and 17 modifiers in total. Gameplay
    and new progress remain unverified (F-1464).
+   On copies of the same historical 3.0.39 pair, each of the seven
+   controllers per save had three signed assignment IDs. A private
+   read-only test matched all 42 values and their recorder indices
+   against the typed source after reconstructing the preserved sections.
+   Each dropship spawn and ship ID matched one retained actor by number.
+   Every gravestone ID was zero. Actor roles and eligibility remain
+   unverified (F-1465).
    In an authored loopback test, a missing, zero or negative actor ID
    prevented a returning character from receiving its saved ID. A zero
    ID on the first matching record also hid a later positive ID. The

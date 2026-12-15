@@ -1793,8 +1793,8 @@ impl std::fmt::Debug for SavedPlayerController {
     }
 }
 
-/// Unresolved C025 actor references for migration. Preserve omission separately
-/// from an explicit zero, which skips the historical lookup (F-949, 3.0.32).
+/// Unresolved C025 actor references for migration. An explicit zero remains
+/// distinct from an omitted field (F-1465).
 #[derive(Default, PartialEq, Eq)]
 pub struct SavedControllerAssignments {
     pub dropship_spawn_uid: Option<i32>,
