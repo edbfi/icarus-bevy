@@ -391,9 +391,19 @@ In priority order.
    explicit indices 0 and 1 in that order, both with explicit zero values.
    Neither store had a retained character with a saved inventory ID of
    zero. The pairs therefore matched no inventory and slot on the same
-   character (F-1479). These tests did not convert items, establish what
-   the fields mean in play or show that both stores contain the same
-   items. They covered no 3.1.0 saves.
+   character (F-1479).
+   A read-only native test checked generation 3 of the same two stores
+   against the installed row catalog for build 27305548. In each store,
+   the native lookup matched 227 of 234 character items exactly and
+   seven only after ASCII case folding. Five of those seven were among
+   the 79 that passed the checks with saved stack state (F-1478).
+   All 98 container inventory names and all 63 contained items matched
+   exactly. A row match does not bind the saved spelling to a native
+   item. Unmapped content was the sole blocker in both whole-save
+   plans (F-1481).
+   These tests did not convert items, establish what the fields mean
+   in play or show that both stores contain the same items. They
+   covered no 3.1.0 saves.
    In an authored loopback test, a missing, zero or negative actor ID
    prevented a returning character from receiving its saved ID. A zero
    ID on the first matching record also hid a later positive ID. The
