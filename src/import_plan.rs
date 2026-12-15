@@ -48,7 +48,8 @@ mod recorder_rows;
 mod world_catalog;
 pub use container_links::ContainerLinkPlan;
 pub use owner_targets::{
-    C001PreparationPlan, NativeOwnerLink, NativeOwnerTarget, NativeOwnerTargetPlan,
+    C001PreparationPlan, ControllerLinks, ControllerTarget, ControllerTargetRole, NativeOwnerLink,
+    NativeOwnerTarget, NativeOwnerTargetPlan, PreparedControllerLinks, prepare_controller_links,
 };
 use recorder_rows::{RecorderRowScope, RecorderRowTable, RecorderRowTablesFile, RecorderRows};
 use world_catalog::{WorldCatalog, WorldCatalogFile};
