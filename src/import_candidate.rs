@@ -11,6 +11,7 @@ use crate::{
         component::MAX_BOUNDED_COMPONENT_BYTES,
         property_tree::{BaseComponentTree, MAX_TREE_DEPTH, MAX_TREE_NODES, TreeLimits},
         recorders::{
+            SavedPlayerCharacter, SavedPlayerController, StagedPlayerRecorders,
             StagedProspectSaveState, StagedRecorderDecision, StagedRootValues,
             lookup_recorder_ctor_defaults, read_recorders, stage_prospect_save_state_for_import,
         },
@@ -468,6 +469,13 @@ impl DecodedImportCandidate {
     pub fn preserved(&self) -> &PreservedSection {
         &self.preserved
     }
+
+    /// Read both retained player classes or return no records. This does not
+    /// check gameplay mappings or authorize publishing a world.
+    pub fn prepare_players(&self) -> Result<PreparedPlayerRecords<'_>> {
+        PreparedPlayerRecords::read(&self.preserved, &self.payload)
+    }
+
     /// Conservative retained allocation allowance; not measured heap use or RSS.
     pub fn owned_bytes(&self) -> usize {
         self.owned_bytes
@@ -497,6 +505,48 @@ impl DecodedImportCandidate {
         self.recorders
             .get(source_index)
             .map(|r| &self.payload[r.binary_data_span.clone()])
+    }
+}
+
+/// Private player state bound to the exact preserved source. Indices are
+/// zero-based positions in its recorder array, before filtering. Keep
+/// repeated identities and slots in saved order, without pairing the lists.
+pub struct PreparedPlayerRecords<'a> {
+    source: &'a PreservedSection,
+    controllers: Vec<(usize, SavedPlayerController)>,
+    characters: Vec<(usize, SavedPlayerCharacter)>,
+}
+
+impl<'a> PreparedPlayerRecords<'a> {
+    /// Rebuild from a verified section without the original envelope.
+    pub fn from_preserved(source: &'a PreservedSection) -> Result<Self> {
+        let payload = source.decode()?.to_inner_payload()?;
+        Self::read(source, &payload)
+    }
+
+    // Both entry points use the same strict staging and bounded component
+    // readers. Only they can associate a payload with its source.
+    fn read(source: &'a PreservedSection, payload: &[u8]) -> Result<Self> {
+        let roots = read_root(payload, PROFILE)?;
+        let staged =
+            StagedPlayerRecorders::stage(&roots.tags, PROFILE, MAX_BOUNDED_COMPONENT_BYTES)?;
+        Ok(Self {
+            source,
+            controllers: staged.controllers_with(|index, controller| (index, controller))?,
+            characters: staged.characters_with(|index, character| (index, character))?,
+        })
+    }
+
+    pub fn source(&self) -> &'a PreservedSection {
+        self.source
+    }
+
+    pub fn controllers(&self) -> &[(usize, SavedPlayerController)] {
+        &self.controllers
+    }
+
+    pub fn characters(&self) -> &[(usize, SavedPlayerCharacter)] {
+        &self.characters
     }
 }
 

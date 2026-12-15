@@ -709,3 +709,17 @@ including dropped records; RSS unbounded (F-920).
 `required_decode_limits`/`remaining_headroom`; no names/values/import authority.
 Headroom cannot guarantee another recorder's preflight. Meanings/original round trips
 unvalidated; [workload](synthetic-workload.md).
+
+`inspect-save --player-check --source prospect.json` reads the retained
+controllers (C025) and characters (C026) together. It verifies the preserved
+payload in memory without typing unrelated recorders. It reports only counts
+and readiness flags. Failure in either list returns no player data and the
+command writes no files. The counts include repeated identities.
+
+`DecodedImportCandidate::prepare_players` keeps each list in saved order
+with its original recorder indices and a reference to the preserved section.
+`PreparedPlayerRecords::from_preserved` repeats the same bounded read after
+reopen. Unknown fields stay in the section. Preparation uses additional
+memory outside the candidate decode allowance. It neither pairs players
+nor verifies account ownership, gameplay mappings or import readiness.
+Existing startup and native player checkpoint behavior are unchanged.
