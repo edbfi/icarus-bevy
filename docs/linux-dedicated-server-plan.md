@@ -323,6 +323,16 @@ In priority order.
    Each dropship spawn and ship ID matched one retained actor by number.
    Every gravestone ID was zero. Actor roles and eligibility remain
    unverified (F-1465).
+   A private read-only test reopened generation 3 of each copied
+   historical 3.0.39 Olympus store (F-1464) without the source file and
+   rebuilt its import plan with an empty catalog. A separate comparison
+   used the same planner on each store's own copied input. The plans
+   matched except for the envelope check, which requires the source file.
+   Every recorder body matched byte for byte, including one non-player
+   record that staging excluded from the supplied copy. All 2,626 actor
+   poses in that copy and 2,625 in the build 27051353 resave matched
+   the saved float bits.
+   Unmapped content still blocked both imports (F-1470).
    On 29 authored controller saves, the planner accepted seven that
    player preparation rejected. Six others failed content lookup because
    the planner treated mistyped assignments as names or paths. The
