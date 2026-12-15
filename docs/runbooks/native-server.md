@@ -718,7 +718,12 @@ unvalidated; [workload](synthetic-workload.md).
 controllers (C025) and characters (C026) together. It verifies the preserved
 payload in memory without typing unrelated recorders. It reports only counts
 and readiness flags. Failure in either list returns no player data and the
-command writes no files. The counts include repeated identities.
+command writes no files. `controllers` and `characters` count retained
+records, including repeats. `dropped_controllers` and `dropped_characters`
+count C025 and C026 records excluded by staging, including all such
+records in a version-zero save. Preparation keeps their original indices
+separately. Their bytes stay in the preserved section and they never
+enter the roster.
 
 `roster.identities` counts distinct pairs of saved player ID and signed
 slot. As in native restore, the slot must match exactly. Only ASCII

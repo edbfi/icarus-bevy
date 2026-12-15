@@ -1246,6 +1246,8 @@ fn execute(cli: Cli) -> Result<()> {
                     "validation": "player_readback_only",
                     "controllers": players.controllers().len(),
                     "characters": players.characters().len(),
+                    "dropped_controllers": players.dropped_controllers().len(),
+                    "dropped_characters": players.dropped_characters().len(),
                     "roster": {
                         "identities": roster.len(),
                         "controller_only": roster.iter().filter(|g| g.characters.is_empty()).count(),

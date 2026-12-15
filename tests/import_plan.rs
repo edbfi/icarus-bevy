@@ -2898,6 +2898,8 @@ fn player_check_save(last_health: Vec<u8>) -> Vec<u8> {
             controller(3),
             character(5, 703, 1, health()),
             character(3, 704, 1, last_health),
+            recorder_fields(NO_RECORDER, &[]),
+            controller(7), // Not an associated member.
         ],
         &info,
         None,
@@ -2981,6 +2983,8 @@ fn prepared_players_keep_source_order_and_reopen_without_the_envelope() {
     let candidate = DecodedImportCandidate::decode(&bytes[..]).unwrap();
     let players = candidate.prepare_players().unwrap();
     assert!(std::ptr::eq(players.source(), candidate.preserved()));
+    assert_eq!(players.dropped_controllers(), &[7]);
+    assert_eq!(players.dropped_characters(), &[1]);
     assert_eq!(
         players
             .controllers()
@@ -3035,6 +3039,11 @@ fn prepared_players_keep_source_order_and_reopen_without_the_envelope() {
     assert_eq!(reopened.controllers(), players.controllers());
     assert_eq!(reopened.characters(), players.characters());
     assert_eq!(
+        reopened.dropped_controllers(),
+        players.dropped_controllers()
+    );
+    assert_eq!(reopened.dropped_characters(), players.dropped_characters());
+    assert_eq!(
         player_ordinals(&reopened),
         [(vec![0], vec![4]), (vec![3], vec![2, 5])]
     );
@@ -3061,6 +3070,7 @@ fn player_check_reports_counts_or_refuses_both_lists_without_writing() {
         serde_json::from_slice::<Value>(&output.stdout).unwrap(),
         json!({
             "validation": "player_readback_only", "controllers": 2, "characters": 3,
+            "dropped_controllers": 1, "dropped_characters": 1,
             "roster": {
                 "identities": 2, "controller_only": 0, "character_only": 0,
                 "multiple_controllers": 0, "multiple_characters": 1
@@ -3104,7 +3114,30 @@ fn player_check_reports_counts_or_refuses_both_lists_without_writing() {
     let counts: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(counts["characters"], 0);
     assert_eq!(counts["controllers"], 0);
+    assert_eq!(counts["dropped_characters"], 0);
+    assert_eq!(counts["dropped_controllers"], 0);
     assert_eq!(fs::read(&source).unwrap(), pair);
+}
+
+#[test]
+fn version_zero_counts_dropped_players_without_reading_their_state() {
+    let bytes = envelope(
+        0,
+        &[
+            recorder_fields(
+                CHARACTER,
+                &[tag("Health", "StrProperty", &[0], &fstring("Private"))],
+            ),
+            recorder_fields("/Script/Icarus.PlayerRecorderComponent", &[]),
+            recorder_fields("/Script/Icarus.PlayerStateRecorderComponentExtra", &[]),
+            recorder_fields(CHARACTER, &[]),
+        ],
+    );
+    let candidate = DecodedImportCandidate::decode(&bytes[..]).unwrap();
+    let players = candidate.prepare_players().unwrap();
+    assert_eq!(players.dropped_characters(), &[0, 3]);
+    assert_eq!(players.dropped_controllers(), &[1]);
+    assert!(players.roster().is_empty());
 }
 
 #[test]

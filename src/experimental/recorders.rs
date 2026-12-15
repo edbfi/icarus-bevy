@@ -1294,7 +1294,7 @@ fn evaluate_staged_recorder_component(
         return Ok(build_eval(is_valid, was_reset, false));
     }
 
-    if units_eq_ascii(class_units, "/Script/Icarus.PlayerRecorderComponent") {
+    if units_eq_ascii(class_units, CONTROLLER_RECORDER) {
         let mut player_id = Vec::new();
         let mut chr_slot = -1_i32;
         let mut version = 0_i32;
@@ -1329,7 +1329,7 @@ fn evaluate_staged_recorder_component(
         return Ok(build_eval(player_record_valid(version, list), false, false));
     }
 
-    if units_eq_ascii(class_units, "/Script/Icarus.PlayerStateRecorderComponent") {
+    if units_eq_ascii(class_units, CHARACTER_RECORDER) {
         let mut player_id = Vec::new();
         let mut chr_slot = -1_i32;
         let mut version = 0_i32;
@@ -1941,6 +1941,15 @@ pub struct StagedRecorderDecision {
     pub reset_rocket_spawn: bool,
 }
 
+const CHARACTER_RECORDER: &str = "/Script/Icarus.PlayerStateRecorderComponent";
+const CONTROLLER_RECORDER: &str = "/Script/Icarus.PlayerRecorderComponent";
+
+#[derive(Default)]
+pub(crate) struct DroppedPlayerIndices {
+    pub controllers: Vec<usize>,
+    pub characters: Vec<usize>,
+}
+
 pub(crate) struct StagedPlayerRecorders<'a> {
     recorders: Option<RecorderArray<'a>>,
     decisions: Vec<StagedRecorderDecision>,
@@ -1968,6 +1977,32 @@ impl<'a> StagedPlayerRecorders<'a> {
         })
     }
 
+    /// Keep the original positions even for version-zero saves. Only inspect
+    /// the class header here. Dropped bodies need no player readback.
+    pub(crate) fn dropped_players(&self) -> Result<DroppedPlayerIndices> {
+        let mut dropped = DroppedPlayerIndices::default();
+        let Some(recorders) = &self.recorders else {
+            return Ok(dropped);
+        };
+        for (index, (recorder, decision)) in
+            recorders.records().iter().zip(&self.decisions).enumerate()
+        {
+            if decision.retained {
+                continue;
+            }
+            let class = decode_exact_string_units(
+                recorder.class_value,
+                "invalid saved recorder class string",
+            )?;
+            if units_eq_ascii(&class, CONTROLLER_RECORDER) {
+                dropped.controllers.push(index);
+            } else if units_eq_ascii(&class, CHARACTER_RECORDER) {
+                dropped.characters.push(index);
+            }
+        }
+        Ok(dropped)
+    }
+
     fn characters(&self) -> Result<Vec<SavedPlayerCharacter>> {
         self.characters_with(|_, character| character)
     }
@@ -1976,11 +2011,7 @@ impl<'a> StagedPlayerRecorders<'a> {
         &self,
         bind: impl Fn(usize, SavedPlayerCharacter) -> T,
     ) -> Result<Vec<T>> {
-        self.read_class(
-            "/Script/Icarus.PlayerStateRecorderComponent",
-            read_saved_player_character,
-            bind,
-        )
+        self.read_class(CHARACTER_RECORDER, read_saved_player_character, bind)
     }
 
     fn controllers(&self) -> Result<Vec<SavedPlayerController>> {
@@ -1991,11 +2022,7 @@ impl<'a> StagedPlayerRecorders<'a> {
         &self,
         bind: impl Fn(usize, SavedPlayerController) -> T,
     ) -> Result<Vec<T>> {
-        self.read_class(
-            "/Script/Icarus.PlayerRecorderComponent",
-            read_saved_player_controller,
-            bind,
-        )
+        self.read_class(CONTROLLER_RECORDER, read_saved_player_controller, bind)
     }
 
     fn read_class<T, U>(
