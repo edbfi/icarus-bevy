@@ -573,10 +573,13 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   entries fail. The save-local container link counts remain available.
   For a Rust caller, `DecodedImportCandidate::prepare_character_container_links`
   returns one entry per retained C026 item, keyed by the original recorder
-  index and the two array ordinals. An omitted selector and a single explicit
-  `(13, -1)` need no manager. For any nonnegative link, `manager()` supplies
-  the single retained C016 list. Its entries need an inventory name, readable
-  state and unambiguous headers. Use `container_ordinal` to index the saved
+  index and the two array ordinals. Preparation fails if any retained C026
+  cannot be typed losslessly or its `SavedInventories` or `Slots` array is
+  unreadable, even when no item links to a container. An omitted selector
+  and a single explicit `(13, -1)` need no manager. For any nonnegative link,
+  `manager()` supplies the single retained C016 list. Its entries need an
+  `InventoryInfo` name field, readable state and unambiguous headers.
+  Use `container_ordinal` to index the saved
   entries. The saved `InventoryIndex` counts gaps and can differ from that
   ordinal (F-651, F-1066). A missing or malformed selector value, ambiguous
   manager, invalid position, gap or second claim on one position refuses
