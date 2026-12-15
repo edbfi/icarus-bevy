@@ -306,6 +306,16 @@ In priority order.
    player records. On a version-zero save, inspection counted 8,192
    excluded controllers and 8,192 excluded characters. The roster was
    empty and all original indices remained available (F-1463).
+   The native CLI preserved copies of the historical 3.0.39 Olympus
+   pair (F-1388) in separate stores. Two fresh processes per store ran
+   without the source file. A private read-only test compared each
+   generation with its own copied input. All three generations reopened
+   without fallback and matched the inner payload byte for byte. The
+   test also matched each controller’s saved ID and slot and each decoded
+   character. Staging dropped no player records. Each save had seven
+   groups with one controller and one character apiece. The characters
+   in each save had 234 item entries and 17 modifiers in total. Gameplay
+   and new progress remain unverified (F-1464).
    In an authored loopback test, a missing, zero or negative actor ID
    prevented a returning character from receiving its saved ID. A zero
    ID on the first matching record also hid a later positive ID. The
