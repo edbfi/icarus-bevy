@@ -290,6 +290,12 @@ In priority order.
    A malformed character or controller prevented preparation of both
    lists. This verifies readback only. Account binding and conversion to
    playable native state remain open (F-1460).
+   With actor UIDs enabled, native startup now refuses a preserved world
+   if staging or either player list fails. Two malformed test saves stayed
+   byte-identical after refusal. On a valid save, a scripted peer received
+   the saved UID, health and respawn count on two starts without a new
+   History entry. This checks replay of saved state. Persistence of new
+   progress for imported players remains open (N-086, F-1461).
    In an authored loopback test, a missing, zero or negative actor ID
    prevented a returning character from receiving its saved ID. A zero
    ID on the first matching record also hid a later positive ID. The
