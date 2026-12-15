@@ -323,6 +323,13 @@ In priority order.
    Each dropship spawn and ship ID matched one retained actor by number.
    Every gravestone ID was zero. Actor roles and eligibility remain
    unverified (F-1465).
+   On 40 authored saves with two retained characters sharing an identity,
+   a test compared checkpoint preparation with native pawn restore for
+   health, oxygen, water and food. Values matched on 23 saves under
+   the same supplied bounds. The other 17 batches failed on zero health
+   or out-of-range values. Reopening the preserved stores without the
+   source files gave the same results. Gameplay limits, account binding
+   and saving new progress remain open (F-1466).
    In an authored loopback test, a missing, zero or negative actor ID
    prevented a returning character from receiving its saved ID. A zero
    ID on the first matching record also hid a later positive ID. The
