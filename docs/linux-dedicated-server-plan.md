@@ -296,6 +296,11 @@ In priority order.
    the saved UID, health and respawn count on two starts without a new
    History entry. This checks replay of saved state. Persistence of new
    progress for imported players remains open (N-086, F-1461).
+   On an authored save, six controllers and seven characters formed seven
+   groups by saved player ID and slot. Five groups had only one record
+   type. Two restarts preserved every group and original recorder index.
+   A separate test at the 16,384-recorder limit retained all records in
+   8,192 groups. Grouping does not establish account ownership (F-1462).
    In an authored loopback test, a missing, zero or negative actor ID
    prevented a returning character from receiving its saved ID. A zero
    ID on the first matching record also hid a later positive ID. The
