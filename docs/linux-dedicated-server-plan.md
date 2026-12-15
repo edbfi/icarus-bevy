@@ -301,6 +301,11 @@ In priority order.
    type. Two restarts preserved every group and original recorder index.
    A separate test at the 16,384-recorder limit retained all records in
    8,192 groups. Grouping does not establish account ownership (F-1462).
+   On another authored save, two restarts preserved the indices of a
+   character and a controller excluded by staging alongside five retained
+   player records. On a version-zero save, inspection counted 8,192
+   excluded controllers and 8,192 excluded characters. The roster was
+   empty and all original indices remained available (F-1463).
    In an authored loopback test, a missing, zero or negative actor ID
    prevented a returning character from receiving its saved ID. A zero
    ID on the first matching record also hid a later positive ID. The
