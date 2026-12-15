@@ -254,6 +254,7 @@ fn valid_fixtures_agree_including_every_opaque_reason() {
         // The full tree stays available on demand and matches the held summary.
         let tree = held.decode().unwrap();
         assert_eq!(tree.to_inner_payload().unwrap(), payload);
+        assert_eq!(held.verified_payload().unwrap(), payload);
         assert_eq!(tree.summary(), held.summary());
         assert_private(&format!("{held:?}"));
     }

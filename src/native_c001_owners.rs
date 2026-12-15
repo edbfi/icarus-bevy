@@ -444,8 +444,7 @@ impl C001OwnerImportMetadataV1 {
             "C001 owner preserved digest mismatch"
         );
         let payload = preserved
-            .decode()
-            .and_then(|tree| tree.to_inner_payload())
+            .verified_payload()
             .map_err(|_| anyhow::anyhow!("C001 owner preserved reconstruction invalid"))?;
         let roots = read_root(&payload, PROFILE)
             .map_err(|_| anyhow::anyhow!("C001 owner source root invalid"))?;

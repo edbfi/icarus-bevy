@@ -243,7 +243,7 @@ impl DecodedImportCandidate {
         limits: CandidateLimits,
     ) -> Result<Self> {
         Self::check_limits(limits)?;
-        let payload = source.decode()?.to_inner_payload()?;
+        let payload = source.verified_payload()?;
         Self::from_payload(payload, CandidateSource::Preserved(source), limits)
     }
 
@@ -624,7 +624,7 @@ impl SavedPlayerGroup<'_> {
 impl<'a> PreparedPlayerRecords<'a> {
     /// Rebuild from a verified section without the original envelope.
     pub fn from_preserved(source: &'a PreservedSection) -> Result<Self> {
-        let payload = source.decode()?.to_inner_payload()?;
+        let payload = source.verified_payload()?;
         Self::read(source, &payload)
     }
 

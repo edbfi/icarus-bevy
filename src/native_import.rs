@@ -593,8 +593,7 @@ impl C001InertImportMetadataV1 {
         // Recheck exact source values instead of trusting a digest next to mutable
         // metadata. Restage the full source to recover the exact retained ordinals.
         let payload = preserved
-            .decode()
-            .and_then(|tree| tree.to_inner_payload())
+            .verified_payload()
             .map_err(|_| anyhow::anyhow!("C001 metadata preserved reconstruction invalid"))?;
         let roots = read_root(&payload, PROFILE)
             .map_err(|_| anyhow::anyhow!("C001 metadata root framing invalid"))?;

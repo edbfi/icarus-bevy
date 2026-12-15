@@ -752,7 +752,7 @@ impl PreservedSection {
         let encoded = encoded.into_boxed_slice();
         // One streaming pass with the decoder's acceptance: no value tree and
         // no per-node allocation, so the load peak stays near the held buffer.
-        let summary = verify_native_encoding(&encoded, payload_bytes, payload_sha256)?;
+        let summary = verify_native_encoding(&encoded, payload_bytes, payload_sha256, None)?;
         Ok(Self {
             encoded,
             payload_bytes,
@@ -773,25 +773,49 @@ impl PreservedSection {
         }
     }
 
+    fn check_encoding(&self) -> Result<()> {
+        ensure!(
+            sha256(&self.encoded) == self.encoded_sha256,
+            "preserved section encoding differs from its recorded identity"
+        );
+        Ok(())
+    }
+
+    fn check_summary(&self, summary: &PreservationSummary) -> Result<()> {
+        ensure!(
+            summary == &self.summary,
+            "preserved section decodes to a different structure"
+        );
+        Ok(())
+    }
+
+    /// Reconstruct the inner payload without building the value tree. Return
+    /// bytes only after both identities and the held summary have been verified.
+    pub fn verified_payload(&self) -> Result<Vec<u8>> {
+        self.check_encoding()?;
+        let mut payload = Vec::new();
+        let summary = verify_native_encoding(
+            &self.encoded,
+            self.payload_bytes,
+            self.payload_sha256,
+            Some(&mut payload),
+        )?;
+        self.check_summary(&summary)?;
+        Ok(payload)
+    }
+
     /// Rebuild the full value-opaque tree for interpretation. The held bytes
     /// are re-hashed and decoded with the bounded decoder, and the result must
     /// reconstruct the recorded payload exactly and match the held summary.
     pub fn decode(&self) -> Result<PreservedProspect> {
-        let digest = sha256(&self.encoded);
-        ensure!(
-            digest == self.encoded_sha256,
-            "preserved section encoding differs from its recorded identity"
-        );
+        self.check_encoding()?;
         let tree = PreservedProspect::from_hashed_native_encoding(
             &self.encoded,
-            digest,
+            self.encoded_sha256,
             self.payload_bytes,
             self.payload_sha256,
         )?;
-        ensure!(
-            tree.summary == self.summary,
-            "preserved section decodes to a different structure"
-        );
+        self.check_summary(&tree.summary)?;
         Ok(tree)
     }
 
@@ -1191,14 +1215,15 @@ impl<'a> Decoder<'a> {
     }
 }
 
-/// The reconstructed inner payload, kept only as a running length and SHA-256.
-struct PayloadSink {
+/// A running length and SHA-256. Only byte readers collect the payload.
+struct PayloadSink<'a> {
     hasher: Sha256,
     written: usize,
     limit: usize,
+    output: Option<&'a mut Vec<u8>>,
 }
 
-impl PayloadSink {
+impl PayloadSink<'_> {
     /// Growth past the recorded length can never end byte-identical, so it
     /// fails here exactly where the final length check would fail later.
     fn write(&mut self, bytes: &[u8]) -> Result<()> {
@@ -1208,6 +1233,9 @@ impl PayloadSink {
             .filter(|written| *written <= self.limit)
             .context("preserved payload reconstruction exceeds its recorded length")?;
         self.hasher.update(bytes);
+        if let Some(output) = &mut self.output {
+            output.extend_from_slice(bytes);
+        }
         Ok(())
     }
 
@@ -1238,10 +1266,10 @@ enum FieldRole {
 /// `PropertyTree::write` would emit into a digest, applying the same writer
 /// checks (declared payload sizes, struct-array counts and shared sizes) and
 /// the same summary rules. State is a fixed digest plus recursion bounded by
-/// the depth ceiling; no allocation depends on the input.
+/// the depth ceiling, plus one bounded buffer if the caller needs the bytes.
 struct Verifier<'a> {
     input: Decoder<'a>,
-    sink: PayloadSink,
+    sink: PayloadSink<'a>,
     summary: PreservationSummary,
 }
 
@@ -1252,6 +1280,7 @@ fn verify_native_encoding(
     encoded: &[u8],
     payload_bytes: usize,
     payload_sha256: [u8; 32],
+    mut output: Option<&mut Vec<u8>>,
 ) -> Result<PreservationSummary> {
     ensure!(
         encoded.len() <= MAX_PRESERVED_ENCODED_BYTES,
@@ -1261,6 +1290,11 @@ fn verify_native_encoding(
         payload_bytes <= MAX_PAYLOAD_BYTES,
         "preserved payload exceeds 32 MiB research limit"
     );
+    if let Some(bytes) = &mut output {
+        bytes
+            .try_reserve_exact(payload_bytes)
+            .context("allocate preserved payload")?;
+    }
     let mut verifier = Verifier {
         input: Decoder {
             input: encoded,
@@ -1271,6 +1305,7 @@ fn verify_native_encoding(
             hasher: Sha256::new(),
             written: 0,
             limit: payload_bytes,
+            output,
         },
         summary: PreservationSummary::empty(payload_bytes),
     };
@@ -1888,11 +1923,25 @@ mod tests {
         damaged.encoded[middle] ^= 0x40;
         let error = damaged.decode().unwrap_err();
         assert!(!format!("{error:#}").contains("Sentinel"), "{error:#}");
+        let error = damaged.verified_payload().unwrap_err();
+        assert!(!format!("{error:#}").contains("Sentinel"), "{error:#}");
         // A held encoding consistent with its digest but a different summary
         // (an impossible state) is rejected rather than trusted.
         let mut inconsistent =
             PreservedSection::from_inner_payload(&payload, PreserveLimits::default()).unwrap();
         inconsistent.summary.root_tags += 1;
         assert!(inconsistent.decode().is_err());
+        assert!(inconsistent.verified_payload().is_err());
+    }
+
+    #[test]
+    fn payload_reader_checks_both_digests_even_when_the_encoding_is_intact() {
+        let mut held =
+            PreservedSection::from_inner_payload(&payload(), PreserveLimits::default()).unwrap();
+        held.encoded_sha256[0] ^= 1;
+        assert!(held.verified_payload().is_err());
+        held.encoded_sha256[0] ^= 1;
+        held.payload_sha256[0] ^= 1;
+        assert!(held.verified_payload().is_err());
     }
 }
