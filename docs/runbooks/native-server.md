@@ -889,3 +889,19 @@ All entry fields must be explicit and unique. Owner links, GUIDs and
 populated living slots remain unsupported. The two plain inventory methods
 still refuse additional item state. Preparing stacks does not apply item
 effects or persist changes.
+
+Use `prepare_linked_character_stacks(players, links, bindings)` when
+character items refer to saved containers. Prepare the player records
+and `prepare_character_container_links()` result from the same preserved
+section. A separate copy with identical bytes cannot substitute for that
+section. Both sets of array header checks apply. Every item must match
+its original recorder, inventory and slot ordinals and its exact selector.
+Properties with low-byte indices 0 or 1 still refuse the entire batch.
+
+Use a stack ID from `stacks().bags()` on this result. `container_link(id)`
+distinguishes an omitted selector, explicit no-link and a saved reference.
+`saved_container(id)` borrows the corresponding C016 entry by saved array
+ordinal. Its contents stay outside the native bag totals. The inventory
+budget charges the extra reference. The caller retains the prepared links
+and their manager. This operation grants no ownership and creates no live
+container.

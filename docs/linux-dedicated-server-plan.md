@@ -452,6 +452,11 @@ In priority order.
    stored position 9 before position 0. Both resolved to their original
    entries. An omitted selector and an explicit no-link value stayed
    distinct. Live inventory attachment and ownership remain open (F-1477).
+   A native test checked initial character stacks and saved container
+   references on 27 authored saves. Seven batches passed with 21 stacks
+   and nine saved targets. Ten failed link preparation and ten failed
+   stack preparation. Direct and preserved reads agreed. The contents of
+   a populated target stayed outside the character totals (F-1480).
    On an authored save, a flat item declaration left two slot items
    unmapped. The dry run and refused write reported both at their recorder
    indices. A case variant in the ordered item table resolved only the
