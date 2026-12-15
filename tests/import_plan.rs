@@ -1555,6 +1555,65 @@ fn character_container_links_skip_dropped_and_other_recorders() {
 }
 
 #[test]
+fn populated_character_inventories_need_possible_row_indices() {
+    let inventory = |id: i32| {
+        let item = struct_element(&[name_field("ItemStaticData", "AuthoredLinkedItem")]);
+        struct_element(&[
+            int_tag("InventoryID", id),
+            struct_array("Slots", "InventorySlotSaveData", &[item]),
+        ])
+    };
+    let plan = |catalog: &ContentCatalog, entries: &[Vec<u8>]| {
+        let inventories = struct_array("SavedInventories", "InventorySaveData", entries);
+        let source = link_prospect(
+            2,
+            &[
+                recorder_fields(NO_RECORDER, &[]),
+                character_with_inventories(CHARACTER, 1, inventories),
+            ],
+        );
+        plan_import(source.as_slice(), catalog).unwrap()
+    };
+    let empty = struct_element(&[int_tag("InventoryID", -1)]);
+    assert!(plan(&link_catalog(), &[empty, inventory(65_535)]).importable);
+
+    let install = TempDir::new().unwrap();
+    let profile = row_profile();
+    publish_rows(
+        &install,
+        &profile,
+        &[(
+            "D_InventoryID.json",
+            pak_writer::table_json(&["First", "Last"]),
+        )],
+    )
+    .unwrap();
+    let installed = link_catalog()
+        .with_installed_row_catalog(install.path(), &profile)
+        .unwrap();
+    assert!(plan(&installed, &[inventory(1)]).importable);
+    for report in [
+        plan(&link_catalog(), &[inventory(-1)]),
+        plan(&link_catalog(), &[inventory(65_536)]),
+        plan(&installed, &[inventory(2), inventory(3)]),
+    ] {
+        assert_eq!(
+            serde_json::to_value(&report.blockers).unwrap(),
+            json!([{"blocker":"invalid_character_inventory_ids","recorders":1}])
+        );
+        let issues: Vec<_> = report
+            .issues
+            .issues
+            .iter()
+            .filter(|issue| issue.field == "character.inventory_id")
+            .map(|issue| issue.recorder_index)
+            .collect();
+        assert_eq!(issues, [Some(1)]);
+        assert_eq!(report.content.unmapped_references, 0);
+    }
+}
+
+#[test]
 fn character_inherited_fields_must_be_readable_before_import() {
     use icarus_bevy::prospect::saved_player_characters_from_payload;
 

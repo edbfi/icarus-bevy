@@ -18,6 +18,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
+use crate::data_pak::MAX_TABLE_ROWS;
 use crate::experimental::prospect_info::{
     INVENTORY_CONTAINER_TYPE, INVENTORY_CONTAINERS, SavedQuestManager, saved_actor_inventories,
     saved_actor_modifiers, saved_container_items, saved_container_positions,
@@ -35,7 +36,8 @@ use crate::experimental::typed_value::{Item, Scalar, TypedProperty, TypedTree, V
 use crate::import_candidate::DecodedImportCandidate;
 use crate::native_world::CompiledNativeCatalog;
 use crate::network::{
-    MAX_STARTING_SLOTS, PROSPECT_LIST_TABLE, RUNTIME_ROW_TABLES, installed_row_catalog,
+    INVENTORY_ID_TABLE, MAX_STARTING_SLOTS, PROSPECT_LIST_TABLE, RUNTIME_ROW_TABLES,
+    installed_row_catalog,
 };
 use crate::prospect::EnvelopeInspection;
 
@@ -154,6 +156,8 @@ pub struct ContentCatalog {
     data_rows: BTreeSet<Vec<u16>>,
     /// Installed rows from the unique D_ProspectList table.
     prospect_rows: BTreeSet<Vec<u16>>,
+    /// A surveyed empty table rules out every index. An absent table supplies no bound.
+    inventory_id_rows: Option<usize>,
     /// Ordered membership for recorder fields with dedicated tables.
     recorder_rows: RecorderRows,
     /// Format-2 declarations resolve world references in their owning context.
@@ -381,6 +385,7 @@ impl ContentCatalog {
         let installed = installed_row_catalog(data_dir, profile)?;
         self.data_rows.clear();
         self.prospect_rows.clear();
+        self.inventory_id_rows = None;
         self.recorder_rows.clear_installed();
         for &table in RUNTIME_ROW_TABLES {
             if !installed.has_table(table) {
@@ -393,6 +398,8 @@ impl ContentCatalog {
             self.data_rows.extend(folded.clone());
             if table == PROSPECT_LIST_TABLE {
                 self.prospect_rows.extend(folded);
+            } else if table == INVENTORY_ID_TABLE {
+                self.inventory_id_rows = Some(rows.len());
             }
             if let Some(scope) = RecorderRowTable::for_table_name(table) {
                 self.recorder_rows.attach(scope, rows);
@@ -484,6 +491,8 @@ pub enum ImportBlocker {
     UnexpectedCharacterFieldTypes { fields: usize },
     /// Retained player characters without a positive saved actor ID.
     InvalidCharacterActorGuids { recorders: usize },
+    /// Characters with saved items in an inventory whose ID cannot be a row index.
+    InvalidCharacterInventoryIds { recorders: usize },
     /// Unreadable tick flags and item collections, counted once each per manager.
     UnexpectedContainerFieldTypes { fields: usize },
     /// Managers with a repeated or impossible item slot within a container.
@@ -532,6 +541,7 @@ pub enum ImportIssueCategory {
     UnexpectedRecorderRowFieldType,
     UnexpectedCharacterFieldType,
     InvalidCharacterActorGuid,
+    InvalidCharacterInventoryId,
     UnexpectedContainerFieldType,
     InvalidContainerItemLocation,
     InvalidQuestActorGuid,
@@ -893,6 +903,7 @@ pub fn plan_decoded_import(
     let mut unexpected_recorder_row_types = 0;
     let mut unexpected_character_types = 0;
     let mut invalid_character_guids = 0;
+    let mut invalid_inventory_ids = 0;
     let mut unexpected_container_types = 0;
     let mut invalid_item_locations = 0;
     let mut unexpected_class_variable_types = 0;
@@ -1079,8 +1090,14 @@ pub fn plan_decoded_import(
             recorder_index,
         );
         if row_scope == Some(RecorderRowScope::Character) {
-            unexpected_character_types +=
-                character_fields(&typed.tree, &mut issues, recorder_index);
+            let (unreadable, bad_id) = character_fields(
+                &typed.tree,
+                &mut issues,
+                recorder_index,
+                catalog.inventory_id_rows.unwrap_or(MAX_TABLE_ROWS),
+            );
+            unexpected_character_types += unreadable;
+            invalid_inventory_ids += usize::from(bad_id);
             // restore_returning_pawn_uid needs a positive ID. Wrong wire types
             // already fail character_fields. Restore skips IDs that a live
             // peer holds, so repeated positive IDs remain valid.
@@ -1278,6 +1295,12 @@ pub fn plan_decoded_import(
         plan.blockers
             .push(ImportBlocker::InvalidCharacterActorGuids {
                 recorders: invalid_character_guids,
+            });
+    }
+    if invalid_inventory_ids > 0 {
+        plan.blockers
+            .push(ImportBlocker::InvalidCharacterInventoryIds {
+                recorders: invalid_inventory_ids,
             });
     }
     if unexpected_container_types > 0 {
@@ -1686,9 +1709,13 @@ fn container_fields(tree: &TypedTree, issues: &mut IssueCollector, index: usize)
     (invalid, bad_locations)
 }
 
-/// Fields read by `read_saved_player_character` and
-/// `read_saved_player_state_field`. Omitted fields keep their defaults.
-fn character_fields(tree: &TypedTree, issues: &mut IssueCollector, index: usize) -> usize {
+/// Count unreadable character fields and flag impossible inventory IDs.
+fn character_fields(
+    tree: &TypedTree,
+    issues: &mut IssueCollector,
+    index: usize,
+    inventory_id_rows: usize,
+) -> (usize, bool) {
     fn pose(value: &Value, kind: &str) -> bool {
         matches!(value, Value::FixedStruct { type_name, value }
             if is_name(type_name, kind) && value.floats::<3>().is_some())
@@ -1732,13 +1759,40 @@ fn character_fields(tree: &TypedTree, issues: &mut IssueCollector, index: usize)
             matches!(value, Value::Scalar(Scalar::Int(_)))
         });
     }
-    if !readable(saved_actor_inventories(tree)) {
+    // inventory_restore_tables uses D_InventoryID row indices. Restore skips
+    // unmatched inventories entirely, including every saved stack in them.
+    let mut bad_id = false;
+    let mut unreadable = false;
+    match saved_actor_inventories(tree) {
+        Err(_) => unreadable = true,
+        Ok(inventories) => {
+            for entry in inventories {
+                let Ok(inventory) = entry else {
+                    unreadable = true;
+                    continue;
+                };
+                if !inventory.items.is_empty()
+                    && !usize::try_from(inventory.id).is_ok_and(|id| id < inventory_id_rows)
+                {
+                    bad_id = true;
+                }
+            }
+        }
+    }
+    if unreadable {
         reject("character.inventories");
     }
     if !readable(saved_actor_modifiers(tree)) {
         reject("character.modifiers");
     }
-    invalid
+    if bad_id {
+        issues.push(
+            Some(index),
+            "character.inventory_id",
+            ImportIssueCategory::InvalidCharacterInventoryId,
+        );
+    }
+    (invalid, bad_id)
 }
 
 fn base_fields(
