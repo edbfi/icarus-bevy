@@ -1241,10 +1241,18 @@ fn execute(cli: Cli) -> Result<()> {
                 .map_err(|_| anyhow::anyhow!("player source preservation failed"))?;
                 let players = PreparedPlayerRecords::from_preserved(&saved.preserved)
                     .map_err(|_| anyhow::anyhow!("player preparation failed"))?;
+                let roster = players.roster();
                 json!({
                     "validation": "player_readback_only",
                     "controllers": players.controllers().len(),
                     "characters": players.characters().len(),
+                    "roster": {
+                        "identities": roster.len(),
+                        "controller_only": roster.iter().filter(|g| g.characters.is_empty()).count(),
+                        "character_only": roster.iter().filter(|g| g.controllers.is_empty()).count(),
+                        "multiple_controllers": roster.iter().filter(|g| g.controllers.len() > 1).count(),
+                        "multiple_characters": roster.iter().filter(|g| g.characters.len() > 1).count(),
+                    },
                     "world_imported": false,
                     "gameplay_ready": false,
                 })

@@ -1,6 +1,13 @@
 //! An immutable, owned input for import assessment and future semantic adapters.
 //! Decoding and lossless typing do not authorize world publication.
-use std::{fmt, io::Read, mem::size_of, ops::Range};
+use std::{
+    collections::HashMap,
+    fmt,
+    hash::{Hash, Hasher},
+    io::Read,
+    mem::size_of,
+    ops::Range,
+};
 
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
@@ -15,7 +22,7 @@ use crate::{
             StagedProspectSaveState, StagedRecorderDecision, StagedRootValues,
             lookup_recorder_ctor_defaults, read_recorders, stage_prospect_save_state_for_import,
         },
-        restore_rules::RecorderCtorDefaults,
+        restore_rules::{RecorderCtorDefaults, names_match},
         struct_array::MAX_BOUNDED_STRUCT_ARRAY_BYTES,
         tagged::{TagProfile, read_root},
         typed_value::{
@@ -517,6 +524,46 @@ pub struct PreparedPlayerRecords<'a> {
     characters: Vec<(usize, SavedPlayerCharacter)>,
 }
 
+// Borrow the original UTF-16 spelling. Hash the same ASCII-only fold as
+// names_match (F-663), including the exact units of malformed UTF-16.
+#[derive(Eq)]
+struct SavedId<'a>(&'a [u16]);
+
+impl PartialEq for SavedId<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        names_match(self.0, other.0)
+    }
+}
+
+impl Hash for SavedId<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.len().hash(state);
+        for &unit in self.0 {
+            let folded =
+                u8::try_from(unit).map_or(unit, |byte| u16::from(byte.to_ascii_lowercase()));
+            folded.hash(state);
+        }
+    }
+}
+
+/// All observations for a single saved player ID and slot. The original
+/// recorder indices and spellings stay available even when IDs match.
+/// A group grants no account authority and selects no winning record.
+#[derive(Default)]
+pub struct SavedPlayerGroup<'a> {
+    pub controllers: Vec<&'a (usize, SavedPlayerController)>,
+    pub characters: Vec<&'a (usize, SavedPlayerCharacter)>,
+}
+
+impl SavedPlayerGroup<'_> {
+    fn first_index(&self) -> usize {
+        self.controllers
+            .first()
+            .map_or(usize::MAX, |r| r.0)
+            .min(self.characters.first().map_or(usize::MAX, |r| r.0))
+    }
+}
+
 impl<'a> PreparedPlayerRecords<'a> {
     /// Rebuild from a verified section without the original envelope.
     pub fn from_preserved(source: &'a PreservedSection) -> Result<Self> {
@@ -547,6 +594,30 @@ impl<'a> PreparedPlayerRecords<'a> {
 
     pub fn characters(&self) -> &[(usize, SavedPlayerCharacter)] {
         &self.characters
+    }
+
+    /// Group retained records by signed slot and saved ID as in native
+    /// restore (F-949, carried from 3.0.32). Groups follow first occurrence.
+    /// Each list stays in source order, including repeats and unmatched records.
+    pub fn roster(&self) -> Vec<SavedPlayerGroup<'_>> {
+        let mut groups = HashMap::<_, SavedPlayerGroup<'_>>::new();
+        for record @ (_, player) in &self.controllers {
+            groups
+                .entry((player.chr_slot, SavedId(&player.player_id)))
+                .or_default()
+                .controllers
+                .push(record);
+        }
+        for record @ (_, player) in &self.characters {
+            groups
+                .entry((player.chr_slot, SavedId(&player.player_id)))
+                .or_default()
+                .characters
+                .push(record);
+        }
+        let mut ordered: Vec<_> = groups.into_values().collect();
+        ordered.sort_unstable_by_key(SavedPlayerGroup::first_index);
+        ordered
     }
 }
 

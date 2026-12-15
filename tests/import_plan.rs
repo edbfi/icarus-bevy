@@ -2905,6 +2905,74 @@ fn player_check_save(last_health: Vec<u8>) -> Vec<u8> {
     )
 }
 
+fn player_ordinals(
+    players: &icarus_bevy::import_candidate::PreparedPlayerRecords<'_>,
+) -> Vec<(Vec<usize>, Vec<usize>)> {
+    players
+        .roster()
+        .into_iter()
+        .map(|group| {
+            (
+                group.controllers.iter().map(|r| r.0).collect(),
+                group.characters.iter().map(|r| r.0).collect(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn player_roster_keeps_repeats_and_unmatched_saved_identities() {
+    let record = |controller, id: &[u16], slot| {
+        let mut encoded = (-i32::try_from(id.len() + 1).unwrap())
+            .to_le_bytes()
+            .to_vec();
+        encoded.extend(id.iter().flat_map(|u| u.to_le_bytes()));
+        encoded.extend([0, 0]);
+        let player = struct_tag(
+            "PlayerCharacterID",
+            "PlayerCharacterID",
+            &struct_element(&[
+                tag("PlayerID", "StrProperty", &[0], &encoded),
+                int_tag("ChrSlot", slot),
+            ]),
+        );
+        if controller {
+            recorder_fields(
+                "/Script/Icarus.PlayerRecorderComponent",
+                &[player, int_tag("PlayerRecorderVersion", 1)],
+            )
+        } else {
+            recorder_fields(
+                CHARACTER,
+                &[player, int_tag("PlayerStateRecorderVersion", 1)],
+            )
+        }
+    };
+    // An inactive prospect permits unmatched records through staging.
+    let records = [
+        record(false, &units("Éa"), 1),
+        record(true, &units("éa"), 1),
+        record(false, &[0xd800], 1),
+        record(true, &units("ÉA"), 1),
+        record(true, &units("Éa"), 1),
+        record(true, &[0xd801], 1),
+        record(false, &[], -1),
+    ];
+    let bytes = envelope_with_prospect_info(2, &records, &end(), None, None);
+    let candidate = DecodedImportCandidate::decode(&bytes[..]).unwrap();
+    let players = candidate.prepare_players().unwrap();
+    assert_eq!(
+        player_ordinals(&players),
+        [
+            (vec![3, 4], vec![0]),
+            (vec![1], vec![]),
+            (vec![], vec![2]),
+            (vec![5], vec![]),
+            (vec![], vec![6]),
+        ]
+    );
+}
+
 #[test]
 fn prepared_players_keep_source_order_and_reopen_without_the_envelope() {
     use icarus_bevy::{import_candidate::PreparedPlayerRecords, persistence::SnapshotStore};
@@ -2966,6 +3034,10 @@ fn prepared_players_keep_source_order_and_reopen_without_the_envelope() {
     );
     assert_eq!(reopened.controllers(), players.controllers());
     assert_eq!(reopened.characters(), players.characters());
+    assert_eq!(
+        player_ordinals(&reopened),
+        [(vec![0], vec![4]), (vec![3], vec![2, 5])]
+    );
 }
 
 #[test]
@@ -2989,6 +3061,10 @@ fn player_check_reports_counts_or_refuses_both_lists_without_writing() {
         serde_json::from_slice::<Value>(&output.stdout).unwrap(),
         json!({
             "validation": "player_readback_only", "controllers": 2, "characters": 3,
+            "roster": {
+                "identities": 2, "controller_only": 0, "character_only": 0,
+                "multiple_controllers": 0, "multiple_characters": 1
+            },
             "world_imported": false, "gameplay_ready": false
         })
     );
