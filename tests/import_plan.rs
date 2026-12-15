@@ -1591,6 +1591,178 @@ fn character_container_links_distinguish_sparse_positions_and_explicit_no_link()
 }
 
 #[test]
+fn prepared_links_keep_saved_item_and_sparse_container_ordinals() {
+    use icarus_bevy::import_plan::CharacterContainerTarget::{ExplicitNoLink, Linked, Omitted};
+    use icarus_bevy::preservation::{PreserveLimits, PreservedSection};
+
+    let items = [
+        link_item(&[]),
+        link_item(&[dynamic_link(-1)]),
+        link_item(&[dynamic_link(0)]),
+    ];
+    let inventories = struct_array(
+        "SavedInventories",
+        "InventorySaveData",
+        &[
+            end(),
+            struct_element(&[
+                int_tag("InventoryID", 5),
+                struct_array("Slots", "InventorySlotSaveData", &items),
+            ]),
+        ],
+    );
+    let last = character_inventories(&[link_item(&[dynamic_link(9)])]);
+    let input = link_prospect(
+        2,
+        &[
+            character_with_inventories(CHARACTER, 0, last.clone()),
+            character_with_inventories(CHARACTER, 1, inventories),
+            container_recorder(CONTAINER_MANAGER, Some(i32::MAX), &[Some(9), None]),
+            character_with_inventories(CHARACTER, 1, last),
+        ],
+    );
+    let direct = DecodedImportCandidate::decode(&input[..]).unwrap();
+    let section =
+        PreservedSection::from_inner_payload(direct.payload(), PreserveLimits::default()).unwrap();
+    let reopened = DecodedImportCandidate::from_preserved(section.into()).unwrap();
+    for candidate in [&direct, &reopened] {
+        let links = candidate.prepare_character_container_links().unwrap();
+        assert!(std::ptr::eq(links.source(), candidate));
+        let manager = links.manager().unwrap();
+        assert_eq!(manager.containers.len(), 2);
+        assert_eq!(manager.containers[0].index, 9);
+        assert_eq!(manager.containers[1].index, 0);
+        let linked = |inventory_index, container_ordinal| Linked {
+            manager_index: 2,
+            inventory_index,
+            container_ordinal,
+        };
+        let positions = links
+            .items()
+            .iter()
+            .map(|item| {
+                (
+                    item.recorder_index,
+                    item.inventory_ordinal,
+                    item.slot_ordinal,
+                    item.target,
+                )
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            positions
+                == [
+                    (1, 1, 0, Omitted),
+                    (1, 1, 1, ExplicitNoLink),
+                    (1, 1, 2, linked(0, 1)),
+                    (3, 0, 0, linked(9, 0)),
+                ]
+        );
+    }
+}
+
+#[test]
+fn a_bad_last_link_refuses_the_batch_without_changing_diagnostic_counts() {
+    let manager = container_recorder(CONTAINER_MANAGER, Some(3), &[None, Some(2)]);
+    let character = |field| {
+        character_with_inventories(CHARACTER, 1, character_inventories(&[link_item(&[field])]))
+    };
+    let missing = struct_array(
+        "DynamicData",
+        "InventorySlotDynamicData",
+        &[struct_element(&[int_tag("Index", 13)])],
+    );
+    let default_index = struct_array(
+        "DynamicData",
+        "InventorySlotDynamicData",
+        &[
+            struct_element(&[int_tag("Value", 4)]),
+            struct_element(&[int_tag("Index", 13), int_tag("Value", 0)]),
+        ],
+    );
+    let catalog = link_catalog();
+    for (field, occupied, accepted) in [
+        (dynamic_link(0), 2, true),
+        (dynamic_link(2), 2, false),
+        (dynamic_link(1), 1, false),
+        (dynamic_link(3), 1, false),
+        (missing, 1, false),
+        (default_index, 1, true), // Unknown to the stricter diagnostic.
+    ] {
+        let input = link_prospect(
+            2,
+            &[
+                manager.clone(),
+                character(dynamic_link(2)),
+                character(field),
+            ],
+        );
+        let candidate = DecodedImportCandidate::decode(&input[..]).unwrap();
+        let links = candidate.prepare_character_container_links();
+        assert_eq!(links.is_ok(), accepted);
+        if let Ok(links) = links {
+            assert!(matches!(
+                links.items()[1].target,
+                icarus_bevy::import_plan::CharacterContainerTarget::Linked {
+                    inventory_index: 0,
+                    ..
+                }
+            ));
+        }
+        let plan = plan_decoded_import(&candidate, &catalog).unwrap();
+        assert!(plan.importable);
+        assert_eq!(plan.character_container_links.unwrap().occupied, occupied);
+    }
+}
+
+#[test]
+fn prepared_links_require_unambiguous_items_in_the_saved_manager() {
+    let character = character_with_inventories(
+        CHARACTER,
+        1,
+        character_inventories(&[link_item(&[dynamic_link(0)])]),
+    );
+    // The metadata type is opaque here. Preserve its unpaired UTF-16 unit.
+    let dynamic = |values: &[Vec<u8>]| {
+        let label = [(-2_i32).to_le_bytes(), [0, 0xd8, 0, 0]].concat();
+        let entry = struct_element(&[int_tag("Index", 7), values.concat()]);
+        let shared = tag(
+            "DynamicData",
+            "StructProperty",
+            &[label, vec![0; 17]].concat(),
+            &entry,
+        );
+        array_with_header("DynamicData", "StructProperty", 1, &shared)
+    };
+    let indexed = indexed_tag("Value", "IntProperty", 1, &[0], &1_i32.to_le_bytes());
+    for (fields, valid) in [
+        (vec![dynamic(&[int_tag("Value", 1)])], true),
+        (vec![int_tag("Location", 3)], false),
+        (
+            vec![dynamic(&[int_tag("Value", 1), int_tag("Value", 2)])],
+            false,
+        ),
+        (vec![dynamic(&[indexed])], false),
+    ] {
+        // link_item already writes Location 11. The general reader takes it first.
+        let data = container_inventory(&[link_item(&fields)]);
+        let containers =
+            saved_inventory_containers(CONTAINER_DATA, &[struct_element(&[bag_info(), data])]);
+        let manager = recorder_fields(CONTAINER_MANAGER, &[inventory_count(1), containers]);
+        let input = link_prospect(2, &[character.clone(), manager]);
+        let candidate = DecodedImportCandidate::decode(&input[..]).unwrap();
+        let (typed, _) = candidate.recorders()[1].typing().lossless().unwrap();
+        let saved = saved_container_manager(&typed.tree).unwrap();
+        assert_eq!(saved.containers[0].items[0].location, 11);
+        let result = candidate.prepare_character_container_links();
+        assert_eq!(result.is_ok(), valid);
+        if let Ok(links) = result {
+            assert_eq!(links.manager(), Some(&saved));
+        }
+    }
+}
+
+#[test]
 fn character_container_links_require_one_assessable_retained_manager() {
     let character = character_with_inventories(
         CHARACTER,

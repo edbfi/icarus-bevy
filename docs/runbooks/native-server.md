@@ -571,6 +571,20 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   independently. An unreadable collection blocks import with one
   `character.inventories` or `character.modifiers` issue, even if several
   entries fail. The save-local container link counts remain available.
+  For a Rust caller, `DecodedImportCandidate::prepare_character_container_links`
+  returns one entry per retained C026 item, keyed by the original recorder
+  index and the two array ordinals. An omitted selector and a single explicit
+  `(13, -1)` need no manager. For any nonnegative link, `manager()` supplies
+  the single retained C016 list. Its entries need an inventory name, readable
+  state and unambiguous headers. Use `container_ordinal` to index the saved
+  entries. The saved `InventoryIndex` counts gaps and can differ from that
+  ordinal (F-651, F-1066). A missing or malformed selector value, ambiguous
+  manager, invalid position, gap or second claim on one position refuses
+  the whole result. Like the item reader, preparation treats an omitted
+  dynamic property index as zero. The dry run still counts that item as
+  unknown. A present selector 13 always requires an explicit value.
+  These links describe saved positions only. They do not establish native
+  item eligibility, ownership, capacity or live inventory attachment.
   For each C026 inventory containing items, `InventoryID` must be a possible
   row index in `D_InventoryID`. An omitted ID defaults to zero. The upper
   limit is 65,535 unless the installed table has fewer rows. An installed

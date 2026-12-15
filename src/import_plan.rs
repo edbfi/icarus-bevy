@@ -46,7 +46,10 @@ mod container_links;
 mod owner_targets;
 mod recorder_rows;
 mod world_catalog;
-pub use container_links::ContainerLinkPlan;
+pub use container_links::{
+    CharacterContainerLink, CharacterContainerTarget, ContainerLinkPlan,
+    PreparedCharacterContainerLinks,
+};
 pub use owner_targets::{
     C001PreparationPlan, ControllerLinks, ControllerTarget, ControllerTargetRole, NativeOwnerLink,
     NativeOwnerTarget, NativeOwnerTargetPlan, PreparedControllerLinks, prepare_controller_links,
@@ -1475,10 +1478,10 @@ pub fn plan_decoded_import(
     Ok(plan)
 }
 
-/// The set contains only saved positions, regardless of the declared length.
+/// Map each saved position to its element ordinal without allocating the gaps.
 struct ContainerTopology {
     length: i32,
-    occupied: BTreeSet<i32>,
+    occupied: BTreeMap<i32, usize>,
 }
 
 impl ContainerTopology {
@@ -1487,10 +1490,10 @@ impl ContainerTopology {
         if length < 0 {
             return None;
         }
-        let mut occupied = BTreeSet::new();
-        for position in positions {
+        let mut occupied = BTreeMap::new();
+        for (ordinal, position) in positions.enumerate() {
             let position = position.ok()?;
-            if !(0..length).contains(&position) || !occupied.insert(position) {
+            if !(0..length).contains(&position) || occupied.insert(position, ordinal).is_some() {
                 return None;
             }
         }

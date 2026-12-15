@@ -876,6 +876,19 @@ pub(crate) fn saved_struct_array<'a>(
     name: &str,
     element_type: &str,
 ) -> Result<(&'a [u16], &'a [TypedTree])> {
+    let (type_name, elements) = saved_struct_array_header(property, name)?;
+    ensure!(
+        is_name(type_name, element_type),
+        "{name} has an unexpected shared struct header"
+    );
+    Ok((type_name, elements))
+}
+
+/// Check framing while retaining the original type label as UTF-16 units.
+pub(crate) fn saved_struct_array_header<'a>(
+    property: &'a TypedProperty,
+    name: &str,
+) -> Result<(&'a [u16], &'a [TypedTree])> {
     let profile = TagProfile::MemoryArchive522;
     let Value::StructArray {
         type_name,
@@ -900,10 +913,7 @@ pub(crate) fn saved_struct_array<'a>(
         shared.kind == TagKind::Struct
             && is_name(&shared.name, name)
             && shared.index == 0
-            && shared
-                .extra
-                .as_deref()
-                .is_some_and(|kind| is_name(kind, element_type)),
+            && shared.extra.as_deref() == Some(type_name.as_slice()),
         "{name} has an unexpected shared struct header"
     );
     Ok((type_name, elements))
