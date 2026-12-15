@@ -302,6 +302,12 @@ In priority order.
    counts one gap. Separate checks confirmed that derived stats and
    dependent vitals were withheld. The peer received independent
    fields and the server counted one modifier sent (N-083, F-1457).
+   In a loopback test the server withheld inventory and derived stats
+   for nine of 15 authored character inventories. The planner previously
+   accepted all 15 saves. It now blocks those nine and accepts the six
+   for which the server sent both updates.
+   The failures involved living slots, indexed stats or dynamic property
+   indices whose low byte exceeded 13 (N-085, F-1459).
    On another authored character the planner flagged an unreadable inventory
    and an unreadable modifier list independently. A separate unsigned link
    to an occupied position blocked inventory readback and still counted
