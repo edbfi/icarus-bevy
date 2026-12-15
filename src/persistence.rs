@@ -2259,6 +2259,21 @@ impl SnapshotStore {
         }
     }
 
+    /// Require the current committed generation. Unlike `load`, this never
+    /// opens a previous generation to recover from missing or corrupt data.
+    pub fn load_current(&self) -> Result<LoadedSnapshot> {
+        let current = self
+            .manifest()?
+            .context("missing snapshot manifest")?
+            .current;
+        Ok(LoadedSnapshot {
+            snapshot: self.read_generation(&current)?,
+            recovered_previous: false,
+            selected_generation: current.number,
+            selected_sha256: current.sha256,
+        })
+    }
+
     pub fn load(&self) -> Result<Option<LoadedSnapshot>> {
         self.manifest()?
             .map(|manifest| {
