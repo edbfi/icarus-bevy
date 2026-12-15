@@ -350,6 +350,12 @@ In priority order.
    or out-of-range values. Reopening the preserved stores without the
    source files gave the same results. Gameplay limits, account binding
    and saving new progress remain open (F-1466).
+   Using caller-supplied array types, item and inventory bindings and
+   quantity rules, a native test prepared one character’s inventory at
+   a time. Direct and preserved reads agreed on 45 authored cases. Nine
+   kept the saved slots, counts and totals without starter items. The
+   other 36 refused conversion. Stack IDs and totals apply only to the
+   selected character. Saving inventory changes remains open (F-1472).
    In an authored loopback test, a missing, zero or negative actor ID
    prevented a returning character from receiving its saved ID. A zero
    ID on the first matching record also hid a later positive ID. The
