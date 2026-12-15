@@ -664,8 +664,10 @@ same decoded candidate. It keeps all retained controllers in source order.
 Omission stays distinct from a recorded zero, which skips lookup under
 the historical C025 rule (F-648, F-650). A nonzero assignment needs a
 positive ID on exactly one retained recorder, a verified placement and
-the declared role for its class. Even an identical second observation
-makes the source index ambiguous here. Any failure rejects the batch.
+the declared role for its class. Two controllers can reference the same
+ship. If two retained recorders claim the ship's ID, the source index
+is ambiguous even when both describe the same placement. A direct
+recorder also counts as a claim. Any failure rejects the batch (F-1468).
 
 Each resolved assignment carries the original target recorder index and
 the placement's domain ID within the returned catalog digest and map
