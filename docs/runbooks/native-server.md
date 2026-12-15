@@ -561,6 +561,14 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   `character.inventory_id` at its original recorder index. An in-range ID
   still needs a matching inventory on the pawn. This check leaves that
   match unverified.
+  A living slot, an indexed stat or an unsupported dynamic property on a
+  decoded character item prevents the entire returning inventory update.
+  Character restore reads the low byte of each dynamic property index and
+  accepts 0 through 13. Each stat needs index −1. An omitted index reads
+  as zero. Saved owners, GUIDs and alterations are allowed. The planner
+  reports `character.item_state` once per affected C026 recorder under
+  `unsupported_character_items`. Item defaults and placement still depend
+  on the pawn and its tables.
   A recorded actor transform requires one zero-indexed translation, rotation,
   and scale in any order. The dry run reports malformed shapes as
   `actor.transform` without projecting a pose. An absent transform stays

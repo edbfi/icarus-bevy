@@ -28,7 +28,7 @@ use crate::experimental::recorders::{
     StagedProspectSaveState, StagedRecorderDecision, StagedRootEnumField, recorder_class_label,
 };
 use crate::experimental::release::ReleaseProfile;
-use crate::experimental::restore_rules::OwnerResolvePolicy;
+use crate::experimental::restore_rules::{DynamicItemPropertyKind, OwnerResolvePolicy};
 use crate::experimental::tagged::{
     MAX_HEADER_STRING_UNITS, TagKind, TagProfile, is_name, read_framed_header,
 };
@@ -493,6 +493,8 @@ pub enum ImportBlocker {
     InvalidCharacterActorGuids { recorders: usize },
     /// Characters with saved items in an inventory whose ID cannot be a row index.
     InvalidCharacterInventoryIds { recorders: usize },
+    /// Characters whose saved items prevent a returning inventory update.
+    UnsupportedCharacterItems { recorders: usize },
     /// Unreadable tick flags and item collections, counted once each per manager.
     UnexpectedContainerFieldTypes { fields: usize },
     /// Managers with a repeated or impossible item slot within a container.
@@ -544,6 +546,7 @@ pub enum ImportIssueCategory {
     UnexpectedCharacterFieldType,
     InvalidCharacterActorGuid,
     InvalidCharacterInventoryId,
+    UnsupportedCharacterItem,
     UnexpectedContainerFieldType,
     InvalidContainerItemLocation,
     UnsupportedContainerItem,
@@ -907,6 +910,7 @@ pub fn plan_decoded_import(
     let mut unexpected_character_types = 0;
     let mut invalid_character_guids = 0;
     let mut invalid_inventory_ids = 0;
+    let mut unsupported_character_items = 0;
     let mut container_failures = ContainerFailures::default();
     let mut unexpected_class_variable_types = 0;
     let map = staged_import.prospect_map_name.clone();
@@ -1090,14 +1094,15 @@ pub fn plan_decoded_import(
             recorder_index,
         );
         if row_scope == Some(RecorderRowScope::Character) {
-            let (unreadable, bad_id) = character_fields(
+            let failures = character_fields(
                 &typed.tree,
                 &mut issues,
                 recorder_index,
                 catalog.inventory_id_rows.unwrap_or(MAX_TABLE_ROWS),
             );
-            unexpected_character_types += unreadable;
-            invalid_inventory_ids += usize::from(bad_id);
+            unexpected_character_types += failures.unreadable_fields;
+            invalid_inventory_ids += usize::from(failures.invalid_inventory_id);
+            unsupported_character_items += usize::from(failures.unsupported_items);
             // restore_returning_pawn_uid needs a positive ID. Wrong wire types
             // already fail character_fields. Restore skips IDs that a live
             // peer holds, so repeated positive IDs remain valid.
@@ -1301,6 +1306,12 @@ pub fn plan_decoded_import(
         plan.blockers
             .push(ImportBlocker::InvalidCharacterInventoryIds {
                 recorders: invalid_inventory_ids,
+            });
+    }
+    if unsupported_character_items > 0 {
+        plan.blockers
+            .push(ImportBlocker::UnsupportedCharacterItems {
+                recorders: unsupported_character_items,
             });
     }
     if container_failures.unreadable_fields > 0 {
@@ -1737,13 +1748,19 @@ impl ContainerFailures {
     }
 }
 
-/// Count unreadable character fields and flag impossible inventory IDs.
+/// Unreadable fields and inventory failures on one retained character.
+struct CharacterFailures {
+    unreadable_fields: usize,
+    invalid_inventory_id: bool,
+    unsupported_items: bool,
+}
+
 fn character_fields(
     tree: &TypedTree,
     issues: &mut IssueCollector,
     index: usize,
     inventory_id_rows: usize,
-) -> (usize, bool) {
+) -> CharacterFailures {
     fn pose(value: &Value, kind: &str) -> bool {
         matches!(value, Value::FixedStruct { type_name, value }
             if is_name(type_name, kind) && value.floats::<3>().is_some())
@@ -1787,9 +1804,10 @@ fn character_fields(
             matches!(value, Value::Scalar(Scalar::Int(_)))
         });
     }
-    // inventory_restore_tables uses D_InventoryID row indices. Restore skips
-    // unmatched inventories entirely, including every saved stack in them.
+    // inventory_restore_tables uses D_InventoryID row indices. A populated
+    // inventory missing on the pawn prevents the inventory update (F-1457).
     let mut bad_id = false;
+    let mut unsupported = false;
     let mut unreadable = false;
     match saved_actor_inventories(tree) {
         Err(_) => unreadable = true,
@@ -1803,6 +1821,17 @@ fn character_fields(
                     && !usize::try_from(inventory.id).is_ok_and(|id| id < inventory_id_rows)
                 {
                     bad_id = true;
+                }
+                // These restore_item gaps are independent of item traits and
+                // slot placement. Character restore uses the index's low byte.
+                if !unsupported {
+                    unsupported = inventory.items.iter().any(|item| {
+                        item.living_slots != 0
+                            || item.dynamic.iter().any(|&(index, _)| {
+                                DynamicItemPropertyKind::from_saved_index(index).is_none()
+                            })
+                            || item.stats.iter().any(|(index, _, _)| *index != -1)
+                    });
                 }
             }
         }
@@ -1820,7 +1849,18 @@ fn character_fields(
             ImportIssueCategory::InvalidCharacterInventoryId,
         );
     }
-    (invalid, bad_id)
+    if unsupported {
+        issues.push(
+            Some(index),
+            "character.item_state",
+            ImportIssueCategory::UnsupportedCharacterItem,
+        );
+    }
+    CharacterFailures {
+        unreadable_fields: invalid,
+        invalid_inventory_id: bad_id,
+        unsupported_items: unsupported,
+    }
 }
 
 fn base_fields(
