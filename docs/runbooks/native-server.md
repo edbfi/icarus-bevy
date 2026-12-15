@@ -543,6 +543,12 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   An explicit empty name fails lookup and a literal `None` needs a matching
   row. Look for `row.modifier_state` at the original character index.
   This checks row identity only. Modifier effects remain unverified.
+  For retained C025 controllers, recorded dropship spawn, dropship and
+  gravestone assignments must be signed 32-bit integers (F-1465).
+  A wrong type counts under `unexpected_controller_field_types` with
+  a `controller.*` issue at the original recorder index. Malformed scalar
+  framing keeps its existing uninterpreted-value blocker. These fields
+  may be absent. The planner does not verify actor targets.
   For C026 characters the planner also checks the types of saved position,
   rotation, survival levels, health, respawn count, actor ID and the alive
   and loadout flags. Position requires a vector and rotation requires a

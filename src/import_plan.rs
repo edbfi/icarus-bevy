@@ -25,7 +25,8 @@ use crate::experimental::prospect_info::{
     saved_container_wants_tick, saved_inventory_containers, saved_struct_array,
 };
 use crate::experimental::recorders::{
-    StagedProspectSaveState, StagedRecorderDecision, StagedRootEnumField, recorder_class_label,
+    CONTROLLER_RECORDER, ControllerAssignment, StagedProspectSaveState, StagedRecorderDecision,
+    StagedRootEnumField, recorder_class_label,
 };
 use crate::experimental::release::ReleaseProfile;
 use crate::experimental::restore_rules::{DynamicItemPropertyKind, OwnerResolvePolicy};
@@ -487,6 +488,8 @@ pub enum ImportBlocker {
     ConflictingRecorderRowTables { references: usize },
     /// Missing required row names, or malformed scoped row fields and arrays.
     UnexpectedRecorderRowFieldTypes { fields: usize },
+    /// C025 assignments with a tag other than `IntProperty`.
+    UnexpectedControllerFieldTypes { fields: usize },
     /// Present character fields that the native restore reader cannot read.
     UnexpectedCharacterFieldTypes { fields: usize },
     /// Retained player characters without a positive saved actor ID.
@@ -543,6 +546,7 @@ pub enum ImportIssueCategory {
     UnmappedContent,
     ConflictingRecorderRowTable,
     UnexpectedRecorderRowFieldType,
+    UnexpectedControllerFieldType,
     UnexpectedCharacterFieldType,
     InvalidCharacterActorGuid,
     InvalidCharacterInventoryId,
@@ -907,6 +911,7 @@ pub fn plan_decoded_import(
     let mut issues = IssueCollector::default();
     let mut conflicting_recorder_rows = 0;
     let mut unexpected_recorder_row_types = 0;
+    let mut unexpected_controller_types = 0;
     let mut unexpected_character_types = 0;
     let mut invalid_character_guids = 0;
     let mut invalid_inventory_ids = 0;
@@ -1173,9 +1178,18 @@ pub fn plan_decoded_import(
 
         let mut references = References {
             is_container_manager,
+            is_controller: is_name(recorder.class_units(), CONTROLLER_RECORDER),
             ..References::default()
         };
         references.tree(&typed.tree, None, row_scope);
+        unexpected_controller_types += references.unexpected_controller_fields.len();
+        for field in &references.unexpected_controller_fields {
+            issues.push(
+                Some(recorder_index),
+                field,
+                ImportIssueCategory::UnexpectedControllerFieldType,
+            );
+        }
         unexpected_recorder_row_types += references.unexpected_row_fields.len();
         for field in &references.unexpected_row_fields {
             issues.push(
@@ -1288,6 +1302,12 @@ pub fn plan_decoded_import(
         plan.blockers
             .push(ImportBlocker::UnexpectedRecorderRowFieldTypes {
                 fields: unexpected_recorder_row_types,
+            });
+    }
+    if unexpected_controller_types > 0 {
+        plan.blockers
+            .push(ImportBlocker::UnexpectedControllerFieldTypes {
+                fields: unexpected_controller_types,
             });
     }
     if unexpected_character_types > 0 {
@@ -1969,6 +1989,8 @@ pub fn actor_transform(tree: &TypedTree) -> Option<[f32; 10]> {
 #[derive(Default)]
 struct References {
     is_container_manager: bool,
+    is_controller: bool,
+    unexpected_controller_fields: Vec<&'static str>,
     unexpected_row_fields: Vec<&'static str>,
     unexpected_class_variable_types: usize,
     names: usize,
@@ -2003,6 +2025,21 @@ impl References {
         let mut seen_modifier = false;
         let mut seen_inventory = false;
         for property in &tree.properties {
+            // These C025 fields are signed IDs (F-1465), never content names.
+            // Count a wrong tag even if its payload is also uninterpreted.
+            if self.is_controller
+                && within.is_none()
+                && let Some(field) = ControllerAssignment::from_name(&property.name)
+            {
+                if property.kind != TagKind::Int {
+                    self.unexpected_controller_fields.push(match field {
+                        ControllerAssignment::DropshipSpawn => "controller.dropship_spawn",
+                        ControllerAssignment::Dropship => "controller.dropship",
+                        ControllerAssignment::Gravestone => "controller.gravestone",
+                    });
+                }
+                continue;
+            }
             // Only direct entries in the manager's saved list carry these
             // inventory identities (F-651, F-866). Keep unrelated fields generic.
             if self.is_container_manager

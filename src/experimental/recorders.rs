@@ -1802,6 +1802,26 @@ pub struct SavedControllerAssignments {
     pub gravestone_uid: Option<i32>,
 }
 
+pub(crate) enum ControllerAssignment {
+    DropshipSpawn,
+    Dropship,
+    Gravestone,
+}
+
+impl ControllerAssignment {
+    pub(crate) fn from_name(name: &[u16]) -> Option<Self> {
+        if is_name(name, "AssignedDropshipSpawnUID") {
+            Some(Self::DropshipSpawn)
+        } else if is_name(name, "AssignedDropshipUID") {
+            Some(Self::Dropship)
+        } else if is_name(name, "AssignedGravestoneUID") {
+            Some(Self::Gravestone)
+        } else {
+            None
+        }
+    }
+}
+
 /// Player data read after shared strict staging. Each class yields a complete
 /// list in saved order or its own readback error.
 pub struct SavedPlayers {
@@ -1850,15 +1870,13 @@ fn read_saved_player_controller(
         if is_name(&prop.name, "PlayerCharacterID") {
             (identity.player_id, identity.chr_slot) =
                 parse_player_character_id_struct(prop.tag.payload, profile)?;
-        } else if let Some(links) = assignments.as_deref_mut() {
-            let target = if is_name(&prop.name, "AssignedDropshipSpawnUID") {
-                &mut links.dropship_spawn_uid
-            } else if is_name(&prop.name, "AssignedDropshipUID") {
-                &mut links.dropship_uid
-            } else if is_name(&prop.name, "AssignedGravestoneUID") {
-                &mut links.gravestone_uid
-            } else {
-                continue;
+        } else if let Some(links) = assignments.as_deref_mut()
+            && let Some(field) = ControllerAssignment::from_name(&prop.name)
+        {
+            let target = match field {
+                ControllerAssignment::DropshipSpawn => &mut links.dropship_spawn_uid,
+                ControllerAssignment::Dropship => &mut links.dropship_uid,
+                ControllerAssignment::Gravestone => &mut links.gravestone_uid,
             };
             *target = Some(int_tag_value(&prop, "invalid saved controller assignment")?);
         }
@@ -1963,7 +1981,7 @@ pub struct StagedRecorderDecision {
 }
 
 const CHARACTER_RECORDER: &str = "/Script/Icarus.PlayerStateRecorderComponent";
-const CONTROLLER_RECORDER: &str = "/Script/Icarus.PlayerRecorderComponent";
+pub(crate) const CONTROLLER_RECORDER: &str = "/Script/Icarus.PlayerRecorderComponent";
 
 #[derive(Default)]
 pub(crate) struct DroppedPlayerIndices {
