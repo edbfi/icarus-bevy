@@ -2109,39 +2109,23 @@ fn run(
             .lab
             .seed_actor_uids(uids)
             .context("seed the loaded world's actor UID namespace")?;
-        // A loaded world can proceed when strict staging refuses its saved
-        // player lists (F-950).
+        // History and pawn restoration make independent decisions. Read both
+        // lists before enabling either so a failed read cannot look like absence.
         let (characters, controllers) = icarus_bevy::prospect::saved_players_from_payload(&payload)
-            .map(|players| (players.characters.ok(), players.controllers.ok()))
-            .unwrap_or_default();
-        match characters {
-            Some(characters) => {
-                let count = characters.len();
-                bound.lab.enable_returning_characters(characters)?;
-                eprintln!(
-                    "{}",
-                    json!({"event": "returning_characters_loaded", "characters": count})
-                );
-            }
-            None => eprintln!(
-                "{}",
-                json!({"event": "returning_characters_unavailable", "reason": "save did not stage"})
-            ),
-        }
-        match controllers {
-            Some(controllers) => {
-                let count = controllers.len();
-                bound.lab.enable_saved_player_controllers(controllers)?;
-                eprintln!(
-                    "{}",
-                    json!({"event": "saved_player_controllers_loaded", "controllers": count})
-                );
-            }
-            None => eprintln!(
-                "{}",
-                json!({"event": "saved_player_controllers_unavailable", "reason": "save did not stage"})
-            ),
-        }
+            .and_then(|players| Ok((players.characters?, players.controllers?)))
+            .map_err(|_| anyhow::anyhow!("saved player readback failed"))?;
+        let character_count = characters.len();
+        let controller_count = controllers.len();
+        bound.lab.enable_returning_characters(characters)?;
+        bound.lab.enable_saved_player_controllers(controllers)?;
+        eprintln!(
+            "{}",
+            json!({"event": "returning_characters_loaded", "characters": character_count})
+        );
+        eprintln!(
+            "{}",
+            json!({"event": "saved_player_controllers_loaded", "controllers": controller_count})
+        );
     }
     let default_history = bound.as_ref().and_then(|bound| {
         bound

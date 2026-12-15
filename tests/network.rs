@@ -3533,6 +3533,14 @@ fn saved_player_records_payload(
     state: &[scalar::Tag],
     controller: bool,
 ) -> Vec<u8> {
+    player_payload(user, slot, uids.iter().map(|&uid| (controller, uid, state)))
+}
+
+fn player_payload<'a>(
+    user: &str,
+    slot: i32,
+    records: impl ExactSizeIterator<Item = (bool, i32, &'a [scalar::Tag])>,
+) -> Vec<u8> {
     use scalar::{Tag, stream, units};
     let member = stream(&[
         Tag::text("UserID", "StrProperty", &units(user)),
@@ -3555,9 +3563,9 @@ fn saved_player_records_payload(
             members,
         ]),
     );
-    let records: Vec<u8> = uids
-        .iter()
-        .flat_map(|uid| {
+    let count = records.len();
+    let records: Vec<u8> = records
+        .flat_map(|(controller, uid, state)| {
             let mut tags = vec![
                 Tag::integer(
                     if controller {
@@ -3575,7 +3583,7 @@ fn saved_player_records_payload(
                         Tag::integer("ChrSlot", slot),
                     ]),
                 ),
-                Tag::integer("IcarusActorGUID", *uid),
+                Tag::integer("IcarusActorGUID", uid),
             ];
             tags.extend_from_slice(state);
             let character = stream(&tags);
@@ -3606,7 +3614,7 @@ fn saved_player_records_payload(
         "StateRecorderBlobs",
         "StructProperty",
         [
-            i32::try_from(uids.len()).unwrap().to_le_bytes().to_vec(),
+            i32::try_from(count).unwrap().to_le_bytes().to_vec(),
             Tag::structure("StateRecorderBlobs", "StateRecorderBlob", records).bytes(),
         ]
         .concat(),
@@ -5497,8 +5505,8 @@ fn production_run_installs_history_and_loads_c025_or_uses_the_new_player_path() 
                     true,
                 )
             } else {
-                // UID scanning can load this legacy input, but strict staging
-                // refuses it. C025 absence must still permit a new player.
+                // Without a version, staging retains no players. Empty lists
+                // must still permit a new player.
                 uid_save_payload(&[])
             };
             let preserved =
@@ -5532,6 +5540,75 @@ fn production_run_installs_history_and_loads_c025_or_uses_the_new_player_path() 
         assert_eq!(stopped["sessions"]["player_history_errors"], 0);
         assert_eq!(stopped["sessions"]["player_history_duplicates"], 0);
     }
+}
+
+#[test]
+fn pinned_run_refuses_partial_player_readback_before_listening() {
+    use icarus_bevy::{
+        persistence::SnapshotStore,
+        preservation::{PreserveLimits, PreservedSection},
+        prospect::{saved_actor_uids_from_payload, saved_players_from_payload},
+    };
+    use scalar::{Tag, units};
+
+    let bad = [Tag::text("Health", "StrProperty", &units("PrivateHealth"))];
+    let payload = player_payload(
+        "PrivateAccount",
+        3,
+        [
+            (true, 70_000, &[][..]),
+            (false, 70_001, &[][..]),
+            (false, 70_002, &bad[..]),
+        ]
+        .into_iter(),
+    );
+    assert_eq!(saved_actor_uids_from_payload(&payload).unwrap().len(), 3);
+    let players = saved_players_from_payload(&payload).unwrap();
+    assert_eq!(players.controllers.unwrap().len(), 1);
+    assert!(players.characters.is_err());
+
+    let directory = tempfile::tempdir().unwrap();
+    let config = pinned_server_config(directory.path(), &release_toml());
+    let state = directory.path().join("state");
+    let section =
+        PreservedSection::from_inner_payload(&payload, PreserveLimits::default()).unwrap();
+    let snapshot = WorldSnapshot {
+        schema_version: icarus_bevy::simulation::SNAPSHOT_SCHEMA_REFERENCED,
+        preserved_prospect: Some(section.into()),
+        ..WorldSnapshot::default()
+    };
+    SnapshotStore::open(&state)
+        .unwrap()
+        .save_new(&snapshot)
+        .unwrap();
+    let before = fs::read(state.join("manifest.json")).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_icarus-server"))
+        .arg("run")
+        .arg("--config")
+        .arg(config)
+        .args(["--compressed", "--max-ticks", "1", "--data-dir"])
+        .arg(&state)
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    let logs = String::from_utf8_lossy(&result.stderr);
+    assert!(logs.contains("saved player readback failed"));
+    for absent in [
+        "network_listening",
+        "saved_player_controllers_loaded",
+        "save_committed",
+        "Private",
+    ] {
+        assert!(!logs.contains(absent));
+    }
+    assert_eq!(fs::read(state.join("manifest.json")).unwrap(), before);
+    let loaded = SnapshotStore::open_existing(&state)
+        .unwrap()
+        .load()
+        .unwrap()
+        .unwrap();
+    assert!(!loaded.recovered_previous);
+    assert_eq!(loaded.snapshot, snapshot);
 }
 
 /// Decode all non-open pawn bunches, including the UID update, in wire order.
