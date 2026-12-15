@@ -288,6 +288,14 @@ In priority order.
    ID on the first matching record also hid a later positive ID. The
    planner now blocks those saves and still allows repeated positive
    IDs (N-081, F-1455).
+   In an authored test, native restore kept a four-item stack at inventory
+   ID 2 and skipped it at −1 and 65,536. The planner now blocks populated
+   character inventories with IDs outside the native table bounds.
+   With the installed build 27305548 catalog, ID 25 passed and 26 failed.
+   In a separate authored loopback test, ID 0 existed in the table but
+   the pawn lacked that inventory. The peer received no update for ID 0
+   even when it received one for ID 1. The server recorded no inventory
+   gap in either case (N-082, F-1456).
    On another authored character the planner flagged an unreadable inventory
    and an unreadable modifier list independently. A separate unsigned link
    to an occupied position blocked inventory readback and still counted

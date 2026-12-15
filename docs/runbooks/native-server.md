@@ -539,6 +539,14 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   independently. An unreadable collection blocks import with one
   `character.inventories` or `character.modifiers` issue, even if several
   entries fail. The save-local container link counts remain available.
+  For each C026 inventory containing items, `InventoryID` must be a possible
+  row index in `D_InventoryID`. An omitted ID defaults to zero. The upper
+  limit is 65,535 unless the installed table has fewer rows. An installed
+  empty table permits no IDs. The planner counts each affected character
+  once under `invalid_character_inventory_ids` and reports
+  `character.inventory_id` at its original recorder index. An in-range ID
+  still needs a matching inventory on the pawn. This check leaves that
+  match unverified.
   A recorded actor transform requires one zero-indexed translation, rotation,
   and scale in any order. The dry run reports malformed shapes as
   `actor.transform` without projecting a pose. An absent transform stays
