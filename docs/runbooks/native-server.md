@@ -254,8 +254,12 @@ With restore tables, an unmatched empty inventory adds no gap. Without
 them, any saved inventory triggers a gap. Gaps withhold derived stats
 and dependent vitals. Independent fields still restore.
 Unmatched players enter History
-(F-967); unanswered clients cannot complete (F-959). Rejected staging drops
-characters/controllers/History; joiners enter empty History as new players.
+(F-967). Unanswered clients cannot complete (F-959).
+When actor UIDs are enabled, a preserved world must pass strict staging
+and read every retained controller and character before the server listens.
+If either list fails, startup reports `saved player readback failed` and
+leaves the save unchanged. Either list may be empty. Controllers still
+determine History admission independently of character restoration.
 
 `PeerLab` member APIs require caller `enable_member_refresh`:
 `complete_prospect_member_spawn`: add status-2, unsettled/not-playing members
