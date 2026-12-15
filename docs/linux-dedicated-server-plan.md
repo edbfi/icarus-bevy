@@ -296,6 +296,12 @@ In priority order.
    the pawn lacked that inventory. The peer received no update for ID 0
    even when it received one for ID 1. The server recorded no inventory
    gap in either case (N-082, F-1456).
+   In six authored loopback cases, the returning pawn now receives no
+   inventory update when a populated inventory or item row cannot be
+   matched. Each case previously sent a partial update. The server now
+   counts one gap. Separate checks confirmed that derived stats and
+   dependent vitals were withheld. The peer received independent
+   fields and the server counted one modifier sent (N-083, F-1457).
    On another authored character the planner flagged an unreadable inventory
    and an unreadable modifier list independently. A separate unsigned link
    to an occupied position blocked inventory readback and still counted

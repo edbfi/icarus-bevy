@@ -247,8 +247,13 @@ close the session (original: kick). ACK/NAK retries opens/profiles/one pending
 control reply per peer. Queueing admits; Begin awaits PlayerState; pawn retries
 retain UID (F-1011).
 Without player checkpoints, restore: F-973/F-975; limits: F-964/F-1056. Vital bounds use authoritative
-maxima regardless of replication (F-1055). Gaps withhold derived stats/saved
-vitals; other fields restore. Unmatched players enter History
+maxima regardless of replication (F-1055). If the pawn lacks a populated
+saved inventory or an item row fails to resolve, the returning update
+withholds the entire inventory delta and counts one inventory gap.
+With restore tables, an unmatched empty inventory adds no gap. Without
+them, any saved inventory triggers a gap. Gaps withhold derived stats
+and dependent vitals. Independent fields still restore.
+Unmatched players enter History
 (F-967); unanswered clients cannot complete (F-959). Rejected staging drops
 characters/controllers/History; joiners enter empty History as new players.
 
