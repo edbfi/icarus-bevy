@@ -401,9 +401,9 @@ In priority order.
    exactly. A row match does not bind the saved spelling to a native
    item. Unmapped content was the sole blocker in both whole-save
    plans (F-1481).
-   These tests did not convert items, establish what
-   the fields mean in play or show that both stores contain the same
-   items. They covered no 3.1.0 saves.
+   These tests did not convert items, establish what the fields mean
+   in play or show that both stores contain the same items. They
+   covered no 3.1.0 saves.
    In an authored loopback test, a missing, zero or negative actor ID
    prevented a returning character from receiving its saved ID. A zero
    ID on the first matching record also hid a later positive ID. The
