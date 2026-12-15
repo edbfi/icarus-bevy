@@ -863,7 +863,7 @@ its own storage to the same 64 MiB budget. Preparation checks each stack's
 ID, slot, item and quantity before returning the batch.
 
 This path accepts repeated non-quantity properties in saved order. Counted
-rows need exactly one positive stack property after byte narrowing
+rows need exactly one positive stack property with index low byte 7
 (F-1459). Singleton rows must have none. Unknown properties, inventory
 associations and container links reject the batch. A single literal
 `(13, -1)` denotes no container link. Stats require index `-1`. Stat and

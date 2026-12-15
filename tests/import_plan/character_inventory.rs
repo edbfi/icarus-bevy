@@ -310,7 +310,10 @@ fn invalid_last_item_refuses_all_character_stacks() {
     let bindings = CharacterInventoryBindings {
         types: item_types(),
         inventories: &[(2, "bag")],
-        items: &[(&units("Ore"), "ore", SavedQuantity::ItemableStack)],
+        items: &[
+            (&units("Ore"), "ore", SavedQuantity::ItemableStack),
+            (&units("Token"), "token", SavedQuantity::Singleton),
+        ],
     };
     let accepts = |last| {
         let bytes = link_prospect(
@@ -321,11 +324,11 @@ fn invalid_last_item_refuses_all_character_stacks() {
         let players = candidate.prepare_players().unwrap();
         recipe.prepare_character_stacks(&players, &bindings).is_ok()
     };
-    let with_stat = |extra: Vec<Vec<u8>>| {
+    let with_stat = |index, name: &[u8], extra: Vec<Vec<u8>>| {
         let mut fields = item_fields(1, "Ore", &[(7, 2)]);
         let mut stat = vec![
-            int_tag("Index", -1),
-            tag("Name", "StrProperty", &[0], &fstring("Test")),
+            int_tag("Index", index),
+            tag("Name", "StrProperty", &[0], name),
         ];
         stat.extend(extra);
         fields.push(struct_array(
@@ -335,12 +338,27 @@ fn invalid_last_item_refuses_all_character_stacks() {
         ));
         struct_element(&fields)
     };
-    assert!(accepts(with_stat(vec![int_tag("Value", 0)])));
-    assert!(!accepts(with_stat(vec![])));
-    assert!(!accepts(with_stat(vec![
-        int_tag("Value", 1),
-        int_tag("Value", 2)
-    ])));
+    let name = fstring("Test");
+    let value = || vec![int_tag("Value", 0)];
+    assert!(accepts(with_stat(-1, &name, value())));
+    assert!(!accepts(with_stat(0, &name, value())));
+    assert!(!accepts(with_stat(-1, &name, vec![])));
+    // Right number of fields, but a second Index in place of Value.
+    assert!(!accepts(with_stat(-1, &name, vec![int_tag("Index", -1)])));
+    let surrogate = [(-2_i32).to_le_bytes(), [0, 0xd8, 0, 0]].concat();
+    for bad in [fstring(""), surrogate] {
+        assert!(!accepts(with_stat(-1, &bad, value())));
+    }
+    let mut altered = item_fields(1, "Ore", &[(7, 2)]);
+    let empty = tag("Name", "StrProperty", &[0], &fstring(""));
+    altered.push(struct_array(
+        "Alterations",
+        "InventorySlotAlterationData",
+        &[struct_element(&[empty])],
+    ));
+    assert!(!accepts(struct_element(&altered)));
+    assert!(!accepts(slot(0, "Token", &[(7, 1)])));
+    assert!(!accepts(slot(1, "Ore", &[(7, 2), (13, -1), (13, -1)])));
     for extra in [(263, 2), (14, 1), (256, 2), (13, 0), (269, -1)] {
         assert!(!accepts(slot(1, "Ore", &[(7, 2), extra])), "{extra:?}");
     }
