@@ -3,7 +3,7 @@
 mod import;
 pub use import::{
     CharacterInventoryBindings, CharacterInventoryTypes, PreparedCharacterInventories,
-    PreparedCharacterInventory, SavedQuantity,
+    PreparedCharacterInventory, PreparedCharacterStacks, SavedQuantity,
 };
 pub(crate) use import::{InventoryShape, inventory_shape};
 

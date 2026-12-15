@@ -126,9 +126,31 @@ fn character_bag_keeps_source_order_counts_and_exact_slots_after_reopen() {
     }
 }
 
+fn reopen_store(bytes: &[u8]) -> std::sync::Arc<icarus_bevy::preservation::PreservedSection> {
+    use icarus_bevy::persistence::SnapshotStore;
+    let dir = TempDir::new().unwrap();
+    let source = dir.path().join("input");
+    let world = dir.path().join("world");
+    fs::write(&source, bytes).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_icarus-server"))
+        .args(["preserve-save", "--source"])
+        .arg(&source)
+        .arg("--data-dir")
+        .arg(&world)
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    fs::remove_file(source).unwrap();
+    let loaded = SnapshotStore::open_existing(&world)
+        .unwrap()
+        .load()
+        .unwrap()
+        .unwrap();
+    loaded.snapshot.preserved_prospect.unwrap()
+}
+
 #[test]
 fn all_character_bags_share_one_allocator_but_keep_their_own_totals_on_reopen() {
-    use icarus_bevy::persistence::SnapshotStore;
     let recipe = recipe();
     let bindings = CharacterInventoryBindings {
         types: item_types(),
@@ -175,25 +197,7 @@ fn all_character_bags_share_one_allocator_but_keep_their_own_totals_on_reopen() 
         }
     }
 
-    let dir = TempDir::new().unwrap();
-    let source = dir.path().join("input");
-    let world = dir.path().join("world");
-    fs::write(&source, &bytes).unwrap();
-    let result = Command::new(env!("CARGO_BIN_EXE_icarus-server"))
-        .args(["preserve-save", "--source"])
-        .arg(&source)
-        .arg("--data-dir")
-        .arg(&world)
-        .output()
-        .unwrap();
-    assert!(result.status.success());
-    fs::remove_file(source).unwrap();
-    let loaded = SnapshotStore::open_existing(&world)
-        .unwrap()
-        .load()
-        .unwrap()
-        .unwrap();
-    let section = loaded.snapshot.preserved_prospect.unwrap();
+    let section = reopen_store(&bytes);
     let reopened = PreparedPlayerRecords::from_preserved(&section).unwrap();
     let replay = recipe
         .prepare_character_inventories(&reopened, &bindings)
@@ -221,6 +225,143 @@ fn all_character_bags_share_one_allocator_but_keep_their_own_totals_on_reopen() 
             .prepare_character_inventories(&players, &bindings)
             .is_err()
     );
+}
+
+#[test]
+fn character_stacks_keep_each_original_item_across_reopen() {
+    use icarus_bevy::native_inventory::StackId;
+    let recipe = recipe();
+    let bindings = CharacterInventoryBindings {
+        types: item_types(),
+        inventories: &[(2, "bag")],
+        items: &[
+            (&units("Ore"), "ore", SavedQuantity::ItemableStack),
+            (&units("Token"), "token", SavedQuantity::Singleton),
+        ],
+    };
+    let name = |s| tag("Name", "StrProperty", &[0], &fstring(s));
+    let data = [(6, -2), (263, 8), (6, 9), (13, -1)];
+    let mut fields = item_fields(2, "Ore", &data);
+    fields.push(struct_array(
+        "AdditionalStats",
+        "InventorySlotStatData",
+        &[struct_element(&[
+            int_tag("Index", -1),
+            name("ValueA"),
+            int_tag("Value", -41),
+        ])],
+    ));
+    fields.push(struct_array(
+        "Alterations",
+        "InventorySlotAlterationData",
+        &[
+            struct_element(&[name("Second")]),
+            struct_element(&[name("First")]),
+        ],
+    ));
+    let bytes = link_prospect(
+        2,
+        &[
+            character(&[struct_element(&fields), slot(1, "Ore", &[(7, 2)])]),
+            character_with_inventories(CHARACTER, 0, character_inventories(&[])),
+            character(&[]),
+            character(&[slot(0, "Token", &[(8, 77)])]),
+        ],
+    );
+    let candidate = DecodedImportCandidate::decode(&bytes[..]).unwrap();
+    let section = reopen_store(&bytes);
+    for players in [
+        candidate.prepare_players().unwrap(),
+        PreparedPlayerRecords::from_preserved(&section).unwrap(),
+    ] {
+        assert!(
+            recipe
+                .prepare_character_inventories(&players, &bindings)
+                .is_err()
+        );
+        let batch = recipe
+            .prepare_character_stacks(&players, &bindings)
+            .unwrap();
+        let bags = batch.bags().characters();
+        assert_eq!(bags[2].recorder_index, 3);
+        assert_eq!(bags[0].initial_totals.items[0].count, 10);
+        for (bag, slot, occurrence, id, count) in
+            [(0, 2, 0, 1, 8), (0, 1, 1, 2, 2), (2, 0, 0, 3, 1)]
+        {
+            let stack = bags[bag].inventories[0].slots[slot].as_ref().unwrap();
+            assert_eq!((stack.id.get(), stack.count), (id, count));
+            let item = batch.saved_item(stack.id).unwrap();
+            assert!(std::ptr::eq(
+                item,
+                &players.characters()[bag].1.inventories[0].items[occurrence]
+            ));
+        }
+        let first = batch.saved_item(StackId::new(1).unwrap()).unwrap();
+        assert_eq!(first.dynamic, data);
+        assert_eq!(first.stats, [(-1, units("ValueA"), -41)]);
+        assert_eq!(first.alterations, [units("Second"), units("First")]);
+        assert!(batch.saved_item(StackId::new(4).unwrap()).is_none());
+    }
+}
+
+#[test]
+fn invalid_last_item_refuses_all_character_stacks() {
+    let recipe = recipe();
+    let bindings = CharacterInventoryBindings {
+        types: item_types(),
+        inventories: &[(2, "bag")],
+        items: &[
+            (&units("Ore"), "ore", SavedQuantity::ItemableStack),
+            (&units("Token"), "token", SavedQuantity::Singleton),
+        ],
+    };
+    let accepts = |last| {
+        let bytes = link_prospect(
+            2,
+            &[character(&[slot(2, "Ore", &[(7, 1)])]), character(&[last])],
+        );
+        let candidate = DecodedImportCandidate::decode(&bytes[..]).unwrap();
+        let players = candidate.prepare_players().unwrap();
+        recipe.prepare_character_stacks(&players, &bindings).is_ok()
+    };
+    let with_stat = |index, name: &[u8], extra: Vec<Vec<u8>>| {
+        let mut fields = item_fields(1, "Ore", &[(7, 2)]);
+        let mut stat = vec![
+            int_tag("Index", index),
+            tag("Name", "StrProperty", &[0], name),
+        ];
+        stat.extend(extra);
+        fields.push(struct_array(
+            "AdditionalStats",
+            "InventorySlotStatData",
+            &[struct_element(&stat)],
+        ));
+        struct_element(&fields)
+    };
+    let name = fstring("Test");
+    let value = || vec![int_tag("Value", 0)];
+    assert!(accepts(with_stat(-1, &name, value())));
+    assert!(!accepts(with_stat(0, &name, value())));
+    assert!(!accepts(with_stat(-1, &name, vec![])));
+    // Right number of fields, but a second Index in place of Value.
+    assert!(!accepts(with_stat(-1, &name, vec![int_tag("Index", -1)])));
+    let surrogate = [(-2_i32).to_le_bytes(), [0, 0xd8, 0, 0]].concat();
+    for bad in [fstring(""), surrogate] {
+        assert!(!accepts(with_stat(-1, &bad, value())));
+    }
+    let mut altered = item_fields(1, "Ore", &[(7, 2)]);
+    let empty = tag("Name", "StrProperty", &[0], &fstring(""));
+    altered.push(struct_array(
+        "Alterations",
+        "InventorySlotAlterationData",
+        &[struct_element(&[empty])],
+    ));
+    assert!(!accepts(struct_element(&altered)));
+    assert!(!accepts(slot(0, "Token", &[(7, 1)])));
+    assert!(!accepts(slot(1, "Ore", &[(7, 2), (13, -1), (13, -1)])));
+    for extra in [(263, 2), (14, 1), (256, 2), (13, 0), (269, -1)] {
+        assert!(!accepts(slot(1, "Ore", &[(7, 2), extra])), "{extra:?}");
+    }
 }
 
 #[test]

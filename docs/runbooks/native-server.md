@@ -853,3 +853,22 @@ budget includes the copied contract, prepared bags and totals, and the
 current character's translated items during routing. Reopening a preserved
 store and supplying the same recipe and bindings reproduces the initial
 bags. The store does not retain those inputs or subsequent inventory edits.
+
+Use `prepare_character_stacks` to keep additional item data with each
+initial stack. Read the native inventories and totals through `bags()`.
+Pass a stack ID from those bags to `saved_item(id)` on the same result.
+It returns the original item, including the ordered signed property pairs,
+named stats and alterations. The lookup borrows these values and charges
+its own storage to the same 64 MiB budget. Preparation checks each stack's
+ID, slot, item and quantity before returning the batch.
+
+This path accepts repeated non-quantity properties in saved order. Counted
+rows need exactly one positive stack property with index low byte 7
+(F-1459). Singleton rows must have none. Unknown properties, inventory
+associations and container links reject the batch. A single literal
+`(13, -1)` denotes no container link. Stats require index `-1`. Stat and
+alteration names must be nonempty, valid UTF-16 without embedded NULs.
+All entry fields must be explicit and unique. Owner links, GUIDs and
+populated living slots remain unsupported. The two plain inventory methods
+still refuse additional item state. Preparing stacks does not apply item
+effects or persist changes.

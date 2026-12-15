@@ -371,6 +371,12 @@ In priority order.
    batches passed and ten failed as a unit. After the source file was
    removed, a preserved store reproduced the initial slots, totals and
    stack IDs with the same external recipe and bindings (F-1474).
+   On 33 authored cases, the plain inventory methods accepted three.
+   Keeping a reference to each stack’s saved item allowed ten to pass,
+   including cases with multiple properties, named stats or alterations.
+   Direct and preserved reads agreed. In three separate batches near the
+   memory limit, the bags fit but the extra lookup did not. The test
+   established no item effects or persistence of edits (F-1476).
    In an authored loopback test, a missing, zero or negative actor ID
    prevented a returning character from receiving its saved ID. A zero
    ID on the first matching record also hid a later positive ID. The
