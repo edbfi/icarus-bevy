@@ -420,6 +420,11 @@ In priority order.
    With both names present it restored both inventories and the stack of
    four. The planner now blocks each missing name while retaining both
    occupied positions and the character link in its report (N-073, F-1445).
+   On 49 authored saves, direct and preserved reads agreed on character
+   item links. Preparation accepted 14 saves and rejected 35. A sparse manager
+   stored position 9 before position 0. Both resolved to their original
+   entries. An omitted selector and an explicit no-link value stayed
+   distinct. Live inventory attachment and ownership remain open (F-1477).
    On an authored save, a flat item declaration left two slot items
    unmapped. The dry run and refused write reported both at their recorder
    indices. A case variant in the ordered item table resolved only the
