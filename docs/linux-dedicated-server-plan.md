@@ -377,6 +377,23 @@ In priority order.
    Direct and preserved reads agreed. In three separate batches near the
    memory limit, the bags fit but the extra lookup did not. The test
    established no item effects or persistence of edits (F-1476).
+   A private read-only test checked generation 3 of both historical
+   3.0.39 Olympus store copies (F-1464). In each store, retaining stack
+   state raised the number of character items passing the item checks
+   from 36 to 79 of 234. The 155 failures affected all seven characters.
+   Selector 13 on 47 items pointed to 47 distinct occupied positions in
+   the saved container list. All 47 items failed. For 20, the reference
+   was the only failing check. The other 27 were among 118 failed items
+   with properties at both low-byte indices 0 and 1. The 79 are an upper
+   bound before checking layout, row and inventory bindings, recipe,
+   eligibility and batch limits (F-1478).
+   In a separate read-only test, each of those 118 items per store had
+   explicit indices 0 and 1 in that order, both with explicit zero values.
+   Neither store had a retained character with a saved inventory ID of
+   zero. The pairs therefore matched no inventory and slot on the same
+   character (F-1479). These tests did not convert items, establish what
+   the fields mean in play or show that both stores contain the same
+   items. They covered no 3.1.0 saves.
    In an authored loopback test, a missing, zero or negative actor ID
    prevented a returning character from receiving its saved ID. A zero
    ID on the first matching record also hid a later positive ID. The
