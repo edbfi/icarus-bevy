@@ -3802,6 +3802,145 @@ fn catalog_files_must_be_small_regular_files() {
 }
 
 #[test]
+fn snapshot_planning_requires_the_current_preserved_generation_and_never_writes() {
+    use icarus_bevy::persistence::SnapshotStore;
+    use rustix::fs::inotify;
+    let temp = TempDir::new().unwrap();
+    let root = temp.path();
+    let world = root.join("PrivateStore");
+    let server = || {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_icarus-server"));
+        cmd.current_dir(root);
+        cmd
+    };
+    let plan = |args: &[&str]| {
+        server()
+            .args([
+                "import-save",
+                "--snapshot-dir",
+                "PrivateStore",
+                "--destination",
+                "out/world",
+            ])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let refuses = |args: &[&str], message| {
+        let output = plan(args);
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert_eq!(
+            serde_json::from_slice::<Value>(&output.stderr).unwrap(),
+            json!({"event": "fatal", "error": message})
+        );
+    };
+    let dry = &["--dry-run"];
+    let failed = "snapshot import planning failed";
+    refuses(dry, failed);
+    assert!(!world.exists());
+    let bytes = envelope(2, &[recorder(ACTOR, &CLEAN)]);
+    let source = root.join("source");
+    fs::write(&source, &bytes).unwrap();
+    assert!(
+        server()
+            .args([
+                "preserve-save",
+                "--source",
+                "source",
+                "--data-dir",
+                "PrivateStore"
+            ])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    fs::remove_file(source).unwrap();
+    let mut store = SnapshotStore::open_existing(&world).unwrap();
+    let mut snapshot = store.load().unwrap().unwrap().snapshot;
+    snapshot.tick = 17;
+    store.save(&snapshot).unwrap();
+    refuses(dry, failed);
+    drop(store);
+
+    let files = || {
+        fs::read_dir(&world)
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                (entry.file_name(), fs::read(entry.path()).unwrap())
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let before = files();
+    refuses(&[], "invalid snapshot plan arguments");
+    refuses(
+        &["--dry-run", "--source", "PrivateSource"],
+        "invalid snapshot plan arguments",
+    );
+    refuses(&["--dry-run", "--catalog", "PrivateMissing"], failed);
+    let catalog = root.join("content.toml");
+    fs::write(
+        &catalog,
+        clean_catalog(&format!("data_row = [\"{ROW}\"]\n")),
+    )
+    .unwrap();
+    for (args, content, pass) in [
+        (dry.as_slice(), ContentCatalog::empty(), false),
+        (
+            &["--dry-run", "--catalog", "content.toml"],
+            ContentCatalog::load(&catalog).unwrap(),
+            true,
+        ),
+    ] {
+        let mut expected =
+            serde_json::to_value(plan_import(&bytes[..], &content).unwrap()).unwrap();
+        expected.as_object_mut().unwrap().remove("envelope");
+        expected["snapshot"] = json!({"schema_version":3,"generation":2,"tick":17});
+        let output = plan(args);
+        assert!(output.status.success() && output.stderr.is_empty());
+        let actual: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(actual["importable"], pass);
+        assert_eq!(actual, expected);
+    }
+    assert_eq!(files(), before);
+    fs::write(world.join("snapshot-2.json"), b"truncated").unwrap();
+    let damaged = files();
+    // Refusing after the recovery reader has opened the previous generation
+    // would still give the same exit status and leave the same files.
+    let watch =
+        inotify::init(inotify::CreateFlags::NONBLOCK | inotify::CreateFlags::CLOEXEC).unwrap();
+    inotify::add_watch(
+        &watch,
+        world.join("snapshot-1.json"),
+        inotify::WatchFlags::OPEN,
+    )
+    .unwrap();
+    let mut buffer = [std::mem::MaybeUninit::uninit(); 512];
+    let mut events = inotify::Reader::new(watch, &mut buffer);
+    refuses(dry, failed);
+    assert!(matches!(events.next(), Err(rustix::io::Errno::WOULDBLOCK)));
+    assert!(
+        SnapshotStore::open_existing(&world)
+            .unwrap()
+            .load()
+            .unwrap()
+            .unwrap()
+            .recovered_previous
+    );
+    assert!(
+        events
+            .next()
+            .unwrap()
+            .events()
+            .contains(inotify::ReadFlags::OPEN)
+    );
+    assert_eq!(files(), damaged);
+    assert!(!root.join("out").exists());
+}
+
+#[test]
 fn import_cli_resolves_against_a_catalog_file() {
     let root = TempDir::new().unwrap();
     let path = root.path().join("authored.json");

@@ -326,8 +326,15 @@ enum Command {
     /// A map can opt into input-pinned, in-memory C001 inert preparation.
     /// Nothing is ever written; the destination is not touched.
     ImportSave {
-        #[arg(long)]
-        source: PathBuf,
+        #[arg(
+            long,
+            required_unless_present = "snapshot_dir",
+            conflicts_with = "snapshot_dir"
+        )]
+        source: Option<PathBuf>,
+        /// Rebuild the plan from a current schema-3 preserved store without the save file.
+        #[arg(long, requires = "dry_run")]
+        snapshot_dir: Option<PathBuf>,
         #[arg(long)]
         destination: PathBuf,
         #[arg(long)]
@@ -389,6 +396,10 @@ pub fn run_cli() -> std::process::ExitCode {
     });
     let mut args = std::env::args_os().skip(1);
     let command = args.next();
+    let snapshot_plan_requested = command.as_deref() == Some("import-save".as_ref())
+        && args.any(|arg| {
+            arg == "--snapshot-dir" || arg.as_encoded_bytes().starts_with(b"--snapshot-dir=")
+        });
     let player_check_requested = command.as_deref() == Some("inspect-save".as_ref())
         && args.any(|arg| {
             arg == "--player-check" || arg.as_encoded_bytes().starts_with(b"--player-check=")
@@ -425,6 +436,13 @@ pub fn run_cli() -> std::process::ExitCode {
             );
             return std::process::ExitCode::FAILURE;
         }
+        Err(error) if snapshot_plan_requested && error.use_stderr() => {
+            eprintln!(
+                "{}",
+                json!({"event": "fatal", "error": "invalid snapshot plan arguments"})
+            );
+            return std::process::ExitCode::from(2);
+        }
         Err(error) if player_check_requested && error.use_stderr() => {
             eprintln!(
                 "{}",
@@ -441,8 +459,22 @@ pub fn run_cli() -> std::process::ExitCode {
             ..
         }
     );
+    let snapshot_plan = matches!(
+        &cli.command,
+        Command::ImportSave {
+            snapshot_dir: Some(_),
+            ..
+        }
+    );
     match execute(cli) {
         Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(_) if snapshot_plan => {
+            eprintln!(
+                "{}",
+                json!({"event": "fatal", "error": "snapshot import planning failed"})
+            );
+            std::process::ExitCode::FAILURE
+        }
         Err(error) => {
             let mut fatal = json!({"event": "fatal", "error": if private_proof {
                 "private leave proof failed".to_owned()
@@ -1160,6 +1192,7 @@ fn execute(cli: Cli) -> Result<()> {
         }
         Command::ImportSave {
             source,
+            snapshot_dir,
             dry_run,
             catalog,
             native_world_catalog,
@@ -1193,7 +1226,33 @@ fn execute(cli: Cli) -> Result<()> {
                     .with_installed_row_catalog(&data_dir, &profile)
                     .with_context(|| format!("load --installed-data-dir {}", data_dir.display()))?;
             }
-            let file = open_regular_source(&source)?;
+            if let Some(dir) = snapshot_dir {
+                use icarus_bevy::{
+                    import_candidate::DecodedImportCandidate, import_plan::plan_decoded_import,
+                    simulation::SNAPSHOT_SCHEMA_REFERENCED,
+                };
+                let store = SnapshotStore::open_existing(&dir)?;
+                let loaded = store.load_current()?;
+                let snapshot = loaded.snapshot;
+                ensure!(
+                    snapshot.schema_version == SNAPSHOT_SCHEMA_REFERENCED,
+                    "expected current preserved snapshot"
+                );
+                let candidate = DecodedImportCandidate::from_preserved(
+                    snapshot
+                        .preserved_prospect
+                        .context("missing preserved prospect")?,
+                )?;
+                let mut report = serde_json::to_value(plan_decoded_import(&candidate, &catalog)?)?;
+                report["snapshot"] = json!({
+                    "generation": loaded.selected_generation,
+                    "schema_version": snapshot.schema_version,
+                    "tick": snapshot.tick,
+                });
+                println!("{report}");
+                return Ok(());
+            }
+            let file = open_regular_source(&source.context("missing save source")?)?;
             let plan = plan_import(file, &catalog)?;
             if dry_run {
                 println!("{}", serde_json::to_string(&plan)?);

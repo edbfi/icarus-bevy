@@ -409,6 +409,14 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   notices follow in source order. `issues.omitted` counts all excess details,
   including notices. `recorders.dropped_by_validate` gives the full drop count
   in the dry run (N-058, F-1418).
+  To plan from a preserved store without the source file, replace
+  `--source …` with `--snapshot-dir DIR` and keep `--dry-run` and
+  `--destination …`. Stop the server first. Planning takes the existing
+  store lock and requires the current schema 3 generation. It never opens
+  the previous generation for recovery. The report replaces `envelope`
+  with `snapshot`, giving the generation, schema version and tick.
+  The same catalog options apply. The command writes nothing to either
+  directory and omits paths and saved values from failure messages.
   In the dry run, `content.roles` reports `unmapped_references` for every
   unresolved occurrence in each role, including repeats. `unmapped_distinct`
   counts each spelling once per role if any of its occurrences is unresolved.
