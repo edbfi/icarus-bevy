@@ -3146,6 +3146,27 @@ fn prepared_players_keep_source_order_and_reopen_without_the_envelope() {
         .unwrap()
         .unwrap();
     let section = loaded.snapshot.preserved_prospect.unwrap();
+    let restored = DecodedImportCandidate::from_preserved(section.clone()).unwrap();
+    assert!(std::ptr::eq(restored.preserved(), section.as_ref()));
+    assert_eq!(restored.payload(), candidate.payload());
+    // The store framed the records that the direct candidate preserved opaquely.
+    assert_ne!(
+        section.encoded_sha256(),
+        candidate.preserved().encoded_sha256()
+    );
+    assert_eq!(
+        restored.owned_bytes() - section.held_bytes(),
+        candidate.owned_bytes() - candidate.preserved().held_bytes()
+    );
+    assert!(restored.envelope().is_none());
+    let report = |input: &DecodedImportCandidate| {
+        serde_json::to_value(plan_decoded_import(input, &ContentCatalog::empty()).unwrap()).unwrap()
+    };
+    let mut expected = report(&candidate);
+    assert!(expected["envelope"].is_object());
+    expected.as_object_mut().unwrap().remove("envelope");
+    assert_eq!(report(&restored), expected);
+
     let reopened = PreparedPlayerRecords::from_preserved(&section).unwrap();
     assert_eq!(
         reopened
@@ -3358,6 +3379,44 @@ fn version_zero_counts_dropped_players_without_reading_their_state() {
     assert_eq!(players.dropped_characters(), &[0, 3]);
     assert_eq!(players.dropped_controllers(), &[1]);
     assert!(players.roster().is_empty());
+}
+
+#[test]
+fn preserved_candidates_charge_the_section_and_repeat_staging_and_typing() {
+    let preserve = |bytes: Vec<u8>| {
+        std::sync::Arc::new(
+            icarus_bevy::prospect::preserve(bytes.as_slice(), Default::default())
+                .unwrap()
+                .preserved,
+        )
+    };
+    let record = recorder(NO_RECORDER, &CLEAN);
+    let section = preserve(envelope(2, std::slice::from_ref(&record)));
+    let input = DecodedImportCandidate::from_preserved(section.clone()).unwrap();
+    assert_eq!(input.recorder_bytes(0).unwrap(), record);
+    assert!(!input.recorders()[0].decision().retained);
+    let exact = input.required_decode_limits();
+    let decode =
+        |limits| DecodedImportCandidate::from_preserved_with_limits(section.clone(), limits);
+    decode(exact).unwrap();
+    assert!(
+        decode(CandidateLimits {
+            owned_bytes: exact.owned_bytes - 1,
+            ..exact
+        })
+        .is_err()
+    );
+    assert!(
+        decode(CandidateLimits {
+            typed_elements: exact.typed_elements - 1,
+            ..exact
+        })
+        .is_err()
+    );
+
+    // Opaque preservation alone does not establish a valid recorder body.
+    let bad = preserve(envelope(2, &[recorder_bytes(ACTOR, &[1, 2, 3])]));
+    assert!(DecodedImportCandidate::from_preserved(bad).is_err());
 }
 
 #[test]

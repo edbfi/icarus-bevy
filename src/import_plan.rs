@@ -835,7 +835,9 @@ pub struct ClassPlan {
 #[derive(Debug, Serialize)]
 pub struct ImportPlan {
     pub validation: &'static str,
-    pub envelope: EnvelopeInspection,
+    /// A preserved inner payload has no original envelope metadata.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub envelope: Option<EnvelopeInspection>,
     pub staged: StagedProspectSaveState,
     /// Catalog size under [`ContentCatalog::len`]'s counting rules.
     pub catalog_references: usize,
@@ -887,7 +889,7 @@ pub fn plan_decoded_import(
     let staged_import = candidate.root_references();
     let mut plan = ImportPlan {
         validation: "native_import_plan_only",
-        envelope: candidate.envelope().clone(),
+        envelope: candidate.envelope().cloned(),
         staged,
         catalog_references: catalog.len(),
         recorders: RecorderPlan {

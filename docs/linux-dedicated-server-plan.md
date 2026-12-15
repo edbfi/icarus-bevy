@@ -467,6 +467,11 @@ In priority order.
    class at its original ordinal and kept the blocking transform field visible
    at the 4,096-issue limit. The write command preserved the destination
    (F-1409, N-048).
+   After removal of the source files, three authored stores reproduced
+   the original plans except for the unavailable envelope inspection.
+   One prepared the same two inert placements. The others again rejected
+   a stale payload digest and an invalid rotation. Each retained its
+   original sidecar and manifest (F-1469).
    On authored inputs, the inert planner now reports unsupported retained
    classes even after a duplicate owner or missing catalog blocks preparation.
    The dry run counted all 4,097 unsupported records with 4,096 details and

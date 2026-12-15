@@ -7,6 +7,7 @@ use std::{
     io::Read,
     mem::size_of,
     ops::Range,
+    sync::Arc,
 };
 
 use anyhow::{Context, Result, ensure};
@@ -174,10 +175,15 @@ pub(crate) struct ImportRootReferences {
     pub(crate) setting_row_names: Vec<Vec<u16>>,
 }
 
+enum CandidateSource {
+    Envelope(EnvelopeInspection),
+    Preserved(Arc<PreservedSection>),
+}
+
 pub struct DecodedImportCandidate {
-    envelope: EnvelopeInspection,
+    envelope: Option<EnvelopeInspection>,
     payload: Box<[u8]>,
-    preserved: PreservedSection,
+    preserved: Arc<PreservedSection>,
     staged: StagedProspectSaveState,
     root_values: StagedRootValues,
     root_references: ImportRootReferences,
@@ -216,14 +222,46 @@ impl DecodedImportCandidate {
     }
 
     pub fn decode_with_limits(reader: impl Read, limits: CandidateLimits) -> Result<Self> {
+        Self::check_limits(limits)?;
+        let validated = decode_envelope(reader)?;
+        Self::from_payload(
+            validated.payload,
+            CandidateSource::Envelope(validated.inspection),
+            limits,
+        )
+    }
+
+    /// Rebuild the full candidate from a snapshot without the original envelope.
+    pub fn from_preserved(source: Arc<PreservedSection>) -> Result<Self> {
+        Self::from_preserved_with_limits(source, CandidateLimits::default())
+    }
+
+    /// Reverify the supplied section and charge it in full, even when shared.
+    /// The original native encoding can differ in size from opaque preservation.
+    pub fn from_preserved_with_limits(
+        source: Arc<PreservedSection>,
+        limits: CandidateLimits,
+    ) -> Result<Self> {
+        Self::check_limits(limits)?;
+        let payload = source.decode()?.to_inner_payload()?;
+        Self::from_payload(payload, CandidateSource::Preserved(source), limits)
+    }
+
+    fn check_limits(limits: CandidateLimits) -> Result<()> {
         ensure!(
             limits.owned_bytes <= MAX_CANDIDATE_OWNED_BYTES
                 && limits.typed_elements <= MAX_CANDIDATE_TYPED_ELEMENTS,
             "import candidate limits exceed implementation ceilings"
         );
-        let validated = decode_envelope(reader)?;
-        let tags =
-            read_root(&validated.payload, PROFILE).context("invalid experimental root tags")?;
+        Ok(())
+    }
+
+    fn from_payload(
+        payload: Vec<u8>,
+        source: CandidateSource,
+        limits: CandidateLimits,
+    ) -> Result<Self> {
+        let tags = read_root(&payload, PROFILE).context("invalid experimental root tags")?;
         let staged = stage_prospect_save_state_for_import(
             &tags.tags,
             PROFILE,
@@ -238,16 +276,21 @@ impl DecodedImportCandidate {
             "staging decisions do not match the recorder array"
         );
 
-        // Opaque preservation avoids constructing a second set of recorder
-        // trees. It still verifies exact reconstruction of the unchanged payload.
-        // Complete typing is retained separately below, including dropped records.
-        let preserved = PreservedSection::from_inner_payload(
-            &validated.payload,
-            PreserveLimits {
-                component_bytes: 1,
-                ..PreserveLimits::default()
-            },
-        )?;
+        let (envelope, preserved) = match source {
+            // Avoid a second set of recorder trees on initial decode.
+            CandidateSource::Envelope(inspection) => {
+                let section = PreservedSection::from_inner_payload(
+                    &payload,
+                    PreserveLimits {
+                        component_bytes: 1,
+                        ..PreserveLimits::default()
+                    },
+                )?;
+                (Some(inspection), Arc::new(section))
+            }
+            // Re-encoding opaque components could change the sidecar identity.
+            CandidateSource::Preserved(section) => (None, section),
+        };
         let references = ImportRootReferences {
             prospect_dt_key: staged.prospect_dt_key,
             prospect_map_name: staged.prospect_map_name,
@@ -256,7 +299,8 @@ impl DecodedImportCandidate {
         };
         let mut owned = size_of::<Self>();
         let limit = limits.owned_bytes;
-        charge(&mut owned, validated.payload.len(), limit)?;
+        charge(&mut owned, payload.len(), limit)?;
+        charge(&mut owned, 2 * size_of::<usize>(), limit)?; // Arc reference counts
         charge(&mut owned, preserved.held_bytes(), limit)?;
         charge(&mut owned, staged.root_values.owned_bytes()?, limit)?;
         for units in [
@@ -385,9 +429,9 @@ impl DecodedImportCandidate {
             };
             recorders.push(DecodedRecorder {
                 source_index: index,
-                record_span: span(&validated.payload, recorder.record)?,
-                class_value_span: span(&validated.payload, recorder.class_value)?,
-                binary_data_span: span(&validated.payload, recorder.binary_data)?,
+                record_span: span(&payload, recorder.record)?,
+                class_value_span: span(&payload, recorder.class_value)?,
+                binary_data_span: span(&payload, recorder.binary_data)?,
                 class_units: class.units.into_boxed_slice(),
                 defaults,
                 decision,
@@ -397,8 +441,8 @@ impl DecodedImportCandidate {
         required.owned_bytes = required.owned_bytes.max(owned);
         required.typed_elements = required.typed_elements.max(elements);
         Ok(Self {
-            envelope: validated.inspection,
-            payload: validated.payload.into_boxed_slice(),
+            envelope,
+            payload: payload.into_boxed_slice(),
             preserved,
             staged: staged.summary,
             root_values: staged.root_values,
@@ -460,8 +504,9 @@ impl DecodedImportCandidate {
         }
     }
 
-    pub fn envelope(&self) -> &EnvelopeInspection {
-        &self.envelope
+    /// Only available when this candidate was decoded from the original envelope.
+    pub fn envelope(&self) -> Option<&EnvelopeInspection> {
+        self.envelope.as_ref()
     }
     pub fn staged(&self) -> &StagedProspectSaveState {
         &self.staged
