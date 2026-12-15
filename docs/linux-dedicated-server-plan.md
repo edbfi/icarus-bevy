@@ -283,6 +283,13 @@ In priority order.
    had accepted. The revised plan flagged all eleven mistyped fields at
    recorder index 1, including swapped position and rotation types. Both
    paths accepted the correctly typed character (N-067, F-1439).
+   On one authored save, native player preparation kept two controllers
+   and three characters in saved order, including a repeated slot. After
+   removing the test envelope, two fresh runs kept both lists, their
+   original recorder indices and the entire payload through generation 3.
+   A malformed character or controller prevented preparation of both
+   lists. This verifies readback only. Account binding and conversion to
+   playable native state remain open (F-1460).
    In an authored loopback test, a missing, zero or negative actor ID
    prevented a returning character from receiving its saved ID. A zero
    ID on the first matching record also hid a later positive ID. The
