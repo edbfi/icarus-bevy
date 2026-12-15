@@ -488,6 +488,11 @@ In priority order.
    One prepared the same two inert placements. The others again rejected
    a stale payload digest and an invalid rotation. Each retained its
    original sidecar and manifest (F-1469).
+   On an authored store, the CLI reproduced the file plan with an
+   installed catalog fixture after the source file was removed. It
+   reported the current generation, schema and tick in place of envelope
+   inspection. With a damaged current generation, planning failed without
+   opening the previous one. Ordinary recovery still opened it (F-1473).
    On an authored fixture with 16,384 recorders, the streaming reader
    and full tree decoder reproduced the same 16,087,693 bytes. Over
    five fresh processes per reader after warm-up, median peak memory
