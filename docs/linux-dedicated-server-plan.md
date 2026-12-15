@@ -342,6 +342,12 @@ In priority order.
    now blocks collisions and locations outside 0 through 1,023. It still
    accepted slots 3 and 1,023 in this example because the row catalog
    cannot establish each inventory’s capacity (N-074, F-1446).
+   The planner previously accepted all 19 authored C016 inputs
+   even though native mapping skipped 13 managers. For example, an
+   omitted item owner ID decoded as zero and prevented both inventories
+   from loading. Planning now blocks the same 13 cases and accepts the
+   six that mapped. Each refusal still counted two occupied positions
+   and four item and inventory name references (N-084, F-1458).
    In an authored test using the 3.0.32 profile, a nonpositive or repeated
    quest actor ID caused native restore to skip all three quests and their
    manager. Planning now requires a unique positive integer ID for each
