@@ -323,6 +323,11 @@ In priority order.
    Each dropship spawn and ship ID matched one retained actor by number.
    Every gravestone ID was zero. Actor roles and eligibility remain
    unverified (F-1465).
+   On 29 authored controller saves, the planner accepted seven that
+   player preparation rejected. Six others failed content lookup because
+   the planner treated mistyped assignments as names or paths. The
+   corrected planner and preparation agreed on all 29. Both accepted 13
+   and rejected 16 (N-087, F-1467).
    On 40 authored saves with two retained characters sharing an identity,
    a test compared checkpoint preparation with native pawn restore for
    health, oxygen, water and food. Values matched on 23 saves under
