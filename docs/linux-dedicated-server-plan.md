@@ -328,6 +328,11 @@ In priority order.
    the planner treated mistyped assignments as names or paths. The
    corrected planner and preparation agreed on all 29. Both accepted 13
    and rejected 16 (N-087, F-1467).
+   On an authored map, two saved controllers linked to three fixed
+   placements using caller-declared class roles. Both orders of the
+   declarations produced the same domain IDs as the independently
+   prepared native world. The other 21 cases rejected the whole batch.
+   Live actor resolution remains unverified (F-1468).
    On 40 authored saves with two retained characters sharing an identity,
    a test compared checkpoint preparation with native pawn restore for
    health, oxygen, water and food. Values matched on 23 saves under
