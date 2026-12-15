@@ -657,6 +657,24 @@ the compiled catalog's exact key order. The report omits names, paths and
 poses. A verified link identifies a fixed placement and leaves owner
 incarnation, subclass restore, and publication unresolved.
 
+Rust callers can use `prepare_controller_links` with that catalog and an
+explicit list of native class keys and roles. Each class can appear once.
+The function requires a passing plan and complete player readback on the
+same decoded candidate. It keeps all retained controllers in source order.
+Omission stays distinct from a recorded zero, which skips lookup under
+the historical C025 rule (F-648, F-650). A nonzero assignment needs a
+positive ID on exactly one retained recorder, a verified placement and
+the declared role for its class. Even an identical second observation
+makes the source index ambiguous here. Any failure rejects the batch.
+
+Each resolved assignment carries the original target recorder index and
+the placement's domain ID within the returned catalog digest and map
+index. The caller supplies the roles. The numeric matches on the historical
+3.0.39 saves (F-1465) cannot establish them. This step neither resolves
+live actors nor changes import, startup or publication policy. In
+particular, a retained C026 actor requiring stitching still blocks the
+placement plan.
+
 With a verified native map and catalog, each missing or invalid typed owner
 field gets an `invalid_native_owner_identity` issue at the original recorder
 index. The labels are `base.actor_class`, `base.actor_path`,

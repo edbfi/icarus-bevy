@@ -1,5 +1,6 @@
 use std::{process::Output, sync::Arc};
 
+use icarus_bevy::import_plan::{ControllerTarget, ControllerTargetRole, prepare_controller_links};
 use icarus_bevy::native_world::{CompiledNativeCatalog, prepare_authored_world};
 use icarus_bevy::simulation::DomainId;
 
@@ -180,6 +181,87 @@ fn assert_issue(report: &Value, recorder: Option<usize>, category: &str) {
             }),
         "missing {category} for {recorder:?}"
     );
+}
+
+#[test]
+fn controller_links_require_unique_observed_owners_of_the_declared_role() {
+    use ControllerTarget::{Omitted, Placement, Unassigned};
+    use ControllerTargetRole::{Dropship, DropshipSpawn, Gravestone};
+
+    let native = CompiledNativeCatalog::parse(NATIVE).unwrap();
+    let catalog = ContentCatalog::parse(&content(native.identity()))
+        .unwrap()
+        .with_native_world_catalog(native.clone())
+        .unwrap();
+    let roles = [("NativeMarker", DropshipSpawn), ("NativeSign", Dropship)];
+    let controller = |mut fields: Vec<Vec<u8>>| {
+        fields.push(int_tag("PlayerRecorderVersion", 1));
+        recorder_fields("/Script/Icarus.PlayerRecorderComponent", &fields)
+    };
+    let candidate = |ship, extra| {
+        let bytes = envelope_with_prospect_info(
+            2,
+            &[
+                controller(vec![int_tag("AssignedDropshipSpawnUID", 701)]),
+                recorder_fields(NO_RECORDER, &first()),
+                recorder_fields(ACTOR, &first()),
+                controller(vec![
+                    int_tag("AssignedDropshipSpawnUID", 701),
+                    int_tag("AssignedDropshipUID", ship),
+                    int_tag("AssignedGravestoneUID", 0),
+                ]),
+                extra,
+            ],
+            &end(),
+            None,
+            Some(MAP),
+        );
+        DecodedImportCandidate::decode(bytes.as_slice()).unwrap()
+    };
+    let actor = || recorder_fields(ACTOR, &second());
+    let source = candidate(902, actor());
+    let batch = prepare_controller_links(&source, &catalog, &roles).unwrap();
+    assert!(std::ptr::eq(batch.players.source(), source.preserved()));
+    assert_eq!(batch.catalog_id, native.identity());
+    assert_eq!(batch.native_map_index, 1);
+    let [a, b] = batch.links.as_slice() else {
+        panic!("expected both controllers")
+    };
+    assert_eq!((a.recorder_index, b.recorder_index), (0, 3));
+    assert!(
+        a.dropship_spawn
+            == Placement {
+                recorder_index: 2,
+                domain_id: DomainId(3)
+            }
+    );
+    assert!(b.dropship_spawn == a.dropship_spawn);
+    assert!(a.dropship == Omitted && b.gravestone == Unassigned);
+    assert!(
+        b.dropship
+            == Placement {
+                recorder_index: 4,
+                domain_id: DomainId(1)
+            }
+    );
+
+    let wrong = [("NativeMarker", DropshipSpawn), ("NativeSign", Gravestone)];
+    assert!(prepare_controller_links(&source, &catalog, &wrong).is_err());
+    let repeated = [roles[0], roles[1], roles[1]];
+    assert!(prepare_controller_links(&source, &catalog, &repeated).is_err());
+    for unresolved in [
+        candidate(-1, actor()),
+        candidate(902, recorder_fields(NO_RECORDER, &second())),
+        candidate(0, recorder_fields(ACTOR, &first())),
+        candidate(0, controller(first())), // Direct recorder with the same owner identity.
+    ] {
+        assert!(
+            plan_decoded_import(&unresolved, &catalog)
+                .unwrap()
+                .importable
+        );
+        assert!(prepare_controller_links(&unresolved, &catalog, &roles).is_err());
+    }
 }
 
 #[test]

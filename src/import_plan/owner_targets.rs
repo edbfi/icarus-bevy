@@ -18,7 +18,7 @@ use crate::{
         tagged::{TagKind, TagProfile, is_name, read_framed_header},
         typed_value::{Scalar, TypedTree, Value},
     },
-    import_candidate::DecodedImportCandidate,
+    import_candidate::{DecodedImportCandidate, PreparedPlayerRecords},
     native_import::{
         AuthoredCoordinatesV1, C001_INERT_METADATA_FORMAT, C001InertAdapter, C001InertBindingsV1,
         C001InertInspection, C001PlacementBindingV1, CompiledC001InertBindings,
@@ -32,8 +32,8 @@ use crate::{
 };
 
 use super::{
-    ACTOR_CLASS, ACTOR_PATH, ImportBlocker, ImportIssueCategory, IssueCollector, OBJECT_NAME,
-    is_none, owner_resolution, world_catalog::reference,
+    ACTOR_CLASS, ACTOR_PATH, ContentCatalog, ImportBlocker, ImportIssueCategory, IssueCollector,
+    OBJECT_NAME, is_none, owner_resolution, plan_decoded_import, world_catalog::reference,
 };
 
 #[derive(Deserialize)]
@@ -347,6 +347,138 @@ impl fmt::Debug for NativeOwnerTarget {
     }
 }
 
+/// A caller declares the role of an exact class in the compiled native catalog.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ControllerTargetRole {
+    DropshipSpawn,
+    Dropship,
+    Gravestone,
+}
+
+/// A fixed placement is scoped to the batch's catalog and map. It carries
+/// no authority to attach a player or to use a live actor.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ControllerTarget {
+    Omitted,
+    Unassigned,
+    Placement {
+        recorder_index: usize,
+        domain_id: DomainId,
+    },
+}
+
+pub struct ControllerLinks {
+    pub recorder_index: usize,
+    pub dropship_spawn: ControllerTarget,
+    pub dropship: ControllerTarget,
+    pub gravestone: ControllerTarget,
+}
+
+/// All retained controllers in source order, with the original player
+/// records and assignments bound to the same preserved section.
+pub struct PreparedControllerLinks<'a> {
+    pub players: PreparedPlayerRecords<'a>,
+    pub catalog_id: String,
+    pub native_map_index: usize,
+    pub links: Vec<ControllerLinks>,
+}
+
+/// Resolve C025 assignments only against observed, verified native owners.
+/// A caller supplies the target roles for this catalog. A saved number alone
+/// cannot establish a role (F-1465, historical 3.0.39 inputs).
+pub fn prepare_controller_links<'a>(
+    candidate: &'a DecodedImportCandidate,
+    catalog: &ContentCatalog,
+    roles: &[(&str, ControllerTargetRole)],
+) -> Result<PreparedControllerLinks<'a>> {
+    let native = catalog
+        .native_world
+        .as_ref()
+        .context("missing native catalog")?;
+    let mut classes = BTreeMap::new();
+    for &(key, role) in roles {
+        ensure!(
+            native.class(key).is_some() && classes.insert(key, role).is_none(),
+            "unknown or repeated controller target class"
+        );
+    }
+
+    let plan = plan_decoded_import(candidate, catalog)?;
+    ensure!(
+        plan.importable,
+        "controller links require a passing import plan"
+    );
+    let targets = plan
+        .native_owner_targets
+        .context("missing native owner bindings")?;
+    let native_map_index = targets.native_map_index.context("missing native map")?;
+    let players = candidate.prepare_players()?;
+
+    // Generic planning allows repeated observations of one owner. For a
+    // controller link require a unique source ordinal, including direct
+    // recorders in the ambiguity check even though they have no placement.
+    let mut observations = BTreeMap::new();
+    for recorder in candidate
+        .recorders()
+        .iter()
+        .filter(|r| r.decision().retained)
+    {
+        let (component, _) = recorder.typing().lossless().context("untyped recorder")?;
+        if let Some(guid) = owner_guid(&component.tree) {
+            observations
+                .entry(guid)
+                .and_modify(|index| *index = None)
+                .or_insert(Some(recorder.source_index()));
+        }
+    }
+    let resolve = |uid, role| -> Result<ControllerTarget> {
+        // Historical C025 stitching skips zero (F-648, F-650). Keep omission
+        // distinct and refuse any nonzero value without a verified target.
+        let Some(uid) = uid else {
+            return Ok(ControllerTarget::Omitted);
+        };
+        if uid == 0 {
+            return Ok(ControllerTarget::Unassigned);
+        }
+        let index = observations
+            .get(&uid)
+            .copied()
+            .flatten()
+            .context("missing or ambiguous controller target")?;
+        let position = targets
+            .links
+            .binary_search_by_key(&index, |link| link.recorder_index)
+            .map_err(|_| anyhow::anyhow!("controller target has no native placement"))?;
+        let target = &targets.links[position].target;
+        ensure!(
+            classes.get(target.class.as_str()) == Some(&role),
+            "controller target role mismatch"
+        );
+        Ok(ControllerTarget::Placement {
+            recorder_index: index,
+            domain_id: target.domain_id,
+        })
+    };
+    let mut links = Vec::with_capacity(players.controllers().len());
+    for (index, saved) in players.controller_assignments() {
+        links.push(ControllerLinks {
+            recorder_index: *index,
+            dropship_spawn: resolve(
+                saved.dropship_spawn_uid,
+                ControllerTargetRole::DropshipSpawn,
+            )?,
+            dropship: resolve(saved.dropship_uid, ControllerTargetRole::Dropship)?,
+            gravestone: resolve(saved.gravestone_uid, ControllerTargetRole::Gravestone)?,
+        });
+    }
+    Ok(PreparedControllerLinks {
+        players,
+        catalog_id: native.identity().to_owned(),
+        native_map_index,
+        links,
+    })
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct SourceIdentity<'a> {
     class: &'a [u16],
@@ -443,6 +575,14 @@ impl<'a> IdentityFields<'a> {
 
 // Candidate staging has already required exact top-level uniqueness and
 // zero array indices. TypedTree::get does not search nested properties.
+fn owner_guid(tree: &TypedTree) -> Option<i32> {
+    let p = tree.get("IcarusActorGUID")?;
+    match p.value {
+        Value::Scalar(Scalar::Int(id)) if id > 0 && header_valid(&p.header, p.kind) => Some(id),
+        _ => None,
+    }
+}
+
 fn identity_fields(tree: &TypedTree) -> IdentityFields<'_> {
     let text = |field: &str, kind: TagKind| {
         let p = tree.get(field)?;
@@ -457,10 +597,7 @@ fn identity_fields(tree: &TypedTree) -> IdentityFields<'_> {
         class: text(ACTOR_CLASS, TagKind::Name),
         path: text(ACTOR_PATH, TagKind::String),
         object_name: text(OBJECT_NAME, TagKind::Name),
-        guid: tree.get("IcarusActorGUID").and_then(|p| match p.value {
-            Value::Scalar(Scalar::Int(id)) if id > 0 && header_valid(&p.header, p.kind) => Some(id),
-            _ => None,
-        }),
+        guid: owner_guid(tree),
         policy_valid: policy_header_valid(tree),
         skip_valid: tree.get("bSkipDefaultOwnerResolution").is_none_or(|skip| {
             matches!(skip.value, Value::Scalar(Scalar::Bool(_)))
