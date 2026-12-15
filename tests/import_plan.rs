@@ -2838,6 +2838,199 @@ fn candidate_check_conflicts_with_every_inspection_selector_and_stage_name() {
     assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
 }
 
+fn player_check_save(last_health: Vec<u8>) -> Vec<u8> {
+    let members = [3, 5].map(|slot| {
+        struct_element(&[
+            tag("UserID", "StrProperty", &[0], &fstring(LINK_PLAYER)),
+            int_tag("ChrSlot", slot),
+        ])
+    });
+    let info = struct_element(&[
+        tag(
+            "ProspectID",
+            "StrProperty",
+            &[0],
+            &fstring("PrivateProspect"),
+        ),
+        struct_array("AssociatedMembers", "AssociatedMemberInfo", &members),
+    ]);
+    let player = |slot| {
+        struct_tag(
+            "PlayerCharacterID",
+            "PlayerCharacterID",
+            &struct_element(&[
+                tag("PlayerID", "StrProperty", &[0], &fstring(LINK_PLAYER)),
+                int_tag("ChrSlot", slot),
+            ]),
+        )
+    };
+    let controller = |slot| {
+        recorder_fields(
+            "/Script/Icarus.PlayerRecorderComponent",
+            &[player(slot), int_tag("PlayerRecorderVersion", 1)],
+        )
+    };
+    let character = |slot, uid, version, health| {
+        recorder_fields(
+            CHARACTER,
+            &[
+                player(slot),
+                int_tag("PlayerStateRecorderVersion", version),
+                int_tag("IcarusActorGUID", uid),
+                health,
+                character_inventories(&[link_item(&[])]),
+                tag(
+                    "FuturePlayerField",
+                    "StrProperty",
+                    &[0],
+                    &fstring("PrivateUnknown"),
+                ),
+            ],
+        )
+    };
+    let health = || int_tag("Health", 817);
+    envelope_with_prospect_info(
+        2,
+        &[
+            controller(5),
+            character(3, 701, 0, health()),
+            character(3, 702, 1, health()),
+            controller(3),
+            character(5, 703, 1, health()),
+            character(3, 704, 1, last_health),
+        ],
+        &info,
+        None,
+        None,
+    )
+}
+
+#[test]
+fn prepared_players_keep_source_order_and_reopen_without_the_envelope() {
+    use icarus_bevy::{import_candidate::PreparedPlayerRecords, persistence::SnapshotStore};
+
+    let bytes = player_check_save(int_tag("Health", 817));
+    let candidate = DecodedImportCandidate::decode(&bytes[..]).unwrap();
+    let players = candidate.prepare_players().unwrap();
+    assert!(std::ptr::eq(players.source(), candidate.preserved()));
+    assert_eq!(
+        players
+            .controllers()
+            .iter()
+            .map(|(i, p)| (*i, p.chr_slot))
+            .collect::<Vec<_>>(),
+        [(0, 5), (3, 3)]
+    );
+    assert_eq!(
+        players
+            .characters()
+            .iter()
+            .map(|(i, p)| (*i, p.chr_slot, p.icarus_uid))
+            .collect::<Vec<_>>(),
+        [(2, 3, 702), (4, 5, 703), (5, 3, 704)]
+    );
+    let first = &players.characters()[0].1;
+    assert_eq!(first.state.health, Some(817));
+    assert_eq!(first.inventories[0].items.len(), 1);
+
+    let dir = TempDir::new().unwrap();
+    let source = dir.path().join("save.json");
+    let world = dir.path().join("world");
+    fs::write(&source, &bytes).unwrap();
+    let saved = Command::new(env!("CARGO_BIN_EXE_icarus-server"))
+        .current_dir(dir.path())
+        .args(["preserve-save", "--source"])
+        .arg(&source)
+        .arg("--data-dir")
+        .arg(&world)
+        .output()
+        .unwrap();
+    assert!(saved.status.success());
+    assert_eq!(fs::read(&source).unwrap(), bytes);
+    fs::remove_file(&source).unwrap();
+    let loaded = SnapshotStore::open_existing(&world)
+        .unwrap()
+        .load()
+        .unwrap()
+        .unwrap();
+    let section = loaded.snapshot.preserved_prospect.unwrap();
+    let reopened = PreparedPlayerRecords::from_preserved(&section).unwrap();
+    assert_eq!(
+        reopened
+            .source()
+            .decode()
+            .unwrap()
+            .to_inner_payload()
+            .unwrap(),
+        candidate.payload()
+    );
+    assert_eq!(reopened.controllers(), players.controllers());
+    assert_eq!(reopened.characters(), players.characters());
+}
+
+#[test]
+fn player_check_reports_counts_or_refuses_both_lists_without_writing() {
+    let bytes = player_check_save(int_tag("Health", 817));
+    let dir = TempDir::new().unwrap();
+    let source = dir.path().join("save.json");
+    fs::write(&source, &bytes).unwrap();
+    let inspect = |extra: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_icarus-server"))
+            .current_dir(dir.path())
+            .args(["inspect-save", "--player-check", "--source"])
+            .arg(&source)
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+    let output = inspect(&[]);
+    assert!(output.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+        json!({
+            "validation": "player_readback_only", "controllers": 2, "characters": 3,
+            "world_imported": false, "gameplay_ready": false
+        })
+    );
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    assert_eq!(fs::read(&source).unwrap(), bytes);
+
+    // Staging accepts the later character, but its health cannot be read.
+    let bad = player_check_save(tag("Health", "StrProperty", &[0], &fstring("PrivateValue")));
+    let candidate = DecodedImportCandidate::decode(&bad[..]).unwrap();
+    assert!(candidate.prepare_players().is_err());
+    fs::write(&source, &bad).unwrap();
+    let rejected = inspect(&[]);
+    assert!(!rejected.status.success());
+    assert!(rejected.stdout.is_empty());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&rejected.stderr).unwrap()["error"],
+        "player preparation failed"
+    );
+    assert_eq!(fs::read(&source).unwrap(), bad);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+
+    for arg in ["PrivateFilename.json", "--candidate-check"] {
+        let output = inspect(&[arg]);
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert_eq!(
+            serde_json::from_slice::<Value>(&output.stderr).unwrap(),
+            json!({"event": "fatal", "error": "invalid player check arguments"})
+        );
+    }
+
+    // Dropped recorders can exhaust candidate typing without affecting player readback.
+    let (_, pair) = dropped_budget_sources(2, NO_RECORDER);
+    fs::write(&source, &pair).unwrap();
+    let output = inspect(&[]);
+    assert!(output.status.success());
+    let counts: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(counts["characters"], 0);
+    assert_eq!(counts["controllers"], 0);
+    assert_eq!(fs::read(&source).unwrap(), pair);
+}
+
 #[test]
 fn candidate_check_rejects_schema_and_default_budget_failures_without_writing() {
     let root = TempDir::new().unwrap();

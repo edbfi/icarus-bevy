@@ -1941,7 +1941,7 @@ pub struct StagedRecorderDecision {
     pub reset_rocket_spawn: bool,
 }
 
-struct StagedPlayerRecorders<'a> {
+pub(crate) struct StagedPlayerRecorders<'a> {
     recorders: Option<RecorderArray<'a>>,
     decisions: Vec<StagedRecorderDecision>,
     profile: TagProfile,
@@ -1949,7 +1949,7 @@ struct StagedPlayerRecorders<'a> {
 }
 
 impl<'a> StagedPlayerRecorders<'a> {
-    fn stage(
+    pub(crate) fn stage(
         roots: &[RootTag<'a>],
         profile: TagProfile,
         component_byte_limit: usize,
@@ -1969,29 +1969,48 @@ impl<'a> StagedPlayerRecorders<'a> {
     }
 
     fn characters(&self) -> Result<Vec<SavedPlayerCharacter>> {
+        self.characters_with(|_, character| character)
+    }
+
+    pub(crate) fn characters_with<T>(
+        &self,
+        bind: impl Fn(usize, SavedPlayerCharacter) -> T,
+    ) -> Result<Vec<T>> {
         self.read_class(
             "/Script/Icarus.PlayerStateRecorderComponent",
             read_saved_player_character,
+            bind,
         )
     }
 
     fn controllers(&self) -> Result<Vec<SavedPlayerController>> {
+        self.controllers_with(|_, controller| controller)
+    }
+
+    pub(crate) fn controllers_with<T>(
+        &self,
+        bind: impl Fn(usize, SavedPlayerController) -> T,
+    ) -> Result<Vec<T>> {
         self.read_class(
             "/Script/Icarus.PlayerRecorderComponent",
             read_saved_player_controller,
+            bind,
         )
     }
 
-    fn read_class<T>(
+    fn read_class<T, U>(
         &self,
         class_name: &str,
         read: impl Fn(&Recorder<'_>, TagProfile, usize) -> Result<T>,
-    ) -> Result<Vec<T>> {
+        bind: impl Fn(usize, T) -> U,
+    ) -> Result<Vec<U>> {
         let Some(recorders) = &self.recorders else {
             return Ok(Vec::new());
         };
         let mut values = Vec::new();
-        for (recorder, decision) in recorders.records().iter().zip(&self.decisions) {
+        for (index, (recorder, decision)) in
+            recorders.records().iter().zip(&self.decisions).enumerate()
+        {
             if !decision.retained {
                 continue;
             }
@@ -2000,7 +2019,10 @@ impl<'a> StagedPlayerRecorders<'a> {
                 "invalid saved recorder class string",
             )?;
             if units_eq_ascii(&class, class_name) {
-                values.push(read(recorder, self.profile, self.component_byte_limit)?);
+                values.push(bind(
+                    index,
+                    read(recorder, self.profile, self.component_byte_limit)?,
+                ));
             }
         }
         Ok(values)

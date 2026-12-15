@@ -297,6 +297,16 @@ enum Command {
             conflicts_with_all = ["inner_tags", "recorders", "stage_check", "preserve_check", "typed_check", "expect_prospect_name"]
         )]
         candidate_check: bool,
+        /// Read both retained player lists together. Report only counts,
+        /// without publishing a world or attaching a player.
+        #[arg(
+            long,
+            conflicts_with_all = [
+                "inner_tags", "recorders", "compare_recorders", "stage_check",
+                "expect_prospect_name", "preserve_check", "typed_check", "candidate_check"
+            ]
+        )]
+        player_check: bool,
     },
     /// Seed a NEW native world whose only content is the lossless, value-opaque
     /// preservation of a supplied prospect. Nothing is interpreted or imported;
@@ -378,7 +388,12 @@ pub fn run_cli() -> std::process::ExitCode {
                 .is_some_and(|value| value.starts_with("--private-leave-proof="))
     });
     let mut args = std::env::args_os().skip(1);
-    let entry_preflight_requested = args.next().is_some_and(|command| command == "check-config")
+    let command = args.next();
+    let player_check_requested = command.as_deref() == Some("inspect-save".as_ref())
+        && args.any(|arg| {
+            arg == "--player-check" || arg.as_encoded_bytes().starts_with(b"--player-check=")
+        });
+    let entry_preflight_requested = command.as_deref() == Some("check-config".as_ref())
         && args.any(|arg| {
             arg == "--preflight-entry" || arg.as_encoded_bytes().starts_with(b"--preflight-entry=")
         });
@@ -409,6 +424,13 @@ pub fn run_cli() -> std::process::ExitCode {
                 json!({"event": "fatal", "error": "entry preflight failed", "stage": "arguments"})
             );
             return std::process::ExitCode::FAILURE;
+        }
+        Err(error) if player_check_requested && error.use_stderr() => {
+            eprintln!(
+                "{}",
+                json!({"event": "fatal", "error": "invalid player check arguments"})
+            );
+            return std::process::ExitCode::from(2);
         }
         Err(error) => error.exit(),
     };
@@ -1196,6 +1218,7 @@ fn execute(cli: Cli) -> Result<()> {
             preserve_check,
             typed_check,
             candidate_check,
+            player_check,
         } => {
             // Check the opened handle: a path can change to a FIFO after a
             // regular-file precheck. Normal regular-file symlinks still work.
@@ -1203,6 +1226,29 @@ fn execute(cli: Cli) -> Result<()> {
             let output = if let Some(path) = compare_recorders {
                 let comparison = open_regular_source(&path).context("comparison input")?;
                 serde_json::to_string(&icarus_bevy::prospect::compare_recorders(file, comparison)?)?
+            } else if player_check {
+                // Opaque preservation avoids typing unrelated recorder bodies.
+                use icarus_bevy::{
+                    import_candidate::PreparedPlayerRecords, preservation::PreserveLimits,
+                };
+                let saved = icarus_bevy::prospect::preserve(
+                    file,
+                    PreserveLimits {
+                        component_bytes: 1,
+                        ..PreserveLimits::default()
+                    },
+                )
+                .map_err(|_| anyhow::anyhow!("player source preservation failed"))?;
+                let players = PreparedPlayerRecords::from_preserved(&saved.preserved)
+                    .map_err(|_| anyhow::anyhow!("player preparation failed"))?;
+                json!({
+                    "validation": "player_readback_only",
+                    "controllers": players.controllers().len(),
+                    "characters": players.characters().len(),
+                    "world_imported": false,
+                    "gameplay_ready": false,
+                })
+                .to_string()
             } else if candidate_check {
                 let candidate =
                     icarus_bevy::import_candidate::DecodedImportCandidate::decode(file)?;
