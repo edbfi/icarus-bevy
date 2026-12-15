@@ -305,6 +305,96 @@ fn character_stacks_keep_each_original_item_across_reopen() {
 }
 
 #[test]
+fn linked_stacks_keep_sparse_targets_with_their_own_source_after_reopen() {
+    use icarus_bevy::import_plan::CharacterContainerTarget::{ExplicitNoLink, Omitted};
+    use icarus_bevy::native_inventory::StackId;
+    let recipe = recipe();
+    let bindings = CharacterInventoryBindings {
+        types: item_types(),
+        inventories: &[(2, "bag")],
+        items: &[
+            (&units("Ore"), "ore", SavedQuantity::ItemableStack),
+            (&units("Token"), "token", SavedQuantity::Singleton),
+        ],
+    };
+    let input = |last: &[(i32, i32)]| {
+        link_prospect(
+            2,
+            &[
+                character_with_inventories(CHARACTER, 0, character_inventories(&[])),
+                character(&[
+                    slot(2, "Ore", &[(7, 4), (13, 0)]),
+                    slot(0, "Token", &[]),
+                    slot(1, "Ore", &[(13, -1), (7, 3)]),
+                ]),
+                container_recorder(CONTAINER_MANAGER, Some(i32::MAX), &[Some(9), None]),
+                character(&[slot(0, "Token", last)]),
+            ],
+        )
+    };
+    let bytes = input(&[(13, 9)]);
+    let direct = DecodedImportCandidate::decode(&bytes[..]).unwrap();
+    let reopened = DecodedImportCandidate::from_preserved(reopen_store(&bytes)).unwrap();
+    let original = direct.prepare_players().unwrap();
+    let restored = PreparedPlayerRecords::from_preserved(reopened.preserved()).unwrap();
+    let original_links = direct.prepare_character_container_links().unwrap();
+    let restored_links = reopened.prepare_character_container_links().unwrap();
+    assert!(
+        recipe
+            .prepare_character_stacks(&original, &bindings)
+            .is_err()
+    );
+    for (players, links) in [(&original, &original_links), (&restored, &restored_links)] {
+        let linked = recipe
+            .prepare_linked_character_stacks(players, links, &bindings)
+            .unwrap();
+        let bags = linked.stacks().bags().characters();
+        assert_eq!(bags[0].initial_totals.items[0].count, 7);
+        let manager = links.manager().unwrap();
+        for (bag, slot, id, ordinal) in [(0, 2, 1, 1), (1, 0, 4, 0)] {
+            let stack = bags[bag].inventories[0].slots[slot].as_ref().unwrap();
+            assert_eq!(stack.id.get(), id);
+            assert!(std::ptr::eq(
+                linked.saved_container(stack.id).unwrap(),
+                &manager.containers[ordinal]
+            ));
+            assert!(std::ptr::eq(
+                linked.stacks().saved_item(stack.id).unwrap(),
+                &bags[bag].saved.inventories[0].items[0]
+            ));
+        }
+        for (n, target) in [(2, Omitted), (3, ExplicitNoLink)] {
+            let id = StackId::new(n).unwrap();
+            assert!(linked.container_link(id).unwrap().target == target);
+            assert!(linked.saved_container(id).is_none());
+        }
+        assert!(linked.container_link(StackId::new(5).unwrap()).is_none());
+    }
+    // Same payload and ordinals, but a separately held source.
+    assert_eq!(
+        recipe
+            .prepare_linked_character_stacks(&original, &restored_links, &bindings)
+            .err()
+            .unwrap()
+            .to_string(),
+        "different character inventory sources"
+    );
+
+    // The last target resolves, but an additional association still refuses the batch.
+    let bad = DecodedImportCandidate::decode(&input(&[(13, 9), (0, 0), (1, 0)])[..]).unwrap();
+    let players = bad.prepare_players().unwrap();
+    let links = bad.prepare_character_container_links().unwrap();
+    assert_eq!(
+        recipe
+            .prepare_linked_character_stacks(&players, &links, &bindings)
+            .err()
+            .unwrap()
+            .to_string(),
+        "unresolved character item link"
+    );
+}
+
+#[test]
 fn invalid_last_item_refuses_all_character_stacks() {
     let recipe = recipe();
     let bindings = CharacterInventoryBindings {

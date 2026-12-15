@@ -6,14 +6,17 @@ use anyhow::{Context, Result, bail, ensure};
 use super::{CompiledPlayerInventoryRecipe, handle};
 use crate::{
     experimental::{
-        prospect_info::{SavedItem, saved_struct_array},
+        prospect_info::{SavedInventoryContainer, SavedItem, saved_struct_array},
         recorders::SavedPlayerCharacter,
         restore_rules::DynamicItemPropertyKind,
         tagged::{MAX_HEADER_STRING_UNITS, TagProfile, is_name, read_framed_header},
         typed_value::{TypedTree, Value},
     },
     import_candidate::PreparedPlayerRecords,
-    import_plan::MAX_CATALOG_REFERENCE_UNITS,
+    import_plan::{
+        CharacterContainerLink, CharacterContainerTarget, MAX_CATALOG_REFERENCE_UNITS,
+        PreparedCharacterContainerLinks,
+    },
     native_inventory::{
         Budget, CompiledInventoryContractsV1, InitialInventoryItemV1, InitialInventoryItemsV1,
         InventoryDefinitionV1, InventoryInitialTotalsV1, InventoryLiveOwnersV1, InventoryStateV1,
@@ -150,10 +153,17 @@ pub enum SavedQuantity {
     ItemableStack,
 }
 
+enum ItemState {
+    Plain,
+    Saved,
+    WithContainerLink(CharacterContainerTarget),
+}
+
 impl SavedQuantity {
-    fn count(self, item: &SavedItem, keep_state: bool) -> Result<u32> {
+    fn count(self, item: &SavedItem, state: ItemState) -> Result<u32> {
         use DynamicItemPropertyKind as Kind;
 
+        let keep_state = !matches!(state, ItemState::Plain);
         ensure!(
             item.owner_lookup_id == -1 && item.guid.is_empty() && item.living_slots == 0,
             "unsupported character item state"
@@ -173,10 +183,10 @@ impl SavedQuantity {
             );
         }
         let mut count = None;
-        let mut no_link = false;
+        let mut selector = None;
         for &(index, value) in &item.dynamic {
             // Interpret the low byte (F-1459), retaining the original signed
-            // pair on the item. Only a single literal (13, -1) proves no link.
+            // pair on the item. Container selectors must be literal and unique.
             match Kind::from_saved_index(index).context("unknown character item property")? {
                 Kind::ItemableStack => {
                     ensure!(
@@ -186,9 +196,9 @@ impl SavedQuantity {
                     count = Some(value as u32);
                 }
                 Kind::InventoryContainerLinkedInventoryId
-                    if keep_state && index == 13 && value == -1 && !no_link =>
+                    if keep_state && index == 13 && selector.is_none() =>
                 {
-                    no_link = true
+                    selector = Some(value)
                 }
                 Kind::AssociatedItemInventoryId
                 | Kind::AssociatedItemInventorySlot
@@ -198,6 +208,16 @@ impl SavedQuantity {
                 _ => ensure!(keep_state, "unsupported character item state"),
             }
         }
+        use CharacterContainerTarget::{ExplicitNoLink, Linked, Omitted};
+        let resolved = match state {
+            ItemState::WithContainerLink(Omitted) => selector.is_none(),
+            ItemState::WithContainerLink(ExplicitNoLink) => selector == Some(-1),
+            ItemState::WithContainerLink(Linked {
+                inventory_index, ..
+            }) => selector == Some(inventory_index),
+            ItemState::Plain | ItemState::Saved => matches!(selector, None | Some(-1)),
+        };
+        ensure!(resolved, "unresolved character item link");
         match (self, count) {
             (Self::Singleton, None) => Ok(1),
             (Self::ItemableStack, Some(n)) => Ok(n),
@@ -276,8 +296,40 @@ impl PreparedCharacterStacks<'_> {
     }
 
     pub fn saved_item(&self, id: StackId) -> Option<&SavedItem> {
-        let index = usize::try_from(id.get().checked_sub(1)?).ok()?;
-        self.items.get(index).copied()
+        self.items.get(stack_index(id)?).copied()
+    }
+}
+
+fn stack_index(id: StackId) -> Option<usize> {
+    usize::try_from(id.get().checked_sub(1)?).ok()
+}
+
+/// Stack IDs and saved container references are local to this batch.
+/// Container contents remain saved records, outside the native bag totals.
+pub struct PreparedLinkedCharacterStacks<'a> {
+    stacks: PreparedCharacterStacks<'a>,
+    links: &'a PreparedCharacterContainerLinks<'a>,
+}
+
+impl PreparedLinkedCharacterStacks<'_> {
+    pub fn stacks(&self) -> &PreparedCharacterStacks<'_> {
+        &self.stacks
+    }
+
+    /// Includes omitted selectors and explicit no-link entries.
+    pub fn container_link(&self, id: StackId) -> Option<&CharacterContainerLink> {
+        self.links.items().get(stack_index(id)?)
+    }
+
+    /// Use the saved array ordinal, independent of the sparse inventory index.
+    pub fn saved_container(&self, id: StackId) -> Option<&SavedInventoryContainer> {
+        let CharacterContainerTarget::Linked {
+            container_ordinal, ..
+        } = self.container_link(id)?.target
+        else {
+            return None;
+        };
+        self.links.manager()?.containers.get(container_ordinal)
     }
 }
 
@@ -292,7 +344,9 @@ impl CompiledPlayerInventoryRecipe {
     ) -> Result<PreparedCharacterInventory<'a>> {
         let router = CharacterRouter::new(self, bindings)?;
         let budget = Budget::for_characters(&router.contracts, 0)?;
-        Ok(router.prepare(players, recorder_index, &budget, 1, None)?.0)
+        Ok(router
+            .prepare(players, recorder_index, &budget, 1, None, None)?
+            .0)
     }
 
     /// Keep a separate baseline for every retained recorder and one stack
@@ -302,7 +356,7 @@ impl CompiledPlayerInventoryRecipe {
         players: &'a PreparedPlayerRecords<'_>,
         bindings: &'a CharacterInventoryBindings<'a>,
     ) -> Result<PreparedCharacterInventories<'a>> {
-        self.prepare_batch(players, bindings, None)
+        self.prepare_batch(players, bindings, None, None)
     }
 
     /// Also preserve per-stack properties, named stats and alterations.
@@ -313,8 +367,28 @@ impl CompiledPlayerInventoryRecipe {
         bindings: &'a CharacterInventoryBindings<'a>,
     ) -> Result<PreparedCharacterStacks<'a>> {
         let mut items = Vec::new();
-        let bags = self.prepare_batch(players, bindings, Some(&mut items))?;
+        let bags = self.prepare_batch(players, bindings, Some(&mut items), None)?;
         Ok(PreparedCharacterStacks { bags, items })
+    }
+
+    /// Keep a verified saved C016 target for each linked stack (F-1477).
+    /// Both preparations must borrow the very same preserved section.
+    pub fn prepare_linked_character_stacks<'a>(
+        &'a self,
+        players: &'a PreparedPlayerRecords<'_>,
+        links: &'a PreparedCharacterContainerLinks<'_>,
+        bindings: &'a CharacterInventoryBindings<'a>,
+    ) -> Result<PreparedLinkedCharacterStacks<'a>> {
+        ensure!(
+            std::ptr::eq(players.source(), links.source().preserved()),
+            "different character inventory sources"
+        );
+        let mut items = Vec::new();
+        let bags = self.prepare_batch(players, bindings, Some(&mut items), Some(links.items()))?;
+        Ok(PreparedLinkedCharacterStacks {
+            stacks: PreparedCharacterStacks { bags, items },
+            links,
+        })
     }
 
     fn prepare_batch<'a>(
@@ -322,6 +396,7 @@ impl CompiledPlayerInventoryRecipe {
         players: &'a PreparedPlayerRecords<'_>,
         bindings: &'a CharacterInventoryBindings<'a>,
         mut sources: Option<&mut Vec<&'a SavedItem>>,
+        links: Option<&[CharacterContainerLink]>,
     ) -> Result<PreparedCharacterInventories<'a>> {
         let count = players.characters().len();
         ensure!(count <= MAX_PLAYERS, "character inventory player limit");
@@ -340,15 +415,22 @@ impl CompiledPlayerInventoryRecipe {
                     .context("character inventory stack limit")?;
             }
         }
+        let mut links = links.map(|entries| entries.iter());
         let router = CharacterRouter::new(self, bindings)?;
         let mut characters = Vec::with_capacity(count);
-        let mut storage = size_of::<PreparedCharacterInventories>()
-            + characters.capacity() * size_of::<PreparedCharacterInventory>();
+        let mut storage = characters.capacity() * size_of::<PreparedCharacterInventory>();
         if let Some(items) = &mut sources {
             // At most MAX_INVENTORY_STACKS pointers. The source already
             // owns the property lists and their original UTF-16 strings.
             items.try_reserve_exact(MAX_INVENTORY_STACKS - remaining)?;
-            storage += size_of::<Vec<&SavedItem>>() + items.capacity() * size_of::<&SavedItem>();
+            storage += items.capacity() * size_of::<&SavedItem>();
+            storage += if links.is_some() {
+                size_of::<PreparedLinkedCharacterStacks>()
+            } else {
+                size_of::<PreparedCharacterStacks>()
+            };
+        } else {
+            storage += size_of::<PreparedCharacterInventories>();
         }
         let mut budget = Budget::for_characters(&router.contracts, storage)?;
         let mut next_stack_id = 1;
@@ -359,11 +441,16 @@ impl CompiledPlayerInventoryRecipe {
                 &budget,
                 next_stack_id,
                 sources.as_deref_mut(),
+                links.as_mut(),
             )?;
             budget.retain(&bag.inventories, &bag.initial_totals)?;
             next_stack_id = next;
             characters.push(bag);
         }
+        ensure!(
+            links.is_none_or(|it| it.len() == 0),
+            "extra character container link"
+        );
         Ok(PreparedCharacterInventories {
             source: players.source(),
             bindings,
@@ -444,6 +531,7 @@ impl<'a, 'b> CharacterRouter<'a, 'b> {
         budget: &Budget,
         start: u64,
         sources: Option<&mut Vec<&'a SavedItem>>,
+        mut links: Option<&mut std::slice::Iter<'_, CharacterContainerLink>>,
     ) -> Result<(PreparedCharacterInventory<'a>, u64)> {
         let saved = players.inventory_character(recorder_index, self.types)?;
         // Reuse one private owner. Each call routes into a fresh empty bag.
@@ -452,7 +540,7 @@ impl<'a, 'b> CharacterRouter<'a, 'b> {
         let mut routing = budget.with_items(count)?;
         let mut items = Vec::with_capacity(count);
         let mut seen = BTreeSet::new();
-        for inventory in &saved.inventories {
+        for (inventory_ordinal, inventory) in saved.inventories.iter().enumerate() {
             let definition = self
                 .inventories
                 .get(&inventory.id)
@@ -462,7 +550,23 @@ impl<'a, 'b> CharacterRouter<'a, 'b> {
                 inventory.items.len() <= usize::from(definition.initial_slots),
                 "character inventory exceeds initial capacity"
             );
-            for item in &inventory.items {
+            for (slot_ordinal, item) in inventory.items.iter().enumerate() {
+                let state = if let Some(entries) = &mut links {
+                    let entry = entries.next().context("missing character container link")?;
+                    ensure!(
+                        (
+                            entry.recorder_index,
+                            entry.inventory_ordinal,
+                            entry.slot_ordinal
+                        ) == (recorder_index, inventory_ordinal, slot_ordinal),
+                        "character container link order mismatch"
+                    );
+                    ItemState::WithContainerLink(entry.target)
+                } else if sources.is_some() {
+                    ItemState::Saved
+                } else {
+                    ItemState::Plain
+                };
                 let &(key, quantity) = self
                     .rows
                     .get(item.row_name.as_slice())
@@ -478,7 +582,7 @@ impl<'a, 'b> CharacterRouter<'a, 'b> {
                     inventory: definition.key.clone(),
                     requested_slot: slot,
                     item: key.to_owned(),
-                    count: quantity.count(item, sources.is_some())?,
+                    count: quantity.count(item, state)?,
                 });
             }
         }
