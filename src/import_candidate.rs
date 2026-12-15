@@ -579,6 +579,7 @@ pub struct PreparedPlayerRecords<'a> {
     controllers: Vec<(usize, SavedPlayerController)>,
     controller_assignments: Vec<(usize, SavedControllerAssignments)>,
     characters: Vec<(usize, SavedPlayerCharacter)>,
+    inventory_shapes: Vec<Option<crate::native_player_inventory::InventoryShape>>,
 }
 
 // Borrow the original UTF-16 spelling. Hash the same ASCII-only fold as
@@ -639,12 +640,24 @@ impl<'a> PreparedPlayerRecords<'a> {
             .into_iter()
             .map(|(index, identity, links)| ((index, identity), (index, links)))
             .unzip();
+        // Check the original headers before discarding each tree. General
+        // readback remains available even when native slot conversion cannot run.
+        let (characters, inventory_shapes) = staged
+            .characters_with(|index, character, tree| {
+                (
+                    (index, character),
+                    crate::native_player_inventory::inventory_shape(tree).ok(),
+                )
+            })?
+            .into_iter()
+            .unzip();
         Ok(Self {
             source,
             dropped: staged.dropped_players()?,
             controllers,
             controller_assignments,
-            characters: staged.characters_with(|index, character| (index, character))?,
+            characters,
+            inventory_shapes,
         })
     }
 
@@ -664,6 +677,23 @@ impl<'a> PreparedPlayerRecords<'a> {
 
     pub fn characters(&self) -> &[(usize, SavedPlayerCharacter)] {
         &self.characters
+    }
+
+    pub(crate) fn inventory_character(
+        &self,
+        index: usize,
+        types: &crate::native_player_inventory::CharacterInventoryTypes<&str>,
+    ) -> Result<&SavedPlayerCharacter> {
+        let position = self
+            .characters
+            .binary_search_by_key(&index, |c| c.0)
+            .ok()
+            .context("expected a retained character")?;
+        self.inventory_shapes[position]
+            .as_ref()
+            .context("unsupported character inventory fields")?
+            .check(types)?;
+        Ok(&self.characters[position].1)
     }
 
     /// Source indices of C025 controllers excluded by staging, in save order.

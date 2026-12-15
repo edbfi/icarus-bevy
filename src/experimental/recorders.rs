@@ -32,7 +32,7 @@ use super::tagged::{
     MAX_HEADER_STRING_UNITS, MAX_INPUT_BYTES, MAX_ROOT_TAGS, ParsedRecord, PropertyRecord, RootTag,
     TagKind, TagProfile, is_name, read_record, read_root,
 };
-use super::typed_value::TypedComponent;
+use super::typed_value::{TypedComponent, TypedTree};
 
 pub const MAX_RECORDERS: usize = 16_384;
 pub const MAX_RECORDER_FIELDS: usize = 65_536;
@@ -1901,7 +1901,7 @@ fn read_saved_player_character(
     recorder: &Recorder<'_>,
     profile: TagProfile,
     component_byte_limit: usize,
-) -> Result<SavedPlayerCharacter> {
+) -> Result<(SavedPlayerCharacter, TypedTree)> {
     let component =
         read_base_component_with_limit(recorder.binary_data, profile, component_byte_limit)
             .context("invalid saved player character component")?;
@@ -1940,14 +1940,15 @@ fn read_saved_player_character(
     .context("invalid saved player character tree")?;
     let (typed, _) = TypedComponent::from_component(&tree)?;
     let (inventories, modifiers) = saved_actor_state(&typed.tree)?;
-    Ok(SavedPlayerCharacter {
+    let character = SavedPlayerCharacter {
         player_id,
         chr_slot,
         icarus_uid,
         state,
         inventories,
         modifiers,
-    })
+    };
+    Ok((character, typed.tree))
 }
 
 /// The first saved character whose `PlayerCharacterID` matches, as the
@@ -2043,14 +2044,18 @@ impl<'a> StagedPlayerRecorders<'a> {
     }
 
     fn characters(&self) -> Result<Vec<SavedPlayerCharacter>> {
-        self.characters_with(|_, character| character)
+        self.characters_with(|_, character, _| character)
     }
 
     pub(crate) fn characters_with<T>(
         &self,
-        bind: impl Fn(usize, SavedPlayerCharacter) -> T,
+        bind: impl Fn(usize, SavedPlayerCharacter, &TypedTree) -> T,
     ) -> Result<Vec<T>> {
-        self.read_class(CHARACTER_RECORDER, read_saved_player_character, bind)
+        self.read_class(
+            CHARACTER_RECORDER,
+            read_saved_player_character,
+            |index, (character, tree)| bind(index, character, &tree),
+        )
     }
 
     fn controllers(&self) -> Result<Vec<SavedPlayerController>> {
