@@ -268,7 +268,9 @@ use super::handshake_lab::{
     CookieAuthority, HANDSHAKE_BYTES, HandshakeReply, PACKETS_PER_UPDATE, bind_loopback,
     lab_seconds,
 };
-use super::inventory_restore::{InventoryRestore, InventoryRestoreTables, restore_inventories};
+use super::inventory_restore::{
+    InventoryRestore, InventoryRestoreTables, restore_inventory_update,
+};
 use super::inventory_weight::DEFAULT_CDO_CURRENT_WEIGHT;
 use super::manager_open::{
     ManagerOpenPlan, ManagerSlot, compose_manager_open, compose_player_history_update,
@@ -6337,11 +6339,7 @@ impl PeerLab {
             if let Some(tables) = &self.inventory_restore {
                 // Any failure, gap or error, leaves the inventories out of an
                 // update that still restores the rest of the pawn.
-                match restore_inventories(
-                    &content.inventories,
-                    &self.returning_characters[index].inventories,
-                    tables,
-                ) {
+                match restore_inventory_update(&content.inventories, &saved.inventories, tables) {
                     Ok(Ok(restored)) => inventories = restored,
                     Ok(Err(_)) | Err(_) => inventory_gap = true,
                 }

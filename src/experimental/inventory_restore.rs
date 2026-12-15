@@ -151,7 +151,8 @@ pub enum InventoryRestoreGap {
     /// An item no slot accepts after slot growth: the original bounces or
     /// drops it, which this module does not model.
     Unplaced,
-    /// The pawn's inventories do not match the tables.
+    /// The open inventories disagree with the tables, or a returning pawn
+    /// update cannot resolve a saved stack's inventory or item row.
     InventoryMismatch,
 }
 
@@ -453,12 +454,31 @@ fn target_slots(
 }
 
 /// Restore `saved` onto the pawn's `current` inventories (as opened).
+/// The standalone model skips unmatched inventory IDs and item rows.
 /// Returns the inventories that change, in pawn order, or the gap that
 /// stops the restore.
 pub fn restore_inventories(
     current: &[PawnInventory],
     saved: &[SavedActorInventory],
     tables: &InventoryRestoreTables,
+) -> Result<std::result::Result<Vec<InventoryRestore>, InventoryRestoreGap>> {
+    restore(current, saved, tables, false)
+}
+
+/// A partial inventory delta cannot establish the pawn's derived stats.
+pub(super) fn restore_inventory_update(
+    current: &[PawnInventory],
+    saved: &[SavedActorInventory],
+    tables: &InventoryRestoreTables,
+) -> Result<std::result::Result<Vec<InventoryRestore>, InventoryRestoreGap>> {
+    restore(current, saved, tables, true)
+}
+
+fn restore(
+    current: &[PawnInventory],
+    saved: &[SavedActorInventory],
+    tables: &InventoryRestoreTables,
+    require_all_items: bool,
 ) -> Result<std::result::Result<Vec<InventoryRestore>, InventoryRestoreGap>> {
     if current.len() != tables.inventories.len() {
         return Ok(Err(InventoryRestoreGap::InventoryMismatch));
@@ -479,11 +499,17 @@ pub fn restore_inventories(
             .iter()
             .position(|info| info.inventory_id == inventory.id)
         else {
+            if require_all_items && !inventory.items.is_empty() {
+                return Ok(Err(InventoryRestoreGap::InventoryMismatch));
+            }
             continue;
         };
         for saved_item in &inventory.items {
             let item = match restore_item(tables, saved_item)? {
                 Ok(Some(item)) => item,
+                Ok(None) if require_all_items => {
+                    return Ok(Err(InventoryRestoreGap::InventoryMismatch));
+                }
                 Ok(None) => continue,
                 Err(gap) => return Ok(Err(gap)),
             };

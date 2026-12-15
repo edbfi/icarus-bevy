@@ -8371,6 +8371,9 @@ fn returning_stat_coverage_preserves_independent_fields_without_guessing_bounds(
         ("missing-stat-model", true, false, None),
         ("missing-inventory-model", true, false, None),
         ("inventory-gap", true, false, None),
+        ("unmatched-inventory", true, false, None),
+        ("unmatched-empty", false, true, Some(350)),
+        ("unmatched-item", true, false, None),
         ("missing-inventory-empty", true, false, None),
         ("empty-inventory", false, false, None),
         ("opening-items", false, true, Some(300)),
@@ -8506,6 +8509,20 @@ fn returning_stat_coverage_preserves_independent_fields_without_guessing_bounds(
                     ..Default::default()
                 }],
             }];
+            // The pawn opens Hands and Equipment. ID 0 exists only in the table.
+            if matches!(case, "unmatched-inventory" | "unmatched-empty") {
+                let mut extra = characters[0].inventories[0].clone();
+                extra.id = 0;
+                if case == "unmatched-empty" {
+                    extra.items.clear();
+                }
+                characters[0].inventories.push(extra);
+            } else if case == "unmatched-item" {
+                characters[0].inventories[0].items.push(SavedItem {
+                    row_name: units("Missing"),
+                    ..Default::default()
+                });
+            }
             let modifier = |name: &str, remaining| SavedModifierState {
                 row_name: units(name),
                 time_remaining: remaining,
@@ -8546,6 +8563,11 @@ fn returning_stat_coverage_preserves_independent_fields_without_guessing_bounds(
         });
         let stats = app.world().resource::<PeerLab>().stats();
         assert_eq!(stats.returning_pawn_updates_sent, 1, "{case}");
+        if case.starts_with("unmatched-") {
+            assert_eq!(stats.returning_inventory_gaps, u64::from(gap), "{case}");
+            assert_eq!(stats.returning_inventories_sent, u64::from(!gap), "{case}");
+            assert_eq!(stats.returning_modifiers_sent, 1, "{case}");
+        }
         assert_eq!(stats.returning_stat_gaps, u64::from(gap), "{case}");
         assert_eq!(stats.returning_stats_sent, u64::from(stats_sent), "{case}");
         assert_eq!(stats.returning_pawn_update_errors, 0, "{case}");
