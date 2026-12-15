@@ -720,10 +720,22 @@ payload in memory without typing unrelated recorders. It reports only counts
 and readiness flags. Failure in either list returns no player data and the
 command writes no files. The counts include repeated identities.
 
+`roster.identities` counts distinct pairs of saved player ID and signed
+slot. As in native restore, the slot must match exactly. Only ASCII
+letters in the UTF-16 ID ignore case (historical comparison in F-663,
+player lookup carried from 3.0.32 in F-949).
+`controller_only` and `character_only` count identities missing the other
+record type. `multiple_controllers` and `multiple_characters` count
+identities with repeats, including those with only one record type.
+`PreparedPlayerRecords::roster` groups borrowed records by first appearance
+and keeps all original indices. No record takes precedence. The counts
+establish neither account ownership nor permission to restore a player.
+
 `DecodedImportCandidate::prepare_players` keeps each list in saved order
 with its original recorder indices and a reference to the preserved section.
 `PreparedPlayerRecords::from_preserved` repeats the same bounded read after
 reopen. Unknown fields stay in the section. Preparation uses additional
-memory outside the candidate decode allowance. It neither pairs players
-nor verifies account ownership, gameplay mappings or import readiness.
+memory outside the candidate decode allowance. It leaves individual
+controllers and characters unpaired. Gameplay mappings and import
+readiness remain unverified.
 Existing startup and native player checkpoint behavior are unchanged.
