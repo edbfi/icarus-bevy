@@ -3187,9 +3187,17 @@ fn malformed_controller_assignment_refuses_preparation_but_keeps_history_identit
             &[int_tag("PlayerRecorderVersion", 1), link],
         )
     };
-    for bad in [
-        tag("AssignedDropshipUID", "UInt32Property", &[0], &[0; 4]),
-        tag("AssignedDropshipUID", "IntProperty", &[0], &[1, 2]),
+    for (bad, expected, field) in [
+        (
+            tag("AssignedDropshipUID", "UInt32Property", &[0], &[0; 4]),
+            json!({"blocker":"unexpected_controller_field_types","fields":1}),
+            "controller.dropship",
+        ),
+        (
+            tag("AssignedDropshipUID", "IntProperty", &[0], &[1, 2]),
+            json!({"blocker":"uninterpreted_values","leaves":1}),
+            "recorder.value",
+        ),
     ] {
         let records = [
             controller(int_tag("AssignedDropshipUID", 11)),
@@ -3201,7 +3209,64 @@ fn malformed_controller_assignment_refuses_preparation_but_keeps_history_identit
             icarus_bevy::prospect::saved_players_from_payload(candidate.payload()).unwrap();
         assert_eq!(history.controllers.unwrap().len(), 2);
         assert!(candidate.prepare_players().is_err());
+        let report = plan_decoded_import(&candidate, &ContentCatalog::empty()).unwrap();
+        assert_eq!(json!(report.blockers), json!([expected]));
+        let [issue] = report.issues.issues.as_slice() else {
+            panic!("expected one assignment issue");
+        };
+        assert_eq!((issue.recorder_index, issue.field), (Some(1), field));
     }
+}
+
+#[test]
+fn controller_assignments_are_checked_only_on_retained_top_level_fields() {
+    let controller = |version, links: Vec<Vec<u8>>| {
+        let mut fields = vec![int_tag("PlayerRecorderVersion", version)];
+        fields.extend(links);
+        recorder_fields("/Script/Icarus.PlayerRecorderComponent", &fields)
+    };
+    let wrong = || name_field("AssignedDropshipSpawnUID", ROW);
+    let records = [
+        controller(0, vec![wrong()]),
+        controller(
+            1,
+            vec![
+                int_tag("AssignedDropshipSpawnUID", -2),
+                int_tag("AssignedGravestoneUID", 0),
+                tag("assignedDropshipUID", "UInt32Property", &[0], &[0; 4]),
+                struct_tag(
+                    "Other",
+                    "PlayerCharacterID",
+                    &struct_element(&[tag("AssignedDropshipUID", "UInt32Property", &[0], &[0; 4])]),
+                ),
+            ],
+        ),
+        controller(
+            1,
+            vec![
+                wrong(),
+                tag("AssignedGravestoneUID", "StrProperty", &[0], &fstring(PATH)),
+                struct_tag("AssignedDropshipUID", "OtherLayout", &[1, 2]),
+            ],
+        ),
+    ];
+    let bytes = envelope_with_prospect_info(2, &records, &end(), None, None);
+    let report = plan_import(bytes.as_slice(), &ContentCatalog::empty()).unwrap();
+    assert_eq!(
+        json!(report.blockers),
+        json!([
+            {"blocker":"uninterpreted_values","leaves":1},
+            {"blocker":"unexpected_controller_field_types","fields":3}
+        ])
+    );
+    assert_eq!(report.content.unmapped_references, 0);
+    let issues = &report.issues.issues;
+    assert_eq!(issues[0].field, "recorder.value");
+    assert_eq!(issues[1].field, "controller.dropship_spawn");
+    assert_eq!(issues[2].field, "controller.gravestone");
+    assert_eq!(issues[3].field, "controller.dropship");
+    assert!(issues[1..4].iter().all(|i| i.recorder_index == Some(2)
+        && i.category == ImportIssueCategory::UnexpectedControllerFieldType));
 }
 
 #[test]
