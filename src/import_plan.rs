@@ -37,7 +37,7 @@ use crate::import_candidate::DecodedImportCandidate;
 use crate::native_world::CompiledNativeCatalog;
 use crate::network::{
     INVENTORY_ID_TABLE, MAX_STARTING_SLOTS, PROSPECT_LIST_TABLE, RUNTIME_ROW_TABLES,
-    installed_row_catalog,
+    check_container_item, installed_row_catalog,
 };
 use crate::prospect::EnvelopeInspection;
 
@@ -497,6 +497,8 @@ pub enum ImportBlocker {
     UnexpectedContainerFieldTypes { fields: usize },
     /// Managers with a repeated or impossible item slot within a container.
     InvalidContainerItemLocations { recorders: usize },
+    /// Managers with decoded item state the native container mapping cannot send.
+    UnsupportedContainerItems { recorders: usize },
     /// Retained quest actors without a unique positive integer GUID.
     InvalidQuestActorGuids { recorders: usize },
     /// Retained C019 recorders with state that decoding or stitching rejects.
@@ -544,6 +546,7 @@ pub enum ImportIssueCategory {
     InvalidCharacterInventoryId,
     UnexpectedContainerFieldType,
     InvalidContainerItemLocation,
+    UnsupportedContainerItem,
     InvalidQuestActorGuid,
     InvalidQuestActorState,
     InvalidQuestLink,
@@ -904,8 +907,7 @@ pub fn plan_decoded_import(
     let mut unexpected_character_types = 0;
     let mut invalid_character_guids = 0;
     let mut invalid_inventory_ids = 0;
-    let mut unexpected_container_types = 0;
-    let mut invalid_item_locations = 0;
+    let mut container_failures = ContainerFailures::default();
     let mut unexpected_class_variable_types = 0;
     let map = staged_import.prospect_map_name.clone();
     let bindings = catalog
@@ -1062,9 +1064,7 @@ pub fn plan_decoded_import(
         }
 
         if is_container_manager {
-            let (types, bad_locations) = container_fields(&typed.tree, &mut issues, recorder_index);
-            unexpected_container_types += types;
-            invalid_item_locations += usize::from(bad_locations);
+            container_failures.check(&typed.tree, &mut issues, recorder_index);
             if let Some(topology) = ContainerTopology::from_tree(&typed.tree) {
                 // The recorder cap (16,384) and i32 list lengths bound both totals.
                 let (occupied, empty) = topology.counts();
@@ -1303,16 +1303,22 @@ pub fn plan_decoded_import(
                 recorders: invalid_inventory_ids,
             });
     }
-    if unexpected_container_types > 0 {
+    if container_failures.unreadable_fields > 0 {
         plan.blockers
             .push(ImportBlocker::UnexpectedContainerFieldTypes {
-                fields: unexpected_container_types,
+                fields: container_failures.unreadable_fields,
             });
     }
-    if invalid_item_locations > 0 {
+    if container_failures.invalid_locations > 0 {
         plan.blockers
             .push(ImportBlocker::InvalidContainerItemLocations {
-                recorders: invalid_item_locations,
+                recorders: container_failures.invalid_locations,
+            });
+    }
+    if container_failures.unsupported_items > 0 {
+        plan.blockers
+            .push(ImportBlocker::UnsupportedContainerItems {
+                recorders: container_failures.unsupported_items,
             });
     }
     if !invalid_quests.is_empty() {
@@ -1654,59 +1660,81 @@ fn readable<T>(entries: Result<impl Iterator<Item = Result<T>>>) -> bool {
     entries.is_ok_and(|mut entries| entries.all(|entry| entry.is_ok()))
 }
 
-/// Count unreadable fields and report whether this manager has impossible item locations.
-fn container_fields(tree: &TypedTree, issues: &mut IssueCollector, index: usize) -> (usize, bool) {
-    let Ok(containers) = saved_inventory_containers(tree) else {
-        // Position planning already reports an invalid array header.
-        return (0, false);
-    };
-    let mut invalid = 0;
-    let mut reject = |field| {
-        invalid += 1;
-        issues.push(
-            Some(index),
-            field,
-            ImportIssueCategory::UnexpectedContainerFieldType,
-        );
-    };
-    if containers
-        .iter()
-        .any(|tree| saved_container_wants_tick(tree).is_err())
-    {
-        reject("container.wants_tick");
-    }
-    let mut unreadable = false;
-    let mut bad_locations = false;
-    for container in containers {
-        let Ok(items) = saved_container_items(container) else {
-            unreadable = true;
-            continue;
+#[derive(Default)]
+struct ContainerFailures {
+    unreadable_fields: usize,
+    invalid_locations: usize,
+    unsupported_items: usize,
+}
+
+impl ContainerFailures {
+    fn check(&mut self, tree: &TypedTree, issues: &mut IssueCollector, index: usize) {
+        let Ok(containers) = saved_inventory_containers(tree) else {
+            // Position planning already reports an invalid array header.
+            return;
         };
-        // container_inventories needs a vacant starting slot. Row identities
-        // alone cannot establish the smaller capacity of a particular inventory.
-        let mut occupied = BTreeSet::new();
-        for item in items {
-            let Ok(item) = item else {
+        let mut unreadable_tick = false;
+        let mut unreadable = false;
+        let mut bad_locations = false;
+        let mut unsupported = false;
+        for container in containers {
+            let tick = saved_container_wants_tick(container);
+            unreadable_tick |= tick.is_err();
+            // An unreadable flag already blocks import. Only apply tick-specific
+            // restrictions when the saved flag is known to be true.
+            let wants_tick = tick.unwrap_or(false);
+            let Ok(items) = saved_container_items(container) else {
                 unreadable = true;
                 continue;
             };
-            if !(0..MAX_STARTING_SLOTS).contains(&item.location) || !occupied.insert(item.location)
-            {
-                bad_locations = true;
+            // container_inventories needs a vacant starting slot. Row identities
+            // alone cannot establish the smaller capacity of a particular inventory.
+            let mut occupied = BTreeSet::new();
+            for item in items {
+                let Ok(item) = item else {
+                    unreadable = true;
+                    continue;
+                };
+                if !(0..MAX_STARTING_SLOTS).contains(&item.location)
+                    || !occupied.insert(item.location)
+                {
+                    bad_locations = true;
+                }
+                if !unsupported && check_container_item(&item, wants_tick).is_err() {
+                    unsupported = true;
+                }
             }
         }
+        for (failed, field) in [
+            (unreadable_tick, "container.wants_tick"),
+            (unreadable, "container.items"),
+        ] {
+            if failed {
+                self.unreadable_fields += 1;
+                issues.push(
+                    Some(index),
+                    field,
+                    ImportIssueCategory::UnexpectedContainerFieldType,
+                );
+            }
+        }
+        if bad_locations {
+            self.invalid_locations += 1;
+            issues.push(
+                Some(index),
+                "container.item_locations",
+                ImportIssueCategory::InvalidContainerItemLocation,
+            );
+        }
+        if unsupported {
+            self.unsupported_items += 1;
+            issues.push(
+                Some(index),
+                "container.item_state",
+                ImportIssueCategory::UnsupportedContainerItem,
+            );
+        }
     }
-    if unreadable {
-        reject("container.items");
-    }
-    if bad_locations {
-        issues.push(
-            Some(index),
-            "container.item_locations",
-            ImportIssueCategory::InvalidContainerItemLocation,
-        );
-    }
-    (invalid, bad_locations)
 }
 
 /// Count unreadable character fields and flag impossible inventory IDs.

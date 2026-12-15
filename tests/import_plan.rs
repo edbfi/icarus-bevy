@@ -682,7 +682,11 @@ fn container_state_fields_must_be_readable_before_import() {
             "InventorySlotDynamicData",
             &[struct_element(&[int_tag("Index", 7), value])],
         );
-        let slot = struct_element(&[name_field("ItemStaticData", "Tool"), dynamic]);
+        let slot = struct_element(&[
+            name_field("ItemStaticData", "Tool"),
+            int_tag("ItemOwnerLookupId", -1),
+            dynamic,
+        ]);
         let inventory = struct_tag(
             "InventorySaveData",
             "InventorySaveData",
@@ -1096,13 +1100,101 @@ fn container_inventory(slots: &[Vec<u8>]) -> Vec<u8> {
 }
 
 #[test]
+fn container_items_must_fit_the_native_mapping() {
+    let catalog =
+        ContentCatalog::parse(&format!("{BAG_CATALOG}D_ItemsStatic = ['Tool']\n")).unwrap();
+    let plan = |tick: bool, slots: &[Vec<u8>]| {
+        let container = struct_element(&[
+            bag_info(),
+            tag(
+                "bInventoryWantsTick",
+                "BoolProperty",
+                &[u8::from(tick), 0],
+                &[],
+            ),
+            container_inventory(slots),
+        ]);
+        let manager = recorder_fields(
+            CONTAINER_MANAGER,
+            &[
+                inventory_count(1),
+                saved_inventory_containers(CONTAINER_DATA, &[container]),
+            ],
+        );
+        let source = envelope(2, &[recorder_fields(NO_RECORDER, &[]), manager]);
+        plan_import(source.as_slice(), &catalog).unwrap()
+    };
+    let item = || name_field("ItemStaticData", "Tool");
+    let unowned = |field| struct_element(&[item(), int_tag("ItemOwnerLookupId", -1), field]);
+    let dynamic = |index, value| {
+        struct_array(
+            "DynamicData",
+            "InventorySlotDynamicData",
+            &[struct_element(&[
+                int_tag("Index", index),
+                int_tag("Value", value),
+            ])],
+        )
+    };
+    let stat = |index| {
+        struct_array(
+            "AdditionalStats",
+            "InventorySlotStatData",
+            &[struct_element(&[int_tag("Index", index)])],
+        )
+    };
+    assert!(plan(false, &[unowned(dynamic(15, -1))]).importable);
+    assert!(plan(false, &[unowned(stat(-1))]).importable);
+    assert!(plan(false, &[unowned(dynamic(13, 0))]).importable);
+    assert!(plan(true, &[unowned(dynamic(13, -1))]).importable);
+    for (tick, slot) in [
+        (false, struct_element(&[item()])), // Omitted owner defaults to zero.
+        (
+            false,
+            unowned(tag("ItemGuid", "StrProperty", &[0], &fstring("Guid"))),
+        ),
+        (
+            false,
+            unowned(struct_array(
+                "Alterations",
+                "InventorySlotAlterationData",
+                &[end()],
+            )),
+        ),
+        (
+            false,
+            unowned(struct_array(
+                "LivingItemSlots",
+                "InventorySlotSaveData",
+                &[end()],
+            )),
+        ),
+        (false, unowned(dynamic(-1, 0))),
+        (false, unowned(dynamic(16, 0))),
+        (false, unowned(stat(0))),
+        (true, unowned(stat(-1))),
+        (true, unowned(dynamic(13, 0))),
+    ] {
+        let report = plan(tick, &[slot]);
+        assert_eq!(
+            report.blockers,
+            [ImportBlocker::UnsupportedContainerItems { recorders: 1 }]
+        );
+        let issue = &report.issues.issues[0];
+        assert_eq!(issue.recorder_index, Some(1));
+        assert_eq!(issue.field, "container.item_state");
+    }
+}
+
+#[test]
 fn container_slot_locations_must_be_distinct_and_within_native_bounds() {
     let catalog =
         ContentCatalog::parse(&format!("{BAG_CATALOG}D_ItemsStatic = ['Tool']\n")).unwrap();
     let plan = |second: i32| {
         let item = || name_field("ItemStaticData", "Tool");
-        let first = struct_element(&[item()]); // Omitted Location defaults to zero.
-        let other = struct_element(&[item(), int_tag("Location", second)]);
+        let owner = || int_tag("ItemOwnerLookupId", -1);
+        let first = struct_element(&[item(), owner()]); // Omitted Location defaults to zero.
+        let other = struct_element(&[item(), owner(), int_tag("Location", second)]);
         let containers = [
             struct_element(&[bag_info(), container_inventory(&[first.clone(), other])]),
             struct_element(&[
@@ -1285,7 +1377,8 @@ fn slot_item_rows_reconcile_spelling_per_reader() {
     };
     // An empty list has no saved items. A slot carrying state needs an identity.
     assert!(plan(&[]).importable);
-    let missing = plan(&[struct_element(&[dynamic_link(0)])]);
+    let owner = || int_tag("ItemOwnerLookupId", -1);
+    let missing = plan(&[struct_element(&[dynamic_link(0), owner()])]);
     assert!(!missing.importable);
     assert_eq!(
         missing.blockers,
@@ -1305,7 +1398,7 @@ fn slot_item_rows_reconcile_spelling_per_reader() {
     }
 
     let item = name_field("ItemStaticData", "Food");
-    let report = plan(&[struct_element(std::slice::from_ref(&item))]);
+    let report = plan(&[struct_element(&[item.clone(), owner()])]);
     assert_eq!(report.content.unmapped_references, 1);
     assert!(
         report
@@ -1407,7 +1500,10 @@ fn container_info_rows_require_exact_byte_indices_in_the_inventory_table() {
     }
     assert!(plan(&[info("Bag255")], &catalog).importable);
     // A saved container occupies a position even if it has no items.
-    let item = struct_element(&[name_field("ItemStaticData", "Tool")]);
+    let item = struct_element(&[
+        name_field("ItemStaticData", "Tool"),
+        int_tag("ItemOwnerLookupId", -1),
+    ]);
     for (fields, names) in [(vec![], 0), (vec![container_inventory(&[item])], 1)] {
         let report = plan(&fields, &catalog);
         assert_eq!(
@@ -3909,6 +4005,7 @@ fn cosmetic_item_rows_use_the_first_ascii_match_and_reject_the_native_sentinel()
         let slots = [(0, "LastAuthoredItem"), (1, "SentinelAuthoredItem")].map(|(slot, name)| {
             struct_element(&[
                 int_tag("Location", slot),
+                int_tag("ItemOwnerLookupId", -1),
                 name_field("ItemStaticData", name),
             ])
         });

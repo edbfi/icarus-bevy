@@ -508,6 +508,15 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   Look for `container.item_locations` once per affected manager under
   `invalid_container_item_locations`. Character inventories can queue items
   for automatic placement, so this check applies only to containers.
+  Native C016 mapping skips the whole manager if it cannot represent
+  one item. The planner reports `container.item_state` once per affected
+  manager under `unsupported_container_items`. Each item needs
+  `ItemOwnerLookupId` set to −1 (omission reads as zero), an empty or
+  absent GUID and no alterations or living slots. Dynamic property indices
+  must be 0 through 15. Stat indices must be −1 and stat names must fit
+  native archive text. When `bInventoryWantsTick` is true the item row
+  name must also be valid UTF-16, stats must be empty and property 13
+  cannot point to another inventory (a nonnegative value).
   Row identities alone cannot establish a particular inventory's capacity.
   Actual placement, item effects and full restoration remain open.
   Cosmetic armour overrides require `ArrayProperty<NameProperty>`. The

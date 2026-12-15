@@ -356,11 +356,7 @@ fn item_matches_any_tag(
     Ok(false)
 }
 
-fn ticked_item_weight_input(
-    tables: &mut DataTables,
-    item: &SavedItem,
-    weighable_tags: &[String],
-) -> Result<ItemWeightInput> {
+fn ticked_item_name(item: &SavedItem) -> Result<String> {
     ensure!(
         item.stats.is_empty(),
         "a ticked container item carries custom stats"
@@ -371,7 +367,15 @@ fn ticked_item_weight_input(
         }),
         "a ticked container item carries a nested inventory"
     );
-    let item_name = String::from_utf16(&item.row_name).context("saved item row name")?;
+    String::from_utf16(&item.row_name).context("saved item row name")
+}
+
+fn ticked_item_weight_input(
+    tables: &mut DataTables,
+    item: &SavedItem,
+    weighable_tags: &[String],
+) -> Result<ItemWeightInput> {
+    let item_name = ticked_item_name(item)?;
     let static_row = tables
         .row(ITEMS_STATIC_TABLE, &item_name)?
         .with_context(|| format!("{ITEMS_STATIC_TABLE} lacks a saved item"))?;
@@ -981,6 +985,44 @@ fn info_inventory(tables: &mut DataTables, name: &[u16]) -> Result<PawnInventory
     })
 }
 
+fn check_container_item_fields(item: &SavedItem) -> Result<()> {
+    ensure!(
+        item.guid.is_empty()
+            && item.owner_lookup_id == -1
+            && item.alterations.is_empty()
+            && item.living_slots == 0,
+        "a saved item carries fields the native server does not send yet"
+    );
+    Ok(())
+}
+
+fn container_property(property: i32) -> Result<u32> {
+    u32::try_from(property)
+        .ok()
+        .filter(|property| i64::from(*property) <= DYNAMIC_ITEM_PROPERTIES_MAX_VALUE)
+        .context("a saved dynamic item property is out of range")
+}
+
+fn container_stat(index: i32, name: &[u16]) -> Result<ArchiveText> {
+    ensure!(index == -1, "a saved item stat is indexed, not named");
+    ArchiveText::new(name)
+}
+
+/// Check the C016 item fields that can prevent mapping without consulting tables.
+pub(crate) fn check_container_item(item: &SavedItem, wants_tick: bool) -> Result<()> {
+    check_container_item_fields(item)?;
+    for &(property, _) in &item.dynamic {
+        container_property(property)?;
+    }
+    for (index, name, _) in &item.stats {
+        container_stat(*index, name)?;
+    }
+    if wants_tick {
+        ticked_item_name(item)?;
+    }
+    Ok(())
+}
+
 /// A saved container manager's inventories (`C016`, F-866, F-933), in list
 /// order: each one's [`info_inventory`] with its saved items in their slots,
 /// each item's `D_ItemsStatic` row, dynamic data and by-name stats, plus
@@ -1011,13 +1053,7 @@ pub fn container_inventories(
             );
             let mut inventory = info_inventory(tables, &container.info)?;
             for item in &container.items {
-                ensure!(
-                    item.guid.is_empty()
-                        && item.owner_lookup_id == -1
-                        && item.alterations.is_empty()
-                        && item.living_slots == 0,
-                    "a saved item carries fields the native server does not send yet"
-                );
+                check_container_item_fields(item)?;
                 let row = tables
                     .row_index(ITEMS_STATIC_TABLE, &item.row_name)?
                     .and_then(|row| u16::try_from(row).ok())
@@ -1025,23 +1061,12 @@ pub fn container_inventories(
                 let dynamic = item
                     .dynamic
                     .iter()
-                    .map(|(property, value)| {
-                        u32::try_from(*property)
-                            .ok()
-                            .filter(|property| {
-                                i64::from(*property) <= DYNAMIC_ITEM_PROPERTIES_MAX_VALUE
-                            })
-                            .map(|property| (property, *value))
-                            .context("a saved dynamic item property is out of range")
-                    })
+                    .map(|&(property, value)| Ok((container_property(property)?, value)))
                     .collect::<Result<_>>()?;
                 let stats = item
                     .stats
                     .iter()
-                    .map(|(index, name, value)| {
-                        ensure!(*index == -1, "a saved item stat is indexed, not named");
-                        Ok((ArchiveText::new(name)?, *value))
-                    })
+                    .map(|(index, name, value)| Ok((container_stat(*index, name)?, *value)))
                     .collect::<Result<_>>()?;
                 let slot = usize::try_from(item.location)
                     .ok()
