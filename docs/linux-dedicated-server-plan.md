@@ -333,6 +333,16 @@ In priority order.
    poses in that copy and 2,625 in the build 27051353 resave matched
    the saved float bits.
    Unmapped content still blocked both imports (F-1470).
+   A private, read-only native test ran the item-level checks from F-1472
+   on generation 3 of each copied historical 3.0.39 Olympus store.
+   In each store, 179 items had multiple dynamic entries, 107 had metadata
+   the converter rejects and 88 had both. In total, 198 of 234 items per
+   store failed one or both checks. All seven characters had affected items.
+   Equal counts do not establish that the stores contain the same items.
+   The 36 items per store that passed are an upper bound before layout,
+   binding, recipe and eligibility checks. Items without dynamic entries
+   require an explicit singleton row binding. The test did not attempt
+   conversion (F-1475).
    On 29 authored controller saves, the planner accepted seven that
    player preparation rejected. Six others failed content lookup because
    the planner treated mistyped assignments as names or paths. The
