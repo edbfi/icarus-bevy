@@ -18,7 +18,8 @@ use super::{
     private_directory_owner, read_private_contents, sync_directory,
 };
 use crate::{
-    import_plan::MAX_INVENTORY_REPLAY_BYTES, native_inventory::MAX_INVENTORY_STATE_BYTES,
+    import_plan::{InventoryReplayReceipt, MAX_INVENTORY_REPLAY_BYTES},
+    native_inventory::MAX_INVENTORY_STATE_BYTES,
     preservation::PreservedSection,
 };
 use anyhow::{Context, Result, ensure};
@@ -44,6 +45,13 @@ impl Directory {
 
     pub(crate) fn path(&self) -> PathBuf {
         PathBuf::from(format!("/proc/self/fd/{}", self.0.as_raw_fd()))
+    }
+
+    fn open_member(&self, name: &str) -> Result<File> {
+        // Checkpoint members are single basenames. NOFOLLOW covers the
+        // entire lookup even on systems without openat2.
+        let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOFOLLOW;
+        Ok(openat(&self.0, name, flags, Mode::empty())?.into())
     }
 
     fn mount_id(&self) -> Result<String> {
@@ -169,13 +177,13 @@ pub(crate) fn publish(
     source: &PreservedSection,
     replay: &[u8],
     slots: &[u8],
-    digest: &str,
+    receipt: &InventoryReplayReceipt,
 ) -> Result<()> {
     let name = destination.name;
     let parent = &destination.parent.path();
     let manifest = Offline {
-        inventory_checkpoint: 1,
-        sha256: digest.to_owned(),
+        inventory_checkpoint: receipt.format(),
+        sha256: receipt.sha256().to_owned(),
         source: SectionReference::of(source),
     };
     let bytes = serde_json::to_vec(&manifest)?;
@@ -184,45 +192,53 @@ pub(crate) fn publish(
         .permissions(Permissions::from_mode(0o700))
         .tempdir_in(parent)?;
     let dir = staged.path();
+    // A restrictive umask can leave a directory writable but unreadable.
+    // Refuse it while empty, when cleanup still needs no directory read.
+    let (uid, staging) =
+        match Directory::open(dir).and_then(|d| Ok((private_directory_owner(&d.0)?, d))) {
+            Ok(checked) => checked,
+            Err(error) => {
+                if let Err(cleanup) = fs::remove_dir(staged.keep()) {
+                    return Err(error.context(format!(
+                        "failed to remove refused staging directory: {cleanup}"
+                    )));
+                }
+                return Err(error);
+            }
+        };
     // A stranded generation without its manifest also prevents fresh startup.
-    atomic_write(dir, SLOTS, slots)?;
-    atomic_write(dir, REPLAY, replay)?;
-    atomic_write(
-        dir,
-        &manifest.source.sidecar_name(),
-        source.native_encoding(),
-    )?;
-    atomic_write(dir, "server.lock", &[])?;
-    atomic_write(dir, "manifest.json", &bytes)?;
+    for (member, contents) in [
+        (SLOTS, slots),
+        (REPLAY, replay),
+        (&manifest.source.sidecar_name(), source.native_encoding()),
+        ("server.lock", &[]),
+        ("manifest.json", &bytes),
+    ] {
+        atomic_write(dir, member, contents)?;
+        check_private_file(&staging.open_member(member)?, uid, contents.len())?;
+    }
     renameat_with(CWD, dir, CWD, parent.join(name), RenameFlags::NOREPLACE)?;
     let _ = staged.keep();
     sync_directory(parent)
 }
 
 pub(crate) struct Record {
+    pub format: u32,
     pub source: PreservedSection,
     pub replay: Vec<u8>,
     pub slots: Vec<u8>,
 }
 
-pub(crate) fn read(root: &Path, expected: &str) -> Result<Record> {
-    let directory = Directory::open(root)?;
-    let dir = &directory.0;
-    let uid = private_directory_owner(dir)?;
-    let open_member = |name: &str| -> Result<File> {
-        // Checkpoint members are single basenames. NOFOLLOW covers the
-        // entire lookup even on systems without openat2.
-        let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOFOLLOW;
-        Ok(openat(dir, name, flags, Mode::empty())?.into())
-    };
-    let lock = open_member("server.lock")?;
+pub(crate) fn read(directory: &Directory, expected: &str) -> Result<Record> {
+    let uid = private_directory_owner(&directory.0)?;
+    let lock = directory.open_member("server.lock")?;
     check_private_file(&lock, uid, 0)?;
     let _store = SnapshotStore::lock_existing(&directory.path(), lock)?;
-    let read_file = |name: &str, cap| read_private_contents(open_member(name)?, uid, cap);
+    let read_file = |name: &str, cap| read_private_contents(directory.open_member(name)?, uid, cap);
     let bytes = read_file("manifest.json", 16 * 1024)?;
     let JsonObject(manifest) = serde_json::from_slice::<JsonObject<Offline>>(&bytes)?;
     ensure!(
-        manifest.inventory_checkpoint == 1 && manifest.sha256 == expected,
+        matches!(manifest.inventory_checkpoint, 1 | 2) && manifest.sha256 == expected,
         "inventory checkpoint identity mismatch"
     );
     manifest.source.validate()?;
@@ -231,6 +247,7 @@ pub(crate) fn read(root: &Path, expected: &str) -> Result<Record> {
         usize::try_from(manifest.source.encoded_bytes())?,
     )?;
     Ok(Record {
+        format: manifest.inventory_checkpoint,
         source: manifest.source.decode(section)?,
         replay: read_file(REPLAY, MAX_INVENTORY_REPLAY_BYTES as usize)?,
         slots: read_file(SLOTS, MAX_INVENTORY_STATE_BYTES)?,

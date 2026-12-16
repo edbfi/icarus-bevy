@@ -1,6 +1,6 @@
 //! An offline checkpoint holds the same canonical stream as the replay receipt.
-//! Only the first three frames are inputs to replay. All remaining frames must
-//! match what the preserved payload and declarations produce.
+//! Inputs are the first three catalog frames and, in v2, the last frame of
+//! ordered moves. Reconstruct the entire stream, including all final slots.
 use std::{io, path::Path};
 
 use super::*;
@@ -36,13 +36,32 @@ impl DecodedImportCandidate {
         expected: &str,
         destination: inventory_checkpoint::Destination,
     ) -> Result<InventoryReplayReceipt> {
+        self.render_checkpoint(catalog, replay, &[], Some((destination, expected)))
+    }
+
+    fn render_checkpoint(
+        &self,
+        catalog: &ContentCatalog,
+        replay: &[u8],
+        moves: &[InventoryMove],
+        publish: Option<(inventory_checkpoint::Destination, &str)>,
+    ) -> Result<InventoryReplayReceipt> {
+        // A preview must fit the same stream limit as a published copy.
         let mut slots = Slots::default();
-        let receipt = self.write_replay(catalog, replay, &mut slots)?;
-        ensure!(
-            receipt.sha256() == expected,
-            "inventory checkpoint mismatch"
-        );
-        inventory_checkpoint::publish(destination, self.preserved(), replay, &slots.0, expected)?;
+        let receipt = self.write_replay(catalog, replay, moves, &mut slots)?;
+        if let Some((destination, expected)) = publish {
+            ensure!(
+                receipt.sha256() == expected,
+                "inventory checkpoint mismatch"
+            );
+            inventory_checkpoint::publish(
+                destination,
+                self.preserved(),
+                replay,
+                &slots.0,
+                &receipt,
+            )?;
+        }
         Ok(receipt)
     }
 }
@@ -86,20 +105,76 @@ fn checkpoint_catalog(slots: &[u8]) -> Result<ContentCatalog> {
 /// Verify an offline checkpoint against a receipt kept outside its directory.
 /// This neither grants ownership nor opens a playable world.
 pub fn inspect_inventory_checkpoint(root: &Path, expected: &str) -> Result<InventoryReplayReceipt> {
-    let record = inventory_checkpoint::read(root, expected)?;
+    let directory = inventory_checkpoint::Directory::open(root)?;
+    Ok(verify(&directory, expected)?.receipt)
+}
+
+struct Verified {
+    candidate: DecodedImportCandidate,
+    catalog: ContentCatalog,
+    replay: Vec<u8>,
+    moves: Vec<InventoryMove>,
+    receipt: InventoryReplayReceipt,
+}
+
+fn verify(directory: &inventory_checkpoint::Directory, expected: &str) -> Result<Verified> {
+    let record = inventory_checkpoint::read(directory, expected)?;
     let candidate = DecodedImportCandidate::from_preserved(record.source.into())?;
-    let mut digest = candidate.replay_digest(&record.replay);
+    let edited = record.format == 2;
+    let mut digest = candidate.replay_digest(&record.replay, edited);
     digest.update(&record.slots);
     ensure!(
         crate::hex_lower(&digest.finalize()) == expected,
         "inventory checkpoint checksum"
     );
     let catalog = checkpoint_catalog(&record.slots)?;
+    let moves = if edited {
+        #[derive(Deserialize)]
+        struct Moves(#[serde(deserialize_with = "sequence::<_,_,MAX_MOVES>")] Vec<InventoryMove>);
+        let frame = record
+            .slots
+            .strip_suffix(b"\n")
+            .and_then(|bytes| bytes.rsplit(|&b| b == b'\n').next())
+            .context("missing inventory moves")?;
+        let _scope = InventoryDecodeScope::enter();
+        let Moves(steps) = serde_json::from_slice(frame)?;
+        ensure!(!steps.is_empty(), "empty inventory moves");
+        steps
+    } else {
+        Vec::new()
+    };
     drop(record.slots);
-    let receipt = candidate.replay_inventories(&catalog, &record.replay)?;
+    let receipt = candidate.write_replay(&catalog, &record.replay, &moves, &mut io::sink())?;
     ensure!(
         receipt.sha256() == expected,
         "inventory checkpoint replay mismatch"
     );
-    Ok(receipt)
+    Ok(Verified {
+        candidate,
+        catalog,
+        replay: record.replay,
+        moves,
+        receipt,
+    })
+}
+
+/// Verify the parent before deriving anything from its move history. Every
+/// output stands alone, even when its parent is no longer available.
+pub(crate) fn move_inventory_stack(
+    root: &Path,
+    expected: &str,
+    step: InventoryMove,
+    publish: Option<(&Path, &str)>,
+) -> Result<InventoryReplayReceipt> {
+    let directory = inventory_checkpoint::Directory::open(root)?;
+    let mut parent = verify(&directory, expected)?;
+    ensure!(parent.moves.len() < MAX_MOVES, "inventory move limit");
+    parent.moves.push(step);
+    let destination = match publish {
+        Some((path, digest)) => Some((directory.destination(path)?, digest)),
+        None => None,
+    };
+    parent
+        .candidate
+        .render_checkpoint(&parent.catalog, &parent.replay, &parent.moves, destination)
 }

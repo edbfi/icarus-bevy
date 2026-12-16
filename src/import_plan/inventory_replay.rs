@@ -5,6 +5,7 @@ use std::io::Write;
 
 mod checkpoint;
 pub use checkpoint::inspect_inventory_checkpoint;
+pub(crate) use checkpoint::move_inventory_stack;
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -21,7 +22,7 @@ use crate::{
     json::JsonObject,
     native_inventory::{
         CompiledInventoryContractsV1, InventoryContractsV1, InventoryDecodeScope,
-        PlayerInventoryRecipe, StackId,
+        InventoryDefinitionV1, InventoryStateV1, PlayerInventoryRecipe, StackId,
     },
     native_inventory_restore::sequence,
     native_player_inventory::{
@@ -32,6 +33,50 @@ use crate::{
 };
 
 pub const MAX_INVENTORY_REPLAY_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_MOVES: usize = 256;
+
+/// One step after initial placement. IDs are unique across the joint replay.
+/// The saved item, link and original slot ordinal stay indexed by that ID.
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct InventoryMove {
+    pub recorder_index: usize,
+    pub stack_id: StackId,
+    pub from_slot: u16,
+    pub to_slot: u16,
+}
+
+impl InventoryMove {
+    pub(crate) fn matches(self, inventory: &InventoryStateV1) -> bool {
+        inventory
+            .slots
+            .get(usize::from(self.from_slot))
+            .and_then(Option::as_ref)
+            .is_some_and(|s| s.id == self.stack_id)
+    }
+
+    pub(crate) fn apply(
+        self,
+        inventory: &mut InventoryStateV1,
+        layouts: &[InventoryDefinitionV1],
+    ) -> Result<()> {
+        let layout = layouts
+            .iter()
+            .find(|r| r.key == inventory.key)
+            .context("missing inventory layout")?;
+        let from = usize::from(self.from_slot);
+        let to = usize::from(self.to_slot);
+        let stack = inventory
+            .slots
+            .get(from)
+            .and_then(Option::as_ref)
+            .filter(|s| s.id == self.stack_id)
+            .context("inventory move source mismatch")?;
+        inventory.check_destination(layout, to, &stack.item)?;
+        inventory.slots.swap(from, to);
+        Ok(())
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -121,6 +166,8 @@ struct Replay {
 pub struct InventoryReplayReceipt {
     format: u32,
     sha256: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    moves: Option<usize>,
     characters: usize,
     dropped_characters: usize,
     character_inventories: usize,
@@ -134,6 +181,10 @@ pub struct InventoryReplayReceipt {
 }
 
 impl InventoryReplayReceipt {
+    pub(crate) fn format(&self) -> u32 {
+        self.format
+    }
+
     pub fn sha256(&self) -> &str {
         &self.sha256
     }
@@ -179,13 +230,14 @@ impl DecodedImportCandidate {
         catalog: &ContentCatalog,
         bytes: &[u8],
     ) -> Result<InventoryReplayReceipt> {
-        self.write_replay(catalog, bytes, &mut std::io::sink())
+        self.write_replay(catalog, bytes, &[], &mut std::io::sink())
     }
 
     fn write_replay(
         &self,
         catalog: &ContentCatalog,
         bytes: &[u8],
+        moves: &[InventoryMove],
         output: &mut dyn Write,
     ) -> Result<InventoryReplayReceipt> {
         ensure!(
@@ -214,6 +266,10 @@ impl DecodedImportCandidate {
         // Charge both contracts throughout routing, including its temporary
         // storage. Borrow all strings and row names from the bounded input.
         let mut budget = super::PreparedContainerInventories::stack_budget(&contracts)?;
+        if !moves.is_empty() {
+            ensure!(moves.len() <= MAX_MOVES, "inventory move limit");
+            budget.array::<InventoryMove>(MAX_MOVES)?;
+        }
         recipe.charge_replay_recipe(&mut budget)?;
         let mut capacities = budget.import_buffer(spec.container_inventories.len())?;
         capacities.extend(spec.container_inventories.iter().map(|JsonObject(b)| {
@@ -251,7 +307,7 @@ impl DecodedImportCandidate {
             inventories: &inventories,
             items: &items,
         };
-        let (linked, mut budget) = recipe.prepare_linked_with_budget(
+        let (mut linked, mut budget) = recipe.prepare_linked_with_budget(
             &players,
             &links,
             &containers,
@@ -282,21 +338,34 @@ impl DecodedImportCandidate {
                     quantity: b.quantity,
                 }),
         );
-        let stacks =
+        let mut stacks =
             containers.prepare_stacks_after(&contracts, layouts, &rows, Some(bags), budget)?;
 
+        let first_container = bags.next_stack_id();
+        for &step in moves {
+            if step.stack_id.get() < first_container {
+                linked.move_stack(&recipe, step)?;
+            } else {
+                stacks.move_stack(&contracts, step)?;
+            }
+        }
         self.receipt(
-            Fingerprint(self.replay_digest(bytes), output),
+            Fingerprint(self.replay_digest(bytes, !moves.is_empty()), output),
             world.identity(),
             players.dropped_characters(),
             &linked,
             &stacks,
+            moves,
         )
     }
 
-    fn replay_digest(&self, bytes: &[u8]) -> Sha256 {
+    fn replay_digest(&self, bytes: &[u8], edited: bool) -> Sha256 {
         let mut hash = Sha256::new();
-        hash.update(b"icarus/inventory-replay/v1\0");
+        hash.update(if edited {
+            b"icarus/inventory-replay/v2\0"
+        } else {
+            b"icarus/inventory-replay/v1\0"
+        });
         hash.update(self.preserved().payload_sha256());
         hash.update(Sha256::digest(bytes));
         hash
@@ -309,6 +378,7 @@ impl DecodedImportCandidate {
         dropped: &[usize],
         linked: &PreparedCatalogLinkedCharacterStacks<'_>,
         stacks: &PreparedContainerStacks<'_>,
+        moves: &[InventoryMove],
     ) -> Result<InventoryReplayReceipt> {
         let bags = linked.characters().stacks().bags();
         let containers = stacks.source();
@@ -394,8 +464,12 @@ impl DecodedImportCandidate {
             }
         }
         hash.add(next)?;
+        if !moves.is_empty() {
+            hash.add(moves)?;
+        }
         Ok(InventoryReplayReceipt {
-            format: 1,
+            format: if moves.is_empty() { 1 } else { 2 },
+            moves: (!moves.is_empty()).then_some(moves.len()),
             sha256: crate::hex_lower(&hash.0.finalize()),
             characters: bags.characters().len(),
             dropped_characters: dropped.len(),

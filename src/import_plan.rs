@@ -46,6 +46,7 @@ mod container_inventories;
 mod container_links;
 mod container_stacks;
 mod inventory_replay;
+pub(crate) use inventory_replay::{InventoryMove, move_inventory_stack};
 mod owner_targets;
 mod recorder_rows;
 mod world_catalog;
