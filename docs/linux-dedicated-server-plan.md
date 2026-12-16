@@ -190,11 +190,10 @@ In priority order.
    axes, origin and height reference, and the surface and clearance at both
    spots, remain unverified (F-1402). The owner pasted the readings into
    the report-issue box for the screenshots. The control that produced
-   them remains unknown (M-1999, F-1490). A bounded offline search for a
-   local manifest for
+   them remains unknown (M-1999, F-1490). A bounded offline search for
    client build 27051540 found only a build 25793767 manifest in the
-   installations searched (U-038, M-2000). Native stock-client entry remains
-   open (U-038).
+   local installations searched (U-038, M-2000). Native stock-client
+   entry remains open (U-038).
 2. Import U-045/U-025. Restoration remains unproven (F-766/F-916).
    On the 3.0.39 server build 27051353, one dispatch wrapper calls a helper
    that copies 24 bytes into a stack argument. On the modeled normal-return

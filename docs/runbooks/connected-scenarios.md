@@ -64,6 +64,9 @@ server. They pasted the readings into a report-issue box to take screenshots
 through GeForce NOW (F-1490). The control that generated the readings and
 clearance at the two spots remain unknown (F-1402).
 
+Ask the owner to describe each spot and any control they remember using.
+Keep their recollection private and separate from new observations.
+
 For an authorized observation, record the control separately from any text
 box used to display the result. Keep the report private and leave it unsent.
 Confirm the map, prospect and pinned client build
