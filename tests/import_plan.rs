@@ -3279,7 +3279,7 @@ fn character_vitals_require_exact_values_and_complete_baselines() {
 }
 
 #[test]
-fn prepared_vitals_survive_reconnect_and_only_the_active_player_consumes_food() {
+fn prepared_vitals_survive_store_reopen_and_only_the_active_player_consumes_food() {
     use icarus_bevy::{
         config::ServerConfig,
         import_candidate::PreparedPlayerRecords,
