@@ -18,7 +18,8 @@ use super::{
     private_directory_owner, read_private_contents, sync_directory,
 };
 use crate::{
-    import_plan::MAX_INVENTORY_REPLAY_BYTES, native_inventory::MAX_INVENTORY_STATE_BYTES,
+    import_plan::{InventoryReplayReceipt, MAX_INVENTORY_REPLAY_BYTES},
+    native_inventory::MAX_INVENTORY_STATE_BYTES,
     preservation::PreservedSection,
 };
 use anyhow::{Context, Result, ensure};
@@ -169,13 +170,13 @@ pub(crate) fn publish(
     source: &PreservedSection,
     replay: &[u8],
     slots: &[u8],
-    digest: &str,
+    receipt: &InventoryReplayReceipt,
 ) -> Result<()> {
     let name = destination.name;
     let parent = &destination.parent.path();
     let manifest = Offline {
-        inventory_checkpoint: 1,
-        sha256: digest.to_owned(),
+        inventory_checkpoint: receipt.format(),
+        sha256: receipt.sha256().to_owned(),
         source: SectionReference::of(source),
     };
     let bytes = serde_json::to_vec(&manifest)?;
@@ -200,13 +201,13 @@ pub(crate) fn publish(
 }
 
 pub(crate) struct Record {
+    pub format: u32,
     pub source: PreservedSection,
     pub replay: Vec<u8>,
     pub slots: Vec<u8>,
 }
 
-pub(crate) fn read(root: &Path, expected: &str) -> Result<Record> {
-    let directory = Directory::open(root)?;
+pub(crate) fn read(directory: &Directory, expected: &str) -> Result<Record> {
     let dir = &directory.0;
     let uid = private_directory_owner(dir)?;
     let open_member = |name: &str| -> Result<File> {
@@ -222,7 +223,7 @@ pub(crate) fn read(root: &Path, expected: &str) -> Result<Record> {
     let bytes = read_file("manifest.json", 16 * 1024)?;
     let JsonObject(manifest) = serde_json::from_slice::<JsonObject<Offline>>(&bytes)?;
     ensure!(
-        manifest.inventory_checkpoint == 1 && manifest.sha256 == expected,
+        matches!(manifest.inventory_checkpoint, 1 | 2) && manifest.sha256 == expected,
         "inventory checkpoint identity mismatch"
     );
     manifest.source.validate()?;
@@ -231,6 +232,7 @@ pub(crate) fn read(root: &Path, expected: &str) -> Result<Record> {
         usize::try_from(manifest.source.encoded_bytes())?,
     )?;
     Ok(Record {
+        format: manifest.inventory_checkpoint,
         source: manifest.source.decode(section)?,
         replay: read_file(REPLAY, MAX_INVENTORY_REPLAY_BYTES as usize)?,
         slots: read_file(SLOTS, MAX_INVENTORY_STATE_BYTES)?,

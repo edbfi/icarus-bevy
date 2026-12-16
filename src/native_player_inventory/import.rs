@@ -378,6 +378,25 @@ pub struct PreparedCatalogLinkedCharacterStacks<'a> {
 }
 
 impl PreparedCatalogLinkedCharacterStacks<'_> {
+    pub(crate) fn move_stack(
+        &mut self,
+        recipe: &CompiledPlayerInventoryRecipe,
+        step: crate::import_plan::InventoryMove,
+    ) -> Result<()> {
+        let bags = &mut self.characters.stacks.bags;
+        ensure!(
+            recipe.identity() == bags.recipe_id,
+            "different player recipe"
+        );
+        let inventory = bags
+            .characters
+            .iter_mut()
+            .find(|bag| bag.recorder_index == step.recorder_index)
+            .and_then(|bag| bag.inventories.iter_mut().find(|inv| step.matches(inv)))
+            .context("missing character stack")?;
+        step.apply(inventory, recipe.recipe().inventories())
+    }
+
     pub fn characters(&self) -> &PreparedCatalogCharacterStacks<'_> {
         &self.characters
     }

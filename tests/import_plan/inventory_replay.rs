@@ -369,3 +369,161 @@ fn checkpoint_cli_needs_only_the_new_directory_and_receipt_to_reopen() {
     let failed = server(&args);
     assert!(!failed.status.success() && failed.stdout.is_empty());
 }
+
+#[test]
+fn offline_moves_keep_the_linked_bag_and_its_contents_across_two_reopens() {
+    let temp = TempDir::new().unwrap();
+    let dir = temp.path();
+    let success = |result: std::process::Output| {
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        serde_json::from_slice::<Value>(&result.stdout).unwrap()
+    };
+    let original = {
+        let inputs = TempDir::new_in(dir).unwrap();
+        let (_, receipt, _) = preserved_replay(inputs.path());
+        success(server(
+            inputs.path(),
+            &[
+                "checkpoint-inventories",
+                "--snapshot-dir",
+                "world",
+                "--catalog",
+                "catalog",
+                "--inventory-replay",
+                "PrivateReplay",
+                "--expect-inventory-sha256",
+                receipt.sha256(),
+                "--destination",
+                "../initial",
+            ],
+        ))
+    };
+    let frames = |name: &str| {
+        fs::read_to_string(dir.join(name).join("snapshot-inventories.jsonl"))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let run =
+        |source: &str, digest: &str, [recorder, stack, from, to]: [&str; 4], mode: &[&str]| {
+            server(
+                dir,
+                &[
+                    &[
+                        "move-inventory-stack",
+                        "--checkpoint",
+                        source,
+                        "--expect-inventory-sha256",
+                        digest,
+                        "--recorder-index",
+                        recorder,
+                        "--stack-id",
+                        stack,
+                        "--from-slot",
+                        from,
+                        "--to-slot",
+                        to,
+                    ][..],
+                    mode,
+                ]
+                .concat(),
+            )
+        };
+    let refuses = |result: std::process::Output| {
+        assert_eq!(result.status.code(), Some(1));
+        assert!(result.stdout.is_empty());
+        assert_eq!(
+            serde_json::from_slice::<Value>(&result.stderr).unwrap(),
+            json!({"event":"fatal","error":"inventory checkpoint failed"})
+        );
+    };
+    let parent = dir.join("initial");
+    let before = store_files(&parent);
+    let digest = original["sha256"].as_str().unwrap();
+    let bag = ["0", "1", "2", "1"];
+    let preview = &["--dry-run"][..];
+    refuses(run("initial", &"0".repeat(64), bag, preview));
+    for args in [
+        ["2", "1", "2", "1"], // wrong character
+        ["0", "1", "1", "2"], // wrong source
+        ["0", "1", "2", "2"], // no change
+        ["0", "1", "2", "0"], // occupied
+        ["2", "3", "1", "0"], // empty but ineligible
+        ["1", "4", "2", "3"], // outside the container
+        ["1", "4", "2", "0"], // incompatible container slot
+    ] {
+        refuses(run("initial", digest, args, preview));
+    }
+
+    let moved = success(run("initial", digest, bag, preview));
+    let first = moved["sha256"].as_str().unwrap();
+    assert_ne!(first, digest);
+    let publish = |source, expected, args, name, result| {
+        run(
+            source,
+            expected,
+            args,
+            &["--destination", name, "--expect-result-sha256", result],
+        )
+    };
+    refuses(publish("initial", digest, bag, "initial/nested", first));
+    refuses(publish("initial", digest, bag, "bag", digest));
+    assert!(!dir.join("bag").exists());
+    assert_eq!(
+        success(publish("initial", digest, bag, "bag", first)),
+        moved
+    );
+    assert_eq!(store_files(&parent), before);
+    let mut expected = frames("initial");
+    // All link frames, original locations, totals and the other character must stay exact.
+    let slots = expected[4][1][0]["slots"].as_array_mut().unwrap();
+    assert_eq!(slots[2], json!({"id":1,"item":"ore","count":4}));
+    slots.swap(1, 2);
+    expected.push(json!([{"recorder_index":0,"stack_id":1,"from_slot":2,"to_slot":1}]));
+    assert_eq!(frames("bag"), expected);
+    fs::rename(&parent, dir.join("retired")).unwrap();
+
+    let bag_files = store_files(&dir.join("bag"));
+    refuses(run("bag", first, bag, preview));
+    let shelf = ["1", "4", "2", "1"];
+    let final_receipt = success(run("bag", first, shelf, preview));
+    let last = final_receipt["sha256"].as_str().unwrap();
+    assert_eq!(
+        success(publish("bag", first, shelf, "final", last)),
+        final_receipt
+    );
+    assert_eq!(store_files(&dir.join("bag")), bag_files);
+    fs::rename(dir.join("bag"), dir.join("previous")).unwrap();
+    let slots = expected[15][8]["slots"].as_array_mut().unwrap();
+    assert_eq!(slots[2], json!({"id":4,"item":"counted","count":8}));
+    slots.swap(1, 2);
+    expected
+        .last_mut()
+        .unwrap()
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"recorder_index":1,"stack_id":4,"from_slot":2,"to_slot":1}));
+    assert_eq!(frames("final"), expected);
+    let mut receipt = original.clone();
+    receipt["format"] = json!(2);
+    receipt["moves"] = json!(2);
+    receipt["sha256"] = json!(last);
+    assert_eq!(
+        success(server(
+            dir,
+            &[
+                "inspect-inventory-checkpoint",
+                "--checkpoint",
+                "final",
+                "--expect-inventory-sha256",
+                last
+            ]
+        )),
+        receipt
+    );
+}

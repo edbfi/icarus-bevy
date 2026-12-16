@@ -337,6 +337,27 @@ enum Command {
         #[arg(long)]
         expect_inventory_sha256: String,
     },
+    /// Preview or save a whole-stack move within one offline inventory.
+    MoveInventoryStack {
+        #[arg(long)]
+        checkpoint: PathBuf,
+        #[arg(long)]
+        expect_inventory_sha256: String,
+        #[arg(long)]
+        recorder_index: usize,
+        #[arg(long)]
+        stack_id: u64,
+        #[arg(long)]
+        from_slot: u16,
+        #[arg(long)]
+        to_slot: u16,
+        #[arg(long, conflicts_with_all = ["destination", "expect_result_sha256"])]
+        dry_run: bool,
+        #[arg(long, required_unless_present = "dry_run")]
+        destination: Option<PathBuf>,
+        #[arg(long, required_unless_present = "dry_run")]
+        expect_result_sha256: Option<String>,
+    },
     /// Plan a native import of a supplied prospect. `--dry-run` prints the
     /// plan. Without it, the command always refuses publication.
     /// `--catalog` resolves references against a native content
@@ -415,7 +436,7 @@ pub fn run_cli() -> std::process::ExitCode {
     let command = args.next();
     let checkpoint_requested = matches!(
         command.as_deref().and_then(|c| c.to_str()),
-        Some("checkpoint-inventories" | "inspect-inventory-checkpoint")
+        Some("checkpoint-inventories" | "inspect-inventory-checkpoint" | "move-inventory-stack")
     );
     let snapshot_plan_requested = command.as_deref() == Some("import-save".as_ref())
         && args.any(|arg| {
@@ -1258,6 +1279,40 @@ fn execute(cli: Cli) -> Result<()> {
             let receipt = icarus_bevy::import_plan::inspect_inventory_checkpoint(
                 &checkpoint,
                 &expect_inventory_sha256,
+            )?;
+            println!("{}", serde_json::to_string(&receipt)?);
+            Ok(())
+        }
+        Command::MoveInventoryStack {
+            checkpoint,
+            expect_inventory_sha256,
+            recorder_index,
+            stack_id,
+            from_slot,
+            to_slot,
+            dry_run,
+            destination,
+            expect_result_sha256,
+        } => {
+            let publish = match (
+                dry_run,
+                destination.as_deref(),
+                expect_result_sha256.as_deref(),
+            ) {
+                (true, None, None) => None,
+                (false, Some(path), Some(digest)) => Some((path, digest)),
+                _ => bail!("invalid inventory move destination"),
+            };
+            let receipt = crate::import_plan::move_inventory_stack(
+                &checkpoint,
+                &expect_inventory_sha256,
+                crate::import_plan::InventoryMove {
+                    recorder_index,
+                    stack_id: crate::native_inventory::StackId::new(stack_id)?,
+                    from_slot,
+                    to_slot,
+                },
+                publish,
             )?;
             println!("{}", serde_json::to_string(&receipt)?);
             Ok(())

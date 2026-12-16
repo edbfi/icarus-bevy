@@ -494,8 +494,45 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   from those inputs. Both commands print the inventory receipt on success.
   In an authored test the checkpoint reopened without the original store
   even after a simulated final sync failure (F-1491). The directory cannot
-  serve as a playable world. It records no ownership,
-  later edits or whole-save import approval.
+  serve as a playable world. It grants no ownership or whole-save import
+  approval.
+
+  To move a whole stack inside one offline inventory, first preview the
+  move. Take the recorder index and stack ID from the same private
+  `snapshot-inventories.jsonl` projection. In a character frame, the
+  first field is the recorder index and the second lists its inventories.
+  In a container frame, the first field is the manager recorder index
+  and the ninth holds the inventory. Use the stack's positive `id` and
+  current zero-based position in `slots`. Recorder indices are zero-based
+  source positions, including any gaps left by dropped records.
+  Keep the projection and all receipts private.
+
+  ```bash
+  move=(icarus-server move-inventory-stack --checkpoint offline
+    --expect-inventory-sha256 "$digest" --recorder-index "$recorder"
+    --stack-id "$stack" --from-slot "$from" --to-slot "$to")
+  result=$("${move[@]}" --dry-run | jq -er .sha256) &&
+    "${move[@]}" --expect-result-sha256 "$result" --destination moved &&
+    icarus-server inspect-inventory-checkpoint --checkpoint moved \
+      --expect-inventory-sha256 "$result"
+  ```
+
+  Retain `result` separately before publishing, including for recovery
+  after a parent sync error. Use a fresh sibling directory for each edit
+  and keep it outside all source stores. The command checks the current
+  checkpoint and its destination. It cannot locate earlier stores.
+  The destination slot must be different, empty and eligible for the item.
+  Moving a linked stack keeps its container reference. Moving a stack in
+  that container leaves the character's inventory alone.
+
+  Format 1 remains the initial placement. Format 2 adds an ordered final
+  frame of up to 256 moves within the same 16 MiB limit. Its receipt
+  binds both the moves and the resulting placements. Inspection rebuilds
+  initial placement and applies every move again without the parent
+  directory. Use the new digest and directory as input for the next move.
+  At the limit the checkpoint remains readable and further moves fail.
+  No split, merge, consumption or transfer between inventories is supported
+  here.
 
   In the dry run, `content.roles` reports `unmapped_references` for every
   unresolved occurrence in each role, including repeats. `unmapped_distinct`

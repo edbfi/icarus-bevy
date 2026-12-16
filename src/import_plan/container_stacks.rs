@@ -51,6 +51,29 @@ pub struct PreparedContainerStacks<'a> {
 }
 
 impl<'a> PreparedContainerStacks<'a> {
+    pub(super) fn move_stack(
+        &mut self,
+        contracts: &CompiledInventoryContractsV1,
+        step: super::InventoryMove,
+    ) -> Result<()> {
+        ensure!(
+            contracts.identity() == self.contract_id,
+            "different container contract"
+        );
+        let entry = self
+            .containers
+            .iter_mut()
+            .find(|c| c.recorder_index == step.recorder_index && step.matches(&c.inventory))
+            .context("missing container stack")?;
+        let class = contracts
+            .definition()
+            .classes
+            .iter()
+            .find(|c| c.native_class == entry.native_class)
+            .context("missing container class")?;
+        step.apply(&mut entry.inventory, &class.inventories)
+    }
+
     pub fn source(&self) -> &'a PreparedContainerInventories<'a> {
         self.source
     }
