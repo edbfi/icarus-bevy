@@ -490,6 +490,12 @@ In priority order.
    from loading. Planning now blocks the same 13 cases and accepts the
    six that mapped. Each refusal still counted two occupied positions
    and four item and inventory name references (N-084, F-1458).
+   With explicit starting capacities and ordered rows, native container
+   preparation accepted eight of 45 authored cases and rejected 37.
+   Direct and preserved reads agreed. A separate disk test recovered
+   two managers that used position 0 independently. The first kept
+   position 9 before position 0 in saved order. Live attachment and
+   ownership remain open (F-1483).
    In an authored test using the 3.0.32 profile, a nonpositive or repeated
    quest actor ID caused native restore to skip all three quests and their
    manager. Planning now requires a unique positive integer ID for each
