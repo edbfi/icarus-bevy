@@ -535,7 +535,8 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   binds both the moves and the resulting placements. Inspection rebuilds
   initial placement and applies every move again without the parent
   directory. Use the new digest and directory as input for the next move.
-  At the limit the checkpoint remains readable and further moves fail.
+  At the limit the checkpoint remains readable and further moves fail
+  (F-1495).
   No split, merge, consumption or transfer between inventories is supported
   here.
 
