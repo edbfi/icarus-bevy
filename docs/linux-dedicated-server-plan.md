@@ -179,19 +179,21 @@ In priority order.
    observed owner submission (M-1993). In the second trial, the owner saw the
    expected listing and password prompt on client build 27051540. Official
    server build 27051353 recorded one successful join with the issued password.
-   The owner reported moving in Olympus, provided screenshots of two distinct
-   numeric triplets from the spots where they stood, and confirmed quitting.
+   The owner reported that Olympus loaded correctly through GeForce NOW.
+   They ran on the ground, saw their position on the map and saw animals
+   moving. Whether existing bases loaded is unknown (F-1490). They sent
+   screenshots of two distinct readings from where they stood and quit.
    The server detected the disconnect. Cleanup verified that the container was
    gone, the ports were free, the original and staged saves were unchanged,
    and the trial ended within the approved window. Wrong-password rejection and reconnect remain
    untested. The placement objective remains incomplete. The coordinate units,
    axes, origin and height reference, and the surface and clearance at both
-   spots, remain unverified (F-1402). The owner recalled copying the coordinates
-   while standing at both spots, and the UI control and coordinate source remain
-   unknown (F-1402, M-1999). A bounded offline search for a local manifest for
+   spots, remain unverified (F-1402). The owner pasted the readings into
+   the report-issue box for the screenshots. The control that produced
+   them remains unknown (M-1999, F-1490). A bounded offline search for
    client build 27051540 found only a build 25793767 manifest in the
-   installations searched (U-038, M-2000). Native stock-client entry remains
-   open (U-038).
+   local installations searched (U-038, M-2000). Native stock-client
+   entry remains open (U-038).
 2. Import U-045/U-025. Restoration remains unproven (F-766/F-916).
    On the 3.0.39 server build 27051353, one dispatch wrapper calls a helper
    that copies 24 bytes into a stack argument. On the modeled normal-return

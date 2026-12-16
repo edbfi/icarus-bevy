@@ -59,11 +59,17 @@ REL-3.0.39 Olympus trial (F-1402, M-1994 to M-1996, M-1999, U-038).
 If more in-game observations are
 needed, obtain separate current authorization and follow the
 [connected-run gates](../gates.md#before-any-original-server-or-client-run).
-The earlier trial ended with placement incomplete (F-1402).
+The owner confirmed loading Olympus and running on the ground on the official
+server. They pasted the readings into a report-issue box to take screenshots
+through GeForce NOW (F-1490). The control that generated the readings and
+clearance at the two spots remain unknown (F-1402).
 
-Ask the owner to describe each spot and, if they remember it, the control they
-used. Record their recollection privately. For an authorized observation,
-confirm the map, prospect and pinned client build
+Ask the owner to describe each spot and any control they remember using.
+Keep their recollection private and separate from new observations.
+
+For an authorized observation, record the control separately from any text
+box used to display the result. Keep the report private and leave it unsent.
+Confirm the map, prospect and pinned client build
 `27305688` (REL-3.1.0). Record the actual menu path, control label or key, and whether it
 copies the location. The Escape-menu copy button documented in REF-038 was
 for build `15834284`. Its presence on the pin and the source of the two
