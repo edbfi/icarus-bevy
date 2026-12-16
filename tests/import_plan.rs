@@ -13,6 +13,7 @@ use std::{fs, io::Write, path::Path, process::Command};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use flate2::{Compression, write::ZlibEncoder};
+use icarus_bevy::experimental::pawn_open::CharacterVitals;
 use icarus_bevy::experimental::prospect_info::saved_container_manager;
 use icarus_bevy::experimental::recorders::{lookup_recorder_ctor_defaults, recorder_class_label};
 use icarus_bevy::experimental::release::ReleaseProfile;
@@ -22,6 +23,7 @@ use icarus_bevy::import_plan::{
     MAX_IMPORT_ISSUES, RoleCount, plan_decoded_import, plan_import, planned_actors,
     planned_actors_from_candidate,
 };
+use icarus_bevy::native_players::{PlayerCheckpoint, PlayerContext};
 use icarus_bevy::network::{OFFICIAL_DIR, OFFICIAL_ROW_CATALOG};
 use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
@@ -3161,13 +3163,8 @@ fn player_roster_keeps_repeats_and_unmatched_saved_identities() {
     );
 }
 
-#[test]
-fn character_vitals_require_exact_values_and_complete_baselines() {
-    use icarus_bevy::{
-        experimental::pawn_open::CharacterVitals,
-        import_candidate::PreparedPlayerRecords,
-        native_players::{PlayerCheckpoint, PlayerContext, PlayerInputs},
-    };
+fn character_checkpoint() -> (PlayerContext, PlayerCheckpoint) {
+    use icarus_bevy::native_players::PlayerInputs;
 
     let context = PlayerContext::new(
         units("AuthoredLinkProspect"),
@@ -3199,6 +3196,14 @@ fn character_vitals_require_exact_values_and_complete_baselines() {
             growth_row: 0,
         },
     };
+    (context, base)
+}
+
+#[test]
+fn character_vitals_require_exact_values_and_complete_baselines() {
+    use icarus_bevy::import_candidate::PreparedPlayerRecords;
+
+    let (context, base) = character_checkpoint();
     let candidate = |last| {
         let records = [
             character_with_fields(CHARACTER, 0, vec![int_tag("Health", 0)]),
@@ -3271,6 +3276,127 @@ fn character_vitals_require_exact_values_and_complete_baselines() {
                 .is_err()
         );
     }
+}
+
+#[test]
+fn prepared_vitals_survive_reconnect_and_only_the_active_player_consumes_food() {
+    use icarus_bevy::{
+        config::ServerConfig,
+        import_candidate::PreparedPlayerRecords,
+        native_player_runtime::{ConsumptionRates, PlayerRegistry, consume_player_vitals, install},
+        native_players::{PlayerKey, PlayerSnapshot},
+        persistence::SnapshotStore,
+        simulation::{SNAPSHOT_SCHEMA_PLAYERS, WorldSnapshot, build_app, capture},
+    };
+
+    let (context, base) = character_checkpoint();
+    let release = row_profile().pin;
+    let source = TempDir::new().unwrap();
+    let bytes = link_prospect(
+        2,
+        &[
+            character_with_fields(CHARACTER, 1, vec![int_tag("FoodLevel", 402)]),
+            character_with_fields(CHARACTER, 0, vec![int_tag("Health", 0)]),
+            character_with_fields(CHARACTER, 1, vec![int_tag("Health", 34)]),
+        ],
+    );
+    let preserved = character_inventory::preserve_store(source.path(), &bytes);
+    let original = store_files(&preserved);
+    let section = SnapshotStore::open_existing(&preserved)
+        .unwrap()
+        .load_current()
+        .unwrap()
+        .snapshot
+        .preserved_prospect
+        .unwrap();
+    let saved = PreparedPlayerRecords::from_preserved(&section).unwrap();
+    assert_eq!(saved.dropped_characters(), &[1]);
+    let other = PlayerCheckpoint {
+        location_cm: [10., 20., 30.],
+        ..base
+    };
+    let prepared = saved
+        .prepare_character_vitals(&context, &[(0, base), (2, other)])
+        .unwrap();
+    let [a, b] = prepared.as_slice() else {
+        panic!("expected two retained characters")
+    };
+    assert_eq!((a.recorder_index, b.recorder_index), (0, 2));
+    // Both records have the same saved identity. The fixture supplies independent
+    // keys by original ordinal. No account is inferred from the preserved input.
+    let first = PlayerKey::new(22, 3).unwrap();
+    let second = PlayerKey::new(11, 3).unwrap();
+    let start = |snapshot: &WorldSnapshot| {
+        let mut app = build_app(&ServerConfig::default(), snapshot).unwrap();
+        install(app.world_mut(), &context, 2).unwrap();
+        app
+    };
+    let dir = TempDir::new().unwrap();
+    let (mut active, idle) = {
+        let mut app = start(&WorldSnapshot {
+            schema_version: SNAPSHOT_SCHEMA_PLAYERS,
+            native_players: Some(PlayerSnapshot::fresh(context.clone(), &release).unwrap()),
+            ..Default::default()
+        });
+        let mut attach = |key, epoch, checkpoint| {
+            let mut players = app.world_mut().resource_mut::<PlayerRegistry>();
+            assert!(players.reserve(key, epoch, checkpoint).unwrap().is_new);
+            let mut projection = players.activate(epoch).unwrap();
+            // Both later reservations must return existing players.
+            projection.is_new = false;
+            projection
+        };
+        let active = attach(first, 1, a.checkpoint);
+        let idle = attach(second, 2, b.checkpoint);
+        assert_ne!(active.player_id, idle.player_id);
+        let mut expected = base;
+        expected.vitals.food = 402;
+        assert_eq!(active.checkpoint, expected);
+        expected = other;
+        expected.vitals.health = 34;
+        assert_eq!(idle.checkpoint, expected);
+        let mut store = SnapshotStore::open(dir.path()).unwrap();
+        let snapshot = capture(app.world_mut()).unwrap();
+        assert_eq!(store.save_new(&snapshot).unwrap().generation, 1);
+        (active, idle)
+    };
+    drop(section);
+
+    let reopen = |generation| {
+        let store = SnapshotStore::open_existing(dir.path()).unwrap();
+        let mut loaded = store.load_current().unwrap();
+        assert_eq!(loaded.selected_generation, generation);
+        assert_eq!(loaded.snapshot.schema_version, SNAPSHOT_SCHEMA_PLAYERS);
+        assert!(loaded.snapshot.preserved_prospect.is_none());
+        loaded
+            .snapshot
+            .native_players
+            .as_mut()
+            .unwrap()
+            .open(&context, &release)
+            .unwrap();
+        (store, start(&loaded.snapshot))
+    };
+    {
+        let (mut store, mut app) = reopen(1);
+        {
+            let mut players = app.world_mut().resource_mut::<PlayerRegistry>();
+            assert_eq!(players.reserve(first, 1, base).unwrap(), active);
+            assert_eq!(players.reserve(second, 2, base).unwrap(), idle);
+            players.activate(1).unwrap();
+        }
+        let rates = ConsumptionRates::new(0, 0, 1).unwrap();
+        assert_eq!(consume_player_vitals(app.world_mut(), rates).unwrap(), 1);
+        let snapshot = capture(app.world_mut()).unwrap();
+        assert_eq!(store.save(&snapshot).unwrap().generation, 2);
+    }
+    active.revision += 1;
+    active.checkpoint.vitals.food -= 1;
+    let (_store, mut app) = reopen(2);
+    let mut players = app.world_mut().resource_mut::<PlayerRegistry>();
+    assert_eq!(players.reserve(second, 1, base).unwrap(), idle);
+    assert_eq!(players.reserve(first, 2, base).unwrap(), active);
+    assert_eq!(store_files(&preserved), original);
 }
 
 #[test]
