@@ -404,7 +404,7 @@ fn full_peer_table_rejects_new_peers_and_allows_replacement() {
     let (incoming, outgoing) = client_cookie_seeds(&cookie);
     first.sequencer = PacketSequencer::new(incoming, outgoing, 64).unwrap();
     first.control = first.sequencer.new_channel();
-    let replaced = stats(&app);
+    let replaced = lab(&app).session_counts();
     assert_eq!((replaced.peers_replaced, replaced.peers_created), (1, 2));
     assert_eq!(lab(&app).peer_count(), 2);
     let bunch = first.reliable_bunch(hello(), true);
@@ -813,7 +813,8 @@ fn duplicate_handshake_echo_keeps_live_peer_state() {
     assert_eq!(ack.cookie, cookie);
     let counted = stats(&app);
     assert_eq!(counted.acknowledgements_resent, 1);
-    assert_eq!((counted.peers_created, counted.peers_replaced), (1, 0));
+    let sessions = lab(&app).session_counts();
+    assert_eq!((sessions.peers_created, sessions.peers_replaced), (1, 0));
 
     // Reliable state survived: the next Login is delivered and answered.
     client.exchange(&mut app, login(), false);

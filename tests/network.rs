@@ -1181,6 +1181,9 @@ fn pinned_run_upgrades_a_mismatched_hello_and_admits_the_pinned_version() {
             && record["sessions"]["closed_by_client"] == 1
             && record["sessions"]["closed_by_reply"] == 1
     });
+    assert_eq!(status["sessions"]["active_peers"], 0);
+    assert_eq!(status["sessions"]["peers_created"], 2);
+    assert_eq!(status["sessions"]["peers_replaced"], 0);
     let close = &status["sessions"]["last_client_control_close"];
     assert_eq!(close["reason"], 0);
     assert_eq!(close["phase"], "awaiting_begin");
@@ -1197,6 +1200,8 @@ fn pinned_run_upgrades_a_mismatched_hello_and_admits_the_pinned_version() {
     let sessions = &stopped["sessions"];
     assert_eq!(&sessions["last_client_control_close"], close);
     for (field, value) in [
+        ("peers_created", 2),
+        ("peers_replaced", 0),
         ("upgrades_sent", 1),
         ("closed_by_reply", 1),
         ("admissions_rejected", 0),
