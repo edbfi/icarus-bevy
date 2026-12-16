@@ -71,7 +71,7 @@ closes the client by the client-close cutoff even if contact is lost.
 ## Prepare the native inputs
 
 Run the Bash snippets from the intended source checkout after replacing
-`ABSOLUTE_CASE_PATH` with the prepared case. The checks use `jq` and GNU
+`ABSOLUTE_CASE_PATH` with the prepared case. The checks use `jq`, `cmp` and GNU
 `sha256sum`. Record the source commit. Build
 with the checkout’s [Cargo guard](cargo-builds.md), then copy the executable
 under the short artifact lease so the connected run can use the case-local
@@ -175,14 +175,34 @@ run (F-1185). Entry and movement on this release remain open. Keep checkpoints,
 authored leave, preserved worlds, and visibility experiments disabled. Leave
 the possession, connected-player records and frozen-movement release defaults
 enabled (F-1077, F-1088, F-1099). Privately confirm the map, prospect, spawn and
-ports match the scheduled case. Run the offline preflight with the same binary,
-working directory and configuration that the service will use.
+ports match the scheduled case. Use the template's exact paths. Keep only
+`official/` under `state/` and finish any installation before preparation.
+Run preflight and launch in the same Bash terminal so both use the function
+below. Keep the case private and its inputs unchanged throughout the trial.
 
 ```bash
+protected_entry_inputs() {
+  local file files=(icarus-server release.toml server.toml fresh-gameplay.json
+    state/official/install.json state/official/row-identities.json)
+  for file in "${files[@]}"; do
+    [[ -f $file ]] || return 1
+  done
+  # A previous world or an interrupted install can change what startup reads.
+  python3 - <<'PY' || return 1
+from pathlib import Path
+
+if (any(p.name != "official" for p in Path("state").iterdir())
+        or any(p.name == ".install-transaction.json" for p in Path("state/official").iterdir())):
+    raise SystemExit("Protected trial requires a fresh world and a completed install")
+PY
+  sha256sum "${files[@]}"
+}
+
 (
   set -e -o noclobber
   umask 077
   cd "$CASE"
+  inputs=$(protected_entry_inputs)
   chmod 600 server.toml
   python3 - <<'PY'
 from pathlib import Path
@@ -192,13 +212,20 @@ from typing import cast
 valid = False
 try:
     contents = Path("server.toml").read_text(encoding="utf-8")
-    table = cast("object", tomllib.loads(contents).get("network"))
+    config = cast("dict[str, object]", tomllib.loads(contents))
+    table = config.get("network")
     if isinstance(table, dict):
         # TOML table keys are strings. Individual values are checked below.
         network = cast("dict[str, object]", table)
         password = network.get("join_password")
         max_players = network.get("max_players")
-        valid = (isinstance(password, str) and bool(password.strip())
+        valid = (config.get("data_dir") == "state"
+                 and network.get("release_profile") == "release.toml"
+                 and network.get("authored_gameplay") == "fresh-gameplay.json"
+                 and network.get("installed_row_catalog") is True
+                 and not network.keys() & {"data_pak", "authored_replication",
+                                           "player_inventory", "player_inventory_projection"}
+                 and isinstance(password, str) and bool(password.strip())
                  and "REPLACE_" not in contents and "REPLACE_" not in password
                  and type(max_players) is int and max_players == 1
                  and network.get("controller_startup") == ["restart-pawn"])
@@ -216,8 +243,9 @@ PY
     and .hosting == true
     and .spawn_points == 1
     and .player_persistence == false' entry-preflight.json > /dev/null
-  sha256sum icarus-server release.toml server.toml fresh-gameplay.json \
-    state/official/install.json state/official/row-identities.json > entry-inputs.sha256
+  checked=$(protected_entry_inputs)
+  [[ $inputs == "$checked" ]]
+  printf '%s\n' "$checked" > entry-inputs.sha256
 )
 ```
 
@@ -248,7 +276,8 @@ and before the recorded latest server start. Leave the stop terminal available.
   umask 077
   : "${UNIT:?Set the approved service name in both terminals}"
   cd "$CASE"
-  sha256sum --quiet -c entry-inputs.sha256
+  current=$(protected_entry_inputs)
+  cmp -s entry-inputs.sha256 - <<< "$current"
   printf 'start=%s\n' "$(date -u +%FT%TZ)" > run-status.txt
   status=0
   systemd-run --user --quiet --unit="$UNIT" --wait --collect --pipe \
