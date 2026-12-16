@@ -47,6 +47,13 @@ impl Directory {
         PathBuf::from(format!("/proc/self/fd/{}", self.0.as_raw_fd()))
     }
 
+    fn open_member(&self, name: &str) -> Result<File> {
+        // Checkpoint members are single basenames. NOFOLLOW covers the
+        // entire lookup even on systems without openat2.
+        let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOFOLLOW;
+        Ok(openat(&self.0, name, flags, Mode::empty())?.into())
+    }
+
     fn mount_id(&self) -> Result<String> {
         let info = fs::read_to_string(format!("/proc/self/fdinfo/{}", self.0.as_raw_fd()))?;
         Ok(info
@@ -185,16 +192,27 @@ pub(crate) fn publish(
         .permissions(Permissions::from_mode(0o700))
         .tempdir_in(parent)?;
     let dir = staged.path();
+    // A restrictive umask can leave a directory writable but unreadable.
+    // Refuse it while empty, when cleanup still needs no directory read.
+    let (uid, staging) =
+        match Directory::open(dir).and_then(|d| Ok((private_directory_owner(&d.0)?, d))) {
+            Ok(checked) => checked,
+            Err(error) => {
+                fs::remove_dir(staged.keep())?;
+                return Err(error);
+            }
+        };
     // A stranded generation without its manifest also prevents fresh startup.
-    atomic_write(dir, SLOTS, slots)?;
-    atomic_write(dir, REPLAY, replay)?;
-    atomic_write(
-        dir,
-        &manifest.source.sidecar_name(),
-        source.native_encoding(),
-    )?;
-    atomic_write(dir, "server.lock", &[])?;
-    atomic_write(dir, "manifest.json", &bytes)?;
+    for (member, contents) in [
+        (SLOTS, slots),
+        (REPLAY, replay),
+        (&manifest.source.sidecar_name(), source.native_encoding()),
+        ("server.lock", &[]),
+        ("manifest.json", &bytes),
+    ] {
+        atomic_write(dir, member, contents)?;
+        check_private_file(&staging.open_member(member)?, uid, contents.len())?;
+    }
     renameat_with(CWD, dir, CWD, parent.join(name), RenameFlags::NOREPLACE)?;
     let _ = staged.keep();
     sync_directory(parent)
@@ -208,18 +226,11 @@ pub(crate) struct Record {
 }
 
 pub(crate) fn read(directory: &Directory, expected: &str) -> Result<Record> {
-    let dir = &directory.0;
-    let uid = private_directory_owner(dir)?;
-    let open_member = |name: &str| -> Result<File> {
-        // Checkpoint members are single basenames. NOFOLLOW covers the
-        // entire lookup even on systems without openat2.
-        let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOFOLLOW;
-        Ok(openat(dir, name, flags, Mode::empty())?.into())
-    };
-    let lock = open_member("server.lock")?;
+    let uid = private_directory_owner(&directory.0)?;
+    let lock = directory.open_member("server.lock")?;
     check_private_file(&lock, uid, 0)?;
     let _store = SnapshotStore::lock_existing(&directory.path(), lock)?;
-    let read_file = |name: &str, cap| read_private_contents(open_member(name)?, uid, cap);
+    let read_file = |name: &str, cap| read_private_contents(directory.open_member(name)?, uid, cap);
     let bytes = read_file("manifest.json", 16 * 1024)?;
     let JsonObject(manifest) = serde_json::from_slice::<JsonObject<Offline>>(&bytes)?;
     ensure!(
