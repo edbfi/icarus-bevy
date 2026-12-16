@@ -317,6 +317,26 @@ enum Command {
         #[arg(long)]
         data_dir: PathBuf,
     },
+    /// Record a verified replay in a new offline directory. This cannot host a world.
+    CheckpointInventories {
+        #[arg(long)]
+        snapshot_dir: PathBuf,
+        #[arg(long)]
+        inventory_replay: PathBuf,
+        #[arg(long)]
+        expect_inventory_sha256: String,
+        #[arg(long)]
+        destination: PathBuf,
+        #[command(flatten)]
+        inputs: ImportCatalogOptions,
+    },
+    /// Rebuild and compare a private inventory checkpoint with a retained receipt.
+    InspectInventoryCheckpoint {
+        #[arg(long)]
+        checkpoint: PathBuf,
+        #[arg(long)]
+        expect_inventory_sha256: String,
+    },
     /// Plan a native import of a supplied prospect. `--dry-run` prints the
     /// plan. Without it, the command always refuses publication.
     /// `--catalog` resolves references against a native content
@@ -345,17 +365,8 @@ enum Command {
         destination: PathBuf,
         #[arg(long)]
         dry_run: bool,
-        #[arg(long)]
-        catalog: Option<PathBuf>,
-        /// Independently authored native world catalog for format-2 owner bindings.
-        #[arg(long, requires = "catalog")]
-        native_world_catalog: Option<PathBuf>,
-        /// Native server data directory containing the installed row catalog.
-        #[arg(long)]
-        installed_data_dir: Option<PathBuf>,
-        /// Pin for the installed row catalog. Defaults to config/release.toml.
-        #[arg(long, requires = "installed_data_dir")]
-        release_profile: Option<PathBuf>,
+        #[command(flatten)]
+        inputs: ImportCatalogOptions,
         #[arg(long, hide = true)]
         data_pak: Option<PathBuf>,
     },
@@ -402,6 +413,10 @@ pub fn run_cli() -> std::process::ExitCode {
     });
     let mut args = std::env::args_os().skip(1);
     let command = args.next();
+    let checkpoint_requested = matches!(
+        command.as_deref().and_then(|c| c.to_str()),
+        Some("checkpoint-inventories" | "inspect-inventory-checkpoint")
+    );
     let snapshot_plan_requested = command.as_deref() == Some("import-save".as_ref())
         && args.any(|arg| {
             let flag = arg.as_encoded_bytes().split(|&b| b == b'=').next();
@@ -446,6 +461,13 @@ pub fn run_cli() -> std::process::ExitCode {
             );
             return std::process::ExitCode::FAILURE;
         }
+        Err(error) if checkpoint_requested && error.use_stderr() => {
+            eprintln!(
+                "{}",
+                json!({"event": "fatal", "error": "invalid inventory checkpoint arguments"})
+            );
+            return std::process::ExitCode::from(2);
+        }
         Err(error) if snapshot_plan_requested && error.use_stderr() => {
             eprintln!(
                 "{}",
@@ -478,6 +500,13 @@ pub fn run_cli() -> std::process::ExitCode {
     );
     match execute(cli) {
         Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(_) if checkpoint_requested => {
+            eprintln!(
+                "{}",
+                json!({"event": "fatal", "error": "inventory checkpoint failed"})
+            );
+            std::process::ExitCode::FAILURE
+        }
         Err(_) if snapshot_plan => {
             eprintln!(
                 "{}",
@@ -1200,73 +1229,61 @@ fn execute(cli: Cli) -> Result<()> {
             println!("{}", preserve_save(&source, &data_dir)?);
             Ok(())
         }
+        Command::CheckpointInventories {
+            snapshot_dir,
+            inventory_replay,
+            expect_inventory_sha256,
+            destination,
+            inputs,
+        } => {
+            use crate::persistence::inventory_checkpoint::Directory;
+            let source = Directory::open(&snapshot_dir)?;
+            let destination = source.destination(&destination)?;
+            let catalog = inputs.load()?;
+            let store = SnapshotStore::open_existing(&source.path())?;
+            let (candidate, _) = preserved_candidate(&store)?;
+            let receipt = candidate.write_inventory_checkpoint(
+                &catalog,
+                &read_inventory_replay(&inventory_replay)?,
+                &expect_inventory_sha256,
+                destination,
+            )?;
+            println!("{}", serde_json::to_string(&receipt)?);
+            Ok(())
+        }
+        Command::InspectInventoryCheckpoint {
+            checkpoint,
+            expect_inventory_sha256,
+        } => {
+            let receipt = icarus_bevy::import_plan::inspect_inventory_checkpoint(
+                &checkpoint,
+                &expect_inventory_sha256,
+            )?;
+            println!("{}", serde_json::to_string(&receipt)?);
+            Ok(())
+        }
         Command::ImportSave {
             source,
             snapshot_dir,
             inventory_replay,
             expect_inventory_sha256,
             dry_run,
-            catalog,
-            native_world_catalog,
-            installed_data_dir,
-            release_profile,
+            inputs,
             data_pak,
             ..
         } => {
-            use icarus_bevy::import_plan::{ContentCatalog, plan_import};
+            use icarus_bevy::import_plan::{plan_decoded_import, plan_import};
             ensure!(
                 data_pak.is_none(),
                 "import-save no longer accepts --data-pak. Run install-official-data with --data-dir DIR, then use --installed-data-dir DIR with the same --release-profile, or supply an independently authored --catalog"
             );
-            let mut catalog = match catalog {
-                Some(path) => ContentCatalog::load(&path)?,
-                None => ContentCatalog::empty(),
-            };
-            if let Some(path) = native_world_catalog {
-                use icarus_bevy::native_world::CompiledNativeCatalog;
-                catalog = catalog.with_native_world_catalog(CompiledNativeCatalog::load(&path)?)?;
-            }
-            if let Some(data_dir) = installed_data_dir {
-                let profile = network::release_profile(&NetworkConfig {
-                    release_profile: Some(
-                        release_profile.unwrap_or_else(|| "config/release.toml".into()),
-                    ),
-                    ..NetworkConfig::default()
-                })?
-                .context("missing release profile for installed row identities")?;
-                catalog = catalog
-                    .with_installed_row_catalog(&data_dir, &profile)
-                    .with_context(|| format!("load --installed-data-dir {}", data_dir.display()))?;
-            }
+            let catalog = inputs.load()?;
             if let Some(dir) = snapshot_dir {
-                use icarus_bevy::{
-                    import_candidate::DecodedImportCandidate, import_plan::plan_decoded_import,
-                    simulation::SNAPSHOT_SCHEMA_REFERENCED,
-                };
                 let store = SnapshotStore::open_existing(&dir)?;
-                let loaded = store.load_current()?;
-                let snapshot = loaded.snapshot;
-                ensure!(
-                    snapshot.schema_version == SNAPSHOT_SCHEMA_REFERENCED,
-                    "expected current preserved snapshot"
-                );
-                let candidate = DecodedImportCandidate::from_preserved(
-                    snapshot
-                        .preserved_prospect
-                        .context("missing preserved prospect")?,
-                )?;
+                let (candidate, snapshot) = preserved_candidate(&store)?;
                 let mut report = serde_json::to_value(plan_decoded_import(&candidate, &catalog)?)?;
                 if let Some(path) = inventory_replay {
-                    use icarus_bevy::import_plan::MAX_INVENTORY_REPLAY_BYTES;
-                    use std::io::Read;
-                    let file = open_regular_source(&path)?;
-                    ensure!(
-                        file.metadata()?.len() <= MAX_INVENTORY_REPLAY_BYTES,
-                        "inventory replay size"
-                    );
-                    let mut bytes = Vec::new();
-                    file.take(MAX_INVENTORY_REPLAY_BYTES + 1)
-                        .read_to_end(&mut bytes)?;
+                    let bytes = read_inventory_replay(&path)?;
                     let receipt = candidate.replay_inventories(&catalog, &bytes)?;
                     ensure!(
                         expect_inventory_sha256
@@ -1276,11 +1293,7 @@ fn execute(cli: Cli) -> Result<()> {
                     );
                     report["inventory_replay"] = serde_json::to_value(receipt)?;
                 }
-                report["snapshot"] = json!({
-                    "generation": loaded.selected_generation,
-                    "schema_version": snapshot.schema_version,
-                    "tick": snapshot.tick,
-                });
+                report["snapshot"] = snapshot;
                 println!("{report}");
                 return Ok(());
             }
@@ -1404,6 +1417,98 @@ fn store_files(root: &std::path::Path, generation: u64) -> Result<StoreFiles> {
         }
     }
     Ok((generation_bytes, sidecars))
+}
+
+#[derive(clap::Args)]
+struct ImportCatalogOptions {
+    #[arg(long)]
+    catalog: Option<PathBuf>,
+    /// Independently authored native world catalog for format-2 owner bindings.
+    #[arg(long, requires = "catalog")]
+    native_world_catalog: Option<PathBuf>,
+    /// Native server data directory containing the installed row catalog.
+    #[arg(long)]
+    installed_data_dir: Option<PathBuf>,
+    /// Pin for the installed row catalog. Defaults to config/release.toml.
+    #[arg(long, requires = "installed_data_dir")]
+    release_profile: Option<PathBuf>,
+}
+
+impl ImportCatalogOptions {
+    fn load(self) -> Result<icarus_bevy::import_plan::ContentCatalog> {
+        use icarus_bevy::import_plan::ContentCatalog;
+        let Self {
+            catalog,
+            native_world_catalog,
+            installed_data_dir,
+            release_profile,
+        } = self;
+        let mut catalog = match catalog {
+            Some(path) => ContentCatalog::load(&path)?,
+            None => ContentCatalog::empty(),
+        };
+        if let Some(path) = native_world_catalog {
+            use icarus_bevy::native_world::CompiledNativeCatalog;
+            catalog = catalog.with_native_world_catalog(CompiledNativeCatalog::load(&path)?)?;
+        }
+        if let Some(data_dir) = installed_data_dir {
+            let profile = network::release_profile(&NetworkConfig {
+                release_profile: Some(
+                    release_profile.unwrap_or_else(|| "config/release.toml".into()),
+                ),
+                ..NetworkConfig::default()
+            })?
+            .context("missing release profile for installed row identities")?;
+            catalog = catalog
+                .with_installed_row_catalog(&data_dir, &profile)
+                .with_context(|| format!("load --installed-data-dir {}", data_dir.display()))?;
+        }
+        Ok(catalog)
+    }
+}
+
+fn preserved_candidate(
+    store: &SnapshotStore,
+) -> Result<(
+    icarus_bevy::import_candidate::DecodedImportCandidate,
+    serde_json::Value,
+)> {
+    use icarus_bevy::{
+        import_candidate::DecodedImportCandidate, simulation::SNAPSHOT_SCHEMA_REFERENCED,
+    };
+
+    let loaded = store.load_current()?;
+    let snapshot = loaded.snapshot;
+    ensure!(
+        snapshot.schema_version == SNAPSHOT_SCHEMA_REFERENCED,
+        "expected current preserved snapshot"
+    );
+    let candidate = DecodedImportCandidate::from_preserved(
+        snapshot
+            .preserved_prospect
+            .context("missing preserved prospect")?,
+    )?;
+
+    let metadata = json!({
+        "generation": loaded.selected_generation,
+        "schema_version": snapshot.schema_version,
+        "tick": snapshot.tick,
+    });
+    Ok((candidate, metadata))
+}
+
+fn read_inventory_replay(path: &std::path::Path) -> Result<Vec<u8>> {
+    use icarus_bevy::import_plan::MAX_INVENTORY_REPLAY_BYTES;
+    use std::io::Read;
+    let file = open_regular_source(path)?;
+    ensure!(
+        file.metadata()?.len() <= MAX_INVENTORY_REPLAY_BYTES,
+        "inventory replay size"
+    );
+    let mut bytes = Vec::new();
+    file.take(MAX_INVENTORY_REPLAY_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 /// Open a supplied envelope nonblocking and admit only an opened regular file.
