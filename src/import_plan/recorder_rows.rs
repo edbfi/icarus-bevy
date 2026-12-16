@@ -235,10 +235,14 @@ impl RecorderRows {
 
     /// Reconcile one verified table with its existing ordered declaration.
     pub(super) fn attach(&mut self, table: RecorderRowTable, rows: &[String]) {
-        let names: Vec<Vec<u16>> = rows
+        let names = rows
             .iter()
             .map(|name| name.encode_utf16().collect())
             .collect();
+        self.attach_names(table, names);
+    }
+
+    pub(super) fn attach_names(&mut self, table: RecorderRowTable, names: Vec<Vec<u16>>) {
         if let Some(existing) = self.tables.get(&table) {
             if table == RecorderRowTable::ItemsStatic && existing.names != names {
                 self.exact_items_conflict = true;

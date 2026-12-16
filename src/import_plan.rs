@@ -61,7 +61,9 @@ pub use container_stacks::{
     ContainerInventoryBinding, ContainerItemBinding, PreparedContainerSlots,
     PreparedContainerStacks,
 };
-pub use inventory_replay::{InventoryReplayReceipt, MAX_INVENTORY_REPLAY_BYTES};
+pub use inventory_replay::{
+    InventoryReplayReceipt, MAX_INVENTORY_REPLAY_BYTES, inspect_inventory_checkpoint,
+};
 pub use owner_targets::{
     C001PreparationPlan, ControllerLinks, ControllerTarget, ControllerTargetRole, NativeOwnerLink,
     NativeOwnerTarget, NativeOwnerTargetPlan, PreparedControllerLinks, prepare_controller_links,

@@ -1,5 +1,6 @@
 //! Native snapshots only. Official ICARUS save import requires a recovered spec.
 mod discriminators;
+pub(crate) mod inventory_checkpoint;
 mod publication_inputs;
 #[cfg(test)]
 use crate::inventory_owner_fixture;
@@ -1126,17 +1127,21 @@ pub struct LoadedSnapshot {
     pub selected_sha256: String,
 }
 
-// Proof-only reads are bound to an already opened directory. Ordinary store
-// readers and their compatibility/retention policy remain unchanged.
-fn read_private_proof_file(directory: &File, name: &str, cap: usize) -> Result<Vec<u8>> {
-    use rustix::fs::{Mode, OFlags, ResolveFlags, openat2};
-    use std::os::unix::fs::MetadataExt;
+// Proof and checkpoint reads use a private directory and single-link files.
+// Ordinary store readers and their retention policy remain unchanged.
+fn private_directory_owner(directory: &File) -> Result<u32> {
     let uid = fs::metadata("/proc/self")?.uid();
     let parent = directory.metadata()?;
     ensure!(
         parent.is_dir() && parent.uid() == uid && parent.mode() & 0o777 == 0o700,
         "proof directory binding"
     );
+    Ok(uid)
+}
+
+fn read_private_proof_file(directory: &File, name: &str, cap: usize) -> Result<Vec<u8>> {
+    use rustix::fs::{Mode, OFlags, ResolveFlags, openat2};
+    let uid = private_directory_owner(directory)?;
     let fd = openat2(
         directory,
         name,
@@ -1144,7 +1149,10 @@ fn read_private_proof_file(directory: &File, name: &str, cap: usize) -> Result<V
         Mode::empty(),
         ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS,
     )?;
-    let file = File::from(fd);
+    read_private_contents(File::from(fd), uid, cap)
+}
+
+fn read_private_contents(file: File, uid: u32, cap: usize) -> Result<Vec<u8>> {
     let metadata = file.metadata()?;
     ensure!(
         metadata.is_file()
