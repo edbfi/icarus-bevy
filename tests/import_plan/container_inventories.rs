@@ -9,7 +9,7 @@ use icarus_bevy::{
     native_world::CompiledNativeCatalog,
 };
 
-fn contracts(slots: u16) -> CompiledInventoryContractsV1 {
+pub(super) fn contracts(slots: u16) -> CompiledInventoryContractsV1 {
     let world = CompiledNativeCatalog::parse(owner_targets::NATIVE).unwrap();
     let rules: Vec<_> = (0..slots)
         .map(|i| {
@@ -66,7 +66,7 @@ fn catalog() -> ContentCatalog {
     ContentCatalog::parse(&format!("{BAG_CATALOG}D_ItemsStatic = ['TOOL', 'Tool']\n")).unwrap()
 }
 
-fn manager(count: i32, entries: &[Vec<u8>]) -> Vec<u8> {
+pub(super) fn manager(count: i32, entries: &[Vec<u8>]) -> Vec<u8> {
     recorder_fields(
         CONTAINER_MANAGER,
         &[

@@ -1287,6 +1287,25 @@ impl Budget {
         Ok(budget)
     }
 
+    pub(crate) fn retain_recipe(
+        &mut self,
+        recipe: &PlayerInventoryRecipe,
+        identity: &String,
+        baseline: &InventoryInitialTotalsV1,
+    ) -> Result<()> {
+        recipe.inventory_walk(self)?;
+        identity.inventory_walk(self)?;
+        baseline.inventory_walk(self)
+    }
+
+    pub(crate) fn release(&mut self, bytes: usize) -> Result<()> {
+        self.0 = self
+            .0
+            .checked_sub(bytes)
+            .ok_or_else(|| anyhow::anyhow!("invalid inventory allocation charge"))?;
+        Ok(())
+    }
+
     /// Reserve a fixed number of entries for an in-memory import index or
     /// result. Snapshot fields also need the reload allowance in `vector`.
     pub(crate) fn import_buffer<T>(&mut self, count: usize) -> Result<Vec<T>> {

@@ -417,6 +417,43 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   with `snapshot`, giving the generation, schema version and tick.
   The same catalog options apply. The command writes nothing to either
   directory and omits paths and saved values from failure messages.
+
+  To check native placement for all retained character and container
+  inventories, add `--inventory-replay FILE` to that snapshot dry run.
+  Supply a regular JSON file up to 4 MiB. Its required fields are
+
+  | Field | Value |
+  | --- | --- |
+  | `format` | `1` |
+  | `player_recipe` | An authored player inventory recipe, format 1 or 2 |
+  | `native_world` | An authored native world catalog. Its identity must agree with `--native-world-catalog` if supplied. |
+  | `container_contracts` | Format 1 inventory contracts compiled against that world |
+  | `character_types`, `container_types` | Each supplies the six array element type names as strings named `inventories`, `slots`, `dynamic_data`, `additional_stats`, `alterations` and `living_item_slots` |
+  | `character_inventories` | Up to 8 pairs of saved numeric ID and native inventory key, e.g. `[[2,"bag"]]` |
+  | `container_inventories` | Up to 256 objects with `name`, `expected_row`, `slots`, `native_class` and `inventory` |
+  | `character_items`, `container_items` | Each array holds up to 1,024 objects with `name`, `expected_row`, `item` and `quantity` (`singleton` or `itemable_stack`) |
+
+  Replay first reads the player records, including retained controller
+  assignments. A mistyped assignment prevents replay even with empty
+  inventories. Omit `--inventory-replay` to see the ordinary plan.
+  The container checks require ordered `D_ItemsStatic` and `D_InventoryInfo`
+  tables even with no containers. Authored and installed copies must agree
+  in order and exact spelling. Each declared capacity must match the native
+  layout, including for rows absent from the save. Character stacks get
+  IDs first. Containers follow in recorder and saved array order, including
+  unlinked containers. Both sides share the 65,536 inventory and 65,536
+  stack limits and the 64 MiB native inventory graph budget.
+
+  Success adds `inventory_replay` with counts, the next stack ID and
+  `sha256`. Pass the 64 lowercase hex digits back with
+  `--expect-inventory-sha256 HEX` to require the same receipt.
+  The digest covers the preserved payload, exact replay file
+  bytes (including whitespace), effective ordered inventory tables, compiled
+  identities, links, slots and totals. Tick and generation stay separate.
+  A mismatch or unsupported retained inventory fails the command before
+  it prints a report. A successful replay leaves whole-save blockers in
+  place. It grants no ownership and writes no inventories.
+
   In the dry run, `content.roles` reports `unmapped_references` for every
   unresolved occurrence in each role, including repeats. `unmapped_distinct`
   counts each spelling once per role if any of its occurrences is unresolved.
