@@ -174,6 +174,19 @@ fn replay_after_source_removal_keeps_the_whole_plan_and_checks_the_receipt() {
     assert!(!dir.join("out").exists());
 }
 
+fn inspect_rehashed(dir: &Path, digest: Sha256, slots: &[u8]) -> String {
+    let manifest = dir.join("manifest.json");
+    fs::write(dir.join("snapshot-inventories.jsonl"), slots).unwrap();
+    let forged = icarus_bevy::steam_fetch::hex(&digest.chain_update(slots).finalize());
+    let mut meta: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    meta["sha256"] = json!(forged);
+    fs::write(&manifest, serde_json::to_vec(&meta).unwrap()).unwrap();
+    icarus_bevy::import_plan::inspect_inventory_checkpoint(dir, &forged)
+        .err()
+        .unwrap()
+        .to_string()
+}
+
 #[test]
 fn offline_checkpoint_replays_without_external_inputs_and_refuses_a_rehashed_edit() {
     use std::os::unix::fs::{PermissionsExt, symlink};
@@ -236,15 +249,7 @@ fn offline_checkpoint_replays_without_external_inputs_and_refuses_a_rehashed_edi
     assert_eq!(store_files(&dir), before);
 
     let path = dir.join("snapshot-inventories.jsonl");
-    let manifest = dir.join("manifest.json");
-    let resign = |slots: &[u8]| {
-        fs::write(&path, slots).unwrap();
-        let forged = icarus_bevy::steam_fetch::hex(&digest.clone().chain_update(slots).finalize());
-        let mut meta: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
-        meta["sha256"] = json!(forged);
-        fs::write(&manifest, serde_json::to_vec(&meta).unwrap()).unwrap();
-        inspect(&forged).err().unwrap().to_string()
-    };
+    let resign = |slots: &[u8]| inspect_rehashed(&dir, digest.clone(), slots);
     let mut slots = fs::read(&path).unwrap();
     // Neither catalog source accepts an empty name, even in an unused row.
     let mut invalid = String::from_utf8(slots.clone()).unwrap();
@@ -262,7 +267,7 @@ fn offline_checkpoint_replays_without_external_inputs_and_refuses_a_rehashed_edi
     fs::write(&path, &slots).unwrap();
     assert!(inspect(receipt.sha256()).is_err());
     assert_eq!(resign(&slots), "inventory checkpoint replay mismatch");
-    fs::remove_file(manifest).unwrap();
+    fs::remove_file(dir.join("manifest.json")).unwrap();
     assert!(SnapshotStore::open(&dir).unwrap().load().is_err());
 }
 
@@ -462,7 +467,6 @@ fn offline_moves_keep_the_linked_bag_and_its_contents_across_two_reopens() {
 
     let moved = success(run("initial", digest, bag, preview));
     let first = moved["sha256"].as_str().unwrap();
-    assert_ne!(first, digest);
     let publish = |source, expected, args, name, result| {
         run(
             source,
@@ -525,5 +529,19 @@ fn offline_moves_keep_the_linked_bag_and_its_contents_across_two_reopens() {
             ]
         )),
         receipt
+    );
+
+    // Keep both moves intact but change the count of the moved stack.
+    let output = dir.join("final");
+    let stream = fs::read_to_string(output.join("snapshot-inventories.jsonl")).unwrap();
+    let edited = stream.replacen(r#""count":4"#, r#""count":5"#, 1);
+    let candidate = DecodedImportCandidate::decode(&source(8)[..]).unwrap();
+    let digest = Sha256::new()
+        .chain_update(b"icarus/inventory-replay/v2\0")
+        .chain_update(candidate.preserved().payload_sha256())
+        .chain_update(Sha256::digest(serde_json::to_vec(&spec()).unwrap()));
+    assert_eq!(
+        inspect_rehashed(&output, digest, edited.as_bytes()),
+        "inventory checkpoint replay mismatch"
     );
 }

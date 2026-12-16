@@ -511,16 +511,21 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   move=(icarus-server move-inventory-stack --checkpoint offline
     --expect-inventory-sha256 "$digest" --recorder-index "$recorder"
     --stack-id "$stack" --from-slot "$from" --to-slot "$to")
-  result=$("${move[@]}" --dry-run | jq -er .sha256) &&
-    "${move[@]}" --expect-result-sha256 "$result" --destination moved &&
+  result=$("${move[@]}" --dry-run | jq -er .sha256)
+  ```
+
+  Stop if the preview fails. Retain `result` separately before publishing
+  so you can inspect the new checkpoint after a parent sync error.
+  Use a fresh sibling directory for each edit and keep it outside all
+  source stores. The command checks the current checkpoint and its
+  destination. It cannot locate earlier stores.
+
+  ```bash
+  "${move[@]}" --expect-result-sha256 "$result" --destination moved &&
     icarus-server inspect-inventory-checkpoint --checkpoint moved \
       --expect-inventory-sha256 "$result"
   ```
 
-  Retain `result` separately before publishing, including for recovery
-  after a parent sync error. Use a fresh sibling directory for each edit
-  and keep it outside all source stores. The command checks the current
-  checkpoint and its destination. It cannot locate earlier stores.
   The destination slot must be different, empty and eligible for the item.
   Moving a linked stack keeps its container reference. Moving a stack in
   that container leaves the character's inventory alone.
