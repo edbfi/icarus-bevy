@@ -496,6 +496,12 @@ In priority order.
    two managers that used position 0 independently. The first kept
    position 9 before position 0 in saved order. Live attachment and
    ownership remain open (F-1483).
+   In 28 authored cases that combined character and container checks,
+   nine batches passed. Seven failed on links, two on containers and
+   ten on character stacks. Direct and preserved reads agreed. In a
+   disk test, the same spelling selected the first character row by
+   ASCII case folding and a later container row by exact match. Mixing
+   original and reopened inputs failed even with identical bytes (F-1484).
    In an authored test using the 3.0.32 profile, a nonpositive or repeated
    quest actor ID caused native restore to skip all three quests and their
    manager. Planning now requires a unique positive integer ID for each
