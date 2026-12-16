@@ -529,8 +529,11 @@ In priority order.
    stack without access to the original store, catalog or replay file.
    All eleven simulated sync errors withheld the receipt. Only the final
    parent directory error left a visible checkpoint, which reopened with
-   the expected contents (F-1491). Saving inventory changes and publishing
-   a playable world remain open.
+   the expected contents (F-1491). Two further offline checkpoints moved a
+   linked character stack and then a stack inside its container. Both
+   projections matched the expected slots and links. The last checkpoint
+   reopened without its parents. Inspection accepted 256 moves and refused
+   257 (F-1495). Splits, transfers, ownership and playable import remain open.
    In an authored test using the 3.0.32 profile, a nonpositive or repeated
    quest actor ID caused native restore to skip all three quests and their
    manager. Planning now requires a unique positive integer ID for each

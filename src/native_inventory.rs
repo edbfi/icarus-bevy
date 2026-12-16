@@ -47,7 +47,7 @@ impl Budget {
             .ok_or_else(|| anyhow::anyhow!("inventory allocation limit"))?;
         Ok(())
     }
-    fn array<T>(&mut self, n: usize) -> Result<()> {
+    pub(crate) fn array<T>(&mut self, n: usize) -> Result<()> {
         self.add(
             n.checked_mul(size_of::<T>())
                 .ok_or_else(|| anyhow::anyhow!("inventory allocation limit"))?,
@@ -2312,6 +2312,21 @@ fn remove(state: &mut InventoryStateSnapshotV1, a: Address) -> StackV1 {
         Location::Overflow(i) => inv.overflow.remove(i).stack,
     }
 }
+impl InventoryStateV1 {
+    pub(crate) fn check_destination(
+        &self,
+        recipe: &InventoryDefinitionV1,
+        slot: usize,
+        item: &str,
+    ) -> Result<()> {
+        ensure!(
+            self.slots.get(slot).is_some_and(Option::is_none) && eligible(recipe, slot, item),
+            "inventory destination refused"
+        );
+        Ok(())
+    }
+}
+
 fn destination(
     c: &CompiledInventoryContractsV1,
     state: &InventoryStateSnapshotV1,
@@ -2320,14 +2335,11 @@ fn destination(
 ) -> Result<Address> {
     let (owner, inventory) = inventory_address(state, e.owner, &e.inventory)?;
     let slot = usize::from(e.slot);
-    ensure!(
-        state.owners[owner].inventories[inventory]
-            .slots
-            .get(slot)
-            .is_some_and(Option::is_none)
-            && eligible(c.recipe(e.owner.id, &e.inventory)?, slot, item),
-        "inventory destination refused"
-    );
+    state.owners[owner].inventories[inventory].check_destination(
+        c.recipe(e.owner.id, &e.inventory)?,
+        slot,
+        item,
+    )?;
     Ok(Address {
         owner,
         inventory,
