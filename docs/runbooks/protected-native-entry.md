@@ -317,14 +317,14 @@ owner. Stop if a required count is missing or null. A peer can arrive and
 leave between samples.
 `peers_created` counts new entries since bind, even after they close.
 `peers_replaced` counts replacements at occupied addresses. Repeated echoes
-of the same live handshake increment neither count.
+of the same live handshake increment neither count (N-090, F-1493).
 After these checks, send the owner the exact listing name and latest join
 time. Ask them to confirm the listing, version if shown, and password prompt.
 
 Stop on any closure, replacement or capacity refusal. In a live status,
 `peers_created > active_peers` means a peer left even if every displayed
-closure counter is zero. Stop if any peer or
-join appears before submission, if more than one peer is created or more
+closure counter is zero. Stop if any peer or join appears before
+submission, if more than one peer is created or more
 than one join succeeds afterward, or if the owner reports a listing mismatch
 or missing password prompt. Status alone cannot establish identity or order
 events within a sample interval. If the timing is ambiguous, stop and retain

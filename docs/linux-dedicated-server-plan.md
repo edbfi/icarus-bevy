@@ -113,6 +113,10 @@ In priority order.
    across preflight and before launch. Offline checks rejected alternate
    paths, a pending installation, prior world state, a shortened manifest
    and a changed gameplay file (N-088, F-1487).
+   In an authored loopback check, status showed two peers created and
+   none active after both had closed. The protected entry procedure now
+   checks cumulative counts for activity between reports. They cannot
+   identify the connecting player (N-090, F-1493).
    Verify placement before a matched stock-client trial (U-038).
    On the previous 3.0.39 profile, native startup verifies the installed row catalog and refuses stale receipts before opening a listener (F-1334, authored fixtures). With the source pak removed, the projected catalog produced the same fresh-pawn payload and the sole authored peer acknowledged its player record (F-1337, F-1338). Empty clocks F-1271/F-1272; native opt-in pause F-1286 (off by default, 3.0.37 behaviour unobserved). Crop key comparison F-1274; gameplay fidelity open. No client dependency or packaged values.
    After both authored pak paths were removed, the fresh-player profile
