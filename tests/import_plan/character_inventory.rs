@@ -20,7 +20,11 @@ pub(super) fn item_types() -> CharacterInventoryTypes<&'static str> {
 }
 
 fn recipe() -> CompiledPlayerInventoryRecipe {
-    CompiledPlayerInventoryRecipe::compile(PlayerInventoryRecipeV1 {
+    CompiledPlayerInventoryRecipe::compile(player_recipe()).unwrap()
+}
+
+pub(super) fn player_recipe() -> PlayerInventoryRecipeV1 {
+    PlayerInventoryRecipeV1 {
         format: 1,
         items: ["token", "ore"]
             .map(|key| ItemDefinitionV1 {
@@ -45,8 +49,7 @@ fn recipe() -> CompiledPlayerInventoryRecipe {
             item: "ore".into(),
             count: 8,
         }],
-    })
-    .unwrap()
+    }
 }
 
 pub(super) fn slot(location: i32, name: &str, data: &[(i32, i32)]) -> Vec<u8> {
@@ -66,7 +69,7 @@ fn item_fields(location: i32, name: &str, data: &[(i32, i32)]) -> Vec<Vec<u8>> {
     ]
 }
 
-fn character(items: &[Vec<u8>]) -> Vec<u8> {
+pub(super) fn character(items: &[Vec<u8>]) -> Vec<u8> {
     character_with_inventories(CHARACTER, 1, character_inventories(items))
 }
 
@@ -514,26 +517,7 @@ fn linked_catalog_stacks_use_distinct_character_and_container_row_rules_after_re
             (&units("Token"), "token", SavedQuantity::Singleton),
         ],
     };
-    let target = struct_element(&[
-        inventory_index(9),
-        bag_info(),
-        container_inventory(&[slot(2, "Ore", &[(7, 8)])]),
-    ]);
-    let manager = recorder_fields(
-        CONTAINER_MANAGER,
-        &[
-            inventory_count(i32::MAX),
-            saved_inventory_containers(CONTAINER_DATA, &[target, struct_element(&[bag_info()])]),
-        ],
-    );
-    let bytes = link_prospect(
-        2,
-        &[
-            character(&[slot(2, "Ore", &[(7, 4), (13, 9)]), slot(0, "Token", &[])]),
-            manager,
-            character(&[slot(1, "ore", &[(7, 3), (13, -1)])]),
-        ],
-    );
+    let bytes = inventory_replay::source(8);
     let direct = DecodedImportCandidate::decode(&bytes[..]).unwrap();
     let reopened = DecodedImportCandidate::from_preserved(reopen_store(&bytes)).unwrap();
     let types = CharacterInventoryTypes {

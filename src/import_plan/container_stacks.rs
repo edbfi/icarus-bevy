@@ -11,10 +11,11 @@ use crate::{
         Budget, CompiledInventoryContractsV1, ExactSlot, InventoryInitialTotalsV1,
         InventoryStateV1, MAX_INVENTORY_INSTANCES, MAX_INVENTORY_STACKS, StackId,
     },
-    native_player_inventory::SavedQuantity,
+    native_player_inventory::{PreparedCharacterInventories, SavedQuantity},
 };
 
 /// An exact D_InventoryInfo row and its authored inventory definition.
+#[derive(Clone, Copy)]
 pub struct ContainerInventoryBinding<'a> {
     pub name: &'a [u16],
     pub expected_row: u8,
@@ -44,6 +45,7 @@ pub struct PreparedContainerSlots<'a> {
 pub struct PreparedContainerStacks<'a> {
     source: &'a PreparedContainerInventories<'a>,
     contract_id: &'a str,
+    first_stack_id: u64,
     containers: Vec<PreparedContainerSlots<'a>>,
     items: Vec<&'a PreparedContainerItem>,
 }
@@ -62,12 +64,12 @@ impl<'a> PreparedContainerStacks<'a> {
     }
 
     pub fn saved_item(&self, id: StackId) -> Option<&'a PreparedContainerItem> {
-        let index = usize::try_from(id.get().checked_sub(1)?).ok()?;
+        let index = usize::try_from(id.get().checked_sub(self.first_stack_id)?).ok()?;
         self.items.get(index).copied()
     }
 
     pub fn next_stack_id(&self) -> u64 {
-        self.items.len() as u64 + 1
+        self.first_stack_id + self.items.len() as u64
     }
 }
 
@@ -96,14 +98,43 @@ impl PreparedContainerInventories<'_> {
         inventories: &[ContainerInventoryBinding<'_>],
         items: &[ContainerItemBinding<'_>],
     ) -> Result<PreparedContainerStacks<'a>> {
+        self.prepare_stacks_after(
+            contracts,
+            inventories.iter().map(|&binding| (binding, None)),
+            items,
+            None,
+            Self::stack_budget(contracts)?,
+        )
+    }
+
+    pub(super) fn stack_budget(contracts: &CompiledInventoryContractsV1) -> Result<Budget> {
+        Budget::for_import(contracts, size_of::<PreparedContainerStacks>())
+    }
+
+    pub(super) fn prepare_stacks_after<'a, 'b>(
+        &'a self,
+        contracts: &'a CompiledInventoryContractsV1,
+        inventories: impl ExactSizeIterator<Item = (ContainerInventoryBinding<'b>, Option<u16>)>,
+        items: &[ContainerItemBinding<'_>],
+        prior: Option<&PreparedCharacterInventories<'_>>,
+        mut budget: Budget,
+    ) -> Result<PreparedContainerStacks<'a>> {
+        let (first_stack_id, prior_count) = prior.map_or((1, 0usize), |bags| {
+            (
+                bags.next_stack_id(),
+                bags.characters()
+                    .iter()
+                    .map(|bag| bag.inventories.len())
+                    .sum(),
+            )
+        });
         let definition = contracts.definition();
         ensure!(
             inventories.len() <= 256 && items.len() <= definition.items.len(),
             "too many container bindings"
         );
-        let mut budget = Budget::for_import(contracts, size_of::<PreparedContainerStacks>())?;
         let mut layouts = budget.import_buffer(inventories.len())?;
-        for binding in inventories {
+        for (binding, capacity) in inventories {
             ensure!(
                 row(
                     self.catalog(),
@@ -122,6 +153,13 @@ impl PreparedContainerInventories<'_> {
                 .binary_search_by(|i| i.key.as_str().cmp(binding.inventory))
                 .ok()
                 .context("unknown container inventory")?;
+            // Replay declares a capacity even for rows absent from the save.
+            if let Some(slots) = capacity {
+                ensure!(
+                    definition.classes[class].inventories[layout].initial_slots == slots,
+                    "container capacity mismatch"
+                );
+            }
             layouts.push((binding.expected_row, (class, layout)));
         }
         order(&mut layouts, |key| *key)?;
@@ -145,8 +183,9 @@ impl PreparedContainerInventories<'_> {
         order(&mut rows, |key| key.0)?;
 
         // Count occupied entries only. A manager can declare i32::MAX positions.
-        let mut count = 0usize;
-        let mut stacks = 0usize;
+        let prior_stacks = usize::try_from(first_stack_id - 1)?;
+        let mut count = prior_count;
+        let mut stacks = prior_stacks;
         for manager in self.managers() {
             count = count
                 .checked_add(manager.containers.len())
@@ -159,8 +198,8 @@ impl PreparedContainerInventories<'_> {
                     .context("container stack limit")?;
             }
         }
-        let mut containers = budget.import_buffer(count)?;
-        let mut sources = budget.import_buffer(stacks)?;
+        let mut containers = budget.import_buffer(count - prior_count)?;
+        let mut sources = budget.import_buffer(stacks - prior_stacks)?;
         for manager in self.managers() {
             for (container_ordinal, saved) in manager.containers.iter().enumerate() {
                 let index = layouts
@@ -189,7 +228,7 @@ impl PreparedContainerInventories<'_> {
                 let (inventory, initial_totals) = contracts.prepare_exact_slots(
                     recipe,
                     &mut budget,
-                    sources.len() as u64 + 1,
+                    first_stack_id + sources.len() as u64,
                     entries,
                 )?;
                 sources.extend(&saved.items);
@@ -206,6 +245,7 @@ impl PreparedContainerInventories<'_> {
         Ok(PreparedContainerStacks {
             source: self,
             contract_id: contracts.identity(),
+            first_stack_id,
             containers,
             items: sources,
         })
