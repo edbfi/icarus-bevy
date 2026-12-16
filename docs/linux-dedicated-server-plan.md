@@ -502,6 +502,13 @@ In priority order.
    disk test, the same spelling selected the first character row by
    ASCII case folding and a later container row by exact match. Mixing
    original and reopened inputs failed even with identical bytes (F-1484).
+   With explicit native layouts and quantity rules, six of 34 authored
+   container batches passed slot preparation. The other 28 failed.
+   Direct and preserved reads agreed. A disk test kept separate totals
+   of 4, 0 and 9 for one item across three containers in two managers.
+   Native V1 supports up to 256 slots. Larger containers remained
+   readable but failed conversion. Live attachment, weight and ownership
+   remain open (F-1485).
    In an authored test using the 3.0.32 profile, a nonpositive or repeated
    quest actor ID caused native restore to skip all three quests and their
    manager. Planning now requires a unique positive integer ID for each
