@@ -454,6 +454,49 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   it prints a report. A successful replay leaves whole-save blockers in
   place. It grants no ownership and writes no inventories.
 
+  To keep this projection for offline inspection, retain the receipt digest
+  separately and run the following commands with the same catalog options
+  as the dry run. The second command needs only the new directory and digest.
+
+  ```bash
+  icarus-server checkpoint-inventories --snapshot-dir world --catalog import.toml \
+    --inventory-replay replay.json --expect-inventory-sha256 "$digest" \
+    --destination offline
+  icarus-server inspect-inventory-checkpoint --checkpoint offline \
+    --expect-inventory-sha256 "$digest"
+  ```
+
+  Choose a new directory outside the source store under an existing parent.
+  The parent, store and any mounts within the store must share one
+  filesystem. The writer refuses other filesystems because a
+  writable overlay can expose the store through a different path.
+  Keep the mounts and directories stable during the command. The writer
+  uses Linux procfs to check the source and parent, including bind mounts.
+  It stops if it cannot establish that the destination is outside the store.
+  The writer stages a private directory beside the destination, syncs its
+  files and renames it without replacing an existing entry. An interruption
+  before the rename can leave a private `.inventory-checkpoint-*` directory
+  containing player data. Treat it as unpublished. Preserve it for review
+  and never infer ownership or permission to delete from the name alone.
+  A failed final parent sync can leave the destination visible without a
+  success receipt.
+  Preserve that directory and inspect it against the retained digest.
+  Inspection alone cannot confirm durability. After repairing the storage
+  fault, use a fresh destination for a new acknowledged copy.
+  Keep the directory at mode 0700 and its files at 0600, owned by the
+  inspecting user, without hard links. Leave `server.lock` empty. Inspection
+  checks the directory and lock file before taking the lock (N-089, F-1492).
+  Runtime errors omit private details. On refusal, check the permissions,
+  destination, mount layout and retained digest privately before retrying.
+  The directory contains the preserved prospect, replay file and a
+  native projection of at most 16 MiB including ordered
+  item and inventory rows. Inspection checks the digest and repeats placement
+  from those inputs. Both commands print the inventory receipt on success.
+  In an authored test the checkpoint reopened without the original store
+  even after a simulated final sync failure (F-1491). The directory cannot
+  serve as a playable world. It records no ownership,
+  later edits or whole-save import approval.
+
   In the dry run, `content.roles` reports `unmapped_references` for every
   unresolved occurrence in each role, including repeats. `unmapped_distinct`
   counts each spelling once per role if any of its occurrences is unresolved.

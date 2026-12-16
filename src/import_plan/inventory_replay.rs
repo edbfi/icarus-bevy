@@ -1,7 +1,10 @@
-//! Read-only inventory replay from a single verified candidate. The receipt
+//! Inventory replay from a single verified candidate. The receipt
 //! commits to the source payload, exact input file, effective inventory rows
 //! and both ordered native projections. It conveys no publication authority.
 use std::io::Write;
+
+mod checkpoint;
+pub use checkpoint::inspect_inventory_checkpoint;
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -138,10 +141,11 @@ impl InventoryReplayReceipt {
 
 // Frame each canonical JSON value with a newline. No input strings or native
 // slot arrays need to be copied into an intermediate report.
-struct Fingerprint(Sha256);
+struct Fingerprint<'a>(Sha256, &'a mut dyn Write);
 
-impl Write for Fingerprint {
+impl Write for Fingerprint<'_> {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.1.write_all(bytes)?;
         self.0.update(bytes);
         Ok(bytes.len())
     }
@@ -150,10 +154,10 @@ impl Write for Fingerprint {
     }
 }
 
-impl Fingerprint {
+impl Fingerprint<'_> {
     fn add(&mut self, value: impl Serialize) -> Result<()> {
         serde_json::to_writer(&mut *self, &value)?;
-        self.0.update(b"\n");
+        self.write_all(b"\n")?;
         Ok(())
     }
 }
@@ -161,7 +165,8 @@ impl Fingerprint {
 // Planning otherwise retains just the length of the installed D_InventoryID.
 // Keep its ordering and exact spelling bound without retaining another table.
 pub(super) fn inventory_ids(rows: &[String]) -> Result<[u8; 32]> {
-    let mut hash = Fingerprint(Sha256::new());
+    let mut sink = std::io::sink();
+    let mut hash = Fingerprint(Sha256::new(), &mut sink);
     hash.add(rows)?;
     Ok(hash.0.finalize().into())
 }
@@ -173,6 +178,15 @@ impl DecodedImportCandidate {
         &self,
         catalog: &ContentCatalog,
         bytes: &[u8],
+    ) -> Result<InventoryReplayReceipt> {
+        self.write_replay(catalog, bytes, &mut std::io::sink())
+    }
+
+    fn write_replay(
+        &self,
+        catalog: &ContentCatalog,
+        bytes: &[u8],
+        output: &mut dyn Write,
     ) -> Result<InventoryReplayReceipt> {
         ensure!(
             bytes.len() as u64 <= MAX_INVENTORY_REPLAY_BYTES,
@@ -272,7 +286,7 @@ impl DecodedImportCandidate {
             containers.prepare_stacks_after(&contracts, layouts, &rows, Some(bags), budget)?;
 
         self.receipt(
-            bytes,
+            Fingerprint(self.replay_digest(bytes), output),
             world.identity(),
             players.dropped_characters(),
             &linked,
@@ -280,9 +294,17 @@ impl DecodedImportCandidate {
         )
     }
 
+    fn replay_digest(&self, bytes: &[u8]) -> Sha256 {
+        let mut hash = Sha256::new();
+        hash.update(b"icarus/inventory-replay/v1\0");
+        hash.update(self.preserved().payload_sha256());
+        hash.update(Sha256::digest(bytes));
+        hash
+    }
+
     fn receipt(
         &self,
-        bytes: &[u8],
+        mut hash: Fingerprint<'_>,
         world_id: &str,
         dropped: &[usize],
         linked: &PreparedCatalogLinkedCharacterStacks<'_>,
@@ -291,10 +313,6 @@ impl DecodedImportCandidate {
         let bags = linked.characters().stacks().bags();
         let containers = stacks.source();
         let catalog = containers.catalog();
-        let mut hash = Fingerprint(Sha256::new());
-        hash.0.update(b"icarus/inventory-replay/v1\0");
-        hash.0.update(self.preserved().payload_sha256());
-        hash.0.update(Sha256::digest(bytes));
         hash.add((
             world_id,
             bags.recipe_id(),
