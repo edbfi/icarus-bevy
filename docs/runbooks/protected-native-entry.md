@@ -297,25 +297,39 @@ Wait for `network_listening` in `server.stderr.log`. Check `release_build_id`
 is `27305548`, `max_players` is `1`, `join_password` is `true`,
 `controller_startup` is `["restart-pawn"]`, `spawn_points` is `1`, and
 `row_identity_catalog` resolves from the case directory to
-`state/official/row-identities.json`. After those checks, send the owner the
-exact listing name and latest join time, and ask them to confirm the listing,
-version if shown, and password prompt.
+`state/official/row-identities.json`. Check the first status report below
+before sending the invitation.
 
 Watch live `status` records in `server.stderr.log` during the handoff. Set
 `CASE` to the same absolute case path in the monitoring terminal and run
 
 ```bash
 tail -n +1 -F "$CASE/server.stderr.log" | jq -Rc --unbuffered '
-  fromjson? | select(.event == "status" and .sessions != null)
-  | .sessions | {active_peers, closed_by_authentication, closed_by_join_password,
-                  closed_by_reply, joins_succeeded}'
+  fromjson? | select(.event == "status")
+  | .sessions // {}
+  | {active_peers, peers_created, peers_replaced, peers_rejected, joins_succeeded,
+     closed_by_authentication, closed_by_join_password, closed_by_reply}
+    + with_entries(select(.key | startswith("closed_")))'
 ```
 
-All five values must be zero before the owner reports submitting the join.
-Stop if any close counter increases, a peer or join appears before submission,
-more than one peer or successful join appears afterward, or the owner reports a
-listing mismatch or missing password prompt. Tell the owner **stop** so they
-close the client without another attempt.
+Require a fresh status with all displayed values zero before inviting the
+owner. Stop if a required count is missing or null. A peer can arrive and
+leave between samples.
+`peers_created` counts new entries since bind, even after they close.
+`peers_replaced` counts replacements at occupied addresses. Repeated echoes
+of the same live handshake increment neither count.
+After these checks, send the owner the exact listing name and latest join
+time. Ask them to confirm the listing, version if shown, and password prompt.
+
+Stop on any closure, replacement or capacity refusal. In a live status,
+`peers_created > active_peers` means a peer left even if every displayed
+closure counter is zero. Stop if any peer or
+join appears before submission, if more than one peer is created or more
+than one join succeeds afterward, or if the owner reports a listing mismatch
+or missing password prompt. Status alone cannot establish identity or order
+events within a sample interval. If the timing is ambiguous, stop and retain
+the observations. Tell the owner **stop** so they close the client without
+another attempt.
 
 1. The owner confirms the listing and password prompt, then asks for **join**.
    The operator replies **join** only after the readiness checks and zero-count

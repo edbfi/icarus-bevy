@@ -1268,6 +1268,10 @@ pub struct SessionCounts {
     pub admitting: bool,
     /// Peers currently in the table, in any login state.
     pub active_peers: usize,
+    /// Peers added at unoccupied addresses since bind, including peers now gone.
+    pub peers_created: u64,
+    /// Existing peers replaced since bind. Repeated live handshake echoes count in neither total.
+    pub peers_replaced: u64,
     /// Largest peer-table size observed since bind.
     pub peak_peers: usize,
     /// Peers currently welcomed and not yet joined.
@@ -8084,6 +8088,8 @@ impl PeerLab {
                 .map(|_| self.stats.player_bag_projection),
             admitting: self.admitting,
             active_peers: self.peers.len(),
+            peers_created: self.stats.peers_created,
+            peers_replaced: self.stats.peers_replaced,
             peak_peers: self.peak_peers,
             welcomes_sent: self.stats.welcomes_sent,
             joins_succeeded: self.stats.joins_succeeded,
