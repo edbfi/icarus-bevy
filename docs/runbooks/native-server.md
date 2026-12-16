@@ -605,6 +605,29 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   `InventoryID` separate from its sparse position, the tick flag and its
   items in saved order. This read-only step leaves quantities, weight,
   ownership and live attachment unresolved.
+
+  Call `PreparedContainerInventories::prepare_stacks` with compiled native
+  inventory contracts to place those items into native V1 slots. Bind each
+  exact inventory name and expected row to a class and inventory key.
+  Bind each exact item name and expected row to a native item key and
+  `SavedQuantity`. Both mappings must be one-to-one. The class selects a
+  layout only. Every occupied position needs a binding, even when empty.
+  Its capacity must equal the layout's initial slot count, at most 256.
+  Larger containers remain readable through the preceding step.
+
+  Singleton items must have no stack property. Counted items need exactly
+  one positive property 7 within the native stack limit. Properties 0 and
+  1, unknown properties and nested links fail. A single explicit pair
+  `(13, -1)` is allowed. A failed check or ineligible slot refuses the
+  entire batch without overflow. Stack IDs start at one in saved order
+  across managers and belong only to this batch. Use `saved_item(id)` for
+  the original entry and `containers()` for exact slots and separate totals.
+  Each container keeps a total for every contract item, including zeroes.
+  The 64 MiB inventory budget covers those totals, slots, keys, bindings
+  and the item lookup. A large item list can exhaust the budget even when
+  the containers are empty.
+  This creates no live owners, computes no weight and publishes no state.
+
   For each C026 inventory containing items, `InventoryID` must be a possible
   row index in `D_InventoryID`. An omitted ID defaults to zero. The upper
   limit is 65,535 unless the installed table has fewer rows. An installed

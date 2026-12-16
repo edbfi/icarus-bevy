@@ -44,6 +44,7 @@ use crate::prospect::EnvelopeInspection;
 
 mod container_inventories;
 mod container_links;
+mod container_stacks;
 mod owner_targets;
 mod recorder_rows;
 mod world_catalog;
@@ -54,6 +55,10 @@ pub use container_inventories::{
 pub use container_links::{
     CharacterContainerLink, CharacterContainerTarget, ContainerLinkPlan,
     PreparedCharacterContainerLinks,
+};
+pub use container_stacks::{
+    ContainerInventoryBinding, ContainerItemBinding, PreparedContainerSlots,
+    PreparedContainerStacks,
 };
 pub use owner_targets::{
     C001PreparationPlan, ControllerLinks, ControllerTarget, ControllerTargetRole, NativeOwnerLink,

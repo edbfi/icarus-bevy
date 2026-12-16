@@ -1,0 +1,213 @@
+//! Owner-free conversion of checked C016 positions. A class selects an
+//! authored inventory layout only. No actor, player or attachment is inferred.
+use anyhow::{Context, Result, ensure};
+
+use super::{
+    PreparedContainerInventories, PreparedContainerInventory, PreparedContainerItem,
+    RecorderRowScope, container_inventories::row,
+};
+use crate::{
+    native_inventory::{
+        Budget, CompiledInventoryContractsV1, ExactSlot, InventoryInitialTotalsV1,
+        InventoryStateV1, MAX_INVENTORY_INSTANCES, MAX_INVENTORY_STACKS, StackId,
+    },
+    native_player_inventory::SavedQuantity,
+};
+
+/// An exact D_InventoryInfo row and its authored inventory definition.
+pub struct ContainerInventoryBinding<'a> {
+    pub name: &'a [u16],
+    pub expected_row: u8,
+    pub native_class: &'a str,
+    pub inventory: &'a str,
+}
+
+/// An exact D_ItemsStatic row and its independently supplied counting rule.
+pub struct ContainerItemBinding<'a> {
+    pub name: &'a [u16],
+    pub expected_row: u16,
+    pub item: &'a str,
+    pub quantity: SavedQuantity,
+}
+
+/// One occupied position in saved order. The class selects a layout only.
+pub struct PreparedContainerSlots<'a> {
+    pub recorder_index: usize,
+    pub container_ordinal: usize,
+    pub saved: &'a PreparedContainerInventory,
+    pub native_class: &'a str,
+    pub inventory: InventoryStateV1,
+    pub initial_totals: InventoryInitialTotalsV1,
+}
+
+/// Immutable, in manager and saved array order. IDs are local to this batch.
+pub struct PreparedContainerStacks<'a> {
+    source: &'a PreparedContainerInventories<'a>,
+    contract_id: &'a str,
+    containers: Vec<PreparedContainerSlots<'a>>,
+    items: Vec<&'a PreparedContainerItem>,
+}
+
+impl<'a> PreparedContainerStacks<'a> {
+    pub fn source(&self) -> &'a PreparedContainerInventories<'a> {
+        self.source
+    }
+
+    pub fn contract_id(&self) -> &'a str {
+        self.contract_id
+    }
+
+    pub fn containers(&self) -> &[PreparedContainerSlots<'a>] {
+        &self.containers
+    }
+
+    pub fn saved_item(&self, id: StackId) -> Option<&'a PreparedContainerItem> {
+        let index = usize::try_from(id.get().checked_sub(1)?).ok()?;
+        self.items.get(index).copied()
+    }
+
+    pub fn next_stack_id(&self) -> u64 {
+        self.items.len() as u64 + 1
+    }
+}
+
+// Both directions must be unambiguous. Keep the two small binding tables
+// sorted by saved row for lookup, with no allocation by sparse row number.
+fn order<R: Ord, K: Ord, V>(entries: &mut [(R, V)], key: impl Fn(&V) -> K) -> Result<()> {
+    entries.sort_unstable_by_key(|e| key(&e.1));
+    ensure!(
+        entries.windows(2).all(|p| key(&p[0].1) != key(&p[1].1)),
+        "duplicate native container binding"
+    );
+    entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    ensure!(
+        entries.windows(2).all(|p| p[0].0 != p[1].0),
+        "duplicate saved container row"
+    );
+    Ok(())
+}
+
+impl PreparedContainerInventories<'_> {
+    /// Place all saved items in their original slots. Both sets of declarations
+    /// must match the exact ordered rows used in preparation (F-1442, F-1483).
+    pub fn prepare_stacks<'a>(
+        &'a self,
+        contracts: &'a CompiledInventoryContractsV1,
+        inventories: &[ContainerInventoryBinding<'_>],
+        items: &[ContainerItemBinding<'_>],
+    ) -> Result<PreparedContainerStacks<'a>> {
+        let definition = contracts.definition();
+        ensure!(
+            inventories.len() <= 256 && items.len() <= definition.items.len(),
+            "too many container bindings"
+        );
+        let mut budget = Budget::for_import(contracts, size_of::<PreparedContainerStacks>())?;
+        let mut layouts = budget.import_buffer(inventories.len())?;
+        for binding in inventories {
+            ensure!(
+                row(
+                    self.catalog(),
+                    RecorderRowScope::InventoryInfo,
+                    binding.name
+                )? == usize::from(binding.expected_row),
+                "container inventory row mismatch"
+            );
+            let class = definition
+                .classes
+                .binary_search_by(|c| c.native_class.as_str().cmp(binding.native_class))
+                .ok()
+                .context("unknown container class")?;
+            let layout = definition.classes[class]
+                .inventories
+                .binary_search_by(|i| i.key.as_str().cmp(binding.inventory))
+                .ok()
+                .context("unknown container inventory")?;
+            layouts.push((binding.expected_row, (class, layout)));
+        }
+        order(&mut layouts, |key| *key)?;
+        let mut rows = budget.import_buffer(items.len())?;
+        for binding in items {
+            ensure!(
+                row(
+                    self.catalog(),
+                    RecorderRowScope::ContainerSlot,
+                    binding.name
+                )? == usize::from(binding.expected_row),
+                "container item row mismatch"
+            );
+            let item = definition
+                .items
+                .binary_search_by(|i| i.key.as_str().cmp(binding.item))
+                .ok()
+                .context("unknown container item")?;
+            rows.push((binding.expected_row, (item, binding.quantity)));
+        }
+        order(&mut rows, |key| key.0)?;
+
+        // Count occupied entries only. A manager can declare i32::MAX positions.
+        let mut count = 0usize;
+        let mut stacks = 0usize;
+        for manager in self.managers() {
+            count = count
+                .checked_add(manager.containers.len())
+                .filter(|&n| n <= MAX_INVENTORY_INSTANCES)
+                .context("container inventory limit")?;
+            for entry in &manager.containers {
+                stacks = stacks
+                    .checked_add(entry.items.len())
+                    .filter(|&n| n <= MAX_INVENTORY_STACKS)
+                    .context("container stack limit")?;
+            }
+        }
+        let mut containers = budget.import_buffer(count)?;
+        let mut sources = budget.import_buffer(stacks)?;
+        for manager in self.managers() {
+            for (container_ordinal, saved) in manager.containers.iter().enumerate() {
+                let index = layouts
+                    .binary_search_by_key(&saved.info_row, |r| r.0)
+                    .ok()
+                    .context("unbound container inventory")?;
+                let (class, layout) = layouts[index].1;
+                let template = &definition.classes[class];
+                let recipe = &template.inventories[layout];
+                ensure!(
+                    recipe.initial_slots == saved.capacity,
+                    "container capacity mismatch"
+                );
+                let entries = saved.items.iter().map(|item| {
+                    let i = rows
+                        .binary_search_by_key(&item.item_row, |r| r.0)
+                        .ok()
+                        .context("unbound container item")?;
+                    let (item_index, quantity) = rows[i].1;
+                    Ok(ExactSlot {
+                        slot: usize::try_from(item.saved.location)?,
+                        item_index,
+                        count: quantity.container_count(&item.saved)?,
+                    })
+                });
+                let (inventory, initial_totals) = contracts.prepare_exact_slots(
+                    recipe,
+                    &mut budget,
+                    sources.len() as u64 + 1,
+                    entries,
+                )?;
+                sources.extend(&saved.items);
+                containers.push(PreparedContainerSlots {
+                    recorder_index: manager.recorder_index,
+                    container_ordinal,
+                    saved,
+                    native_class: &template.native_class,
+                    inventory,
+                    initial_totals,
+                });
+            }
+        }
+        Ok(PreparedContainerStacks {
+            source: self,
+            contract_id: contracts.identity(),
+            containers,
+            items: sources,
+        })
+    }
+}

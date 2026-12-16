@@ -12,7 +12,7 @@ const FIRST_PATH: &str = "/Game/Private/First";
 const SECOND_PATH: &str = "/Game/Private/Second";
 const FIRST_NAME: &str = "PrivateFirstOwner";
 const SECOND_NAME: &str = "PrivateSecondOwner";
-const NATIVE: &str = r#"
+pub(super) const NATIVE: &str = r#"
 native_format = 1
 frame = "right_handed_z_up_meters"
 [[classes]]

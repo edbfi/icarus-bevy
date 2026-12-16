@@ -79,7 +79,11 @@ pub struct PreparedContainerItem {
 
 // Unlike the diagnostic lookup, never match malformed UTF-16 to a replacement
 // character. Container names and items both require exact spelling (F-1442).
-fn row(catalog: &ContentCatalog, scope: RecorderRowScope, name: &[u16]) -> Result<usize> {
+pub(super) fn row(
+    catalog: &ContentCatalog,
+    scope: RecorderRowScope,
+    name: &[u16],
+) -> Result<usize> {
     ensure!(
         name.len() <= MAX_CATALOG_REFERENCE_UNITS && valid_inventory_name(name),
         "invalid container row name"

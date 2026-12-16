@@ -1,6 +1,59 @@
 use super::*;
 use character_inventory::{item_types, reopen_store, slot};
-use icarus_bevy::import_plan::{ContainerCapacity, ContainerInventoryTypes};
+use icarus_bevy::{
+    import_plan::{
+        ContainerCapacity, ContainerInventoryBinding, ContainerInventoryTypes, ContainerItemBinding,
+    },
+    native_inventory::{CompiledInventoryContractsV1, StackId},
+    native_player_inventory::SavedQuantity,
+    native_world::CompiledNativeCatalog,
+};
+
+fn contracts(slots: u16) -> CompiledInventoryContractsV1 {
+    let world = CompiledNativeCatalog::parse(owner_targets::NATIVE).unwrap();
+    let rules: Vec<_> = (0..slots)
+        .map(|i| {
+            serde_json::json!({
+                "allowed_items": [if i == 0 { "single" } else { "counted" }]
+            })
+        })
+        .collect();
+    let definition = serde_json::json!({
+        "format": 1, "native_catalog_id": world.identity(), "native_map": "ForeignWorkshop",
+        "items": [{"key":"single","stack_limit":1}, {"key":"counted","stack_limit":10}],
+        "classes": [{"native_class":"NativeSign", "inventories":[{
+            "key":"shelf","initial_slots":slots,"slot_rules":rules,
+            "force_add_when_zero":false,"overflow_limit":2
+        }]}]
+    });
+    CompiledInventoryContractsV1::parse(&definition.to_string(), &world).unwrap()
+}
+
+fn shelf(name: &[u16]) -> ContainerInventoryBinding<'_> {
+    ContainerInventoryBinding {
+        name,
+        expected_row: 0,
+        native_class: "NativeSign",
+        inventory: "shelf",
+    }
+}
+
+fn tools<'a>(counted: &'a [u16], single: &'a [u16]) -> [ContainerItemBinding<'a>; 2] {
+    [
+        ContainerItemBinding {
+            name: counted,
+            expected_row: 1,
+            item: "counted",
+            quantity: SavedQuantity::ItemableStack,
+        },
+        ContainerItemBinding {
+            name: single,
+            expected_row: 0,
+            item: "single",
+            quantity: SavedQuantity::Singleton,
+        },
+    ]
+}
 
 fn layout() -> ContainerInventoryTypes<&'static str> {
     ContainerInventoryTypes {
@@ -57,7 +110,13 @@ fn unlinked_containers_keep_sparse_positions_and_exact_rows_after_reopen() {
                     ]),
                 ],
             ),
-            container_recorder(CONTAINER_MANAGER, Some(1), &[None]),
+            manager(
+                1,
+                &[struct_element(&[
+                    bag_info(),
+                    container_inventory(&[slot(1, "Tool", &[(7, 9)])]),
+                ])],
+            ),
         ],
     );
     let capacities = [ContainerCapacity {
@@ -94,6 +153,112 @@ fn unlinked_containers_keep_sparse_positions_and_exact_rows_after_reopen() {
         assert_eq!((a.item_row, a.saved.location), (1, 2));
         assert_eq!(a.saved.dynamic, [(6, -7), (7, 4)]);
         assert_eq!((b.item_row, b.saved.location), (0, 0));
+
+        let contracts = contracts(3);
+        let stacks = prepared
+            .prepare_stacks(
+                &contracts,
+                &[shelf(&units("Bag"))],
+                &tools(&units("Tool"), &units("TOOL")),
+            )
+            .unwrap();
+        let [first, empty, last] = stacks.containers() else {
+            panic!("expected three native inventories")
+        };
+        let positions = stacks
+            .containers()
+            .iter()
+            .map(|c| (c.recorder_index, c.container_ordinal, c.saved.index))
+            .collect::<Vec<_>>();
+        assert_eq!(positions, [(1, 0, 9), (1, 1, 0), (2, 0, 0)]);
+        assert!(empty.inventory.slots.iter().all(Option::is_none));
+        assert_eq!(stacks.next_stack_id(), 4);
+        for (entry, totals) in [(first, [4, 1]), (empty, [0, 0]), (last, [9, 0])] {
+            assert_eq!(
+                entry
+                    .initial_totals
+                    .items
+                    .iter()
+                    .map(|t| t.count)
+                    .collect::<Vec<_>>(),
+                totals
+            );
+            assert!(entry.inventory.overflow.is_empty());
+        }
+        for (entry, ordinal, slot, id, key, count) in [
+            (first, 0, 2, 1, "counted", 4),
+            (first, 1, 0, 2, "single", 1),
+            (last, 0, 1, 3, "counted", 9),
+        ] {
+            let stack = entry.inventory.slots[slot].as_ref().unwrap();
+            assert_eq!(
+                (stack.id.get(), stack.item.as_str(), stack.count),
+                (id, key, count)
+            );
+            assert!(std::ptr::eq(
+                stacks.saved_item(stack.id).unwrap(),
+                &entry.saved.items[ordinal]
+            ));
+        }
+        assert!(stacks.saved_item(StackId::new(4).unwrap()).is_none());
+    }
+}
+
+#[test]
+fn container_stacks_refuse_a_bad_last_item_or_binding() {
+    let catalog = catalog();
+    let contracts = contracts(3);
+    let check = |last, bindings: &[ContainerItemBinding<'_>]| {
+        let bytes = envelope(
+            2,
+            &[manager(
+                2,
+                &[
+                    struct_element(&[bag_info()]),
+                    struct_element(&[inventory_index(1), bag_info(), container_inventory(&[last])]),
+                ],
+            )],
+        );
+        let candidate = DecodedImportCandidate::decode(&bytes[..]).unwrap();
+        let source = candidate
+            .prepare_container_inventories(
+                &catalog,
+                &layout(),
+                &[ContainerCapacity {
+                    name: &units("Bag"),
+                    expected_row: 0,
+                    slots: 3,
+                }],
+            )
+            .unwrap();
+        source
+            .prepare_stacks(&contracts, &[shelf(&units("Bag"))], bindings)
+            .err()
+            .map(|e| e.to_string())
+    };
+    let names = (units("Tool"), units("TOOL"));
+    let bindings = || tools(&names.0, &names.1);
+    let valid = || slot(1, "Tool", &[(7, 4), (13, -1)]);
+    assert_eq!(check(valid(), &bindings()), None);
+    let mut stale = bindings();
+    stale[0].expected_row = 0;
+    assert_eq!(
+        check(valid(), &stale).as_deref(),
+        Some("container item row mismatch")
+    );
+    for (item, error) in [
+        (slot(0, "Tool", &[(7, 4)]), "inventory slot refused"),
+        (slot(1, "Tool", &[(7, 11)]), "inventory stack count invalid"),
+        (
+            slot(1, "Tool", &[(7, 4), (13, 0)]),
+            "unsupported container item state or quantity",
+        ),
+        (
+            slot(0, "TOOL", &[(7, 1)]),
+            "unsupported container item state or quantity",
+        ),
+    ] {
+        assert_eq!(check(item, &bindings()).as_deref(), Some(error));
     }
 }
 
