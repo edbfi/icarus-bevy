@@ -486,6 +486,10 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   Keep the directory at mode 0700 and its files at 0600, owned by the
   inspecting user, without hard links. Leave `server.lock` empty. Inspection
   checks the directory and lock file before taking the lock (N-089, F-1492).
+  Use a creation mask that preserves owner access, such as `umask 077`.
+  The writer checks the staging directory before writing private data
+  and checks each file before publishing. A mask of `0477` previously
+  left the inventory stream in an unreadable directory (N-091, F-1496).
   Runtime errors omit private details. On refusal, check the permissions,
   destination, mount layout and retained digest privately before retrying.
   The directory contains the preserved prospect, replay file and a
