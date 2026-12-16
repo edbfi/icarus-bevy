@@ -198,7 +198,11 @@ pub(crate) fn publish(
         match Directory::open(dir).and_then(|d| Ok((private_directory_owner(&d.0)?, d))) {
             Ok(checked) => checked,
             Err(error) => {
-                fs::remove_dir(staged.keep())?;
+                if let Err(cleanup) = fs::remove_dir(staged.keep()) {
+                    return Err(error.context(format!(
+                        "failed to remove refused staging directory: {cleanup}"
+                    )));
+                }
                 return Err(error);
             }
         };

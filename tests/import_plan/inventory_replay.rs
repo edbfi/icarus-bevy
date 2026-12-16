@@ -197,10 +197,15 @@ fn offline_checkpoint_replays_without_external_inputs_and_refuses_a_rehashed_edi
     let (receipt, digest) = {
         let inputs = TempDir::new_in(temp.path()).unwrap();
         let (_, receipt, digest) = preserved_replay(inputs.path());
-        let publish = |expected: &str| {
-            server(
-                inputs.path(),
-                &[
+        // Change only the child's mask so parallel tests are unaffected.
+        let publish = |expected: &str, mask: &str| {
+            Command::new("/bin/sh")
+                .current_dir(inputs.path())
+                .args([
+                    "-c",
+                    r#"umask "$0" && exec "$@""#,
+                    mask,
+                    env!("CARGO_BIN_EXE_icarus-server"),
                     "checkpoint-inventories",
                     "--snapshot-dir",
                     "world",
@@ -212,16 +217,22 @@ fn offline_checkpoint_replays_without_external_inputs_and_refuses_a_rehashed_edi
                     expected,
                     "--destination",
                     "../offline",
-                ],
-            )
-            .status
-            .success()
+                ])
+                .output()
+                .unwrap()
         };
-        assert!(!publish(&"0".repeat(64)));
+        // Only the inputs may remain, even with unreadable staging (N-091).
+        for mask in ["0277", "0477"] {
+            let result = publish(receipt.sha256(), mask);
+            assert_eq!(result.status.code(), Some(1));
+            assert!(result.stdout.is_empty());
+            assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
+        }
+        assert!(!publish(&"0".repeat(64), "0077").status.success());
         assert!(!dir.exists());
-        assert!(publish(receipt.sha256()));
+        assert!(publish(receipt.sha256(), "0077").status.success());
         let before = store_files(&dir);
-        assert!(!publish(receipt.sha256()));
+        assert!(!publish(receipt.sha256(), "0077").status.success());
         assert_eq!(store_files(&dir), before);
         (receipt, digest)
     };
@@ -540,6 +551,16 @@ fn offline_moves_keep_the_linked_bag_and_its_contents_across_two_reopens() {
         .chain_update(b"icarus/inventory-replay/v2\0")
         .chain_update(candidate.preserved().payload_sha256())
         .chain_update(Sha256::digest(serde_json::to_vec(&spec()).unwrap()));
+    let (prefix, _) = stream.trim_end().rsplit_once('\n').unwrap();
+    inspect_rehashed(&output, digest.clone(), format!("{prefix}\n").as_bytes());
+    assert_eq!(
+        inspect_rehashed(
+            &output,
+            digest.clone(),
+            format!("{prefix}\n[]\n").as_bytes()
+        ),
+        "empty inventory moves"
+    );
     assert_eq!(
         inspect_rehashed(&output, digest, edited.as_bytes()),
         "inventory checkpoint replay mismatch"
