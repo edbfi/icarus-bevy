@@ -14,8 +14,8 @@ use crate::{
     },
     import_candidate::PreparedPlayerRecords,
     import_plan::{
-        CharacterContainerLink, CharacterContainerTarget, MAX_CATALOG_REFERENCE_UNITS,
-        PreparedCharacterContainerLinks,
+        CharacterContainerLink, CharacterContainerTarget, ContentCatalog,
+        MAX_CATALOG_REFERENCE_UNITS, PreparedCharacterContainerLinks,
     },
     native_inventory::{
         Budget, CompiledInventoryContractsV1, InitialInventoryItemV1, InitialInventoryItemsV1,
@@ -237,7 +237,8 @@ pub struct CharacterInventoryBindings<'a> {
     pub types: CharacterInventoryTypes<&'a str>,
     /// Saved inventory ID and native inventory key. Slot numbers stay unchanged.
     pub inventories: &'a [(u16, &'a str)],
-    /// Exact saved row spelling, native item key and quantity rule.
+    /// Row spelling, native item key and quantity rule. Spelling is exact
+    /// unless the caller explicitly selects ordered catalog rows.
     pub items: &'a [(&'a [u16], &'a str, SavedQuantity)],
 }
 
@@ -333,6 +334,29 @@ impl PreparedLinkedCharacterStacks<'_> {
     }
 }
 
+/// Saved stacks bound to the first matching C026 rows in one ordered catalog.
+pub struct PreparedCatalogCharacterStacks<'a> {
+    stacks: PreparedCharacterStacks<'a>,
+    catalog: &'a ContentCatalog,
+    expected_indices: &'a [u16],
+}
+
+impl PreparedCatalogCharacterStacks<'_> {
+    pub fn stacks(&self) -> &PreparedCharacterStacks<'_> {
+        &self.stacks
+    }
+
+    /// The expected row for each item declaration in the original bindings.
+    pub fn expected_indices(&self) -> &[u16] {
+        self.expected_indices
+    }
+
+    pub fn row_index(&self, id: StackId) -> Option<u16> {
+        self.catalog
+            .character_item_index(&self.stacks.saved_item(id)?.row_name)
+    }
+}
+
 impl CompiledPlayerInventoryRecipe {
     /// Convert one retained character by original recorder index. Never add
     /// starters, assign an account or change the shared player baseline.
@@ -342,7 +366,7 @@ impl CompiledPlayerInventoryRecipe {
         recorder_index: usize,
         bindings: &CharacterInventoryBindings<'_>,
     ) -> Result<PreparedCharacterInventory<'a>> {
-        let router = CharacterRouter::new(self, bindings)?;
+        let router = CharacterRouter::new(self, bindings, None)?;
         let budget = Budget::for_characters(&router.contracts, 0)?;
         Ok(router
             .prepare(players, recorder_index, &budget, 1, None, None)?
@@ -356,7 +380,7 @@ impl CompiledPlayerInventoryRecipe {
         players: &'a PreparedPlayerRecords<'_>,
         bindings: &'a CharacterInventoryBindings<'a>,
     ) -> Result<PreparedCharacterInventories<'a>> {
-        self.prepare_batch(players, bindings, None, None)
+        self.prepare_batch(players, bindings, None, None, None)
     }
 
     /// Also preserve per-stack properties, named stats and alterations.
@@ -367,8 +391,33 @@ impl CompiledPlayerInventoryRecipe {
         bindings: &'a CharacterInventoryBindings<'a>,
     ) -> Result<PreparedCharacterStacks<'a>> {
         let mut items = Vec::new();
-        let bags = self.prepare_batch(players, bindings, Some(&mut items), None)?;
+        let bags = self.prepare_batch(players, bindings, Some(&mut items), None, None)?;
         Ok(PreparedCharacterStacks { bags, items })
+    }
+
+    /// As in prepare_character_stacks, but pin each item declaration to its
+    /// expected D_ItemsStatic index in bindings.items order (F-1481).
+    pub fn prepare_catalog_character_stacks<'a>(
+        &'a self,
+        players: &'a PreparedPlayerRecords<'_>,
+        bindings: &'a CharacterInventoryBindings<'a>,
+        catalog: &'a ContentCatalog,
+        expected_indices: &'a [u16],
+    ) -> Result<PreparedCatalogCharacterStacks<'a>> {
+        catalog.require_character_item_table()?;
+        let mut items = Vec::new();
+        let bags = self.prepare_batch(
+            players,
+            bindings,
+            Some(&mut items),
+            None,
+            Some((catalog, expected_indices)),
+        )?;
+        Ok(PreparedCatalogCharacterStacks {
+            stacks: PreparedCharacterStacks { bags, items },
+            catalog,
+            expected_indices,
+        })
     }
 
     /// Keep a verified saved C016 target for each linked stack (F-1477).
@@ -384,7 +433,13 @@ impl CompiledPlayerInventoryRecipe {
             "different character inventory sources"
         );
         let mut items = Vec::new();
-        let bags = self.prepare_batch(players, bindings, Some(&mut items), Some(links.items()))?;
+        let bags = self.prepare_batch(
+            players,
+            bindings,
+            Some(&mut items),
+            Some(links.items()),
+            None,
+        )?;
         Ok(PreparedLinkedCharacterStacks {
             stacks: PreparedCharacterStacks { bags, items },
             links,
@@ -397,6 +452,7 @@ impl CompiledPlayerInventoryRecipe {
         bindings: &'a CharacterInventoryBindings<'a>,
         mut sources: Option<&mut Vec<&'a SavedItem>>,
         links: Option<&[CharacterContainerLink]>,
+        ordered: Option<(&ContentCatalog, &[u16])>,
     ) -> Result<PreparedCharacterInventories<'a>> {
         let count = players.characters().len();
         ensure!(count <= MAX_PLAYERS, "character inventory player limit");
@@ -416,7 +472,7 @@ impl CompiledPlayerInventoryRecipe {
             }
         }
         let mut links = links.map(|entries| entries.iter());
-        let router = CharacterRouter::new(self, bindings)?;
+        let router = CharacterRouter::new(self, bindings, ordered)?;
         let mut characters = Vec::with_capacity(count);
         let mut storage = characters.capacity() * size_of::<PreparedCharacterInventory>();
         if let Some(items) = &mut sources {
@@ -426,6 +482,8 @@ impl CompiledPlayerInventoryRecipe {
             storage += items.capacity() * size_of::<&SavedItem>();
             storage += if links.is_some() {
                 size_of::<PreparedLinkedCharacterStacks>()
+            } else if ordered.is_some() {
+                size_of::<PreparedCatalogCharacterStacks>()
             } else {
                 size_of::<PreparedCharacterStacks>()
             };
@@ -461,18 +519,49 @@ impl CompiledPlayerInventoryRecipe {
     }
 }
 
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum ItemRow<'a> {
+    Exact(&'a [u16]),
+    Ordered(u16),
+}
+
+impl<'a> ItemRow<'a> {
+    fn check_name(name: &[u16]) -> Result<()> {
+        ensure!(
+            name.len() <= MAX_CATALOG_REFERENCE_UNITS && valid_name(name),
+            "invalid character item name"
+        );
+        Ok(())
+    }
+
+    fn resolve(name: &'a [u16], catalog: Option<&ContentCatalog>) -> Result<Self> {
+        let Some(catalog) = catalog else {
+            return Ok(Self::Exact(name));
+        };
+        // A lossy conversion must never turn malformed input into a row match.
+        Self::check_name(name)?;
+        Ok(Self::Ordered(
+            catalog
+                .character_item_index(name)
+                .context("unresolved character item row")?,
+        ))
+    }
+}
+
 struct CharacterRouter<'a, 'b> {
     recipe_id: &'a str,
     contracts: CompiledInventoryContractsV1,
     types: &'b CharacterInventoryTypes<&'b str>,
     inventories: BTreeMap<i32, &'a InventoryDefinitionV1>,
-    rows: BTreeMap<&'b [u16], (&'b str, SavedQuantity)>,
+    catalog: Option<&'b ContentCatalog>,
+    rows: BTreeMap<ItemRow<'b>, (&'b str, SavedQuantity)>,
 }
 
 impl<'a, 'b> CharacterRouter<'a, 'b> {
     fn new(
         compiled: &'a CompiledPlayerInventoryRecipe,
         bindings: &'b CharacterInventoryBindings<'b>,
+        ordered: Option<(&'b ContentCatalog, &[u16])>,
     ) -> Result<Self> {
         let recipe = compiled.recipe();
         InventoryShape::default().check(&bindings.types)?;
@@ -496,14 +585,28 @@ impl<'a, 'b> CharacterRouter<'a, 'b> {
         }
         let mut rows = BTreeMap::new();
         keys.clear();
-        for &(row, key, quantity) in bindings.items {
+        let catalog = ordered.map(|(catalog, _)| catalog);
+        if let Some((_, indices)) = ordered {
             ensure!(
-                row.len() <= MAX_CATALOG_REFERENCE_UNITS
-                    && valid_name(row)
-                    && recipe
-                        .items()
-                        .binary_search_by(|i| i.key.as_str().cmp(key))
-                        .is_ok()
+                indices.len() == bindings.items.len(),
+                "character item row count mismatch"
+            );
+        }
+        for (i, &(name, key, quantity)) in bindings.items.iter().enumerate() {
+            let row = ItemRow::resolve(name, catalog)?;
+            if let Some((_, indices)) = ordered {
+                ensure!(
+                    row == ItemRow::Ordered(indices[i]),
+                    "character item row index mismatch"
+                );
+            } else {
+                ItemRow::check_name(name)?;
+            }
+            ensure!(
+                recipe
+                    .items()
+                    .binary_search_by(|i| i.key.as_str().cmp(key))
+                    .is_ok()
                     && rows.insert(row, (key, quantity)).is_none()
                     && keys.insert(key),
                 "invalid character item binding"
@@ -520,6 +623,7 @@ impl<'a, 'b> CharacterRouter<'a, 'b> {
             )?,
             types: &bindings.types,
             inventories,
+            catalog,
             rows,
         })
     }
@@ -550,6 +654,14 @@ impl<'a, 'b> CharacterRouter<'a, 'b> {
                 inventory.items.len() <= usize::from(definition.initial_slots),
                 "character inventory exceeds initial capacity"
             );
+            if let Some(catalog) = self.catalog {
+                ensure!(
+                    inventory.items.is_empty()
+                        || usize::try_from(inventory.id)
+                            .is_ok_and(|id| id < catalog.inventory_id_limit()),
+                    "character inventory outside catalog"
+                );
+            }
             for (slot_ordinal, item) in inventory.items.iter().enumerate() {
                 let state = if let Some(entries) = &mut links {
                     let entry = entries.next().context("missing character container link")?;
@@ -569,7 +681,7 @@ impl<'a, 'b> CharacterRouter<'a, 'b> {
                 };
                 let &(key, quantity) = self
                     .rows
-                    .get(item.row_name.as_slice())
+                    .get(&ItemRow::resolve(&item.row_name, self.catalog)?)
                     .context("unmapped character item")?;
                 let slot = u16::try_from(item.location).context("invalid character slot")?;
                 ensure!(

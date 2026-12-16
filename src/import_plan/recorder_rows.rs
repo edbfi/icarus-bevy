@@ -258,20 +258,29 @@ impl RecorderRows {
         }
     }
 
-    pub(super) fn contains(
-        &self,
-        scope: RecorderRowScope,
-        name: &[u16],
-    ) -> Result<bool, ConflictingTable> {
+    fn table_for(&self, scope: RecorderRowScope) -> Result<Option<&OrderedRows>, ConflictingTable> {
         let table = scope.table();
         if self.conflicts.contains(&table)
             || (scope == RecorderRowScope::ContainerSlot && self.exact_items_conflict)
         {
             return Err(ConflictingTable);
         }
-        let Some(rows) = self.tables.get(&table) else {
-            return Ok(false);
+        Ok(self.tables.get(&table))
+    }
+
+    pub(super) fn has_table(&self, scope: RecorderRowScope) -> Result<bool, ConflictingTable> {
+        Ok(self.table_for(scope)?.is_some())
+    }
+
+    pub(super) fn index(
+        &self,
+        scope: RecorderRowScope,
+        name: &[u16],
+    ) -> Result<Option<usize>, ConflictingTable> {
+        let Some(rows) = self.table_for(scope)? else {
+            return Ok(None);
         };
+        let table = scope.table();
         if scope == RecorderRowScope::ContainerSlot {
             // Match DataTables::row_index without scanning the item table per slot.
             let key: Vec<_> = String::from_utf16_lossy(name).encode_utf16().collect();
@@ -279,7 +288,8 @@ impl RecorderRows {
             return Ok(rows
                 .exact_items
                 .get(first)
-                .is_some_and(|&i| rows.names[i] == key && scope.index_fits(i)));
+                .copied()
+                .filter(|&i| rows.names[i] == key && scope.index_fits(i)));
         }
         let key = match table {
             // info_inventory requires valid UTF-16 even after finding the row.
@@ -301,7 +311,8 @@ impl RecorderRows {
         Ok(rows
             .first_indices
             .get(&key)
-            .is_some_and(|&index| scope.index_fits(index)))
+            .copied()
+            .filter(|&index| scope.index_fits(index)))
     }
 
     pub(super) fn authored_references(&self) -> impl Iterator<Item = &[u16]> {

@@ -404,6 +404,11 @@ In priority order.
    These tests did not convert items, establish what the fields mean
    in play or show that both stores contain the same items. They
    covered no 3.1.0 saves.
+   In 29 authored cases, six batches passed and 23 failed when binding
+   character stacks to ordered catalog rows. Two stacks shared a row and
+   kept their original spellings and quantities when the names differed
+   only in ASCII case. A binding to a later exact match failed. Direct
+   and preserved reads agreed (F-1482).
    In an authored loopback test, a missing, zero or negative actor ID
    prevented a returning character from receiving its saved ID. A zero
    ID on the first matching record also hid a later positive ID. The
