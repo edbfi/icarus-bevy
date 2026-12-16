@@ -2,6 +2,8 @@
 mod character_inventory;
 #[path = "import_plan/container_inventories.rs"]
 mod container_inventories;
+#[path = "import_plan/inventory_replay.rs"]
+mod inventory_replay;
 #[path = "import_plan/owner_targets.rs"]
 mod owner_targets;
 #[path = "pak_writer/mod.rs"]
@@ -3975,6 +3977,16 @@ fn catalog_files_must_be_small_regular_files() {
     assert!(format!("{error:#}").contains("4 MiB"), "{error:#}");
 }
 
+fn store_files(world: &Path) -> std::collections::BTreeMap<std::ffi::OsString, Vec<u8>> {
+    fs::read_dir(world)
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            (entry.file_name(), fs::read(entry.path()).unwrap())
+        })
+        .collect()
+}
+
 #[test]
 fn snapshot_planning_requires_the_current_preserved_generation_and_never_writes() {
     use icarus_bevy::persistence::SnapshotStore;
@@ -4038,15 +4050,7 @@ fn snapshot_planning_requires_the_current_preserved_generation_and_never_writes(
     refuses(dry, failed);
     drop(store);
 
-    let files = || {
-        fs::read_dir(&world)
-            .unwrap()
-            .map(|entry| {
-                let entry = entry.unwrap();
-                (entry.file_name(), fs::read(entry.path()).unwrap())
-            })
-            .collect::<std::collections::BTreeMap<_, _>>()
-    };
+    let files = || store_files(&world);
     let before = files();
     refuses(&[], "invalid snapshot plan arguments");
     refuses(

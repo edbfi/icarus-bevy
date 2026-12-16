@@ -1,0 +1,402 @@
+//! Read-only inventory replay from a single verified candidate. The receipt
+//! commits to the source payload, exact input file, effective inventory rows
+//! and both ordered native projections. It conveys no publication authority.
+use std::io::Write;
+
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Deserializer, Serialize};
+use sha2::{Digest, Sha256};
+
+use super::{
+    CONTAINER_MANAGER, CharacterContainerTarget, ContainerCapacity, ContainerInventoryBinding,
+    ContainerItemBinding, ContentCatalog, MAX_CATALOG_REFERENCE_UNITS, PreparedContainerStacks,
+    RecorderRowScope,
+};
+use crate::{
+    experimental::tagged::is_name,
+    import_candidate::DecodedImportCandidate,
+    json::JsonObject,
+    native_inventory::{
+        CompiledInventoryContractsV1, InventoryContractsV1, InventoryDecodeScope,
+        PlayerInventoryRecipe, StackId,
+    },
+    native_inventory_restore::sequence,
+    native_player_inventory::{
+        CharacterInventoryBindings, CharacterInventoryTypes, CompiledPlayerInventoryRecipe,
+        PreparedCatalogLinkedCharacterStacks, SavedQuantity,
+    },
+    native_world::{CompiledNativeCatalog, NativeCatalogDefinition},
+};
+
+pub const MAX_INVENTORY_REPLAY_BYTES: u64 = 4 * 1024 * 1024;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Layout {
+    inventories: String,
+    slots: String,
+    dynamic_data: String,
+    additional_stats: String,
+    alterations: String,
+    living_item_slots: String,
+}
+
+impl Layout {
+    fn types(&self) -> CharacterInventoryTypes<&str> {
+        CharacterInventoryTypes {
+            inventories: &self.inventories,
+            slots: &self.slots,
+            dynamic_data: &self.dynamic_data,
+            additional_stats: &self.additional_stats,
+            alterations: &self.alterations,
+            living_item_slots: &self.living_item_slots,
+        }
+    }
+}
+
+fn name<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u16>, D::Error> {
+    let name = String::deserialize(d)?;
+    if name.encode_utf16().count() > MAX_CATALOG_REFERENCE_UNITS {
+        return Err(serde::de::Error::custom("inventory name too long"));
+    }
+    Ok(name.encode_utf16().collect())
+}
+
+fn quantity<'de, D: Deserializer<'de>>(d: D) -> Result<SavedQuantity, D::Error> {
+    match String::deserialize(d)?.as_str() {
+        "singleton" => Ok(SavedQuantity::Singleton),
+        "itemable_stack" => Ok(SavedQuantity::ItemableStack),
+        _ => Err(serde::de::Error::custom("invalid quantity rule")),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Item {
+    #[serde(deserialize_with = "name")]
+    name: Vec<u16>,
+    expected_row: u16,
+    item: String,
+    #[serde(deserialize_with = "quantity")]
+    quantity: SavedQuantity,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Container {
+    #[serde(deserialize_with = "name")]
+    name: Vec<u16>,
+    expected_row: u8,
+    slots: u16,
+    native_class: String,
+    inventory: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Replay {
+    format: u32,
+    player_recipe: PlayerInventoryRecipe,
+    native_world: NativeCatalogDefinition,
+    container_contracts: InventoryContractsV1,
+    #[serde(deserialize_with = "crate::json::object")]
+    character_types: Layout,
+    #[serde(deserialize_with = "crate::json::object")]
+    container_types: Layout,
+    #[serde(deserialize_with = "sequence::<_,_,8>")]
+    character_inventories: Vec<(u16, String)>,
+    #[serde(deserialize_with = "sequence::<_,_,1024>")]
+    character_items: Vec<JsonObject<Item>>,
+    #[serde(deserialize_with = "sequence::<_,_,256>")]
+    container_inventories: Vec<JsonObject<Container>>,
+    #[serde(deserialize_with = "sequence::<_,_,1024>")]
+    container_items: Vec<JsonObject<Item>>,
+}
+
+/// Counts and a reproducible fingerprint for the retained C026/C016 inventories.
+#[derive(Serialize)]
+pub struct InventoryReplayReceipt {
+    format: u32,
+    sha256: String,
+    characters: usize,
+    dropped_characters: usize,
+    character_inventories: usize,
+    character_stacks: usize,
+    linked_stacks: usize,
+    managers: usize,
+    dropped_managers: usize,
+    containers: usize,
+    container_stacks: usize,
+    next_stack_id: u64,
+}
+
+impl InventoryReplayReceipt {
+    pub fn sha256(&self) -> &str {
+        &self.sha256
+    }
+}
+
+// Frame each canonical JSON value with a newline. No input strings or native
+// slot arrays need to be copied into an intermediate report.
+struct Fingerprint(Sha256);
+
+impl Write for Fingerprint {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.update(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Fingerprint {
+    fn add(&mut self, value: impl Serialize) -> Result<()> {
+        serde_json::to_writer(&mut *self, &value)?;
+        self.0.update(b"\n");
+        Ok(())
+    }
+}
+
+// Planning otherwise retains just the length of the installed D_InventoryID.
+// Keep its ordering and exact spelling bound without retaining another table.
+pub(super) fn inventory_ids(rows: &[String]) -> Result<[u8; 32]> {
+    let mut hash = Fingerprint(Sha256::new());
+    hash.add(rows)?;
+    Ok(hash.0.finalize().into())
+}
+
+impl DecodedImportCandidate {
+    /// Replay all retained character and container inventories. The source,
+    /// labels, contracts and ordinals are checked together (F-1483, F-1484).
+    pub fn replay_inventories(
+        &self,
+        catalog: &ContentCatalog,
+        bytes: &[u8],
+    ) -> Result<InventoryReplayReceipt> {
+        ensure!(
+            bytes.len() as u64 <= MAX_INVENTORY_REPLAY_BYTES,
+            "inventory replay size"
+        );
+        let JsonObject(spec) = {
+            let _scope = InventoryDecodeScope::enter();
+            serde_json::from_slice::<JsonObject<Replay>>(bytes)
+                .map_err(|_| anyhow::anyhow!("invalid inventory replay"))?
+        };
+        ensure!(spec.format == 1, "unsupported inventory replay format");
+        let world = CompiledNativeCatalog::compile(spec.native_world)?;
+        ensure!(
+            catalog
+                .native_world
+                .as_ref()
+                .is_none_or(|w| w.identity() == world.identity()),
+            "different native catalogs"
+        );
+        let contracts = CompiledInventoryContractsV1::compile(spec.container_contracts, &world)?;
+        let recipe = CompiledPlayerInventoryRecipe::compile_versioned(spec.player_recipe)?;
+
+        let players = self.prepare_players()?;
+        let links = self.prepare_character_container_links()?;
+        // Charge both contracts throughout routing, including its temporary
+        // storage. Borrow all strings and row names from the bounded input.
+        let mut budget = super::PreparedContainerInventories::stack_budget(&contracts)?;
+        recipe.charge_replay_recipe(&mut budget)?;
+        let mut capacities = budget.import_buffer(spec.container_inventories.len())?;
+        capacities.extend(spec.container_inventories.iter().map(|JsonObject(b)| {
+            ContainerCapacity {
+                name: &b.name,
+                expected_row: b.expected_row,
+                slots: b.slots,
+            }
+        }));
+        let containers = self.prepare_container_inventories(
+            catalog,
+            &spec.container_types.types(),
+            &capacities,
+        )?;
+        let mut inventories = budget.import_buffer(spec.character_inventories.len())?;
+        inventories.extend(
+            spec.character_inventories
+                .iter()
+                .map(|(id, key)| (*id, key.as_str())),
+        );
+        let mut items = budget.import_buffer(spec.character_items.len())?;
+        items.extend(
+            spec.character_items
+                .iter()
+                .map(|JsonObject(b)| (b.name.as_slice(), b.item.as_str(), b.quantity)),
+        );
+        let mut expected = budget.import_buffer(spec.character_items.len())?;
+        expected.extend(
+            spec.character_items
+                .iter()
+                .map(|JsonObject(b)| b.expected_row),
+        );
+        let bindings = CharacterInventoryBindings {
+            types: spec.character_types.types(),
+            inventories: &inventories,
+            items: &items,
+        };
+        let (linked, mut budget) = recipe.prepare_linked_with_budget(
+            &players,
+            &links,
+            &containers,
+            &bindings,
+            &expected,
+            budget,
+        )?;
+        let bags = linked.characters().stacks().bags();
+        let layouts = spec.container_inventories.iter().map(|JsonObject(b)| {
+            (
+                ContainerInventoryBinding {
+                    name: &b.name,
+                    expected_row: b.expected_row,
+                    native_class: &b.native_class,
+                    inventory: &b.inventory,
+                },
+                Some(b.slots),
+            )
+        });
+        let mut rows = budget.import_buffer(spec.container_items.len())?;
+        rows.extend(
+            spec.container_items
+                .iter()
+                .map(|JsonObject(b)| ContainerItemBinding {
+                    name: &b.name,
+                    expected_row: b.expected_row,
+                    item: &b.item,
+                    quantity: b.quantity,
+                }),
+        );
+        let stacks =
+            containers.prepare_stacks_after(&contracts, layouts, &rows, Some(bags), budget)?;
+
+        self.receipt(
+            bytes,
+            world.identity(),
+            players.dropped_characters(),
+            &linked,
+            &stacks,
+        )
+    }
+
+    fn receipt(
+        &self,
+        bytes: &[u8],
+        world_id: &str,
+        dropped: &[usize],
+        linked: &PreparedCatalogLinkedCharacterStacks<'_>,
+        stacks: &PreparedContainerStacks<'_>,
+    ) -> Result<InventoryReplayReceipt> {
+        let bags = linked.characters().stacks().bags();
+        let containers = stacks.source();
+        let catalog = containers.catalog();
+        let mut hash = Fingerprint(Sha256::new());
+        hash.0.update(b"icarus/inventory-replay/v1\0");
+        hash.0.update(self.preserved().payload_sha256());
+        hash.0.update(Sha256::digest(bytes));
+        hash.add((
+            world_id,
+            bags.recipe_id(),
+            stacks.contract_id(),
+            catalog.inventory_id_rows,
+        ))?;
+        for scope in [
+            RecorderRowScope::InventoryInfo,
+            RecorderRowScope::ContainerSlot,
+        ] {
+            hash.add(
+                catalog
+                    .recorder_rows
+                    .ordered_names(scope)
+                    .context("missing inventory table")?,
+            )?;
+        }
+        hash.add((dropped, bags.characters().len()))?;
+        for bag in bags.characters() {
+            hash.add((bag.recorder_index, &bag.inventories, &bag.initial_totals))?;
+        }
+        let character_stacks = usize::try_from(bags.next_stack_id() - 1)?;
+        hash.add(character_stacks)?;
+        let mut linked_stacks = 0;
+        for raw in 1..bags.next_stack_id() {
+            let id = StackId::new(raw)?;
+            let link = linked
+                .container_link(id)
+                .context("missing inventory link")?;
+            let row = linked
+                .characters()
+                .row_index(id)
+                .context("missing character stack")?;
+            hash.add((
+                link.recorder_index,
+                link.inventory_ordinal,
+                link.slot_ordinal,
+                row,
+            ))?;
+            match link.target {
+                CharacterContainerTarget::Omitted => hash.add("omitted")?,
+                CharacterContainerTarget::ExplicitNoLink => hash.add("no_link")?,
+                CharacterContainerTarget::Linked {
+                    manager_index,
+                    inventory_index,
+                    container_ordinal,
+                } => {
+                    hash.add((manager_index, inventory_index, container_ordinal))?;
+                    linked_stacks += 1;
+                }
+            }
+        }
+        hash.add(containers.managers().len())?;
+        for manager in containers.managers() {
+            hash.add((
+                manager.recorder_index,
+                manager.count,
+                manager.containers.len(),
+            ))?;
+        }
+        let next = stacks.next_stack_id();
+        for entry in stacks.containers() {
+            let saved = entry.saved;
+            hash.add((
+                entry.recorder_index,
+                entry.container_ordinal,
+                saved.index,
+                saved.inventory_id,
+                saved.info_row,
+                saved.capacity,
+                saved.wants_tick,
+                entry.native_class,
+                &entry.inventory,
+                &entry.initial_totals,
+                saved.items.len(),
+            ))?;
+            for item in &saved.items {
+                hash.add((item.item_row, item.saved.location))?;
+            }
+        }
+        hash.add(next)?;
+        Ok(InventoryReplayReceipt {
+            format: 1,
+            sha256: crate::hex_lower(&hash.0.finalize()),
+            characters: bags.characters().len(),
+            dropped_characters: dropped.len(),
+            character_inventories: bags
+                .characters()
+                .iter()
+                .map(|bag| bag.inventories.len())
+                .sum(),
+            character_stacks,
+            linked_stacks,
+            managers: containers.managers().len(),
+            dropped_managers: self
+                .recorders()
+                .iter()
+                .filter(|r| !r.decision().retained && is_name(r.class_units(), CONTAINER_MANAGER))
+                .count(),
+            containers: stacks.containers().len(),
+            container_stacks: usize::try_from(next - bags.next_stack_id())?,
+            next_stack_id: next,
+        })
+    }
+}

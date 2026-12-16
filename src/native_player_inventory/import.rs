@@ -431,7 +431,9 @@ impl CompiledPlayerInventoryRecipe {
         players: &'a PreparedPlayerRecords<'_>,
         bindings: &'a CharacterInventoryBindings<'a>,
     ) -> Result<PreparedCharacterInventories<'a>> {
-        self.prepare_batch(players, bindings, None, None, None)
+        Ok(self
+            .prepare_batch(players, bindings, None, None, None, Budget::default())?
+            .0)
     }
 
     /// Also preserve per-stack properties, named stats and alterations.
@@ -442,7 +444,14 @@ impl CompiledPlayerInventoryRecipe {
         bindings: &'a CharacterInventoryBindings<'a>,
     ) -> Result<PreparedCharacterStacks<'a>> {
         let mut items = Vec::new();
-        let bags = self.prepare_batch(players, bindings, Some(&mut items), None, None)?;
+        let (bags, _) = self.prepare_batch(
+            players,
+            bindings,
+            Some(&mut items),
+            None,
+            None,
+            Budget::default(),
+        )?;
         Ok(PreparedCharacterStacks { bags, items })
     }
 
@@ -457,12 +466,13 @@ impl CompiledPlayerInventoryRecipe {
     ) -> Result<PreparedCatalogCharacterStacks<'a>> {
         catalog.require_character_item_table()?;
         let mut items = Vec::new();
-        let bags = self.prepare_batch(
+        let (bags, _) = self.prepare_batch(
             players,
             bindings,
             Some(&mut items),
             None,
             Some((catalog, expected_indices)),
+            Budget::default(),
         )?;
         Ok(PreparedCatalogCharacterStacks {
             stacks: PreparedCharacterStacks { bags, items },
@@ -484,12 +494,13 @@ impl CompiledPlayerInventoryRecipe {
             "different character inventory sources"
         );
         let mut items = Vec::new();
-        let bags = self.prepare_batch(
+        let (bags, _) = self.prepare_batch(
             players,
             bindings,
             Some(&mut items),
             Some(links.items()),
             None,
+            Budget::default(),
         )?;
         Ok(PreparedLinkedCharacterStacks {
             stacks: PreparedCharacterStacks { bags, items },
@@ -508,6 +519,32 @@ impl CompiledPlayerInventoryRecipe {
         bindings: &'a CharacterInventoryBindings<'a>,
         expected_indices: &'a [u16],
     ) -> Result<PreparedCatalogLinkedCharacterStacks<'a>> {
+        Ok(self
+            .prepare_linked_with_budget(
+                players,
+                links,
+                containers,
+                bindings,
+                expected_indices,
+                Budget::default(),
+            )?
+            .0)
+    }
+
+    pub(crate) fn charge_replay_recipe(&self, budget: &mut Budget) -> Result<()> {
+        budget.retain_recipe(&self.recipe, &self.identity, &self.baseline)
+    }
+
+    /// Carry the retained graph into C016 placement during joint replay.
+    pub(crate) fn prepare_linked_with_budget<'a>(
+        &'a self,
+        players: &'a PreparedPlayerRecords<'_>,
+        links: &'a PreparedCharacterContainerLinks<'_>,
+        containers: &'a PreparedContainerInventories<'_>,
+        bindings: &'a CharacterInventoryBindings<'a>,
+        expected_indices: &'a [u16],
+        budget: Budget,
+    ) -> Result<(PreparedCatalogLinkedCharacterStacks<'a>, Budget)> {
         ensure!(
             std::ptr::eq(players.source(), links.source().preserved())
                 && std::ptr::eq(players.source(), containers.source().preserved()),
@@ -515,12 +552,13 @@ impl CompiledPlayerInventoryRecipe {
         );
         let catalog = containers.catalog();
         let mut items = Vec::new();
-        let bags = self.prepare_batch(
+        let (bags, budget) = self.prepare_batch(
             players,
             bindings,
             Some(&mut items),
             Some(links.items()),
             Some((catalog, expected_indices)),
+            budget,
         )?;
         let batch = PreparedCatalogLinkedCharacterStacks {
             characters: PreparedCatalogCharacterStacks {
@@ -539,7 +577,7 @@ impl CompiledPlayerInventoryRecipe {
                 );
             }
         }
-        Ok(batch)
+        Ok((batch, budget))
     }
 
     fn prepare_batch<'a>(
@@ -549,7 +587,8 @@ impl CompiledPlayerInventoryRecipe {
         mut sources: Option<&mut Vec<&'a SavedItem>>,
         links: Option<&[CharacterContainerLink]>,
         ordered: Option<(&ContentCatalog, &[u16])>,
-    ) -> Result<PreparedCharacterInventories<'a>> {
+        prior: Budget,
+    ) -> Result<(PreparedCharacterInventories<'a>, Budget)> {
         let count = players.characters().len();
         ensure!(count <= MAX_PLAYERS, "character inventory player limit");
         ensure!(
@@ -585,7 +624,11 @@ impl CompiledPlayerInventoryRecipe {
         } else {
             storage += size_of::<PreparedCharacterInventories>();
         }
-        let mut budget = Budget::for_import(&router.contracts, storage)?;
+        // The router owns a contract clone only while character bags are built.
+        // Carry the bags and totals forward without that temporary allocation.
+        let retained = prior.bytes() + storage;
+        let mut budget = Budget::for_import(&router.contracts, retained)?;
+        let router_bytes = budget.bytes() - retained;
         let mut next_stack_id = 1;
         for &(index, _) in players.characters() {
             let (bag, next) = router.prepare(
@@ -604,13 +647,18 @@ impl CompiledPlayerInventoryRecipe {
             links.is_none_or(|it| it.len() == 0),
             "extra character container link"
         );
-        Ok(PreparedCharacterInventories {
-            source: players.source(),
-            bindings,
-            recipe_id: self.identity(),
-            characters,
-            next_stack_id,
-        })
+        drop(router);
+        budget.release(router_bytes)?;
+        Ok((
+            PreparedCharacterInventories {
+                source: players.source(),
+                bindings,
+                recipe_id: self.identity(),
+                characters,
+                next_stack_id,
+            },
+            budget,
+        ))
     }
 }
 

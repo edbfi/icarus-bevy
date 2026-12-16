@@ -335,6 +335,12 @@ enum Command {
         /// Rebuild the plan from a current schema-3 preserved store without the save file.
         #[arg(long, requires = "dry_run")]
         snapshot_dir: Option<PathBuf>,
+        /// Check saved inventory placement using an authored replay file (JSON format 1).
+        #[arg(long, requires = "snapshot_dir")]
+        inventory_replay: Option<PathBuf>,
+        /// Refuse a different inventory replay receipt.
+        #[arg(long, requires = "inventory_replay")]
+        expect_inventory_sha256: Option<String>,
         #[arg(long)]
         destination: PathBuf,
         #[arg(long)]
@@ -398,7 +404,11 @@ pub fn run_cli() -> std::process::ExitCode {
     let command = args.next();
     let snapshot_plan_requested = command.as_deref() == Some("import-save".as_ref())
         && args.any(|arg| {
-            arg == "--snapshot-dir" || arg.as_encoded_bytes().starts_with(b"--snapshot-dir=")
+            let flag = arg.as_encoded_bytes().split(|&b| b == b'=').next();
+            matches!(
+                flag,
+                Some(b"--snapshot-dir" | b"--inventory-replay" | b"--expect-inventory-sha256")
+            )
         });
     let player_check_requested = command.as_deref() == Some("inspect-save".as_ref())
         && args.any(|arg| {
@@ -1193,6 +1203,8 @@ fn execute(cli: Cli) -> Result<()> {
         Command::ImportSave {
             source,
             snapshot_dir,
+            inventory_replay,
+            expect_inventory_sha256,
             dry_run,
             catalog,
             native_world_catalog,
@@ -1244,6 +1256,26 @@ fn execute(cli: Cli) -> Result<()> {
                         .context("missing preserved prospect")?,
                 )?;
                 let mut report = serde_json::to_value(plan_decoded_import(&candidate, &catalog)?)?;
+                if let Some(path) = inventory_replay {
+                    use icarus_bevy::import_plan::MAX_INVENTORY_REPLAY_BYTES;
+                    use std::io::Read;
+                    let file = open_regular_source(&path)?;
+                    ensure!(
+                        file.metadata()?.len() <= MAX_INVENTORY_REPLAY_BYTES,
+                        "inventory replay size"
+                    );
+                    let mut bytes = Vec::new();
+                    file.take(MAX_INVENTORY_REPLAY_BYTES + 1)
+                        .read_to_end(&mut bytes)?;
+                    let receipt = candidate.replay_inventories(&catalog, &bytes)?;
+                    ensure!(
+                        expect_inventory_sha256
+                            .as_deref()
+                            .is_none_or(|expected| expected == receipt.sha256()),
+                        "inventory replay mismatch"
+                    );
+                    report["inventory_replay"] = serde_json::to_value(receipt)?;
+                }
                 report["snapshot"] = json!({
                     "generation": loaded.selected_generation,
                     "schema_version": snapshot.schema_version,

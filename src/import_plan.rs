@@ -45,6 +45,7 @@ use crate::prospect::EnvelopeInspection;
 mod container_inventories;
 mod container_links;
 mod container_stacks;
+mod inventory_replay;
 mod owner_targets;
 mod recorder_rows;
 mod world_catalog;
@@ -60,6 +61,7 @@ pub use container_stacks::{
     ContainerInventoryBinding, ContainerItemBinding, PreparedContainerSlots,
     PreparedContainerStacks,
 };
+pub use inventory_replay::{InventoryReplayReceipt, MAX_INVENTORY_REPLAY_BYTES};
 pub use owner_targets::{
     C001PreparationPlan, ControllerLinks, ControllerTarget, ControllerTargetRole, NativeOwnerLink,
     NativeOwnerTarget, NativeOwnerTargetPlan, PreparedControllerLinks, prepare_controller_links,
@@ -172,7 +174,7 @@ pub struct ContentCatalog {
     /// Installed rows from the unique D_ProspectList table.
     prospect_rows: BTreeSet<Vec<u16>>,
     /// A surveyed empty table rules out every index. An absent table supplies no bound.
-    inventory_id_rows: Option<usize>,
+    inventory_id_rows: Option<(usize, [u8; 32])>,
     /// Ordered membership for recorder fields with dedicated tables.
     recorder_rows: RecorderRows,
     /// Format-2 declarations resolve world references in their owning context.
@@ -248,7 +250,8 @@ impl ContentCatalog {
     }
 
     pub(crate) fn inventory_id_limit(&self) -> usize {
-        self.inventory_id_rows.unwrap_or(MAX_TABLE_ROWS)
+        self.inventory_id_rows
+            .map_or(MAX_TABLE_ROWS, |(len, _)| len)
     }
 
     /// Supply the compiled world used by the catalog's explicit owner bindings.
@@ -441,7 +444,7 @@ impl ContentCatalog {
             if table == PROSPECT_LIST_TABLE {
                 self.prospect_rows.extend(folded);
             } else if table == INVENTORY_ID_TABLE {
-                self.inventory_id_rows = Some(rows.len());
+                self.inventory_id_rows = Some((rows.len(), inventory_replay::inventory_ids(rows)?));
             }
             if let Some(scope) = RecorderRowTable::for_table_name(table) {
                 self.recorder_rows.attach(scope, rows);

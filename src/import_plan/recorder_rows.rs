@@ -272,6 +272,10 @@ impl RecorderRows {
         Ok(self.table_for(scope)?.is_some())
     }
 
+    pub(super) fn ordered_names(&self, scope: RecorderRowScope) -> Option<&[Vec<u16>]> {
+        Some(&self.table_for(scope).ok()??.names)
+    }
+
     pub(super) fn index(
         &self,
         scope: RecorderRowScope,
