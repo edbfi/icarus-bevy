@@ -208,7 +208,12 @@ fn unlinked_containers_keep_sparse_positions_and_exact_rows_after_reopen() {
 fn container_stacks_refuse_a_bad_last_item_or_binding() {
     let catalog = catalog();
     let contracts = contracts(3);
-    let check = |last, bindings: &[ContainerItemBinding<'_>]| {
+    let bag = units("Bag");
+    let layouts = [shelf(&bag)];
+    let prepare = |last,
+                   slots,
+                   layouts: &[ContainerInventoryBinding<'_>],
+                   bindings: &[ContainerItemBinding<'_>]| {
         let bytes = envelope(
             2,
             &[manager(
@@ -225,21 +230,43 @@ fn container_stacks_refuse_a_bad_last_item_or_binding() {
                 &catalog,
                 &layout(),
                 &[ContainerCapacity {
-                    name: &units("Bag"),
+                    name: &bag,
                     expected_row: 0,
-                    slots: 3,
+                    slots,
                 }],
             )
             .unwrap();
         source
-            .prepare_stacks(&contracts, &[shelf(&units("Bag"))], bindings)
+            .prepare_stacks(&contracts, layouts, bindings)
             .err()
             .map(|e| e.to_string())
     };
     let names = (units("Tool"), units("TOOL"));
     let bindings = || tools(&names.0, &names.1);
     let valid = || slot(1, "Tool", &[(7, 4), (13, -1)]);
+    let check = |last, items: &[ContainerItemBinding<'_>]| prepare(last, 3, &layouts, items);
     assert_eq!(check(valid(), &bindings()), None);
+    assert_eq!(
+        prepare(valid(), 3, &[], &bindings()).as_deref(),
+        Some("unbound container inventory")
+    );
+    assert_eq!(
+        prepare(valid(), 4, &layouts, &bindings()).as_deref(),
+        Some("container capacity mismatch")
+    );
+    let mut same_key = bindings();
+    same_key[1].item = "counted";
+    assert_eq!(
+        check(valid(), &same_key).as_deref(),
+        Some("duplicate native container binding")
+    );
+    let mut same_row = bindings();
+    same_row[1].name = &names.0;
+    same_row[1].expected_row = 1;
+    assert_eq!(
+        check(valid(), &same_row).as_deref(),
+        Some("duplicate saved container row")
+    );
     let mut stale = bindings();
     stale[0].expected_row = 0;
     assert_eq!(

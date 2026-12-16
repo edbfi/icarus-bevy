@@ -618,7 +618,9 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   Singleton items must have no stack property. Counted items need exactly
   one positive property 7 within the native stack limit. Properties 0 and
   1, unknown properties and nested links fail. A single explicit pair
-  `(13, -1)` is allowed. A failed check or ineligible slot refuses the
+  `(13, -1)` is allowed. Other supported properties stay on the saved
+  item in their original order and do not affect the count.
+  A failed check or ineligible slot refuses the
   entire batch without overflow. Stack IDs start at one in saved order
   across managers and belong only to this batch. Use `saved_item(id)` for
   the original entry and `containers()` for exact slots and separate totals.
