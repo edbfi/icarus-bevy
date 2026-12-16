@@ -680,7 +680,15 @@ In priority order.
    process resumed there without fallback and shut down at tick 119.
    The test made no new inventory edits. The parsed snapshots in
    generations 3 through 5 matched generation 2 except for the tick
-   (F-1434). Physical power loss remains open (U-035).
+   (F-1434). On another copy, a failed manifest replacement left a complete
+   generation 3 file at tick 29. Restart before retry preserved both units
+   of the edited stack. After the fault cleared, one retry matched the
+   successful control, and restart retained one unit (F-1488). With a
+   simulated sync error after manifest replacement, an edit from generation
+   2 and one from fallback both showed the same inventory revisions. Their
+   manifests identified different previous generations (F-1489,
+   [inventory recovery](runbooks/authored-survival.md#recover-an-uncertain-inventory-edit)).
+   Physical power loss remains open (U-035).
 7. REL-3.1.0 static profile F-1419 to F-1422. Previous 3.0.39 profile
    F-1328 to F-1332. Qualify matched native entry before testing leave or rejoin. Offline authored captures yield two scoped walking positions (F-1365, F-1366), including after reuse of a closed pawn channel (F-1367). A scoped launcher check received one local game-port challenge on an authored active map and sent no request after another map had loaded (F-1371). Across twelve matched authored replays, the launcher withheld eight stale invitations and preserved both valid readiness signals after the map-lifetime check was added (F-1372). Use the two 3.0.39 readings to select a native spawn only after verifying their applicability to 3.1.0, their coordinate frame (axis order, units, origin and height reference) and clear ground at both spots. Check existing offline evidence first. If more ground evidence is needed, obtain a separately authorized observation. Matched native entry requires fresh connected-run authorization (F-1402, U-038). Prior 3.0.36 entry F-1185, failed leave F-1186; placement and properties/poses U-038/U-025. Visibility remains gated; the probe-switch run is not scheduled. [Gates](gates.md).
 
