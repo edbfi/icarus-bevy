@@ -176,6 +176,8 @@ fn replay_after_source_removal_keeps_the_whole_plan_and_checks_the_receipt() {
 
 #[test]
 fn offline_checkpoint_replays_without_external_inputs_and_refuses_a_rehashed_edit() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
     use icarus_bevy::{import_plan::inspect_inventory_checkpoint, persistence::SnapshotStore};
     let temp = TempDir::new().unwrap();
     let dir = temp.path().join("offline");
@@ -213,10 +215,18 @@ fn offline_checkpoint_replays_without_external_inputs_and_refuses_a_rehashed_edi
     let before = store_files(&dir);
     let inspect = |expected: &str| inspect_inventory_checkpoint(&dir, expected);
     assert!(inspect(&"0".repeat(64)).is_err());
+    let lock = dir.join("server.lock");
     let alias = temp.path().join("lock-alias");
-    fs::hard_link(dir.join("server.lock"), &alias).unwrap();
+    fs::hard_link(&lock, &alias).unwrap();
     assert!(inspect(receipt.sha256()).is_err());
-    fs::remove_file(alias).unwrap();
+    fs::remove_file(&alias).unwrap();
+    fs::set_permissions(&lock, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(inspect(receipt.sha256()).is_err());
+    fs::set_permissions(&lock, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::rename(&lock, &alias).unwrap();
+    symlink(&alias, &lock).unwrap();
+    assert!(inspect(receipt.sha256()).is_err());
+    fs::rename(&alias, &lock).unwrap();
     let reopened = inspect(receipt.sha256()).unwrap();
     assert_eq!(
         serde_json::to_value(reopened).unwrap(),

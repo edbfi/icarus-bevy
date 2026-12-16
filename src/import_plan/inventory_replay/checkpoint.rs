@@ -55,6 +55,7 @@ fn checkpoint_catalog(slots: &[u8]) -> Result<ContentCatalog> {
     let mut next = || frames.next().context("missing inventory checkpoint frame");
     // Only the installed inventory ID count and fingerprint were used during
     // placement. The two ordered tables below require exact row spellings.
+    // Keep this tuple in step with the first frame in DecodedImportCandidate::receipt.
     type Header<'a> = (&'a str, &'a str, &'a str, Option<(usize, [u8; 32])>);
     let (_, _, _, ids): Header<'_> = serde_json::from_slice(next()?)?;
     ensure!(

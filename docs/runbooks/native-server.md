@@ -474,16 +474,22 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   uses Linux procfs to check the source and parent, including bind mounts.
   It stops if it cannot establish that the destination is outside the store.
   The writer stages a private directory beside the destination, syncs its
-  files and renames it without replacing an existing entry. A failed final
-  parent sync can leave the directory visible without a success receipt.
+  files and renames it without replacing an existing entry. An interruption
+  before the rename can leave a private `.inventory-checkpoint-*` directory
+  containing player data. Treat it as unpublished. Preserve it for review
+  and never infer ownership or permission to delete from the name alone.
+  A failed final parent sync can leave the destination visible without a
+  success receipt.
   Preserve that directory and inspect it against the retained digest.
   Inspection alone cannot confirm durability. After repairing the storage
   fault, use a fresh destination for a new acknowledged copy.
   Keep the directory at mode 0700 and its files at 0600, owned by the
   inspecting user, without hard links. Leave `server.lock` empty. Inspection
   checks the directory and lock file before taking the lock (N-089, F-1492).
-  The directory contains the preserved prospect,
-  replay file and a native projection of at most 16 MiB including ordered
+  Runtime errors omit private details. On refusal, check the permissions,
+  destination, mount layout and retained digest privately before retrying.
+  The directory contains the preserved prospect, replay file and a
+  native projection of at most 16 MiB including ordered
   item and inventory rows. Inspection checks the digest and repeats placement
   from those inputs. Both commands print the inventory receipt on success.
   In an authored test the checkpoint reopened without the original store

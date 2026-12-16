@@ -236,3 +236,29 @@ pub(crate) fn read(root: &Path, expected: &str) -> Result<Record> {
         slots: read_file(SLOTS, MAX_INVENTORY_STATE_BYTES)?,
     })
 }
+
+#[test]
+fn mount_locations_preserve_bytes_and_decode_escapes_once() {
+    let (id, dev, root, point) =
+        mount_fields(b"12 1 8:2 /a\\040b\\134040 /x\\011\\012\xff rw - ext4 /dev/sda2 rw").unwrap();
+    assert_eq!(id, b"12");
+    assert_eq!(dev, b"8:2");
+    assert_eq!(mount_path(root).unwrap(), Path::new(r"/a b\040"));
+    assert_eq!(
+        mount_path(point).unwrap().as_os_str().as_encoded_bytes(),
+        b"/x\t\n\xff"
+    );
+    assert!(mount_fields(b"12 1 8:2 /").is_err());
+    assert!(mount_path(br"/short\04").is_err());
+    assert!(mount_path(br"/unknown\057").is_err());
+}
+
+#[test]
+fn private_member_must_belong_to_the_directory_owner() {
+    use std::os::unix::fs::MetadataExt;
+
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let owner = file.as_file().metadata().unwrap().uid();
+    check_private_file(file.as_file(), owner, 0).unwrap();
+    assert!(check_private_file(file.as_file(), owner ^ 1, 0).is_err());
+}
