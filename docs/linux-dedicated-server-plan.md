@@ -509,6 +509,13 @@ In priority order.
    Native V1 supports up to 256 slots. Larger containers remained
    readable but failed conversion. Live attachment, weight and ownership
    remain open (F-1485).
+   The read-only inventory replay matched direct and preserved reads on
+   44 authored batches. Ten passed and 34 failed. With 1,024 item
+   definitions on each side, 650 characters and 650 containers passed
+   separately but exceeded the shared allocation limit together. After
+   source removal, a mistyped controller assignment blocked replay and
+   the store stayed unchanged (F-1486). The receipt covers initial slots
+   and links. Saving changes and publishing a playable world remain open.
    In an authored test using the 3.0.32 profile, a nonpositive or repeated
    quest actor ID caused native restore to skip all three quests and their
    manager. Planning now requires a unique positive integer ID for each
