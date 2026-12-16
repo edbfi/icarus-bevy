@@ -1,5 +1,7 @@
 #[path = "import_plan/character_inventory.rs"]
 mod character_inventory;
+#[path = "import_plan/container_inventories.rs"]
+mod container_inventories;
 #[path = "import_plan/owner_targets.rs"]
 mod owner_targets;
 #[path = "pak_writer/mod.rs"]

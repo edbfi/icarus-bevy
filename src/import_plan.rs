@@ -42,10 +42,15 @@ use crate::network::{
 };
 use crate::prospect::EnvelopeInspection;
 
+mod container_inventories;
 mod container_links;
 mod owner_targets;
 mod recorder_rows;
 mod world_catalog;
+pub use container_inventories::{
+    ContainerCapacity, ContainerInventoryTypes, PreparedContainerInventories,
+    PreparedContainerInventory, PreparedContainerItem, PreparedContainerManager,
+};
 pub use container_links::{
     CharacterContainerLink, CharacterContainerTarget, ContainerLinkPlan,
     PreparedCharacterContainerLinks,
@@ -211,6 +216,12 @@ struct CatalogReferences {
     class_variable: Vec<String>,
     #[serde(default)]
     unclassified: Vec<String>,
+}
+
+pub(crate) fn valid_inventory_name(name: &[u16]) -> bool {
+    !name.is_empty()
+        && !name.contains(&0)
+        && char::decode_utf16(name.iter().copied()).all(|c| c.is_ok())
 }
 
 impl ContentCatalog {

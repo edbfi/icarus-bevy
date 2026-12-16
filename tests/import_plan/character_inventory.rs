@@ -8,7 +8,7 @@ use icarus_bevy::{
     },
 };
 
-fn item_types() -> CharacterInventoryTypes<&'static str> {
+pub(super) fn item_types() -> CharacterInventoryTypes<&'static str> {
     CharacterInventoryTypes {
         inventories: "InventorySaveData",
         slots: "InventorySlotSaveData",
@@ -49,7 +49,7 @@ fn recipe() -> CompiledPlayerInventoryRecipe {
     .unwrap()
 }
 
-fn slot(location: i32, name: &str, data: &[(i32, i32)]) -> Vec<u8> {
+pub(super) fn slot(location: i32, name: &str, data: &[(i32, i32)]) -> Vec<u8> {
     struct_element(&item_fields(location, name, data))
 }
 
@@ -126,7 +126,9 @@ fn character_bag_keeps_source_order_counts_and_exact_slots_after_reopen() {
     }
 }
 
-fn reopen_store(bytes: &[u8]) -> std::sync::Arc<icarus_bevy::preservation::PreservedSection> {
+pub(super) fn reopen_store(
+    bytes: &[u8],
+) -> std::sync::Arc<icarus_bevy::preservation::PreservedSection> {
     use icarus_bevy::persistence::SnapshotStore;
     let dir = TempDir::new().unwrap();
     let source = dir.path().join("input");
