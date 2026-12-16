@@ -15,7 +15,7 @@ use crate::{
     import_candidate::PreparedPlayerRecords,
     import_plan::{
         CharacterContainerLink, CharacterContainerTarget, ContentCatalog,
-        MAX_CATALOG_REFERENCE_UNITS, PreparedCharacterContainerLinks,
+        MAX_CATALOG_REFERENCE_UNITS, PreparedCharacterContainerLinks, valid_inventory_name,
     },
     native_inventory::{
         Budget, CompiledInventoryContractsV1, InitialInventoryItemV1, InitialInventoryItemsV1,
@@ -66,10 +66,38 @@ impl InventoryShape {
     }
 }
 
+fn inventory_array<'a>(
+    tree: &'a TypedTree,
+    name: &str,
+    observed: &mut Option<String>,
+) -> Result<&'a [TypedTree]> {
+    let Some(property) = tree.get(name) else {
+        return Ok(&[]);
+    };
+    let kind = if let Some(kind) = observed {
+        kind
+    } else {
+        let Value::StructArray { type_name, .. } = &property.value else {
+            bail!("expected a saved inventory array");
+        };
+        observed.insert(String::from_utf16(type_name).context("invalid inventory type")?)
+    };
+    Ok(saved_struct_array(property, name, kind)?.1)
+}
+
 // Keep at most one element type per field. Repeated arrays must have the
 // same shared header type, even if an array has no elements.
 pub(crate) fn inventory_shape(tree: &TypedTree) -> Result<InventoryShape> {
-    fn fields(tree: &TypedTree, names: &[&str]) -> Result<()> {
+    let mut shape = InventoryShape::default();
+    // Staging already checks top-level uniqueness and index zero.
+    for inv in inventory_array(tree, "SavedInventories", &mut shape.inventories)? {
+        shape.observe_inventory(inv)?;
+    }
+    Ok(shape)
+}
+
+impl InventoryShape {
+    pub(crate) fn check_fields(tree: &TypedTree, names: &[&str]) -> Result<()> {
         let mut seen = BTreeSet::new();
         for field in &tree.properties {
             ensure!(
@@ -81,30 +109,11 @@ pub(crate) fn inventory_shape(tree: &TypedTree) -> Result<InventoryShape> {
         }
         Ok(())
     }
-    fn array<'a>(
-        tree: &'a TypedTree,
-        name: &str,
-        observed: &mut Option<String>,
-    ) -> Result<&'a [TypedTree]> {
-        let Some(property) = tree.get(name) else {
-            return Ok(&[]);
-        };
-        let kind = if let Some(kind) = observed {
-            kind
-        } else {
-            let Value::StructArray { type_name, .. } = &property.value else {
-                bail!("expected a character inventory array");
-            };
-            observed.insert(String::from_utf16(type_name).context("invalid inventory type")?)
-        };
-        Ok(saved_struct_array(property, name, kind)?.1)
-    }
-    let mut shape = InventoryShape::default();
-    // Staging already checks top-level uniqueness and index zero.
-    for inv in array(tree, "SavedInventories", &mut shape.inventories)? {
-        fields(inv, &["InventoryID", "Slots"])?;
-        for item in array(inv, "Slots", &mut shape.slots)? {
-            fields(
+
+    pub(crate) fn observe_inventory(&mut self, inv: &TypedTree) -> Result<()> {
+        Self::check_fields(inv, &["InventoryID", "Slots"])?;
+        for item in inventory_array(inv, "Slots", &mut self.slots)? {
+            Self::check_fields(
                 item,
                 &[
                     "Location",
@@ -122,28 +131,28 @@ pub(crate) fn inventory_shape(tree: &TypedTree) -> Result<InventoryShape> {
             for (name, observed, names) in [
                 (
                     "DynamicData",
-                    &mut shape.dynamic_data,
+                    &mut self.dynamic_data,
                     &["Index", "Value"][..],
                 ),
                 (
                     "AdditionalStats",
-                    &mut shape.additional_stats,
+                    &mut self.additional_stats,
                     &["Index", "Name", "Value"],
                 ),
-                ("Alterations", &mut shape.alterations, &["Name"]),
+                ("Alterations", &mut self.alterations, &["Name"]),
             ] {
-                for entry in array(item, name, observed)? {
+                for entry in inventory_array(item, name, observed)? {
                     ensure!(
                         entry.properties.len() == names.len(),
                         "incomplete saved item entry"
                     );
-                    fields(entry, names)?;
+                    Self::check_fields(entry, names)?;
                 }
             }
-            array(item, "LivingItemSlots", &mut shape.living_item_slots)?;
+            inventory_array(item, "LivingItemSlots", &mut self.living_item_slots)?;
         }
+        Ok(())
     }
-    Ok(shape)
 }
 
 /// An explicit quantity rule for a single source row.
@@ -172,8 +181,11 @@ impl SavedQuantity {
             ensure!(
                 item.stats
                     .iter()
-                    .all(|(index, name, _)| *index == -1 && valid_name(name))
-                    && item.alterations.iter().all(|name| valid_name(name)),
+                    .all(|(index, name, _)| *index == -1 && valid_inventory_name(name))
+                    && item
+                        .alterations
+                        .iter()
+                        .all(|name| valid_inventory_name(name)),
                 "unsupported character item metadata"
             );
         } else {
@@ -224,12 +236,6 @@ impl SavedQuantity {
             _ => bail!("unsupported character item quantity"),
         }
     }
-}
-
-fn valid_name(name: &[u16]) -> bool {
-    !name.is_empty()
-        && !name.contains(&0)
-        && char::decode_utf16(name.iter().copied()).all(|c| c.is_ok())
 }
 
 /// One-to-one bindings to an independently compiled player recipe.
@@ -528,7 +534,7 @@ enum ItemRow<'a> {
 impl<'a> ItemRow<'a> {
     fn check_name(name: &[u16]) -> Result<()> {
         ensure!(
-            name.len() <= MAX_CATALOG_REFERENCE_UNITS && valid_name(name),
+            name.len() <= MAX_CATALOG_REFERENCE_UNITS && valid_inventory_name(name),
             "invalid character item name"
         );
         Ok(())

@@ -300,7 +300,7 @@ fn unique_property<'a>(tree: &'a TypedTree, name: &str) -> Result<Option<&'a Typ
     Ok(property)
 }
 
-fn saved_int(tree: &TypedTree, name: &str) -> Result<Option<i32>, ()> {
+pub(super) fn saved_int(tree: &TypedTree, name: &str) -> Result<Option<i32>, ()> {
     let Some(property) = unique_property(tree, name)? else {
         return Ok(None);
     };

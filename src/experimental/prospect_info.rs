@@ -970,7 +970,7 @@ pub(crate) fn saved_container_wants_tick(tree: &TypedTree) -> Result<bool> {
 
 pub(crate) fn saved_container_items(
     tree: &TypedTree,
-) -> Result<impl Iterator<Item = Result<SavedItem>> + '_> {
+) -> Result<impl ExactSizeIterator<Item = Result<SavedItem>> + '_> {
     let slots = match container_fields(tree).tagged("InventorySaveData", "InventorySaveData")? {
         Some(data) => data.structs("Slots")?,
         None => &[],

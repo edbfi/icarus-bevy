@@ -588,6 +588,23 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   unknown. A present selector 13 always requires an explicit value.
   These links describe saved positions only. They do not establish native
   item eligibility, ownership, capacity or live inventory attachment.
+  `DecodedImportCandidate::prepare_container_inventories` checks all
+  retained C016 managers, including those with no character links. Supply
+  both ordered tables (even for an empty batch), the array types and a
+  `ContainerCapacity` for each inventory row used, including empty
+  containers. The two outer element types are `SavedInventoryContainerData`
+  and `InventorySlotSaveData`. Supply the four metadata array types too.
+  Each capacity names an exact `D_InventoryInfo` row, its expected byte
+  index and 0 to 1,024 starting slots. Each item needs an exact
+  `D_ItemsStatic` match and a unique location within that capacity.
+  A missing location reads as zero. Ambiguous fields, incomplete item
+  metadata, unsupported item state or a failed check reject the entire
+  result. The result borrows the candidate and catalog. Each manager
+  retains its own recorder index, list length and occupied positions in
+  saved order. Each entry keeps the optional nested
+  `InventoryID` separate from its sparse position, the tick flag and its
+  items in saved order. This read-only step leaves quantities, weight,
+  ownership and live attachment unresolved.
   For each C026 inventory containing items, `InventoryID` must be a possible
   row index in `D_InventoryID`. An omitted ID defaults to zero. The upper
   limit is 65,535 unless the installed table has fewer rows. An installed
