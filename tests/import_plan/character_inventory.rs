@@ -228,6 +228,107 @@ fn all_character_bags_share_one_allocator_but_keep_their_own_totals_on_reopen() 
 }
 
 #[test]
+fn catalog_stacks_share_the_first_item_row_and_retain_each_saved_spelling() {
+    let install = TempDir::new().unwrap();
+    let profile = row_profile();
+    publish_rows(
+        &install,
+        &profile,
+        &[(
+            "D_ItemsStatic.json",
+            pak_writer::table_json(&["TOKEN", "ORE", "Ore"]),
+        )],
+    )
+    .unwrap();
+    let catalog = ContentCatalog::parse(&format!(
+        "{BAG_CATALOG}D_ItemsStatic = ['Token', 'ORE', 'Ore']\n"
+    ))
+    .unwrap()
+    .with_installed_row_catalog(install.path(), &profile)
+    .unwrap();
+    let recipe = recipe();
+    let bindings = CharacterInventoryBindings {
+        types: item_types(),
+        inventories: &[(2, "bag")],
+        items: &[(&units("Ore"), "ore", SavedQuantity::ItemableStack)],
+    };
+    let bytes = link_prospect(
+        2,
+        &[character(&[
+            slot(2, "Ore", &[(7, 4)]),
+            slot(1, "ore", &[(7, 3)]),
+        ])],
+    );
+    let candidate = DecodedImportCandidate::decode(&bytes[..]).unwrap();
+    let section = reopen_store(&bytes);
+    let direct = candidate.prepare_players().unwrap();
+    // Even an exact spelling at a later index cannot override the first match.
+    let error = recipe
+        .prepare_catalog_character_stacks(&direct, &bindings, &catalog, &[2])
+        .err()
+        .unwrap();
+    assert_eq!(error.to_string(), "character item row index mismatch");
+    let error = recipe
+        .prepare_character_stacks(&direct, &bindings)
+        .err()
+        .unwrap();
+    assert_eq!(error.to_string(), "unmapped character item");
+    for players in [
+        direct,
+        PreparedPlayerRecords::from_preserved(&section).unwrap(),
+    ] {
+        let batch = recipe
+            .prepare_catalog_character_stacks(&players, &bindings, &catalog, &[1])
+            .unwrap();
+        let bag = &batch.stacks().bags().characters()[0];
+        assert_eq!(bag.initial_totals.items[0].count, 7);
+        for (slot, spelling, count) in [(2, "Ore", 4), (1, "ore", 3)] {
+            let stack = bag.inventories[0].slots[slot].as_ref().unwrap();
+            assert_eq!(stack.count, count);
+            assert_eq!(batch.row_index(stack.id), Some(1));
+            assert_eq!(
+                batch.stacks().saved_item(stack.id).unwrap().row_name,
+                units(spelling)
+            );
+        }
+    }
+}
+
+#[test]
+fn empty_character_bags_still_require_a_consistent_item_table() {
+    let bytes = link_prospect(2, &[character(&[])]);
+    let candidate = DecodedImportCandidate::decode(&bytes[..]).unwrap();
+    let players = candidate.prepare_players().unwrap();
+    let recipe = recipe();
+    let bindings = CharacterInventoryBindings {
+        types: item_types(),
+        inventories: &[(2, "bag")],
+        items: &[],
+    };
+    let prepare = |catalog: &ContentCatalog| {
+        recipe
+            .prepare_catalog_character_stacks(&players, &bindings, catalog, &[])
+            .is_ok()
+    };
+    let catalog =
+        ContentCatalog::parse(&format!("{BAG_CATALOG}D_ItemsStatic = ['Ore']\n")).unwrap();
+    assert!(prepare(&catalog));
+    let install = TempDir::new().unwrap();
+    let profile = row_profile();
+    publish_rows(
+        &install,
+        &profile,
+        &[("D_ItemsStatic.json", pak_writer::table_json(&["Token"]))],
+    )
+    .unwrap();
+    let conflict = catalog
+        .with_installed_row_catalog(install.path(), &profile)
+        .unwrap();
+    assert!(!prepare(&conflict), "conflicting table admitted");
+    assert!(!prepare(&ContentCatalog::empty()), "missing table admitted");
+}
+
+#[test]
 fn character_stacks_keep_each_original_item_across_reopen() {
     use icarus_bevy::native_inventory::StackId;
     let recipe = recipe();

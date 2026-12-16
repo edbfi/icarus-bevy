@@ -214,6 +214,27 @@ struct CatalogReferences {
 }
 
 impl ContentCatalog {
+    pub(crate) fn require_character_item_table(&self) -> Result<()> {
+        let present = self
+            .recorder_rows
+            .has_table(RecorderRowScope::CharacterSlot)
+            .map_err(|_| anyhow::anyhow!("conflicting character item table"))?;
+        ensure!(present, "missing character item table");
+        Ok(())
+    }
+
+    pub(crate) fn character_item_index(&self, name: &[u16]) -> Option<u16> {
+        let index = self
+            .recorder_rows
+            .index(RecorderRowScope::CharacterSlot, name)
+            .ok()??;
+        u16::try_from(index).ok()
+    }
+
+    pub(crate) fn inventory_id_limit(&self) -> usize {
+        self.inventory_id_rows.unwrap_or(MAX_TABLE_ROWS)
+    }
+
     /// Supply the compiled world used by the catalog's explicit owner bindings.
     /// The plan checks the exact source map, catalog identity and placements.
     pub fn with_native_world_catalog(
@@ -1109,7 +1130,7 @@ pub fn plan_decoded_import(
                 &typed.tree,
                 &mut issues,
                 recorder_index,
-                catalog.inventory_id_rows.unwrap_or(MAX_TABLE_ROWS),
+                catalog.inventory_id_limit(),
             );
             unexpected_character_types += failures.unreadable_fields;
             invalid_inventory_ids += usize::from(failures.invalid_inventory_id);
@@ -1225,8 +1246,8 @@ pub fn plan_decoded_import(
             let count = plan.content.roles.entry(role).or_default();
             count.references += 1;
             let mapped = match scope {
-                Some(scope) => match catalog.recorder_rows.contains(scope, &reference) {
-                    Ok(mapped) => mapped,
+                Some(scope) => match catalog.recorder_rows.index(scope, &reference) {
+                    Ok(index) => index.is_some(),
                     Err(_) => {
                         conflicting_recorder_rows += 1;
                         issues.push(

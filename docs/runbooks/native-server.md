@@ -890,6 +890,23 @@ populated living slots remain unsupported. The two plain inventory methods
 still refuse additional item state. Preparing stacks does not apply item
 effects or persist changes.
 
+Use `prepare_catalog_character_stacks(players, bindings, catalog, expected_indices)`
+to bind character items by ordered `D_ItemsStatic` rows. Supply one expected
+index per `bindings.items` entry in declaration order. The first ASCII
+case-insensitive match for each declared spelling must have that index.
+The same lookup resolves each saved spelling (F-1481). Two spellings may
+share a row, but two declarations cannot bind the same row or native key.
+Even an empty batch requires a consistent ordered item table. Flat
+reference lists cannot supply row positions. Declare the table or
+attach installed rows with `with_installed_row_catalog`.
+
+Populated inventory IDs must fit the installed `D_InventoryID` table when
+present. Missing rows, conflicting tables, invalid UTF-16 and stale indices
+reject the batch. All other `prepare_character_stacks` rules still apply,
+including the refusal of linked containers. Use `row_index(id)` for the
+catalog position and `stacks().saved_item(id)` for the original spelling.
+Replay requires the same catalog, indices, recipe and bindings.
+
 Use `prepare_linked_character_stacks(players, links, bindings)` when
 character items refer to saved containers. Prepare the player records
 and `prepare_character_container_links()` result from the same preserved
