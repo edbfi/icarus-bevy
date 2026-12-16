@@ -444,7 +444,7 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   With this option the receipt includes `unresolved_character_associations`,
   the number of affected items. A nonzero count blocks **all** moves in
   that checkpoint, including moves inside containers. You can still
-  publish the initial placement and inspect it.
+  publish the initial placement and inspect it (F-1498).
 
   Replay first reads the player records, including retained controller
   assignments. A mistyped assignment prevents replay even with empty
