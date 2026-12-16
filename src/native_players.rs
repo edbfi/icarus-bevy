@@ -488,6 +488,29 @@ impl PlayerSnapshot {
         snapshot.written_under = Some(release.clone());
         Ok(snapshot)
     }
+    /// Assign IDs before sorting for storage. No existing records or live
+    /// reservations participate, so duplicate keys must fail the whole batch.
+    pub(crate) fn from_checkpoints(
+        context: PlayerContext,
+        release: &ReleasePin,
+        checkpoints: impl ExactSizeIterator<Item = (PlayerKey, PlayerCheckpoint)>,
+    ) -> Result<Self, PlayerError> {
+        Self::check_capacity(checkpoints.len())?;
+        let mut snapshot = Self::fresh(context, release)?;
+        snapshot.records.reserve_exact(checkpoints.len());
+        for (key, checkpoint) in checkpoints {
+            snapshot.high_water += 1;
+            snapshot.records.push(PlayerRecord {
+                key,
+                id: snapshot.high_water,
+                revision: 1,
+                checkpoint,
+            });
+        }
+        snapshot.records.sort_unstable_by_key(|r| r.key);
+        snapshot.validate()?;
+        Ok(snapshot)
+    }
     pub fn context(&self) -> &PlayerContext {
         &self.context
     }
