@@ -187,8 +187,57 @@ If true, the command used the preceding committed snapshot because the newest
 one was unusable. A receipt identifies the newly published generation.
 
 Lock spans load/save; Applied saves once. Dry-run/NoChange/rejection preserve
-bytes. Success prints SaveReceipt after publication, errors none; reopen before
-uncertain-write retry. Caps: 4 MiB recipe, 16 MiB section, 65536 stacks, 64 MiB
+bytes. Success prints SaveReceipt after publication, errors none.
+Caps: 4 MiB recipe, 16 MiB section, 65536 stacks, 64 MiB
 generation/graph. Eight copies/128 baseline pins; section 2 also reserves pin
 roots/accounting scratch/64 KiB requests. Admission may fail below caps.
 No stock RPC/consent/trade/import/player removal or client proof.
+
+### Recover an uncertain inventory edit
+
+Keep the server and other writers stopped throughout. Before editing, back up
+the store, keep the exact private request and record `manifest.json`'s
+`current.number` and `current.sha256`. Verify the SHA-256 of
+`snapshot-<number>.json` against that digest. Save the command's
+`--dry-run` report privately. Stop on any mismatch or fallback.
+
+If publication is uncertain, preserve the failed store and check the current
+generation and digest again. A complete newer file can be uncommitted, and
+two generations can share a tick (F-1488). Never promote a file by hand.
+
+- If the verified current generation and digest are unchanged, resolve the
+  storage fault first. Recheck both values after repair and repeat the same
+  dry run. Retry the original request only if the baseline still matches,
+  both previews agree, show an applied change and report
+  `recovered_previous: false`.
+- If the manifest advanced, do not retry. Require `current.number` to be
+  exactly one greater than the baseline and `previous.number` and
+  `previous.sha256` to match the recorded baseline. Check the intended edit
+  and revisions in the verified snapshot. Those revisions alone can match
+  even after fallback (F-1489). Sync only if all checks pass.
+- If the baseline is missing, any check fails or recovery selected the
+  previous generation, stop and reconcile the store. A stale request can
+  match the earlier revisions again (N-064, F-1436).
+
+A visible manifest can still await directory synchronization. After resolving
+the storage fault, keep writers stopped and sync the store directory.
+Replace `STATE` with the path passed to `--data-dir` for the edit.
+That directory directly contains `manifest.json` and `snapshot-<number>.json`.
+
+```bash
+python3 - STATE <<'PY'
+import os
+import sys
+
+fd = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY)
+try:
+    os.fsync(fd)
+finally:
+    os.close(fd)
+PY
+```
+
+Require exit status zero, then recheck both manifest entries and the current
+snapshot checksum against the verified edit. If sync or verification fails,
+keep the backup and treat publication as unresolved. A successful retry of
+the sync cannot establish recovery from physical storage damage.
