@@ -1152,7 +1152,7 @@ fn read_private_proof_file(directory: &File, name: &str, cap: usize) -> Result<V
     read_private_contents(File::from(fd), uid, cap)
 }
 
-fn read_private_contents(file: File, uid: u32, cap: usize) -> Result<Vec<u8>> {
+fn check_private_file(file: &File, uid: u32, cap: usize) -> Result<()> {
     let metadata = file.metadata()?;
     ensure!(
         metadata.is_file()
@@ -1162,6 +1162,11 @@ fn read_private_contents(file: File, uid: u32, cap: usize) -> Result<Vec<u8>> {
             && metadata.len() <= cap as u64,
         "proof file binding"
     );
+    Ok(())
+}
+
+fn read_private_contents(file: File, uid: u32, cap: usize) -> Result<Vec<u8>> {
+    check_private_file(&file, uid, cap)?;
     let mut bytes = Vec::new();
     file.take(cap as u64 + 1).read_to_end(&mut bytes)?;
     ensure!(bytes.len() <= cap, "proof file cap");
@@ -1274,6 +1279,10 @@ impl SnapshotStore {
             lock.metadata()?.is_file(),
             "server lock must be a regular file"
         );
+        Self::lock_existing(root, lock)
+    }
+
+    fn lock_existing(root: &Path, lock: File) -> Result<Self> {
         lock.try_lock()
             .map_err(std::io::Error::from)
             .context("data directory is already locked by another server")?;

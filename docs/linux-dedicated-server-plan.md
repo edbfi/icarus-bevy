@@ -518,7 +518,13 @@ In priority order.
    separately but exceeded the shared allocation limit together. After
    source removal, a mistyped controller assignment blocked replay and
    the store stayed unchanged (F-1486). The receipt covers initial slots
-   and links. Saving changes and publishing a playable world remain open.
+   and links. On a synthetic prospect, a separate offline checkpoint
+   reproduced the receipt for three character stacks and one container
+   stack without access to the original store, catalog or replay file.
+   All eleven simulated sync errors withheld the receipt. Only the final
+   parent directory error left a visible checkpoint, which reopened with
+   the expected contents (F-1491). Saving inventory changes and publishing
+   a playable world remain open.
    In an authored test using the 3.0.32 profile, a nonpositive or repeated
    quest actor ID caused native restore to skip all three quests and their
    manager. Planning now requires a unique positive integer ID for each

@@ -213,6 +213,10 @@ fn offline_checkpoint_replays_without_external_inputs_and_refuses_a_rehashed_edi
     let before = store_files(&dir);
     let inspect = |expected: &str| inspect_inventory_checkpoint(&dir, expected);
     assert!(inspect(&"0".repeat(64)).is_err());
+    let alias = temp.path().join("lock-alias");
+    fs::hard_link(dir.join("server.lock"), &alias).unwrap();
+    assert!(inspect(receipt.sha256()).is_err());
+    fs::remove_file(alias).unwrap();
     let reopened = inspect(receipt.sha256()).unwrap();
     assert_eq!(
         serde_json::to_value(reopened).unwrap(),

@@ -468,8 +468,8 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
 
   Choose a new directory outside the source store under an existing parent.
   The parent, store and any mounts within the store must share one
-  filesystem. A second filesystem can expose the same files through a
-  writable overlay. Move a verified checkpoint afterward if needed.
+  filesystem. The writer refuses other filesystems because a
+  writable overlay can expose the store through a different path.
   Keep the mounts and directories stable during the command. The writer
   uses Linux procfs to check the source and parent, including bind mounts.
   It stops if it cannot establish that the destination is outside the store.
@@ -484,7 +484,9 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   replay file and a native projection of at most 16 MiB including ordered
   item and inventory rows. Inspection checks the digest and repeats placement
   from those inputs. Both commands print the inventory receipt on success.
-  The directory cannot serve as a playable world. It records no ownership,
+  In an authored test the checkpoint reopened without the original store
+  even after a simulated final sync failure (F-1491). The directory cannot
+  serve as a playable world. It records no ownership,
   later edits or whole-save import approval.
 
   In the dry run, `content.roles` reports `unmapped_references` for every

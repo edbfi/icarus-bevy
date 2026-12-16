@@ -14,8 +14,8 @@ use std::{
 use rustix::fs::{CWD, Mode, OFlags, RenameFlags, open, openat, renameat_with};
 
 use super::{
-    File, JsonObject, Path, SectionReference, SnapshotStore, atomic_write, private_directory_owner,
-    read_private_contents, sync_directory,
+    File, JsonObject, Path, SectionReference, SnapshotStore, atomic_write, check_private_file,
+    private_directory_owner, read_private_contents, sync_directory,
 };
 use crate::{
     import_plan::MAX_INVENTORY_REPLAY_BYTES, native_inventory::MAX_INVENTORY_STATE_BYTES,
@@ -207,16 +207,18 @@ pub(crate) struct Record {
 
 pub(crate) fn read(root: &Path, expected: &str) -> Result<Record> {
     let directory = Directory::open(root)?;
-    let _store = SnapshotStore::open_existing(&directory.path())?;
-    let dir = directory.0;
-    let uid = private_directory_owner(&dir)?;
-    let read_file = |name: &str, cap| {
+    let dir = &directory.0;
+    let uid = private_directory_owner(dir)?;
+    let open_member = |name: &str| -> Result<File> {
         // Checkpoint members are single basenames. NOFOLLOW covers the
         // entire lookup even on systems without openat2.
         let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOFOLLOW;
-        let file = openat(&dir, name, flags, Mode::empty())?;
-        read_private_contents(file.into(), uid, cap)
+        Ok(openat(dir, name, flags, Mode::empty())?.into())
     };
+    let lock = open_member("server.lock")?;
+    check_private_file(&lock, uid, 0)?;
+    let _store = SnapshotStore::lock_existing(&directory.path(), lock)?;
+    let read_file = |name: &str, cap| read_private_contents(open_member(name)?, uid, cap);
     let bytes = read_file("manifest.json", 16 * 1024)?;
     let JsonObject(manifest) = serde_json::from_slice::<JsonObject<Offline>>(&bytes)?;
     ensure!(
