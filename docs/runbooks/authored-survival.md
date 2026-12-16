@@ -221,7 +221,8 @@ two generations can share a tick (F-1488). Never promote a file by hand.
 
 A visible manifest can still await directory synchronization. After resolving
 the storage fault, keep writers stopped and sync the store directory.
-Replace `STATE` with the same data directory used for the edit.
+Replace `STATE` with the path passed to `--data-dir` for the edit.
+That directory directly contains `manifest.json` and `snapshot-<number>.json`.
 
 ```bash
 python3 - STATE <<'PY'
