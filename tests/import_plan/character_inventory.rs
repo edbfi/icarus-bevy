@@ -129,13 +129,9 @@ fn character_bag_keeps_source_order_counts_and_exact_slots_after_reopen() {
     }
 }
 
-pub(super) fn reopen_store(
-    bytes: &[u8],
-) -> std::sync::Arc<icarus_bevy::preservation::PreservedSection> {
-    use icarus_bevy::persistence::SnapshotStore;
-    let dir = TempDir::new().unwrap();
-    let source = dir.path().join("input");
-    let world = dir.path().join("world");
+pub(super) fn preserve_store(root: &Path, bytes: &[u8]) -> std::path::PathBuf {
+    let source = root.join("input");
+    let world = root.join("world");
     fs::write(&source, bytes).unwrap();
     let result = Command::new(env!("CARGO_BIN_EXE_icarus-server"))
         .args(["preserve-save", "--source"])
@@ -145,7 +141,17 @@ pub(super) fn reopen_store(
         .output()
         .unwrap();
     assert!(result.status.success());
+    assert_eq!(fs::read(&source).unwrap(), bytes);
     fs::remove_file(source).unwrap();
+    world
+}
+
+pub(super) fn reopen_store(
+    bytes: &[u8],
+) -> std::sync::Arc<icarus_bevy::preservation::PreservedSection> {
+    use icarus_bevy::persistence::SnapshotStore;
+    let dir = TempDir::new().unwrap();
+    let world = preserve_store(dir.path(), bytes);
     let loaded = SnapshotStore::open_existing(&world)
         .unwrap()
         .load()
