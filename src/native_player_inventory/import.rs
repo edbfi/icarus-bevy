@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use anyhow::{Context, Result, bail, ensure};
 
 use super::{CompiledPlayerInventoryRecipe, handle};
+use crate::import_plan::{PreparedContainerInventories, PreparedContainerInventory};
 use crate::{
     experimental::{
         prospect_info::{SavedInventoryContainer, SavedItem, saved_struct_array},
@@ -363,6 +364,45 @@ impl PreparedCatalogCharacterStacks<'_> {
     }
 }
 
+/// Character stacks and checked container rows from one preserved source.
+/// Stack IDs belong to this projection. Contents stay in their saved containers.
+pub struct PreparedCatalogLinkedCharacterStacks<'a> {
+    characters: PreparedCatalogCharacterStacks<'a>,
+    links: &'a [CharacterContainerLink],
+    containers: &'a PreparedContainerInventories<'a>,
+}
+
+impl PreparedCatalogLinkedCharacterStacks<'_> {
+    pub fn characters(&self) -> &PreparedCatalogCharacterStacks<'_> {
+        &self.characters
+    }
+
+    /// Includes omitted selectors and explicit no-link entries.
+    pub fn container_link(&self, id: StackId) -> Option<&CharacterContainerLink> {
+        self.links.get(stack_index(id)?)
+    }
+
+    pub fn container(&self, id: StackId) -> Option<&PreparedContainerInventory> {
+        self.target(self.container_link(id)?.target)
+    }
+
+    fn target(&self, target: CharacterContainerTarget) -> Option<&PreparedContainerInventory> {
+        let CharacterContainerTarget::Linked {
+            manager_index,
+            inventory_index,
+            container_ordinal,
+        } = target
+        else {
+            return None;
+        };
+        let [manager] = self.containers.managers() else {
+            return None;
+        };
+        let entry = manager.containers.get(container_ordinal)?;
+        (manager.recorder_index == manager_index && entry.index == inventory_index).then_some(entry)
+    }
+}
+
 impl CompiledPlayerInventoryRecipe {
     /// Convert one retained character by original recorder index. Never add
     /// starters, assign an account or change the shared player baseline.
@@ -452,6 +492,51 @@ impl CompiledPlayerInventoryRecipe {
         })
     }
 
+    /// Resolve character rows against the catalog that qualified the C016
+    /// containers, keeping the distinct lookup rules (F-1442). Each linked
+    /// stack must reach the same saved position.
+    pub fn prepare_catalog_linked_character_stacks<'a>(
+        &'a self,
+        players: &'a PreparedPlayerRecords<'_>,
+        links: &'a PreparedCharacterContainerLinks<'_>,
+        containers: &'a PreparedContainerInventories<'_>,
+        bindings: &'a CharacterInventoryBindings<'a>,
+        expected_indices: &'a [u16],
+    ) -> Result<PreparedCatalogLinkedCharacterStacks<'a>> {
+        ensure!(
+            std::ptr::eq(players.source(), links.source().preserved())
+                && std::ptr::eq(players.source(), containers.source().preserved()),
+            "different character inventory sources"
+        );
+        let catalog = containers.catalog();
+        let mut items = Vec::new();
+        let bags = self.prepare_batch(
+            players,
+            bindings,
+            Some(&mut items),
+            Some(links.items()),
+            Some((catalog, expected_indices)),
+        )?;
+        let batch = PreparedCatalogLinkedCharacterStacks {
+            characters: PreparedCatalogCharacterStacks {
+                stacks: PreparedCharacterStacks { bags, items },
+                catalog,
+                expected_indices,
+            },
+            links: links.items(),
+            containers,
+        };
+        for link in batch.links {
+            if matches!(link.target, CharacterContainerTarget::Linked { .. }) {
+                ensure!(
+                    batch.target(link.target).is_some(),
+                    "inconsistent saved container target"
+                );
+            }
+        }
+        Ok(batch)
+    }
+
     fn prepare_batch<'a>(
         &'a self,
         players: &'a PreparedPlayerRecords<'_>,
@@ -486,12 +571,11 @@ impl CompiledPlayerInventoryRecipe {
             // owns the property lists and their original UTF-16 strings.
             items.try_reserve_exact(MAX_INVENTORY_STACKS - remaining)?;
             storage += items.capacity() * size_of::<&SavedItem>();
-            storage += if links.is_some() {
-                size_of::<PreparedLinkedCharacterStacks>()
-            } else if ordered.is_some() {
-                size_of::<PreparedCatalogCharacterStacks>()
-            } else {
-                size_of::<PreparedCharacterStacks>()
+            storage += match (links.is_some(), ordered.is_some()) {
+                (true, true) => size_of::<PreparedCatalogLinkedCharacterStacks>(),
+                (true, false) => size_of::<PreparedLinkedCharacterStacks>(),
+                (false, true) => size_of::<PreparedCatalogCharacterStacks>(),
+                (false, false) => size_of::<PreparedCharacterStacks>(),
             };
         } else {
             storage += size_of::<PreparedCharacterInventories>();

@@ -498,6 +498,114 @@ fn linked_stacks_keep_sparse_targets_with_their_own_source_after_reopen() {
 }
 
 #[test]
+fn linked_catalog_stacks_use_distinct_character_and_container_row_rules_after_reopen() {
+    use icarus_bevy::import_plan::{CharacterContainerTarget, ContainerCapacity};
+    use icarus_bevy::native_inventory::StackId;
+    let recipe = recipe();
+    let catalog = ContentCatalog::parse(&format!(
+        "{BAG_CATALOG}D_ItemsStatic = ['ORE', 'Ore', 'Token']\n"
+    ))
+    .unwrap();
+    let bindings = CharacterInventoryBindings {
+        types: item_types(),
+        inventories: &[(2, "bag")],
+        items: &[
+            (&units("Ore"), "ore", SavedQuantity::ItemableStack),
+            (&units("Token"), "token", SavedQuantity::Singleton),
+        ],
+    };
+    let target = struct_element(&[
+        inventory_index(9),
+        bag_info(),
+        container_inventory(&[slot(2, "Ore", &[(7, 8)])]),
+    ]);
+    let manager = recorder_fields(
+        CONTAINER_MANAGER,
+        &[
+            inventory_count(i32::MAX),
+            saved_inventory_containers(CONTAINER_DATA, &[target, struct_element(&[bag_info()])]),
+        ],
+    );
+    let bytes = link_prospect(
+        2,
+        &[
+            character(&[slot(2, "Ore", &[(7, 4), (13, 9)]), slot(0, "Token", &[])]),
+            manager,
+            character(&[slot(1, "ore", &[(7, 3), (13, -1)])]),
+        ],
+    );
+    let direct = DecodedImportCandidate::decode(&bytes[..]).unwrap();
+    let reopened = DecodedImportCandidate::from_preserved(reopen_store(&bytes)).unwrap();
+    let types = CharacterInventoryTypes {
+        inventories: CONTAINER_DATA,
+        ..item_types()
+    };
+    let capacities = [ContainerCapacity {
+        name: &units("Bag"),
+        expected_row: 0,
+        slots: 3,
+    }];
+    let direct_containers = direct
+        .prepare_container_inventories(&catalog, &types, &capacities)
+        .unwrap();
+    let restored_containers = reopened
+        .prepare_container_inventories(&catalog, &types, &capacities)
+        .unwrap();
+    let original = direct.prepare_players().unwrap();
+    let restored = PreparedPlayerRecords::from_preserved(reopened.preserved()).unwrap();
+    let direct_links = direct.prepare_character_container_links().unwrap();
+    let restored_links = reopened.prepare_character_container_links().unwrap();
+    let prepare = |players, links, containers, rows| {
+        recipe.prepare_catalog_linked_character_stacks(players, links, containers, &bindings, rows)
+    };
+    for (players, links, containers) in [
+        (&original, &direct_links, &direct_containers),
+        (&restored, &restored_links, &restored_containers),
+    ] {
+        let batch = prepare(players, links, containers, &[0, 2]).unwrap();
+        let id = StackId::new(1).unwrap();
+        let target = batch.container(id).unwrap();
+        assert!(std::ptr::eq(
+            target,
+            &containers.managers()[0].containers[0]
+        ));
+        assert_eq!((target.index, target.items[0].item_row), (9, 1));
+        assert_eq!(batch.characters().row_index(id), Some(0));
+        let bags = batch.characters().stacks().bags();
+        assert_eq!(bags.next_stack_id(), 4);
+        assert_eq!(bags.characters()[0].initial_totals.items[0].count, 4);
+        for (n, expected) in [
+            (2, CharacterContainerTarget::Omitted),
+            (3, CharacterContainerTarget::ExplicitNoLink),
+        ] {
+            let id = StackId::new(n).unwrap();
+            assert!(batch.container_link(id).unwrap().target == expected);
+            assert!(batch.container(id).is_none());
+        }
+    }
+    // Both pairings have identical bytes, but one input was reopened separately.
+    for (links, containers) in [
+        (&direct_links, &restored_containers),
+        (&restored_links, &direct_containers),
+    ] {
+        assert_eq!(
+            prepare(&original, links, containers, &[0, 2])
+                .err()
+                .unwrap()
+                .to_string(),
+            "different character inventory sources"
+        );
+    }
+    assert_eq!(
+        prepare(&original, &direct_links, &direct_containers, &[1, 2])
+            .err()
+            .unwrap()
+            .to_string(),
+        "character item row index mismatch"
+    );
+}
+
+#[test]
 fn invalid_last_item_refuses_all_character_stacks() {
     let recipe = recipe();
     let bindings = CharacterInventoryBindings {

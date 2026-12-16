@@ -939,3 +939,17 @@ ordinal. Its contents stay outside the native bag totals. The inventory
 budget charges the extra reference. The caller retains the prepared links
 and their manager. This operation grants no ownership and creates no live
 container.
+
+Use `prepare_catalog_linked_character_stacks` to check both sides of each
+saved link against one catalog. Supply the player records, character links,
+prepared container inventories, character bindings and expected character
+row indices. All three preparations must borrow the same preserved section.
+The container preparation supplies the catalog. Character items use the
+first ASCII case-insensitive match. Container items require an exact match.
+
+Use `characters().row_index(id)` for the character item, `container_link(id)`
+for its selector and `container(id)` for the checked target. A link requires
+one retained manager and must match its original recorder index, saved array
+ordinal and sparse position. A mismatch rejects the whole batch. Container
+items stay outside the character totals and receive no character stack IDs.
+This operation creates no live attachments and grants no ownership.
