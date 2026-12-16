@@ -1275,16 +1275,26 @@ pub fn inventory_collection_bytes(inventories: &Vec<InventoryStateV1>) -> Result
     graph(inventories)
 }
 
-/// The copied contract and completed bags live throughout conversion.
+/// The contract and completed inventories live throughout conversion.
 /// Translated inputs live only until the current bag has been routed.
 impl Budget {
-    pub(crate) fn for_characters(
+    pub(crate) fn for_import(
         contracts: &CompiledInventoryContractsV1,
         storage: usize,
     ) -> Result<Self> {
         let mut budget = Budget(storage);
         contracts.snapshot.as_ref().inventory_walk(&mut budget)?;
         Ok(budget)
+    }
+
+    /// Reserve a fixed number of entries for an in-memory import index or
+    /// result. Snapshot fields also need the reload allowance in `vector`.
+    pub(crate) fn import_buffer<T>(&mut self, count: usize) -> Result<Vec<T>> {
+        self.array::<T>(count)?;
+        let mut buffer = Vec::new();
+        buffer.try_reserve_exact(count)?;
+        self.array::<T>(buffer.capacity() - count)?;
+        Ok(buffer)
     }
 
     pub(crate) fn with_items(&self, count: usize) -> Result<Self> {
@@ -1682,6 +1692,77 @@ fn totals<'a>(
     }
     Ok(values)
 }
+pub(crate) struct ExactSlot {
+    pub slot: usize,
+    pub item_index: usize,
+    pub count: u32,
+}
+
+impl CompiledInventoryContractsV1 {
+    /// Build a single inventory without a live owner. No slot growth or overflow.
+    /// The caller charges the enclosing result and supplies a compiled definition.
+    pub(crate) fn prepare_exact_slots(
+        &self,
+        recipe: &InventoryDefinitionV1,
+        budget: &mut Budget,
+        first_id: u64,
+        entries: impl Iterator<Item = Result<ExactSlot>>,
+    ) -> Result<(InventoryStateV1, InventoryInitialTotalsV1)> {
+        let items = &self.definition().items;
+        let slots = usize::from(recipe.initial_slots);
+        budget.vector::<Option<StackV1>>(slots, slots)?;
+        budget.vector::<ItemTotalV1>(items.len(), items.len())?;
+        budget.add(recipe.key.len())?;
+        for item in items {
+            budget.add(item.key.len())?;
+        }
+        let mut inventory = InventoryStateV1 {
+            key: recipe.key.clone(),
+            slots: vec![None; slots],
+            overflow: Vec::new(),
+        };
+        let mut totals = InventoryInitialTotalsV1 {
+            items: items
+                .iter()
+                .map(|item| ItemTotalV1 {
+                    item: item.key.clone(),
+                    count: 0,
+                })
+                .collect(),
+        };
+        for (ordinal, entry) in entries.enumerate() {
+            let ExactSlot {
+                slot,
+                item_index,
+                count,
+            } = entry?;
+            let item = items
+                .get(item_index)
+                .ok_or_else(|| anyhow::anyhow!("unknown inventory item"))?;
+            ensure!(
+                (1..=item.stack_limit).contains(&count),
+                "inventory stack count invalid"
+            );
+            ensure!(
+                inventory.slots.get(slot).is_some_and(Option::is_none)
+                    && eligible(recipe, slot, &item.key),
+                "inventory slot refused"
+            );
+            budget.add(item.key.len())?;
+            let id = first_id
+                .checked_add(ordinal as u64)
+                .ok_or_else(|| anyhow::anyhow!("inventory allocator exhausted"))?;
+            inventory.slots[slot] = Some(StackV1 {
+                id: StackId::new(id)?,
+                item: item.key.clone(),
+                count,
+            });
+            add(&mut totals.items[item_index].count, u64::from(count))?;
+        }
+        Ok((inventory, totals))
+    }
+}
+
 fn eligible(recipe: &InventoryDefinitionV1, slot: usize, item: &str) -> bool {
     recipe.slot_rules.get(slot).is_some_and(|r| {
         r.allowed_items

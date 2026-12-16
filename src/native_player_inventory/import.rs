@@ -170,6 +170,11 @@ enum ItemState {
 }
 
 impl SavedQuantity {
+    pub(crate) fn container_count(self, item: &SavedItem) -> Result<u32> {
+        self.count(item, ItemState::Saved)
+            .map_err(|_| anyhow::anyhow!("unsupported container item state or quantity"))
+    }
+
     fn count(self, item: &SavedItem, state: ItemState) -> Result<u32> {
         use DynamicItemPropertyKind as Kind;
 
@@ -413,7 +418,7 @@ impl CompiledPlayerInventoryRecipe {
         bindings: &CharacterInventoryBindings<'_>,
     ) -> Result<PreparedCharacterInventory<'a>> {
         let router = CharacterRouter::new(self, bindings, None)?;
-        let budget = Budget::for_characters(&router.contracts, 0)?;
+        let budget = Budget::for_import(&router.contracts, 0)?;
         Ok(router
             .prepare(players, recorder_index, &budget, 1, None, None)?
             .0)
@@ -580,7 +585,7 @@ impl CompiledPlayerInventoryRecipe {
         } else {
             storage += size_of::<PreparedCharacterInventories>();
         }
-        let mut budget = Budget::for_characters(&router.contracts, storage)?;
+        let mut budget = Budget::for_import(&router.contracts, storage)?;
         let mut next_stack_id = 1;
         for &(index, _) in players.characters() {
             let (bag, next) = router.prepare(
