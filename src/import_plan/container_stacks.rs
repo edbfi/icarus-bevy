@@ -73,7 +73,7 @@ impl<'a> PreparedContainerStacks<'a> {
             .iter()
             .find(|c| c.native_class == entry.native_class)
             .context("missing container class")?;
-        step.apply(&mut entry.inventory, None, &class.inventories)
+        step.apply(&mut entry.inventory, None, &class.inventories, None)
     }
 
     pub fn source(&self) -> &'a PreparedContainerInventories<'a> {
