@@ -499,6 +499,12 @@ In priority order.
    from loading. Planning now blocks the same 13 cases and accepts the
    six that mapped. Each refusal still counted two occupied positions
    and four item and inventory name references (N-084, F-1458).
+   The planner now reports each distinct unsupported item field once
+   per character or container manager. On authored input with one manager
+   and 1,025 characters, the dry run and refused write reported the same
+   4,096 issues and counted ten omitted entries. Both retained the full
+   blocker counts. The source stayed unchanged and no destination appeared
+   (N-092, F-1500).
    With explicit starting capacities and ordered rows, native container
    preparation accepted eight of 45 authored cases and rejected 37.
    Direct and preserved reads agreed. A separate disk test recovered
