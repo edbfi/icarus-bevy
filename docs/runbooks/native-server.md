@@ -150,6 +150,12 @@ Check cutoff/raw-row identity/readback, sealed-current pawn composition/admissio
 Exit/release/`seal-exit` precede restart. Sink failure terminal; old receipts stand.
 ACK transport-only; no terrain/OnRep/full-save/client proof.
 
+The verifier reads retained and sealed schema 14 generations with the
+store's coordinate decoder. Position comparisons include the sign of
+zero. An older verifier could report a mismatch for a committed fractional
+position (N-094, F-1504). Preserve the original evidence files and their
+checksums when investigating a mismatch.
+
 `native_join_probe`: [diagnostics](network-readiness.md),
 [stats](network-readiness.md#fresh-player-stats),
 [passwords](network-readiness.md#join-password); observed entry F-1148.
