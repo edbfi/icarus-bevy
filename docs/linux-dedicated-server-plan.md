@@ -113,6 +113,11 @@ In priority order.
    across preflight and before launch. Offline checks rejected alternate
    paths, a pending installation, prior world state, a shortened manifest
    and a changed gameplay file (N-088, F-1487).
+   In five offline trials with authored inputs, the protected procedure
+   wrote a launch manifest even for a ten-minute movement release delay.
+   After the fix, only immediate release with move acknowledgements
+   disabled produced a manifest. All five configurations retained their
+   redacted preflight reports (N-095, F-1508).
    In an authored loopback check, status showed two peers created and
    none active after both had closed. The protected entry procedure now
    checks cumulative counts for activity between reports. They cannot
