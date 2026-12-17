@@ -37,8 +37,8 @@ use crate::experimental::typed_value::{Item, Scalar, TypedProperty, TypedTree, V
 use crate::import_candidate::DecodedImportCandidate;
 use crate::native_world::CompiledNativeCatalog;
 use crate::network::{
-    INVENTORY_ID_TABLE, MAX_STARTING_SLOTS, PROSPECT_LIST_TABLE, RUNTIME_ROW_TABLES,
-    check_container_item, installed_row_catalog,
+    ContainerItemGap, INVENTORY_ID_TABLE, MAX_STARTING_SLOTS, PROSPECT_LIST_TABLE,
+    RUNTIME_ROW_TABLES, container_item_gaps, installed_row_catalog,
 };
 use crate::prospect::EnvelopeInspection;
 
@@ -1756,7 +1756,7 @@ impl ContainerFailures {
         let mut unreadable_tick = false;
         let mut unreadable = false;
         let mut bad_locations = false;
-        let mut unsupported = false;
+        let mut unsupported = BTreeSet::new();
         for container in containers {
             let tick = saved_container_wants_tick(container);
             unreadable_tick |= tick.is_err();
@@ -1780,9 +1780,7 @@ impl ContainerFailures {
                 {
                     bad_locations = true;
                 }
-                if !unsupported && check_container_item(&item, wants_tick).is_err() {
-                    unsupported = true;
-                }
+                unsupported.extend(container_item_gaps(&item, wants_tick));
             }
         }
         for (failed, field) in [
@@ -1806,13 +1804,30 @@ impl ContainerFailures {
                 ImportIssueCategory::InvalidContainerItemLocation,
             );
         }
-        if unsupported {
+        if !unsupported.is_empty() {
             self.unsupported_items += 1;
-            issues.push(
-                Some(index),
-                "container.item_state",
-                ImportIssueCategory::UnsupportedContainerItem,
-            );
+            let mut report = |field| {
+                issues.push(
+                    Some(index),
+                    field,
+                    ImportIssueCategory::UnsupportedContainerItem,
+                )
+            };
+            report("container.item_state");
+            for gap in unsupported {
+                use ContainerItemGap::*;
+                report(match gap {
+                    Guid => "container.item.guid",
+                    Owner => "container.item.owner",
+                    Alterations => "container.item.alterations",
+                    LivingSlots => "container.item.living_slots",
+                    DynamicIndex => "container.item.dynamic_index",
+                    StatIndex => "container.item.stat_index",
+                    TickedStats => "container.item.ticked_stats",
+                    TickedInventory => "container.item.ticked_inventory",
+                    TickedRowName => "container.item.ticked_row_name",
+                });
+            }
         }
     }
 }
@@ -1876,7 +1891,9 @@ fn character_fields(
     // inventory_restore_tables uses D_InventoryID row indices. A populated
     // inventory missing on the pawn prevents the inventory update (F-1457).
     let mut bad_id = false;
-    let mut unsupported = false;
+    let mut living = false;
+    let mut dynamic = false;
+    let mut indexed = false;
     let mut unreadable = false;
     match saved_actor_inventories(tree) {
         Err(_) => unreadable = true,
@@ -1892,15 +1909,13 @@ fn character_fields(
                     bad_id = true;
                 }
                 // These restore_item gaps are independent of item traits and
-                // slot placement. Character restore uses the index's low byte.
-                if !unsupported {
-                    unsupported = inventory.items.iter().any(|item| {
-                        item.living_slots != 0
-                            || item.dynamic.iter().any(|&(index, _)| {
-                                DynamicItemPropertyKind::from_saved_index(index).is_none()
-                            })
-                            || item.stats.iter().any(|(index, _, _)| *index != -1)
+                // slot placement. Character restore uses the index's low byte (F-1459).
+                for item in &inventory.items {
+                    living |= item.living_slots != 0;
+                    dynamic |= item.dynamic.iter().any(|&(index, _)| {
+                        DynamicItemPropertyKind::from_saved_index(index).is_none()
                     });
+                    indexed |= item.stats.iter().any(|(index, _, _)| *index != -1);
                 }
             }
         }
@@ -1918,12 +1933,25 @@ fn character_fields(
             ImportIssueCategory::InvalidCharacterInventoryId,
         );
     }
+    let unsupported = living || dynamic || indexed;
     if unsupported {
-        issues.push(
-            Some(index),
-            "character.item_state",
-            ImportIssueCategory::UnsupportedCharacterItem,
-        );
+        let mut report = |field| {
+            issues.push(
+                Some(index),
+                field,
+                ImportIssueCategory::UnsupportedCharacterItem,
+            )
+        };
+        report("character.item_state");
+        for (blocked, field) in [
+            (living, "character.item.living_slots"),
+            (dynamic, "character.item.dynamic_index"),
+            (indexed, "character.item.stat_index"),
+        ] {
+            if blocked {
+                report(field);
+            }
+        }
     }
     CharacterFailures {
         unreadable_fields: invalid,

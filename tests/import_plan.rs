@@ -1155,11 +1155,29 @@ fn container_items_must_fit_the_native_mapping() {
     assert!(plan(false, &[unowned(stat(-1))]).importable);
     assert!(plan(false, &[unowned(dynamic(13, 0))]).importable);
     assert!(plan(true, &[unowned(dynamic(13, -1))]).importable);
-    for (tick, slot) in [
-        (false, struct_element(&[item()])), // Omitted owner defaults to zero.
+    let blocked_fields = |tick, slots: &[Vec<u8>]| {
+        let report = plan(tick, slots);
+        assert_eq!(
+            report.blockers,
+            [ImportBlocker::UnsupportedContainerItems { recorders: 1 }]
+        );
+        report
+            .issues
+            .issues
+            .iter()
+            .filter(|issue| issue.category == ImportIssueCategory::UnsupportedContainerItem)
+            .map(|issue| {
+                assert_eq!(issue.recorder_index, Some(1));
+                issue.field
+            })
+            .collect::<Vec<_>>()
+    };
+    for (tick, slot, field) in [
+        (false, struct_element(&[item()]), "container.item.owner"), // Omitted owner defaults to zero.
         (
             false,
             unowned(tag("ItemGuid", "StrProperty", &[0], &fstring("Guid"))),
+            "container.item.guid",
         ),
         (
             false,
@@ -1168,6 +1186,7 @@ fn container_items_must_fit_the_native_mapping() {
                 "InventorySlotAlterationData",
                 &[end()],
             )),
+            "container.item.alterations",
         ),
         (
             false,
@@ -1176,22 +1195,49 @@ fn container_items_must_fit_the_native_mapping() {
                 "InventorySlotSaveData",
                 &[end()],
             )),
+            "container.item.living_slots",
         ),
-        (false, unowned(dynamic(-1, 0))),
-        (false, unowned(dynamic(16, 0))),
-        (false, unowned(stat(0))),
-        (true, unowned(stat(-1))),
-        (true, unowned(dynamic(13, 0))),
+        (
+            false,
+            unowned(dynamic(-1, 0)),
+            "container.item.dynamic_index",
+        ),
+        (
+            false,
+            unowned(dynamic(16, 0)),
+            "container.item.dynamic_index",
+        ),
+        (false, unowned(stat(0)), "container.item.stat_index"),
+        (true, unowned(stat(-1)), "container.item.ticked_stats"),
+        (
+            true,
+            unowned(dynamic(13, 0)),
+            "container.item.ticked_inventory",
+        ),
     ] {
-        let report = plan(tick, &[slot]);
         assert_eq!(
-            report.blockers,
-            [ImportBlocker::UnsupportedContainerItems { recorders: 1 }]
+            blocked_fields(tick, &[slot]),
+            ["container.item_state", field]
         );
-        let issue = &report.issues.issues[0];
-        assert_eq!(issue.recorder_index, Some(1));
-        assert_eq!(issue.field, "container.item_state");
     }
+    let fields = blocked_fields(
+        true,
+        &[
+            struct_element(&[item(), stat(0), dynamic(13, 0)]),
+            struct_element(&[item(), int_tag("Location", 1), dynamic(16, 0)]),
+        ],
+    );
+    assert_eq!(
+        fields,
+        [
+            "container.item_state",
+            "container.item.owner",
+            "container.item.dynamic_index",
+            "container.item.stat_index",
+            "container.item.ticked_stats",
+            "container.item.ticked_inventory",
+        ]
+    );
 }
 
 #[test]
@@ -1927,20 +1973,36 @@ fn character_items_must_fit_returning_inventory_restore() {
         valid,
         character(&[link_item(&[stats(0)])]),
         character(&[link_item(&[living])]),
-        character(&[link_item(&[dynamic(14)]), link_item(&[stats(1)])]),
+        character(&[
+            link_item(&[dynamic(14)]),
+            link_item(&[stats(1), dynamic(270)]),
+        ]),
     ]);
     assert_eq!(
         serde_json::to_value(&report.blockers).unwrap(),
         json!([{"blocker":"unsupported_character_items","recorders":4}])
     );
-    let indices: Vec<_> = report
+    let fields: Vec<_> = report
         .issues
         .issues
         .iter()
-        .filter(|issue| issue.field == "character.item_state")
-        .map(|issue| issue.recorder_index)
+        .filter(|issue| issue.category == ImportIssueCategory::UnsupportedCharacterItem)
+        .map(|issue| (issue.recorder_index.unwrap(), issue.field))
         .collect();
-    assert_eq!(indices, [Some(1), Some(3), Some(4), Some(5)]);
+    assert_eq!(
+        fields,
+        [
+            (1, "character.item_state"),
+            (1, "character.item.dynamic_index"),
+            (3, "character.item_state"),
+            (3, "character.item.stat_index"),
+            (4, "character.item_state"),
+            (4, "character.item.living_slots"),
+            (5, "character.item_state"),
+            (5, "character.item.dynamic_index"),
+            (5, "character.item.stat_index"),
+        ]
+    );
     assert_eq!(report.content.roles[&ContentRole::DataRow].references, 6);
 }
 
