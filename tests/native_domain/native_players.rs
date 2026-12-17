@@ -103,6 +103,7 @@ pub(super) fn reopen_after_worker_drop(path: &Path) -> SnapshotStore {
 #[test]
 fn checkpoint_survives_capture_teardown_independence_and_same_generation_reload() {
     let key = PlayerKey::new(123456789, 3).unwrap();
+    let location = [123.456_789_012_345_67, 500., 600.];
     let mut app = build_app(&ServerConfig::default(), &snapshot()).unwrap();
     install(app.world_mut(), &context(), 2).unwrap();
     {
@@ -113,7 +114,7 @@ fn checkpoint_survives_capture_teardown_independence_and_same_generation_reload(
         players.activate(1).unwrap();
         let mut next = checkpoint();
         next.vitals.health = 37;
-        next.location_cm = [400., 500., 600.];
+        next.location_cm = location;
         assert_eq!(players.edit(key, 1, next).unwrap().revision, 2);
         players.detach(1);
     }
@@ -133,7 +134,7 @@ fn checkpoint_survives_capture_teardown_independence_and_same_generation_reload(
     assert!(!restored.is_new);
     assert_eq!(restored.revision, 2);
     assert_eq!(restored.checkpoint.vitals.health, 37);
-    assert_eq!(restored.checkpoint.location_cm, [400., 500., 600.]);
+    assert_eq!(restored.checkpoint.location_cm, location);
 }
 
 #[test]

@@ -1,29 +1,12 @@
 //! An offline checkpoint holds the same canonical stream as the replay receipt.
 //! Inputs are the first three catalog frames and, in v2, the last frame of
 //! ordered moves. Reconstruct the entire stream, including all final slots.
-use std::{io, path::Path};
+use std::path::Path;
 
 use super::*;
 use crate::{
-    data_pak::MAX_TABLE_ROWS, import_plan::RecorderRowTable,
-    native_inventory::MAX_INVENTORY_STATE_BYTES, persistence::inventory_checkpoint,
+    data_pak::MAX_TABLE_ROWS, import_plan::RecorderRowTable, persistence::inventory_checkpoint,
 };
-
-#[derive(Default)]
-struct Slots(Vec<u8>);
-
-impl Write for Slots {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        if bytes.len() > MAX_INVENTORY_STATE_BYTES - self.0.len() {
-            return Err(io::Error::other("inventory checkpoint size"));
-        }
-        self.0.write(bytes)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
 
 impl DecodedImportCandidate {
     /// Write a new private offline directory only for the previously checked
@@ -46,9 +29,15 @@ impl DecodedImportCandidate {
         moves: &[InventoryMove],
         publish: Option<(inventory_checkpoint::Destination, &str)>,
     ) -> Result<InventoryReplayReceipt> {
-        // A preview must fit the same stream limit as a published copy.
-        let mut slots = Slots::default();
-        let receipt = self.write_replay(catalog, replay, moves, &mut slots)?;
+        let mut frames = Vec::new();
+        let receipt = self
+            .write_replay(
+                catalog,
+                replay,
+                moves,
+                publish.is_some().then_some(&mut frames),
+            )?
+            .receipt;
         if let Some((destination, expected)) = publish {
             ensure!(
                 receipt.sha256() == expected,
@@ -58,7 +47,7 @@ impl DecodedImportCandidate {
                 destination,
                 self.preserved(),
                 replay,
-                &slots.0,
+                &frames,
                 &receipt,
             )?;
         }
@@ -106,7 +95,18 @@ fn checkpoint_catalog(slots: &[u8]) -> Result<ContentCatalog> {
 /// This neither grants ownership nor opens a playable world.
 pub fn inspect_inventory_checkpoint(root: &Path, expected: &str) -> Result<InventoryReplayReceipt> {
     let directory = inventory_checkpoint::Directory::open(root)?;
-    Ok(verify(&directory, expected)?.receipt)
+    Ok(verify(&directory, expected)?.replayed.receipt)
+}
+
+/// Recover the private player snapshot only after verifying the entire
+/// checkpoint, including the saved bags and any move history. The caller
+/// still has to establish account authority before any live use.
+pub fn open_inventory_players(root: &Path, expected: &str) -> Result<PlayerSnapshot> {
+    let directory = inventory_checkpoint::Directory::open(root)?;
+    verify(&directory, expected)?
+        .replayed
+        .players
+        .context("inventory checkpoint has no assigned players")
 }
 
 struct Verified {
@@ -114,7 +114,7 @@ struct Verified {
     catalog: ContentCatalog,
     replay: Vec<u8>,
     moves: Vec<InventoryMove>,
-    receipt: InventoryReplayReceipt,
+    replayed: Replayed,
 }
 
 fn verify(directory: &inventory_checkpoint::Directory, expected: &str) -> Result<Verified> {
@@ -144,9 +144,9 @@ fn verify(directory: &inventory_checkpoint::Directory, expected: &str) -> Result
         Vec::new()
     };
     drop(record.slots);
-    let receipt = candidate.write_replay(&catalog, &record.replay, &moves, &mut io::sink())?;
+    let replayed = candidate.write_replay(&catalog, &record.replay, &moves, None)?;
     ensure!(
-        receipt.sha256() == expected,
+        replayed.receipt.sha256() == expected,
         "inventory checkpoint replay mismatch"
     );
     Ok(Verified {
@@ -154,7 +154,7 @@ fn verify(directory: &inventory_checkpoint::Directory, expected: &str) -> Result
         catalog,
         replay: record.replay,
         moves,
-        receipt,
+        replayed,
     })
 }
 
@@ -168,6 +168,7 @@ pub(crate) fn move_inventory_stack(
 ) -> Result<InventoryReplayReceipt> {
     let directory = inventory_checkpoint::Directory::open(root)?;
     let mut parent = verify(&directory, expected)?;
+    drop(parent.replayed);
     ensure!(parent.moves.len() < MAX_MOVES, "inventory move limit");
     parent.moves.push(step);
     let destination = match publish {
