@@ -476,11 +476,12 @@ impl PreparedCatalogLinkedCharacterStacks<'_> {
             recipe.identity() == bags.recipe_id,
             "different player recipe"
         );
-        let bag = bags
+        let holder = bags
             .characters
-            .iter_mut()
-            .find(|bag| bag.recorder_index == step.recorder_index)
+            .iter()
+            .position(|bag| bag.recorder_index == usize::from(step.recorder_index))
             .context("missing character bag")?;
+        let bag = &mut bags.characters[holder];
         let source = bag
             .inventories
             .iter()
@@ -499,11 +500,16 @@ impl PreparedCatalogLinkedCharacterStacks<'_> {
                 .is_some_and(|a| a.recorder_index == bag.recorder_index),
             "inventory move player mismatch"
         );
+        let recipient = usize::from(target.to_player_id.unwrap_or(target.player_id).get() - 1);
+        let receiving = bags
+            .characters
+            .get(recipient)
+            .context("missing recipient bag")?;
         // The recipe also creates empty inventories absent from this save.
         // Only a saved inventory inside the catalog can receive a stack.
         ensure!(
             usize::from(target.inventory_id) < self.characters.catalog.inventory_id_limit()
-                && bag
+                && receiving
                     .saved
                     .inventories
                     .iter()
@@ -517,12 +523,23 @@ impl PreparedCatalogLinkedCharacterStacks<'_> {
             .find(|(id, _)| *id == target.inventory_id)
             .context("missing destination binding")?
             .1;
-        let destination = bag
+        let destination = receiving
             .inventories
             .iter()
             .position(|inv| inv.key == key)
             .context("missing destination inventory")?;
-        let [from, to] = bag
+        if target.to_player_id.is_some() {
+            let [from, to] = bags
+                .characters
+                .get_disjoint_mut([holder, recipient])
+                .context("expected different players")?;
+            return step.apply(
+                &mut from.inventories[source],
+                Some(&mut to.inventories[destination]),
+                layouts,
+            );
+        }
+        let [from, to] = bags.characters[holder]
             .inventories
             .get_disjoint_mut([source, destination])
             .context("expected different inventories")?;

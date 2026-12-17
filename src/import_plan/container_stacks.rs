@@ -63,7 +63,9 @@ impl<'a> PreparedContainerStacks<'a> {
         let entry = self
             .containers
             .iter_mut()
-            .find(|c| c.recorder_index == step.recorder_index && step.matches(&c.inventory))
+            .find(|c| {
+                c.recorder_index == usize::from(step.recorder_index) && step.matches(&c.inventory)
+            })
             .context("missing container stack")?;
         let class = contracts
             .definition()
