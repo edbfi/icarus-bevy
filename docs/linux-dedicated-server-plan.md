@@ -732,6 +732,11 @@ In priority order.
    saved properties. The reader exposed their new slots separately from
    their original locations. A rehashed food edit failed before the
    reader called the consumer (F-1503, authored inputs).
+   When the caller establishes a common coordinate frame, offline replay
+   can use saved positions for all assigned characters. In an authored
+   test, both positions reopened exactly after the inputs were removed.
+   A missing position refused the batch without publishing a checkpoint.
+   The default still uses baseline positions (F-1507).
    The caller still supplies the keys and baselines. Live import of the
    combined player and bag state remains open.
    Stock-client qualification remains open.

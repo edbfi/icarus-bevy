@@ -40,10 +40,14 @@ pub(super) fn source(count: i32) -> Vec<u8> {
 }
 
 fn source_with_items(count: i32, items: &[Vec<u8>]) -> Vec<u8> {
-    source_with_character(count, character(items))
+    source_with_characters(
+        count,
+        character(items),
+        character(&[slot(1, "ore", &[(7, 3), (13, -1)])]),
+    )
 }
 
-fn source_with_character(count: i32, first: Vec<u8>) -> Vec<u8> {
+fn source_with_characters(count: i32, first: Vec<u8>, second: Vec<u8>) -> Vec<u8> {
     let target = struct_element(&[
         inventory_index(9),
         bag_info(),
@@ -54,7 +58,7 @@ fn source_with_character(count: i32, first: Vec<u8>) -> Vec<u8> {
         &[
             first,
             manager(i32::MAX, &[target, struct_element(&[bag_info()])]),
-            character(&[slot(1, "ore", &[(7, 3), (13, -1)])]),
+            second,
             // Unmapped content outside the inventory projection must still block the plan.
             recorder(ACTOR, &CLEAN),
         ],
@@ -616,6 +620,30 @@ fn replay_requires_complete_fresh_assignments_for_the_exact_section() {
 }
 
 #[test]
+fn saved_positions_require_one_explicit_in_bounds_vector_per_retained_character() {
+    let catalog = ContentCatalog::parse(&replay_catalog()).unwrap();
+    let location = |x| struct_tag("Location", "Vector", &floats(&[x, 0., 0.]));
+    let accepts = |fields: Vec<Vec<u8>>| {
+        let bytes = source_with_characters(
+            8,
+            character_with_fields(CHARACTER, 1, vec![location(1.)]),
+            character_with_fields(CHARACTER, 1, fields),
+        );
+        let input = DecodedImportCandidate::decode(&bytes[..]).unwrap();
+        let mut spec = assigned_spec(input.preserved().encoded_sha256());
+        spec["players"]["use_saved_locations_cm"] = json!(true);
+        input
+            .replay_inventories(&catalog, &serde_json::to_vec(&spec).unwrap())
+            .is_ok()
+    };
+    assert!(accepts(vec![location(0.)]));
+    assert!(!accepts(vec![]));
+    for x in [f32::NAN, f32::INFINITY, -1_048_577., 1_048_577.] {
+        assert!(!accepts(vec![location(x)]));
+    }
+}
+
+#[test]
 fn moved_bag_and_projected_vitals_reopen_together_without_the_parent() {
     use icarus_bevy::{
         import_plan::{open_inventory_players, with_assigned_inventories},
@@ -631,8 +659,23 @@ fn moved_bag_and_projected_vitals_reopen_together_without_the_parent() {
     // The second player has the same recipe but never saved inventory 5.
     let items =
         saved_character_inventories(&[(5, &[]), (2, &[slot(2, "Ore", &[(7, 4), (13, 9)])])]);
-    let first = character_with_fields(CHARACTER, 1, vec![items, int_tag("FoodLevel", 402)]);
-    let world = character_inventory::preserve_store(root, &source_with_character(8, first));
+    let positions = [[-0., 0.1, 1_048_576.], [-1_048_576., 3.25, 0.]];
+    let location = |i: usize| struct_tag("Location", "Vector", &floats(&positions[i]));
+    let first = character_with_fields(
+        CHARACTER,
+        1,
+        vec![items, int_tag("FoodLevel", 402), location(0)],
+    );
+    let second = character_with_fields(
+        CHARACTER,
+        1,
+        vec![
+            character_inventories(&[slot(1, "ore", &[(7, 3), (13, -1)])]),
+            location(1),
+        ],
+    );
+    let world =
+        character_inventory::preserve_store(root, &source_with_characters(8, first, second));
     let section = SnapshotStore::open_existing(&world)
         .unwrap()
         .load()
@@ -657,33 +700,45 @@ fn moved_bag_and_projected_vitals_reopen_together_without_the_parent() {
         .chain_update(b"icarus/inventory-replay/v2\0")
         .chain_update(section.payload_sha256())
         .chain_update(Sha256::digest(&file));
-    let receipt = DecodedImportCandidate::from_preserved(section)
-        .unwrap()
-        .replay_inventories(&ContentCatalog::parse(&replay_catalog()).unwrap(), &file)
-        .unwrap();
+    let candidate = DecodedImportCandidate::from_preserved(section).unwrap();
+    let catalog = ContentCatalog::parse(&replay_catalog()).unwrap();
+    let receipt = candidate.replay_inventories(&catalog, &file).unwrap();
     fs::write(root.join("catalog"), replay_catalog()).unwrap();
-    let publish = [
-        "checkpoint-inventories",
-        "--snapshot-dir",
-        "world",
-        "--catalog",
-        "catalog",
-        "--inventory-replay",
-        "spec",
-        "--expect-inventory-sha256",
-        receipt.sha256(),
-        "--destination",
-        "initial",
-    ];
+    let publish = |expected: &str, destination: &str| {
+        server(
+            root,
+            &[
+                "checkpoint-inventories",
+                "--snapshot-dir",
+                "world",
+                "--catalog",
+                "catalog",
+                "--inventory-replay",
+                "spec",
+                "--expect-inventory-sha256",
+                expected,
+                "--destination",
+                destination,
+            ],
+        )
+    };
+    // Both replays use the same source. Only the opt-in replaces baseline positions.
+    let mut positioned = spec.clone();
+    positioned["players"]["use_saved_locations_cm"] = json!(true);
+    let positioned = serde_json::to_vec(&positioned).unwrap();
+    let saved = candidate.replay_inventories(&catalog, &positioned).unwrap();
+    drop(candidate);
+    fs::write(root.join("spec"), positioned).unwrap();
+    success(publish(saved.sha256(), "../positioned"));
     let before = store_files(&world);
     spec["players"]["recorder_indices"] = json!([0]);
     fs::write(root.join("spec"), serde_json::to_vec(&spec).unwrap()).unwrap();
-    assert_checkpoint_refused(server(root, &publish));
+    assert_checkpoint_refused(publish(receipt.sha256(), "initial"));
     assert!(!root.join("initial").exists());
     assert_eq!(store_files(&world), before);
 
     fs::write(root.join("spec"), file).unwrap();
-    let published = success(server(root, &publish));
+    let published = success(publish(receipt.sha256(), "initial"));
     assert_eq!(published["assigned_players"], 2);
     assert_eq!(published, serde_json::to_value(&receipt).unwrap());
     let advance = |parent, digest, step, destination, flags: &[&str]| {
@@ -751,6 +806,20 @@ fn moved_bag_and_projected_vitals_reopen_together_without_the_parent() {
     assert_eq!(second.checkpoint, baseline);
     baseline.vitals.food = 402;
     assert_eq!(first.checkpoint, baseline);
+
+    let restored = open_inventory_players(&dir.join("positioned"), saved.sha256()).unwrap();
+    for ((key, mut expected), xyz) in [(first_key, first), (second_key, second)]
+        .into_iter()
+        .zip(positions)
+    {
+        let actual = restored.projection(key).unwrap();
+        expected.checkpoint.location_cm = xyz.map(f64::from);
+        assert_eq!(actual, expected);
+        assert_eq!(
+            actual.checkpoint.location_cm.map(f64::to_bits),
+            expected.checkpoint.location_cm.map(f64::to_bits)
+        );
+    }
 
     let declined = with_assigned_inventories::<()>(&moved, expected, |receipt, view| {
         assert_eq!(receipt.sha256(), expected);
