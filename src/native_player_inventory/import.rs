@@ -321,7 +321,7 @@ impl PreparedCharacterInventories<'_> {
     /// section (F-1474, F-1497). Saved character identities can repeat.
     pub fn assign_to<'a>(
         &'a self,
-        players: &'a PreparedPlayerCheckpoints<'_>,
+        players: &PreparedPlayerCheckpoints<'a>,
     ) -> Result<AssignedPlayerBags<'a>> {
         let assignments = players.assignments();
         ensure!(
@@ -353,8 +353,9 @@ impl PreparedCharacterInventories<'_> {
     }
 }
 
-/// Offline view of the original slots and per-character totals, including
-/// empty bags. This grants no account authority and issues no starter items.
+/// Offline view of the prepared slots and initial per-character totals,
+/// including empty bags. Slots reflect any replayed moves. This grants no
+/// account authority and issues no starter items.
 pub struct AssignedPlayerBags<'a> {
     assignments: &'a [PlayerAssignment],
     bags: &'a [PreparedCharacterInventory<'a>],
