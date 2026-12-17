@@ -30,10 +30,11 @@ use crate::{
     },
     native_inventory_restore::sequence,
     native_player_inventory::{
-        AssignedPlayerBags, CharacterInventoryBindings, CharacterInventoryTypes,
-        CompiledPlayerInventoryRecipe, PreparedCatalogLinkedCharacterStacks, SavedQuantity,
+        AssignedPlayerBags, AssignedTransfer, CharacterInventoryBindings, CharacterInventoryTypes,
+        CompiledPlayerInventoryRecipe, PlayerInventoryOwnerV1,
+        PreparedCatalogLinkedCharacterStacks, SavedQuantity,
     },
-    native_players::PlayerSnapshot,
+    native_players::{PlayerKey, PlayerSnapshot},
     native_world::{CompiledNativeCatalog, NativeCatalogDefinition},
 };
 
@@ -281,12 +282,23 @@ pub(super) fn inventory_ids(rows: &[String]) -> Result<[u8; 32]> {
     Ok(hash.digest.finalize().into())
 }
 
+/// One recipe item in a verified character bag. Sent and received are
+/// cumulative, so returning a stack contributes to both (F-1512).
+pub struct AssignedItemBalance<'a> {
+    pub item: &'a str,
+    pub initial: u64,
+    pub sent: u64,
+    pub received: u64,
+    pub current: u64,
+}
+
 /// One verified offline projection. Stack IDs belong to this replay only.
 /// The original item data and links stay attached to the IDs after moves.
 /// No account authority or live inventory is inferred.
 pub struct AssignedInventories<'a> {
     players: PlayerSnapshot,
     bags: AssignedPlayerBags<'a>,
+    transfers: &'a [Option<AssignedTransfer>],
     linked: &'a PreparedCatalogLinkedCharacterStacks<'a>,
     containers: &'a PreparedContainerStacks<'a>,
 }
@@ -298,6 +310,57 @@ impl AssignedInventories<'_> {
 
     pub fn bags(&self) -> &AssignedPlayerBags<'_> {
         &self.bags
+    }
+
+    /// Reconcile the original quantities with the final slots for one
+    /// assigned player. Includes zero quantities and excludes containers.
+    pub fn balances(
+        &self,
+        key: PlayerKey,
+        owner: PlayerInventoryOwnerV1,
+    ) -> Result<Vec<AssignedItemBalance<'_>>> {
+        let bag = self
+            .bags
+            .bag(key, owner)
+            .context("inventory owner mismatch")?;
+        let mut rows: Vec<_> = bag
+            .initial_totals
+            .items
+            .iter()
+            .map(|row| AssignedItemBalance {
+                item: &row.item,
+                initial: row.count,
+                sent: 0,
+                received: 0,
+                current: 0,
+            })
+            .collect();
+        // At most 256 transfers and 65,536 stacks, each count a u32.
+        for transfer in self.transfers.iter().flatten() {
+            let row = &mut rows[transfer.item_index];
+            if u64::from(transfer.sender.get()) == owner.player_id {
+                row.sent += u64::from(transfer.count);
+            } else if u64::from(transfer.recipient.get()) == owner.player_id {
+                row.received += u64::from(transfer.count);
+            }
+        }
+        for stack in bag
+            .inventories
+            .iter()
+            .flat_map(|inv| inv.slots.iter().flatten())
+        {
+            let index = rows
+                .binary_search_by_key(&stack.item.as_str(), |row| row.item)
+                .ok()
+                .context("missing character item")?;
+            rows[index].current += u64::from(stack.count);
+        }
+        ensure!(
+            rows.iter()
+                .all(|r| r.initial + r.received == r.current + r.sent),
+            "inventory balance mismatch"
+        );
+        Ok(rows)
     }
 
     pub fn containers(&self) -> &PreparedContainerStacks<'_> {
@@ -491,9 +554,11 @@ impl DecodedImportCandidate {
             .map(|batch| batch.prepare(&players, &mut assignments, issues))
             .transpose()?;
         let first_container = bags.next_stack_id();
-        for &step in moves {
+        // Keep the derived counts out of the stored moves and their heap budget.
+        let mut transfers = [None; MAX_MOVES];
+        for (index, &step) in moves.iter().enumerate() {
             if step.stack_id.get() < first_container {
-                linked.move_stack(&recipe, prepared.as_ref(), step)?;
+                transfers[index] = linked.move_stack(&recipe, prepared.as_ref(), step)?;
             } else {
                 ensure!(step.assigned.is_none(), "expected character stack");
                 stacks.move_stack(&contracts, step)?;
@@ -532,6 +597,7 @@ impl DecodedImportCandidate {
             assigned.map(|(players, bags)| AssignedInventories {
                 players,
                 bags,
+                transfers: &transfers[..moves.len()],
                 linked: &linked,
                 containers: &stacks,
             }),

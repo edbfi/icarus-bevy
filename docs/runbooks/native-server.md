@@ -654,10 +654,13 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   `import_plan::with_assigned_inventories` with the directory, retained
   digest and a callback. Only a verified checkpoint with assignments
   reaches the callback. Use `view.bags().bag(key, owner)` for the final
-  slots and initial totals. After transfers, sum each item's stack counts
-  in the final slots for that player's current quantity. The initial totals
-  still describe the original save. Pass a character stack ID from the final
-  slots to `view.linked_container(id)` for the container's final slots. Use
+  slots and initial totals. Call `view.balances(key, owner)` to check
+  each recipe item's initial, sent, received and current quantities.
+  The current count comes from the player's final slots. A returned
+  stack counts once in each direction. Moves within one character
+  and the contents of linked containers do not count as transfers.
+  Pass a character stack ID from the final slots to
+  `view.linked_container(id)` for the container's final slots. Use
   `view.containers()` to include unlinked containers. For either kind of
   stack, `view.saved_item(id)` returns the original item. Its saved location
   can differ from its current slot. Stack IDs are local to this replay.
