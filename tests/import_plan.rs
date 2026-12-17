@@ -1057,14 +1057,20 @@ fn player_state_record(class: &str, version: i32, fields: Vec<Vec<u8>>) -> Vec<u
 }
 
 fn character_inventories(items: &[Vec<u8>]) -> Vec<u8> {
-    struct_array(
-        "SavedInventories",
-        "InventorySaveData",
-        &[struct_element(&[
-            int_tag("InventoryID", 2),
-            struct_array("Slots", "InventorySlotSaveData", items),
-        ])],
-    )
+    saved_character_inventories(&[(2, items)])
+}
+
+fn saved_character_inventories(inventories: &[(i32, &[Vec<u8>])]) -> Vec<u8> {
+    let entries: Vec<_> = inventories
+        .iter()
+        .map(|&(id, items)| {
+            struct_element(&[
+                int_tag("InventoryID", id),
+                struct_array("Slots", "InventorySlotSaveData", items),
+            ])
+        })
+        .collect();
+    struct_array("SavedInventories", "InventorySaveData", &entries)
 }
 
 fn link_item(fields: &[Vec<u8>]) -> Vec<u8> {

@@ -337,7 +337,7 @@ enum Command {
         #[arg(long)]
         expect_inventory_sha256: String,
     },
-    /// Preview or save a whole-stack move within one offline inventory.
+    /// Preview or save a whole-stack move in an offline inventory checkpoint.
     MoveInventoryStack {
         #[arg(long)]
         checkpoint: PathBuf,
@@ -351,6 +351,12 @@ enum Command {
         from_slot: u16,
         #[arg(long)]
         to_slot: u16,
+        /// Fresh player ID in the checkpoint, required to change inventories.
+        #[arg(long, requires = "to_inventory_id")]
+        player_id: Option<std::num::NonZeroU16>,
+        /// Another saved inventory ID on the same assigned character.
+        #[arg(long, requires = "player_id")]
+        to_inventory_id: Option<u16>,
         #[arg(long, conflicts_with_all = ["destination", "expect_result_sha256"])]
         dry_run: bool,
         #[arg(long, required_unless_present = "dry_run")]
@@ -1290,6 +1296,8 @@ fn execute(cli: Cli) -> Result<()> {
             stack_id,
             from_slot,
             to_slot,
+            player_id,
+            to_inventory_id,
             dry_run,
             destination,
             expect_result_sha256,
@@ -1303,6 +1311,14 @@ fn execute(cli: Cli) -> Result<()> {
                 (false, Some(path), Some(digest)) => Some((path, digest)),
                 _ => bail!("invalid inventory move destination"),
             };
+            let assigned = player_id
+                .zip(to_inventory_id)
+                .map(
+                    |(player_id, inventory_id)| crate::import_plan::AssignedDestination {
+                        player_id,
+                        inventory_id,
+                    },
+                );
             let receipt = crate::import_plan::move_inventory_stack(
                 &checkpoint,
                 &expect_inventory_sha256,
@@ -1311,6 +1327,7 @@ fn execute(cli: Cli) -> Result<()> {
                     stack_id: crate::native_inventory::StackId::new(stack_id)?,
                     from_slot,
                     to_slot,
+                    assigned,
                 },
                 publish,
             )?;
