@@ -163,10 +163,15 @@ pub enum SavedQuantity {
     ItemableStack,
 }
 
-enum ItemState {
+enum ItemState<'a> {
     Plain,
     Saved,
-    WithContainerLink(CharacterContainerTarget),
+    WithContainerLink(CharacterContainerTarget, Option<&'a mut usize>),
+}
+
+struct LinkCursor<'a> {
+    entries: std::slice::Iter<'a, CharacterContainerLink>,
+    unresolved: Option<&'a mut usize>,
 }
 
 impl SavedQuantity {
@@ -175,7 +180,7 @@ impl SavedQuantity {
             .map_err(|_| anyhow::anyhow!("unsupported container item state or quantity"))
     }
 
-    fn count(self, item: &SavedItem, state: ItemState) -> Result<u32> {
+    fn count(self, item: &SavedItem, mut state: ItemState<'_>) -> Result<u32> {
         use DynamicItemPropertyKind as Kind;
 
         let keep_state = !matches!(state, ItemState::Plain);
@@ -202,7 +207,8 @@ impl SavedQuantity {
         }
         let mut count = None;
         let mut selector = None;
-        for &(index, value) in &item.dynamic {
+        let mut properties = item.dynamic.iter();
+        while let Some(&(index, value)) = properties.next() {
             // Interpret the low byte (F-1459), retaining the original signed
             // pair on the item. Container selectors must be literal and unique.
             match Kind::from_saved_index(index).context("unknown character item property")? {
@@ -218,6 +224,19 @@ impl SavedQuantity {
                 {
                     selector = Some(value)
                 }
+                // F-1479 (3.0.39) does not establish a meaning for zero.
+                // Keep one literal, consecutive pair on the original SavedItem.
+                Kind::AssociatedItemInventoryId if index == 0 => {
+                    let ItemState::WithContainerLink(_, counter) = &mut state else {
+                        bail!("unresolved character item link");
+                    };
+                    let total = counter.take().context("unresolved character item link")?;
+                    ensure!(
+                        matches!(properties.next(), Some((1, _))),
+                        "incomplete character item association"
+                    );
+                    *total += 1;
+                }
                 Kind::AssociatedItemInventoryId
                 | Kind::AssociatedItemInventorySlot
                 | Kind::InventoryContainerLinkedInventoryId => {
@@ -228,11 +247,14 @@ impl SavedQuantity {
         }
         use CharacterContainerTarget::{ExplicitNoLink, Linked, Omitted};
         let resolved = match state {
-            ItemState::WithContainerLink(Omitted) => selector.is_none(),
-            ItemState::WithContainerLink(ExplicitNoLink) => selector == Some(-1),
-            ItemState::WithContainerLink(Linked {
-                inventory_index, ..
-            }) => selector == Some(inventory_index),
+            ItemState::WithContainerLink(Omitted, _) => selector.is_none(),
+            ItemState::WithContainerLink(ExplicitNoLink, _) => selector == Some(-1),
+            ItemState::WithContainerLink(
+                Linked {
+                    inventory_index, ..
+                },
+                _,
+            ) => selector == Some(inventory_index),
             ItemState::Plain | ItemState::Saved => matches!(selector, None | Some(-1)),
         };
         ensure!(resolved, "unresolved character item link");
@@ -581,7 +603,10 @@ impl CompiledPlayerInventoryRecipe {
             players,
             bindings,
             Some(&mut items),
-            Some(links.items()),
+            Some(LinkCursor {
+                entries: links.items().iter(),
+                unresolved: None,
+            }),
             None,
             Budget::default(),
         )?;
@@ -607,8 +632,8 @@ impl CompiledPlayerInventoryRecipe {
                 players,
                 links,
                 containers,
-                bindings,
-                expected_indices,
+                (bindings, expected_indices),
+                None,
                 Budget::default(),
             )?
             .0)
@@ -624,8 +649,8 @@ impl CompiledPlayerInventoryRecipe {
         players: &'a PreparedPlayerRecords<'_>,
         links: &'a PreparedCharacterContainerLinks<'_>,
         containers: &'a PreparedContainerInventories<'_>,
-        bindings: &'a CharacterInventoryBindings<'a>,
-        expected_indices: &'a [u16],
+        (bindings, expected_indices): (&'a CharacterInventoryBindings<'a>, &'a [u16]),
+        unresolved: Option<&mut usize>,
         budget: Budget,
     ) -> Result<(PreparedCatalogLinkedCharacterStacks<'a>, Budget)> {
         ensure!(
@@ -639,7 +664,10 @@ impl CompiledPlayerInventoryRecipe {
             players,
             bindings,
             Some(&mut items),
-            Some(links.items()),
+            Some(LinkCursor {
+                entries: links.items().iter(),
+                unresolved,
+            }),
             Some((catalog, expected_indices)),
             budget,
         )?;
@@ -668,7 +696,7 @@ impl CompiledPlayerInventoryRecipe {
         players: &'a PreparedPlayerRecords<'_>,
         bindings: &'a CharacterInventoryBindings<'a>,
         mut sources: Option<&mut Vec<&'a SavedItem>>,
-        links: Option<&[CharacterContainerLink]>,
+        mut links: Option<LinkCursor<'_>>,
         ordered: Option<(&ContentCatalog, &[u16])>,
         prior: Budget,
     ) -> Result<(PreparedCharacterInventories<'a>, Budget)> {
@@ -689,7 +717,6 @@ impl CompiledPlayerInventoryRecipe {
                     .context("character inventory stack limit")?;
             }
         }
-        let mut links = links.map(|entries| entries.iter());
         let router = CharacterRouter::new(self, bindings, ordered)?;
         let mut characters = Vec::with_capacity(count);
         let mut storage = characters.capacity() * size_of::<PreparedCharacterInventory>();
@@ -727,7 +754,7 @@ impl CompiledPlayerInventoryRecipe {
             characters.push(bag);
         }
         ensure!(
-            links.is_none_or(|it| it.len() == 0),
+            links.is_none_or(|it| it.entries.len() == 0),
             "extra character container link"
         );
         drop(router);
@@ -861,7 +888,7 @@ impl<'a, 'b> CharacterRouter<'a, 'b> {
         budget: &Budget,
         start: u64,
         sources: Option<&mut Vec<&'a SavedItem>>,
-        mut links: Option<&mut std::slice::Iter<'_, CharacterContainerLink>>,
+        mut links: Option<&mut LinkCursor<'_>>,
     ) -> Result<(PreparedCharacterInventory<'a>, u64)> {
         let saved = players.inventory_character(recorder_index, self.types)?;
         // Reuse one private owner. Each call routes into a fresh empty bag.
@@ -889,8 +916,11 @@ impl<'a, 'b> CharacterRouter<'a, 'b> {
                 );
             }
             for (slot_ordinal, item) in inventory.items.iter().enumerate() {
-                let state = if let Some(entries) = &mut links {
-                    let entry = entries.next().context("missing character container link")?;
+                let state = if let Some(cursor) = &mut links {
+                    let entry = cursor
+                        .entries
+                        .next()
+                        .context("missing character container link")?;
                     ensure!(
                         (
                             entry.recorder_index,
@@ -899,7 +929,7 @@ impl<'a, 'b> CharacterRouter<'a, 'b> {
                         ) == (recorder_index, inventory_ordinal, slot_ordinal),
                         "character container link order mismatch"
                     );
-                    ItemState::WithContainerLink(entry.target)
+                    ItemState::WithContainerLink(entry.target, cursor.unresolved.as_deref_mut())
                 } else if sources.is_some() {
                     ItemState::Saved
                 } else {

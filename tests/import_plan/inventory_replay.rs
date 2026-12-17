@@ -33,6 +33,13 @@ fn spec() -> Value {
 }
 
 pub(super) fn source(count: i32) -> Vec<u8> {
+    source_with_items(
+        count,
+        &[slot(2, "Ore", &[(7, 4), (13, 9)]), slot(0, "Token", &[])],
+    )
+}
+
+fn source_with_items(count: i32, items: &[Vec<u8>]) -> Vec<u8> {
     let target = struct_element(&[
         inventory_index(9),
         bag_info(),
@@ -41,7 +48,7 @@ pub(super) fn source(count: i32) -> Vec<u8> {
     link_prospect(
         2,
         &[
-            character(&[slot(2, "Ore", &[(7, 4), (13, 9)]), slot(0, "Token", &[])]),
+            character(items),
             manager(i32::MAX, &[target, struct_element(&[bag_info()])]),
             character(&[slot(1, "ore", &[(7, 3), (13, -1)])]),
             // Unmapped content outside the inventory projection must still block the plan.
@@ -58,6 +65,10 @@ fn server(dir: &Path, args: &[&str]) -> std::process::Output {
         .unwrap()
 }
 
+fn replay_catalog() -> String {
+    format!("{BAG_CATALOG}D_ItemsStatic = ['ORE', 'Ore', 'Token']\n")
+}
+
 fn preserved_replay(
     dir: &Path,
 ) -> (
@@ -66,7 +77,7 @@ fn preserved_replay(
     Sha256,
 ) {
     let bytes = source(8);
-    let catalog = format!("{BAG_CATALOG}D_ItemsStatic = ['ORE', 'Ore', 'Token']\n");
+    let catalog = replay_catalog();
     let file = serde_json::to_vec(&spec()).unwrap();
     let candidate = DecodedImportCandidate::decode(&bytes[..]).unwrap();
     let receipt = candidate
@@ -74,16 +85,7 @@ fn preserved_replay(
         .unwrap();
     fs::write(dir.join("catalog"), &catalog).unwrap();
     fs::write(dir.join("PrivateReplay"), &file).unwrap();
-    fs::write(dir.join("input"), bytes).unwrap();
-    assert!(
-        server(
-            dir,
-            &["preserve-save", "--source", "input", "--data-dir", "world"]
-        )
-        .status
-        .success()
-    );
-    fs::remove_file(dir.join("input")).unwrap();
+    character_inventory::preserve_store(dir, &bytes);
     let mut digest = Sha256::new();
     digest.update(b"icarus/inventory-replay/v1\0");
     digest.update(candidate.preserved().payload_sha256());
@@ -386,6 +388,146 @@ fn checkpoint_cli_needs_only_the_new_directory_and_receipt_to_reopen() {
     assert!(!failed.status.success() && failed.stdout.is_empty());
 }
 
+fn move_stack(
+    dir: &Path,
+    source: &str,
+    digest: &str,
+    [recorder, stack, from, to]: [&str; 4],
+    mode: &[&str],
+) -> std::process::Output {
+    server(
+        dir,
+        &[
+            &[
+                "move-inventory-stack",
+                "--checkpoint",
+                source,
+                "--expect-inventory-sha256",
+                digest,
+                "--recorder-index",
+                recorder,
+                "--stack-id",
+                stack,
+                "--from-slot",
+                from,
+                "--to-slot",
+                to,
+            ][..],
+            mode,
+        ]
+        .concat(),
+    )
+}
+
+#[test]
+fn unresolved_character_associations_survive_reopen_and_block_all_moves() {
+    use icarus_bevy::import_plan::inspect_inventory_checkpoint;
+
+    let temp = TempDir::new().unwrap();
+    let dir = temp.path();
+    let catalog = ContentCatalog::parse(&replay_catalog()).unwrap();
+    let mut replay = spec();
+    replay["preserve_unresolved_character_associations"] = json!(true);
+    let file = serde_json::to_vec(&replay).unwrap();
+    let bytes = source_with_items(
+        8,
+        &[
+            slot(2, "Ore", &[(0, 0), (1, 0), (7, 4), (13, 9)]),
+            slot(0, "Token", &[(0, i32::MIN), (1, i32::MAX)]),
+        ],
+    );
+    let candidate = DecodedImportCandidate::decode(&bytes[..]).unwrap();
+    assert!(
+        candidate
+            .replay_inventories(&catalog, &serde_json::to_vec(&spec()).unwrap())
+            .is_err()
+    );
+    let receipt = candidate.replay_inventories(&catalog, &file).unwrap();
+    assert_eq!(receipt.unresolved_character_associations(), 2);
+    let expected = serde_json::to_value(&receipt).unwrap();
+    assert_eq!(expected["linked_stacks"], 1);
+    assert_eq!(expected["unresolved_character_associations"], 2);
+    let (sidecar, original) = {
+        let inputs = TempDir::new_in(dir).unwrap();
+        let root = inputs.path();
+        let world = character_inventory::preserve_store(root, &bytes);
+        // Direct decoding can use a different encoding for the same payload.
+        let saved = store_files(&world)
+            .into_iter()
+            .find(|(name, _)| name.to_str().unwrap().starts_with("preserved-"))
+            .unwrap();
+        fs::write(root.join("catalog"), replay_catalog()).unwrap();
+        fs::write(root.join("spec"), &file).unwrap();
+        let published = server(
+            root,
+            &[
+                "checkpoint-inventories",
+                "--snapshot-dir",
+                "world",
+                "--catalog",
+                "catalog",
+                "--inventory-replay",
+                "spec",
+                "--expect-inventory-sha256",
+                receipt.sha256(),
+                "--destination",
+                "../offline",
+            ],
+        );
+        assert!(published.status.success());
+        assert_eq!(
+            serde_json::from_slice::<Value>(&published.stdout).unwrap(),
+            expected
+        );
+        saved
+    };
+    let output = dir.join("offline");
+    let before = store_files(&output);
+    assert_eq!(before[&sidecar], original);
+    let reopened = inspect_inventory_checkpoint(&output, receipt.sha256()).unwrap();
+    assert_eq!(serde_json::to_value(reopened).unwrap(), expected);
+    for [recorder, stack] in [["0", "1"], ["1", "4"]] {
+        let result = move_stack(
+            dir,
+            "offline",
+            receipt.sha256(),
+            [recorder, stack, "2", "1"],
+            &["--dry-run"],
+        );
+        assert_eq!(result.status.code(), Some(1));
+        assert!(result.stdout.is_empty());
+    }
+    assert_eq!(store_files(&output), before);
+}
+
+#[test]
+fn offline_associations_require_one_literal_ordered_pair_per_affected_item() {
+    let catalog = ContentCatalog::parse(&replay_catalog()).unwrap();
+    let mut replay = spec();
+    replay["preserve_unresolved_character_associations"] = json!(true);
+    let file = serde_json::to_vec(&replay).unwrap();
+    let accepts = |dynamic: &[(i32, i32)]| {
+        let bytes = source_with_items(8, &[slot(0, "Token", dynamic)]);
+        DecodedImportCandidate::decode(&bytes[..])
+            .unwrap()
+            .replay_inventories(&catalog, &file)
+            .is_ok()
+    };
+    assert!(accepts(&[]));
+    assert!(accepts(&[(0, 2), (1, 1)]));
+    for invalid in [
+        &[(0, 2)][..],
+        &[(1, 1)],
+        &[(1, 1), (0, 2)],
+        &[(0, 2), (6, 3), (1, 1)],
+        &[(256, 2), (1, 1)],
+        &[(0, 2), (257, 1)],
+        &[(0, 2), (1, 1), (0, 2), (1, 1)],
+    ] {
+        assert!(!accepts(invalid));
+    }
+}
+
 #[test]
 fn offline_moves_keep_the_linked_bag_and_its_contents_across_two_reopens() {
     let temp = TempDir::new().unwrap();
@@ -425,31 +567,9 @@ fn offline_moves_keep_the_linked_bag_and_its_contents_across_two_reopens() {
             .map(|line| serde_json::from_str::<Value>(line).unwrap())
             .collect::<Vec<_>>()
     };
-    let run =
-        |source: &str, digest: &str, [recorder, stack, from, to]: [&str; 4], mode: &[&str]| {
-            server(
-                dir,
-                &[
-                    &[
-                        "move-inventory-stack",
-                        "--checkpoint",
-                        source,
-                        "--expect-inventory-sha256",
-                        digest,
-                        "--recorder-index",
-                        recorder,
-                        "--stack-id",
-                        stack,
-                        "--from-slot",
-                        from,
-                        "--to-slot",
-                        to,
-                    ][..],
-                    mode,
-                ]
-                .concat(),
-            )
-        };
+    let run = |source: &str, digest: &str, step: [&str; 4], mode: &[&str]| {
+        move_stack(dir, source, digest, step, mode)
+    };
     let refuses = |result: std::process::Output| {
         assert_eq!(result.status.code(), Some(1));
         assert!(result.stdout.is_empty());

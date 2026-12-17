@@ -534,6 +534,12 @@ In priority order.
    projections matched the expected slots and links. The last checkpoint
    reopened without its parents. Inspection accepted 256 moves and refused
    257 (F-1495). Splits, transfers, ownership and playable import remain open.
+   In an authored test, strict replay refused unresolved character item
+   associations. With preservation enabled, the checkpoint kept the
+   source sidecar byte for byte. It reported two unresolved pairs and one
+   container link after the inputs were removed. Both a character move
+   and a container move failed without changing the checkpoint (F-1498).
+   The meaning of the pairs in the historical stores remains open (F-1479).
    In an authored test using the 3.0.32 profile, a nonpositive or repeated
    quest actor ID caused native restore to skip all three quests and their
    manager. Planning now requires a unique positive integer ID for each
