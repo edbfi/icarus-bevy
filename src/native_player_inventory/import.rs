@@ -464,13 +464,23 @@ pub struct PreparedCatalogLinkedCharacterStacks<'a> {
     containers: &'a PreparedContainerInventories<'a>,
 }
 
+/// One successful whole-stack transfer. All character bags have the same
+/// sorted recipe keys, including items with zero initial quantity.
+#[derive(Clone, Copy)]
+pub(crate) struct AssignedTransfer {
+    pub sender: std::num::NonZeroU16,
+    pub recipient: std::num::NonZeroU16,
+    pub item_index: usize,
+    pub count: u32,
+}
+
 impl PreparedCatalogLinkedCharacterStacks<'_> {
     pub(crate) fn move_stack(
         &mut self,
         recipe: &CompiledPlayerInventoryRecipe,
         players: Option<&PreparedPlayerCheckpoints<'_>>,
         step: crate::import_plan::InventoryMove,
-    ) -> Result<()> {
+    ) -> Result<Option<AssignedTransfer>> {
         let bags = &mut self.characters.stacks.bags;
         ensure!(
             recipe.identity() == bags.recipe_id,
@@ -489,7 +499,8 @@ impl PreparedCatalogLinkedCharacterStacks<'_> {
             .context("missing character stack")?;
         let layouts = recipe.recipe().inventories();
         let Some(target) = step.assigned else {
-            return step.apply(&mut bag.inventories[source], None, layouts);
+            step.apply(&mut bag.inventories[source], None, layouts)?;
+            return Ok(None);
         };
         // Source-order IDs are checked against the actual snapshot by
         // assign_to before any move history or projection is accepted.
@@ -528,22 +539,35 @@ impl PreparedCatalogLinkedCharacterStacks<'_> {
             .iter()
             .position(|inv| inv.key == key)
             .context("missing destination inventory")?;
-        if target.to_player_id.is_some() {
+        if let Some(to_player) = target.to_player_id {
             let [from, to] = bags
                 .characters
                 .get_disjoint_mut([holder, recipient])
                 .context("expected different players")?;
-            return step.apply(
-                &mut from.inventories[source],
-                Some(&mut to.inventories[destination]),
-                layouts,
-            );
+            let destination = &mut to.inventories[destination];
+            step.apply(&mut from.inventories[source], Some(destination), layouts)?;
+            let stack = destination.slots[usize::from(step.to_slot)]
+                .as_ref()
+                .context("missing transferred stack")?;
+            let item_index = from
+                .initial_totals
+                .items
+                .binary_search_by(|row| row.item.cmp(&stack.item))
+                .ok()
+                .context("missing transferred item")?;
+            return Ok(Some(AssignedTransfer {
+                sender: target.player_id,
+                recipient: to_player,
+                item_index,
+                count: stack.count,
+            }));
         }
         let [from, to] = bags.characters[holder]
             .inventories
             .get_disjoint_mut([source, destination])
             .context("expected different inventories")?;
-        step.apply(from, Some(to), layouts)
+        step.apply(from, Some(to), layouts)?;
+        Ok(None)
     }
 
     pub fn characters(&self) -> &PreparedCatalogCharacterStacks<'_> {

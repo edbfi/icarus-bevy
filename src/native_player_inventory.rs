@@ -7,7 +7,7 @@ pub use import::{
     PreparedCharacterInventories, PreparedCharacterInventory, PreparedCharacterStacks,
     PreparedLinkedCharacterStacks, SavedQuantity,
 };
-pub(crate) use import::{InventoryShape, inventory_shape};
+pub(crate) use import::{AssignedTransfer, InventoryShape, inventory_shape};
 
 pub use crate::native_inventory::{
     PlayerBagV1, PlayerBagV2, PlayerConsumableV2, PlayerInventoryOwnerV1, PlayerInventoryRecipe,
