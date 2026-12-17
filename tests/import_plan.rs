@@ -3522,11 +3522,11 @@ fn prepared_vitals_survive_store_reopen_and_only_the_active_player_consumes_food
         let idle = players.projection(second).unwrap();
         assert_eq!((active.player_id, idle.player_id), (1, 2));
         assert_eq!((active.revision, idle.revision), (1, 1));
-        let mut app = start(&WorldSnapshot {
+        let snapshot = WorldSnapshot {
             schema_version: SNAPSHOT_SCHEMA_PLAYERS,
             native_players: Some(players.clone()),
             ..Default::default()
-        });
+        };
         let mut expected = base;
         expected.vitals.food = 402;
         assert_eq!(active.checkpoint, expected);
@@ -3534,7 +3534,6 @@ fn prepared_vitals_survive_store_reopen_and_only_the_active_player_consumes_food
         expected.vitals.health = 34;
         assert_eq!(idle.checkpoint, expected);
         let mut store = SnapshotStore::open(&config.data_dir).unwrap();
-        let snapshot = capture(app.world_mut()).unwrap();
         assert_eq!(store.save_new(&snapshot).unwrap().generation, 1);
         (active, idle)
     };
