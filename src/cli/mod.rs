@@ -534,16 +534,11 @@ pub fn run_cli() -> std::process::ExitCode {
             );
             std::process::ExitCode::FAILURE
         }
-        Err(_) if snapshot_plan => {
-            eprintln!(
-                "{}",
-                json!({"event": "fatal", "error": "snapshot import planning failed"})
-            );
-            std::process::ExitCode::FAILURE
-        }
         Err(error) => {
             let mut fatal = json!({"event": "fatal", "error": if private_proof {
                 "private leave proof failed".to_owned()
+            } else if snapshot_plan {
+                "snapshot import planning failed".to_owned()
             } else { format!("{error:#}") }});
             if !private_proof
                 && let Some(rejection) = error.downcast_ref::<ImportRejection>()
@@ -1356,13 +1351,18 @@ fn execute(cli: Cli) -> Result<()> {
                 let mut report = serde_json::to_value(plan_decoded_import(&candidate, &catalog)?)?;
                 if let Some(path) = inventory_replay {
                     let bytes = read_inventory_replay(&path)?;
-                    let receipt = candidate.replay_inventories(&catalog, &bytes)?;
-                    ensure!(
-                        expect_inventory_sha256
-                            .as_deref()
-                            .is_none_or(|expected| expected == receipt.sha256()),
-                        "inventory replay mismatch"
-                    );
+                    let receipt = if let Some(expected) = expect_inventory_sha256 {
+                        let receipt = candidate.replay_inventories(&catalog, &bytes)?;
+                        ensure!(expected == receipt.sha256(), "inventory replay mismatch");
+                        receipt
+                    } else {
+                        candidate
+                            .preview_inventories(&catalog, &bytes)
+                            .map_err(|issues| ImportRejection {
+                                blockers: "inventory replay".to_owned(),
+                                issues,
+                            })?
+                    };
                     report["inventory_replay"] = serde_json::to_value(receipt)?;
                 }
                 report["snapshot"] = snapshot;

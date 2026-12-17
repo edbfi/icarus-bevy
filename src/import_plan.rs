@@ -599,6 +599,7 @@ pub enum ImportIssueCategory {
     InvalidCharacterActorGuid,
     InvalidCharacterInventoryId,
     UnsupportedCharacterItem,
+    InvalidCharacterProjection,
     UnexpectedContainerFieldType,
     InvalidContainerItemLocation,
     UnsupportedContainerItem,
