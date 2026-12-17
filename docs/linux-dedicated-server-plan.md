@@ -572,6 +572,11 @@ In priority order.
    recipient held both character stacks. The sender held neither. The link
    still led to the edited container. Removing the recipient from the
    history and recalculating the digest failed inspection (F-1510).
+   The offline reader can now check each assigned player's item counts
+   against the original quantities and transfers. In an authored test,
+   returning the stack restored both players' original quantities. Each
+   still had four ore sent and four received. Moves inside a character's
+   bags and a linked container contributed nothing to those totals (F-1512).
    Splits, live ownership and playable import remain open.
    In an authored test using the 3.0.32 profile, a nonpositive or repeated
    quest actor ID caused native restore to skip all three quests and their

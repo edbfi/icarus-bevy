@@ -890,6 +890,20 @@ fn moved_bag_and_projected_vitals_reopen_together_without_the_parent() {
         ],
     );
     let expected = preview["sha256"].as_str().unwrap();
+    let returned = advance(
+        "../moved",
+        expected,
+        ["2", "1", "0", "2"],
+        "../returned",
+        &[
+            "--player-id",
+            "2",
+            "--to-player-id",
+            "1",
+            "--to-inventory-id",
+            "2",
+        ],
+    );
     drop(inputs);
 
     let moved = dir.join("moved");
@@ -924,20 +938,42 @@ fn moved_bag_and_projected_vitals_reopen_together_without_the_parent() {
         );
     }
 
+    let owner = |player_id| PlayerInventoryOwnerV1 {
+        player_id,
+        incarnation: 1,
+    };
+    // A round trip restores the slot quantities but still counts both transfers.
+    with_assigned_inventories(
+        &dir.join("returned"),
+        returned["sha256"].as_str().unwrap(),
+        |_, view| {
+            for (key, id, count) in [(first_key, 1, 4), (second_key, 2, 3)] {
+                let rows = view.balances(key, owner(id))?;
+                let ore = &rows[0];
+                assert_eq!(
+                    (ore.initial, ore.sent, ore.received, ore.current),
+                    (count, 4, 4, count)
+                );
+            }
+            Ok(())
+        },
+    )
+    .unwrap();
     let declined = with_assigned_inventories::<()>(&moved, expected, |receipt, view| {
         assert_eq!(receipt.sha256(), expected);
         assert_eq!(view.players().projection(first_key), Some(first));
-        let owner = |player_id| PlayerInventoryOwnerV1 {
-            player_id,
-            incarnation: 1,
-        };
         let bags = view.bags();
-        assert!(bags.bag(second_key, owner(first.player_id)).is_none());
+        assert!(view.balances(second_key, owner(first.player_id)).is_err());
         let other = bags.bag(second_key, owner(second.player_id)).unwrap();
         let bag = bags.bag(first_key, owner(first.player_id)).unwrap();
         assert_eq!((bag.recorder_index, other.recorder_index), (0, 2));
-        assert_eq!(bag.initial_totals.items[0].count, 4);
-        assert_eq!(other.initial_totals.items[0].count, 3);
+        for (key, id, totals) in [(first_key, 1, (4, 4, 0, 0)), (second_key, 2, (3, 0, 4, 7))] {
+            let rows = view.balances(key, owner(id))?;
+            let ore = &rows[0];
+            assert_eq!(ore.item, "ore");
+            assert_eq!((ore.initial, ore.sent, ore.received, ore.current), totals);
+            assert_eq!((rows[1].item, rows[1].current), ("token", 0));
+        }
         assert!(bag.inventories[0].slots.iter().all(Option::is_none));
         assert_eq!(bag.inventories[1].key, "pack");
         assert!(bag.inventories[1].slots.iter().all(Option::is_none));
