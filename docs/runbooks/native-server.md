@@ -640,10 +640,9 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   number. After a transfer, use the recipient's recorder index for
   the next move of that stack. Within its new inventory, omit all three
   flags. To change inventories or players again, use the current holder's
-  ID for `--player-id`. The stack keeps its ID,
-  count, original metadata and any link to a container. The linked
-  container stays in place (F-1510). These offline edits grant no account
-  authority.
+  ID for `--player-id`. The stack keeps its ID, count, original metadata
+  and any link to a container. The linked container stays in place
+  (F-1510). These offline edits grant no account authority.
 
   With assigned players, the projection contains a `["players", snapshot]`
   frame after the next stack ID and before any moves. The Rust function
@@ -657,8 +656,8 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   reaches the callback. Use `view.bags().bag(key, owner)` for the final
   slots and initial totals. After transfers, sum each item's stack counts
   in the final slots for that player's current quantity. The initial totals
-  still describe the original save. Pass a character stack ID from the final slots to
-  `view.linked_container(id)` for the container's final slots. Use
+  still describe the original save. Pass a character stack ID from the final
+  slots to `view.linked_container(id)` for the container's final slots. Use
   `view.containers()` to include unlinked containers. For either kind of
   stack, `view.saved_item(id)` returns the original item. Its saved location
   can differ from its current slot. Stack IDs are local to this replay.
