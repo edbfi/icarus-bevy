@@ -138,6 +138,7 @@ struct PlayersIn {
     tick: u64,
     #[serde(deserialize_with = "crate::json::objects")]
     entities: Vec<EntityRecord>,
+    #[serde(deserialize_with = "crate::native_players::PlayerSnapshot::from_json_bytes")]
     native_players: crate::native_players::PlayerSnapshot,
 }
 
@@ -148,6 +149,7 @@ struct PlayerInventoryGeneration {
     tick: u64,
     #[serde(deserialize_with = "crate::json::objects")]
     entities: Vec<EntityRecord>,
+    #[serde(deserialize_with = "crate::native_players::PlayerSnapshot::from_json_bytes")]
     native_players: crate::native_players::PlayerSnapshot,
     player_inventory: crate::native_player_inventory::PlayerInventorySnapshot,
 }

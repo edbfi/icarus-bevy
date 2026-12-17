@@ -64,6 +64,7 @@ pub use container_stacks::{
 };
 pub use inventory_replay::{
     InventoryReplayReceipt, MAX_INVENTORY_REPLAY_BYTES, inspect_inventory_checkpoint,
+    open_inventory_players,
 };
 pub use owner_targets::{
     C001PreparationPlan, ControllerLinks, ControllerTarget, ControllerTargetRole, NativeOwnerLink,

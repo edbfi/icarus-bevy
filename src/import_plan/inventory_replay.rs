@@ -4,8 +4,9 @@
 use std::io::Write;
 
 mod checkpoint;
-pub use checkpoint::inspect_inventory_checkpoint;
+mod players;
 pub(crate) use checkpoint::move_inventory_stack;
+pub use checkpoint::{inspect_inventory_checkpoint, open_inventory_players};
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -22,13 +23,15 @@ use crate::{
     json::JsonObject,
     native_inventory::{
         CompiledInventoryContractsV1, InventoryContractsV1, InventoryDecodeScope,
-        InventoryDefinitionV1, InventoryStateV1, PlayerInventoryRecipe, StackId,
+        InventoryDefinitionV1, InventoryStateV1, MAX_INVENTORY_STATE_BYTES, PlayerInventoryRecipe,
+        StackId,
     },
     native_inventory_restore::sequence,
     native_player_inventory::{
         CharacterInventoryBindings, CharacterInventoryTypes, CompiledPlayerInventoryRecipe,
         PreparedCatalogLinkedCharacterStacks, SavedQuantity,
     },
+    native_players::PlayerSnapshot,
     native_world::{CompiledNativeCatalog, NativeCatalogDefinition},
 };
 
@@ -144,6 +147,8 @@ struct Container {
 #[serde(deny_unknown_fields)]
 struct Replay {
     format: u32,
+    #[serde(default, deserialize_with = "players::batch")]
+    players: Option<players::Batch>,
     #[serde(default)]
     preserve_unresolved_character_associations: bool,
     player_recipe: PlayerInventoryRecipe,
@@ -172,6 +177,8 @@ pub struct InventoryReplayReceipt {
     moves: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     unresolved_character_associations: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    assigned_players: Option<usize>,
     characters: usize,
     dropped_characters: usize,
     character_inventories: usize,
@@ -202,12 +209,22 @@ impl InventoryReplayReceipt {
 
 // Frame each canonical JSON value with a newline. No input strings or native
 // slot arrays need to be copied into an intermediate report.
-struct Fingerprint<'a>(Sha256, &'a mut dyn Write);
+struct Fingerprint<'a> {
+    digest: Sha256,
+    output: Option<&'a mut Vec<u8>>,
+    remaining: usize,
+}
 
 impl Write for Fingerprint<'_> {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.1.write_all(bytes)?;
-        self.0.update(bytes);
+        self.remaining = self
+            .remaining
+            .checked_sub(bytes.len())
+            .ok_or_else(|| std::io::Error::other("inventory checkpoint size"))?;
+        if let Some(output) = &mut self.output {
+            output.extend_from_slice(bytes);
+        }
+        self.digest.update(bytes);
         Ok(bytes.len())
     }
     fn flush(&mut self) -> std::io::Result<()> {
@@ -226,10 +243,18 @@ impl Fingerprint<'_> {
 // Planning otherwise retains just the length of the installed D_InventoryID.
 // Keep its ordering and exact spelling bound without retaining another table.
 pub(super) fn inventory_ids(rows: &[String]) -> Result<[u8; 32]> {
-    let mut sink = std::io::sink();
-    let mut hash = Fingerprint(Sha256::new(), &mut sink);
+    let mut hash = Fingerprint {
+        digest: Sha256::new(),
+        output: None,
+        remaining: usize::MAX,
+    };
     hash.add(rows)?;
-    Ok(hash.0.finalize().into())
+    Ok(hash.digest.finalize().into())
+}
+
+struct Replayed {
+    receipt: InventoryReplayReceipt,
+    players: Option<PlayerSnapshot>,
 }
 
 impl DecodedImportCandidate {
@@ -240,7 +265,7 @@ impl DecodedImportCandidate {
         catalog: &ContentCatalog,
         bytes: &[u8],
     ) -> Result<InventoryReplayReceipt> {
-        self.write_replay(catalog, bytes, &[], &mut std::io::sink())
+        Ok(self.write_replay(catalog, bytes, &[], None)?.receipt)
     }
 
     fn write_replay(
@@ -248,8 +273,8 @@ impl DecodedImportCandidate {
         catalog: &ContentCatalog,
         bytes: &[u8],
         moves: &[InventoryMove],
-        output: &mut dyn Write,
-    ) -> Result<InventoryReplayReceipt> {
+        output: Option<&mut Vec<u8>>,
+    ) -> Result<Replayed> {
         ensure!(
             bytes.len() as u64 <= MAX_INVENTORY_REPLAY_BYTES,
             "inventory replay size"
@@ -259,7 +284,13 @@ impl DecodedImportCandidate {
             serde_json::from_slice::<JsonObject<Replay>>(bytes)
                 .map_err(|_| anyhow::anyhow!("invalid inventory replay"))?
         };
-        ensure!(spec.format == 1, "unsupported inventory replay format");
+        ensure!(
+            matches!(
+                (spec.format, spec.players.is_some()),
+                (1, false) | (2, true)
+            ),
+            "unsupported inventory replay format"
+        );
         let world = CompiledNativeCatalog::compile(spec.native_world)?;
         ensure!(
             catalog
@@ -276,6 +307,9 @@ impl DecodedImportCandidate {
         // Charge both contracts throughout routing, including its temporary
         // storage. Borrow all strings and row names from the bounded input.
         let mut budget = super::PreparedContainerInventories::stack_budget(&contracts)?;
+        if let Some(batch) = &spec.players {
+            batch.charge(&mut budget)?;
+        }
         if !moves.is_empty() {
             ensure!(moves.len() <= MAX_MOVES, "inventory move limit");
             budget.array::<InventoryMove>(MAX_MOVES)?;
@@ -366,16 +400,35 @@ impl DecodedImportCandidate {
                 stacks.move_stack(&contracts, step)?;
             }
         }
-        let mut receipt = self.receipt(
-            Fingerprint(self.replay_digest(bytes, !moves.is_empty()), output),
+        let snapshot = spec
+            .players
+            .map(|batch| batch.project(&players, linked.characters().stacks().bags()))
+            .transpose()?;
+        // A combined preview must fit the same stream as a published copy.
+        // Keep the original read-only replay range for inventory-only callers.
+        let remaining = if output.is_some() || !moves.is_empty() || snapshot.is_some() {
+            MAX_INVENTORY_STATE_BYTES
+        } else {
+            usize::MAX
+        };
+        let mut receipt = Self::receipt(
+            Fingerprint {
+                digest: self.replay_digest(bytes, !moves.is_empty()),
+                output,
+                remaining,
+            },
             world.identity(),
             players.dropped_characters(),
             &linked,
             &stacks,
+            snapshot.as_ref(),
             moves,
         )?;
         receipt.unresolved_character_associations = unresolved;
-        Ok(receipt)
+        Ok(Replayed {
+            receipt,
+            players: snapshot,
+        })
     }
 
     fn replay_digest(&self, bytes: &[u8], edited: bool) -> Sha256 {
@@ -391,12 +444,12 @@ impl DecodedImportCandidate {
     }
 
     fn receipt(
-        &self,
         mut hash: Fingerprint<'_>,
         world_id: &str,
         dropped: &[usize],
         linked: &PreparedCatalogLinkedCharacterStacks<'_>,
         stacks: &PreparedContainerStacks<'_>,
+        snapshot: Option<&PlayerSnapshot>,
         moves: &[InventoryMove],
     ) -> Result<InventoryReplayReceipt> {
         let bags = linked.characters().stacks().bags();
@@ -483,6 +536,9 @@ impl DecodedImportCandidate {
             }
         }
         hash.add(next)?;
+        if let Some(snapshot) = snapshot {
+            hash.add(("players", snapshot))?;
+        }
         if !moves.is_empty() {
             hash.add(moves)?;
         }
@@ -490,7 +546,8 @@ impl DecodedImportCandidate {
             format: if moves.is_empty() { 1 } else { 2 },
             moves: (!moves.is_empty()).then_some(moves.len()),
             unresolved_character_associations: None,
-            sha256: crate::hex_lower(&hash.0.finalize()),
+            assigned_players: snapshot.map(PlayerSnapshot::len),
+            sha256: crate::hex_lower(&hash.digest.finalize()),
             characters: bags.characters().len(),
             dropped_characters: dropped.len(),
             character_inventories: bags
@@ -501,7 +558,8 @@ impl DecodedImportCandidate {
             character_stacks,
             linked_stacks,
             managers: containers.managers().len(),
-            dropped_managers: self
+            dropped_managers: containers
+                .source()
                 .recorders()
                 .iter()
                 .filter(|r| !r.decision().retained && is_name(r.class_units(), CONTAINER_MANAGER))

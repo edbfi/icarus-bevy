@@ -1672,7 +1672,7 @@ fn is_lower_hex_digest(text: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
-fn parse_digest(text: &str) -> Result<[u8; 32]> {
+pub(crate) fn parse_digest(text: &str) -> Result<[u8; 32]> {
     ensure!(
         is_lower_hex_digest(text),
         "invalid preserved payload digest"
