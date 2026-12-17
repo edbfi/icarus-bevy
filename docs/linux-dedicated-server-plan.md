@@ -123,6 +123,11 @@ In priority order.
    opening and acknowledged its player record. One peer remained active
    with no replacement. This checks delivery of a position, leaving
    terrain and stock-client behavior unverified (F-1502).
+   A second isolated run used the same installed identities with
+   `restart-pawn` enabled. The authored peer received the movement
+   release only after acknowledging its own record. The server then
+   reported the release acknowledged and the startup action settled
+   (F-1506). Actual movement in a stock client remains unverified.
    Verify placement before a matched stock-client trial (U-038).
    On the previous 3.0.39 profile, native startup verifies the installed row catalog and refuses stale receipts before opening a listener (F-1334, authored fixtures). With the source pak removed, the projected catalog produced the same fresh-pawn payload and the sole authored peer acknowledged its player record (F-1337, F-1338). Empty clocks F-1271/F-1272; native opt-in pause F-1286 (off by default, 3.0.37 behaviour unobserved). Crop key comparison F-1274; gameplay fidelity open. No client dependency or packaged values.
    After both authored pak paths were removed, the fresh-player profile
