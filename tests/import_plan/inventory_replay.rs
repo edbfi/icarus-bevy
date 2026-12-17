@@ -202,7 +202,12 @@ fn inspect_rehashed(dir: &Path, digest: Sha256, slots: &[u8]) -> String {
 fn offline_checkpoint_replays_without_external_inputs_and_refuses_a_rehashed_edit() {
     use std::os::unix::fs::{PermissionsExt, symlink};
 
-    use icarus_bevy::{import_plan::inspect_inventory_checkpoint, persistence::SnapshotStore};
+    use icarus_bevy::{
+        import_plan::{
+            inspect_inventory_checkpoint, open_inventory_players, with_assigned_inventories,
+        },
+        persistence::SnapshotStore,
+    };
     let temp = TempDir::new().unwrap();
     let dir = temp.path().join("offline");
     let (receipt, digest) = {
@@ -263,7 +268,11 @@ fn offline_checkpoint_replays_without_external_inputs_and_refuses_a_rehashed_edi
     assert!(inspect(receipt.sha256()).is_err());
     fs::rename(&alias, &lock).unwrap();
     let reopened = inspect(receipt.sha256()).unwrap();
-    assert!(icarus_bevy::import_plan::open_inventory_players(&dir, receipt.sha256()).is_err());
+    assert!(open_inventory_players(&dir, receipt.sha256()).is_err());
+    assert!(
+        with_assigned_inventories::<()>(&dir, receipt.sha256(), |_, _| panic!("unassigned"))
+            .is_err()
+    );
     assert_eq!(
         serde_json::to_value(reopened).unwrap(),
         serde_json::to_value(&receipt).unwrap()
@@ -708,7 +717,7 @@ fn moved_bag_and_projected_vitals_reopen_together_without_the_parent() {
     baseline.vitals.food = 402;
     assert_eq!(first.checkpoint, baseline);
 
-    with_assigned_inventories(&moved, expected, |receipt, view| {
+    let declined = with_assigned_inventories::<()>(&moved, expected, |receipt, view| {
         assert_eq!(receipt.sha256(), expected);
         assert_eq!(view.players().projection(first_key), Some(first));
         let owner = |player_id| PlayerInventoryOwnerV1 {
@@ -728,6 +737,9 @@ fn moved_bag_and_projected_vitals_reopen_together_without_the_parent() {
         assert_eq!(saved.dynamic, [(7, 4), (13, 9)]);
         let shelf = view.linked_container(stack.id).unwrap();
         assert_eq!(shelf.saved.index, 9);
+        let all = view.containers().containers();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[1].saved.index, 0); // Unlinked, still in saved order.
         let inside = shelf.inventory.slots[1].as_ref().unwrap();
         assert_eq!((inside.id.get(), inside.count), (3, 8));
         let saved = view.saved_item(inside.id).unwrap();
@@ -737,10 +749,13 @@ fn moved_bag_and_projected_vitals_reopen_together_without_the_parent() {
             view.linked_container(other.inventories[0].slots[1].as_ref().unwrap().id)
                 .is_none()
         );
-        Ok(())
+        anyhow::bail!("consumer declined")
     })
-    .unwrap();
+    .unwrap_err();
+    assert_eq!(declined.to_string(), "consumer declined");
     let stream = fs::read_to_string(moved.join("snapshot-inventories.jsonl")).unwrap();
+    let bag: Value = serde_json::from_str(stream.lines().nth(4).unwrap()).unwrap();
+    assert_eq!(bag[1][0]["slots"][1]["id"], 1);
     assert_eq!(
         stream.lines().rev().nth(1).unwrap(),
         serde_json::to_string(&("players", players)).unwrap()
