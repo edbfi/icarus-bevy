@@ -40,6 +40,10 @@ pub(super) fn source(count: i32) -> Vec<u8> {
 }
 
 fn source_with_items(count: i32, items: &[Vec<u8>]) -> Vec<u8> {
+    source_with_character(count, character(items))
+}
+
+fn source_with_character(count: i32, first: Vec<u8>) -> Vec<u8> {
     let target = struct_element(&[
         inventory_index(9),
         bag_info(),
@@ -48,7 +52,7 @@ fn source_with_items(count: i32, items: &[Vec<u8>]) -> Vec<u8> {
     link_prospect(
         2,
         &[
-            character(items),
+            first,
             manager(i32::MAX, &[target, struct_element(&[bag_info()])]),
             character(&[slot(1, "ore", &[(7, 3), (13, -1)])]),
             // Unmapped content outside the inventory projection must still block the plan.
@@ -254,6 +258,7 @@ fn offline_checkpoint_replays_without_external_inputs_and_refuses_a_rehashed_edi
     assert!(inspect(receipt.sha256()).is_err());
     fs::rename(&alias, &lock).unwrap();
     let reopened = inspect(receipt.sha256()).unwrap();
+    assert!(icarus_bevy::import_plan::open_inventory_players(&dir, receipt.sha256()).is_err());
     assert_eq!(
         serde_json::to_value(reopened).unwrap(),
         serde_json::to_value(&receipt).unwrap()
@@ -528,18 +533,182 @@ fn offline_associations_require_one_literal_ordered_pair_per_affected_item() {
     }
 }
 
+fn success(result: std::process::Output) -> Value {
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    serde_json::from_slice(&result.stdout).unwrap()
+}
+
+// A synthetic location that needs a round-trip decimal reader.
+const ASSIGNED_X: f64 = 123.456_789_012_345_67;
+
+fn assigned_spec(digest: [u8; 32]) -> Value {
+    use icarus_bevy::{import_candidate::PlayerAssignment, native_players::PlayerKey};
+
+    // Generate private baselines from two characters with no saved vitals.
+    // Their key order is deliberately the opposite of their ID order.
+    let input = DecodedImportCandidate::decode(&source(8)[..]).unwrap();
+    let players = input.prepare_players().unwrap();
+    let (context, mut baseline) = character_checkpoint();
+    baseline.location_cm[0] = ASSIGNED_X;
+    let assign = |recorder_index, account| PlayerAssignment {
+        recorder_index,
+        key: PlayerKey::new(account, 3).unwrap(),
+        baseline,
+    };
+    let assignments = [assign(0, 22), assign(2, 11)];
+    let prepared = players
+        .prepare_player_checkpoints(
+            input.preserved().encoded_sha256(),
+            &context,
+            &row_profile().pin,
+            &assignments,
+        )
+        .unwrap();
+    let mut replay = spec();
+    replay["format"] = json!(2);
+    replay["players"] = json!({
+        "source_sha256": icarus_bevy::steam_fetch::hex(&digest),
+        "recorder_indices": [0,2],
+        "baselines": prepared.snapshot()
+    });
+    replay
+}
+
+#[test]
+fn replay_requires_complete_fresh_assignments_for_the_exact_section() {
+    let input = DecodedImportCandidate::decode(&source(8)[..]).unwrap();
+    let catalog = ContentCatalog::parse(&replay_catalog()).unwrap();
+    let spec = assigned_spec(input.preserved().encoded_sha256());
+    let accepts = |v: &Value| {
+        input
+            .replay_inventories(&catalog, &serde_json::to_vec(v).unwrap())
+            .is_ok()
+    };
+    assert!(accepts(&spec));
+    for (field, invalid) in [
+        ("/format", json!(1)),
+        ("/players", Value::Null),
+        ("/players/source_sha256", json!("0".repeat(64))),
+        ("/players/recorder_indices", json!([2, 0])),
+        ("/players/recorder_indices", json!([0])),
+        ("/players/baselines/high_water", json!(3)),
+        ("/players/baselines/written_under", Value::Null),
+        ("/players/baselines/records/0/revision", json!(2)),
+        ("/players/baselines/records/0/slot", json!(4)),
+    ] {
+        let mut changed = spec.clone();
+        *changed.pointer_mut(field).unwrap() = invalid;
+        assert!(!accepts(&changed), "{field}");
+    }
+}
+
+#[test]
+fn moved_bag_and_projected_vitals_reopen_together_without_the_parent() {
+    use icarus_bevy::{
+        import_plan::open_inventory_players, native_players::PlayerKey, persistence::SnapshotStore,
+    };
+
+    let temp = TempDir::new().unwrap();
+    let dir = temp.path();
+    let inputs = TempDir::new_in(dir).unwrap();
+    let root = inputs.path();
+    let items = character_inventories(&[slot(2, "Ore", &[(7, 4), (13, 9)])]);
+    let first = character_with_fields(CHARACTER, 1, vec![items, int_tag("FoodLevel", 402)]);
+    let world = character_inventory::preserve_store(root, &source_with_character(8, first));
+    let section = SnapshotStore::open_existing(&world)
+        .unwrap()
+        .load()
+        .unwrap()
+        .unwrap()
+        .snapshot
+        .preserved_prospect
+        .unwrap();
+    let file = serde_json::to_vec(&assigned_spec(section.encoded_sha256())).unwrap();
+    let digest = Sha256::new()
+        .chain_update(b"icarus/inventory-replay/v2\0")
+        .chain_update(section.payload_sha256())
+        .chain_update(Sha256::digest(&file));
+    let receipt = DecodedImportCandidate::from_preserved(section)
+        .unwrap()
+        .replay_inventories(&ContentCatalog::parse(&replay_catalog()).unwrap(), &file)
+        .unwrap();
+    fs::write(root.join("catalog"), replay_catalog()).unwrap();
+    fs::write(root.join("spec"), file).unwrap();
+    let published = success(server(
+        root,
+        &[
+            "checkpoint-inventories",
+            "--snapshot-dir",
+            "world",
+            "--catalog",
+            "catalog",
+            "--inventory-replay",
+            "spec",
+            "--expect-inventory-sha256",
+            receipt.sha256(),
+            "--destination",
+            "initial",
+        ],
+    ));
+    assert_eq!(published["assigned_players"], 2);
+    assert_eq!(published, serde_json::to_value(&receipt).unwrap());
+    let step = ["0", "1", "2", "1"];
+    let run = |args: &[&str]| move_stack(root, "initial", receipt.sha256(), step, args);
+    let preview = success(run(&["--dry-run"]));
+    let expected = preview["sha256"].as_str().unwrap();
+    assert_eq!(
+        success(run(&[
+            "--destination",
+            "../moved",
+            "--expect-result-sha256",
+            expected
+        ])),
+        preview
+    );
+    drop(inputs);
+
+    let moved = dir.join("moved");
+    assert!(open_inventory_players(&moved, receipt.sha256()).is_err());
+    let players = open_inventory_players(&moved, expected).unwrap();
+    let first = players.projection(PlayerKey::new(22, 3).unwrap()).unwrap();
+    let second = players.projection(PlayerKey::new(11, 3).unwrap()).unwrap();
+    assert_eq!((first.player_id, second.player_id), (1, 2));
+    let (_, mut baseline) = character_checkpoint();
+    baseline.location_cm[0] = ASSIGNED_X;
+    assert_eq!(
+        first.checkpoint.location_cm[0].to_bits(),
+        ASSIGNED_X.to_bits()
+    );
+    assert_eq!(second.checkpoint, baseline);
+    baseline.vitals.food = 402;
+    assert_eq!(first.checkpoint, baseline);
+
+    let stream = fs::read_to_string(moved.join("snapshot-inventories.jsonl")).unwrap();
+    let frame = |line: &str| serde_json::from_str::<Value>(line).unwrap();
+    let bag = frame(stream.lines().nth(4).unwrap());
+    assert_eq!(bag[0], 0);
+    assert_eq!(bag[1][0]["slots"][1]["id"], 1);
+    assert_eq!(
+        stream.lines().rev().nth(1).unwrap(),
+        serde_json::to_string(&("players", players)).unwrap()
+    );
+    // Edit just the projected food and recompute the outer digest.
+    let edited = stream.replacen(",402,403]", ",401,403]", 1);
+    assert_ne!(stream, edited);
+    assert_eq!(
+        inspect_rehashed(&moved, digest, edited.as_bytes()),
+        "inventory checkpoint replay mismatch"
+    );
+}
+
 #[test]
 fn offline_moves_keep_the_linked_bag_and_its_contents_across_two_reopens() {
     let temp = TempDir::new().unwrap();
     let dir = temp.path();
-    let success = |result: std::process::Output| {
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
-        serde_json::from_slice::<Value>(&result.stdout).unwrap()
-    };
     let original = {
         let inputs = TempDir::new_in(dir).unwrap();
         let (_, receipt, _) = preserved_replay(inputs.path());

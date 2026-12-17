@@ -687,16 +687,35 @@ struct RowDto {
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RecordDto {
+struct RecordDto<const BORROW: bool> {
     account: u64,
     slot: i32,
     id: u64,
     revision: u64,
+    #[serde(deserialize_with = "read_location::<_, BORROW>")]
     location_cm: [f64; 3],
     vitals: [i32; 10],
     #[serde(deserialize_with = "crate::json::object")]
     growth_row: RowDto,
 }
+
+// Parse only player coordinates with Rust's round-trip decimal reader.
+// Changing serde_json's float mode globally could change existing catalog
+// identities and invalidate inventory receipts.
+fn read_location<'de, D: Deserializer<'de>, const BORROW: bool>(
+    d: D,
+) -> Result<[f64; 3], D::Error> {
+    if !BORROW {
+        return <[f64; 3]>::deserialize(d);
+    }
+    let tokens = <[&serde_json::value::RawValue; 3]>::deserialize(d)?;
+    let mut location = [0.0; 3];
+    for (value, token) in location.iter_mut().zip(tokens) {
+        *value = token.get().parse().map_err(serde::de::Error::custom)?;
+    }
+    Ok(location)
+}
+
 #[derive(Serialize)]
 struct SnapshotOut<'a> {
     context: ContextDto,
@@ -721,13 +740,13 @@ struct RowOut<'a> {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct SnapshotDto {
+struct SnapshotDto<const BORROW: bool> {
     #[serde(deserialize_with = "crate::json::object")]
     context: ContextDto,
     #[serde(deserialize_with = "crate::json::optional_object")]
     written_under: Option<ReleaseDto>,
     high_water: u64,
-    #[serde(deserialize_with = "bounded_records")]
+    #[serde(deserialize_with = "bounded_records::<_, BORROW>")]
     records: StoredRecords,
 }
 /// Records whose growth index refers to `growth_rows`, the distinct stored
@@ -736,9 +755,11 @@ struct StoredRecords {
     records: Vec<PlayerRecord>,
     growth_rows: Vec<String>,
 }
-fn bounded_records<'de, D: Deserializer<'de>>(d: D) -> Result<StoredRecords, D::Error> {
-    struct V;
-    impl<'de> serde::de::Visitor<'de> for V {
+fn bounded_records<'de, D: Deserializer<'de>, const BORROW: bool>(
+    d: D,
+) -> Result<StoredRecords, D::Error> {
+    struct V<const BORROW: bool>;
+    impl<'de, const BORROW: bool> serde::de::Visitor<'de> for V<BORROW> {
         type Value = StoredRecords;
         fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             f.write_str("bounded private player records")
@@ -751,7 +772,9 @@ fn bounded_records<'de, D: Deserializer<'de>>(d: D) -> Result<StoredRecords, D::
                 records: Vec::new(),
                 growth_rows: Vec::new(),
             };
-            while let Some(value) = seq.next_element::<crate::json::JsonObject<RecordDto>>()? {
+            while let Some(value) =
+                seq.next_element::<crate::json::JsonObject<RecordDto<BORROW>>>()?
+            {
                 if out.records.len() >= MAX_PLAYERS {
                     return Err(serde::de::Error::custom("player record limit"));
                 }
@@ -801,7 +824,7 @@ fn bounded_records<'de, D: Deserializer<'de>>(d: D) -> Result<StoredRecords, D::
             Ok(out)
         }
     }
-    d.deserialize_seq(V)
+    d.deserialize_seq(V::<BORROW>)
 }
 impl Serialize for PlayerSnapshot {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
@@ -868,7 +891,19 @@ impl Serialize for PlayerSnapshot {
 }
 impl<'de> Deserialize<'de> for PlayerSnapshot {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let dto = crate::json::JsonObject::<SnapshotDto>::deserialize(d)
+        // Already parsed values and other Serde inputs have no decimal tokens.
+        Self::decode::<_, false>(d)
+    }
+}
+impl PlayerSnapshot {
+    /// File readers have the original JSON bytes. Borrow coordinate tokens
+    /// so even an oversized malformed value needs no second copy.
+    pub(crate) fn from_json_bytes<'de, D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Self::decode::<_, true>(d)
+    }
+
+    fn decode<'de, D: Deserializer<'de>, const BORROW: bool>(d: D) -> Result<Self, D::Error> {
+        let dto = crate::json::JsonObject::<SnapshotDto<BORROW>>::deserialize(d)
             .map_err(|_| serde::de::Error::custom("invalid private player checkpoint"))?
             .0;
         let c = dto.context;

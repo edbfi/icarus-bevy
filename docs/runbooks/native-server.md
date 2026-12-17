@@ -420,11 +420,12 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
 
   To check native placement for all retained character and container
   inventories, add `--inventory-replay FILE` to that snapshot dry run.
-  Supply a regular JSON file up to 4 MiB. Its required fields are
+  Supply a regular JSON file up to 4 MiB. Both replay formats require
+  these fields.
 
   | Field | Value |
   | --- | --- |
-  | `format` | `1` |
+  | `format` | `1` for inventories alone or `2` to include assigned players |
   | `player_recipe` | An authored player inventory recipe, format 1 or 2 |
   | `native_world` | An authored native world catalog. Its identity must agree with `--native-world-catalog` if supplied. |
   | `container_contracts` | Format 1 inventory contracts compiled against that world |
@@ -432,6 +433,27 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   | `character_inventories` | Up to 8 pairs of saved numeric ID and native inventory key, e.g. `[[2,"bag"]]` |
   | `container_inventories` | Up to 256 objects with `name`, `expected_row`, `slots`, `native_class` and `inventory` |
   | `character_items`, `container_items` | Each array holds up to 1,024 objects with `name`, `expected_row`, `item` and `quantity` (`singleton` or `itemable_stack`) |
+
+  Replay format 2 also requires a private `players` object. Omit it
+  entirely in format 1. Keep the replay file at mode 0600 in a private
+  directory. It contains account identifiers and locations. Use only
+  assignments and baselines you have independently established.
+
+  | Field in `players` | Value |
+  | --- | --- |
+  | `source_sha256` | The 64 lowercase hex digits of the SHA-256 of the current snapshot's encoded preserved sidecar. Hash the whole sidecar, including its framing. |
+  | `recorder_indices` | Original zero-based recorder indices for every retained character in source order. Leave gaps for other and dropped recorders. |
+  | `baselines` | A fresh native `PlayerSnapshot` in its private JSON representation, with `context`, release provenance in `written_under`, `high_water` equal to the character count and one entry per character in `records`. |
+
+  Use IDs 1 through the character count and revision 1. ID 1 selects
+  the first recorder in the list, even if its account sorts last. Give
+  each record a distinct `account` and `slot` pair with the saved slot.
+  Supply `location_cm`, `vitals` and `growth_row` using the native player
+  serializer. The limits are 4,096 records and 64 per account. The caller
+  remains responsible for the context, placement and account authority.
+  Replay applies saved vital levels to these baselines and checks each
+  player against the corresponding bag (F-1497, F-1499). A mismatch
+  refuses the batch. The receipt adds only the `assigned_players` count.
 
   By default, replay refuses unresolved item associations. For offline
   inspection, set the optional `preserve_unresolved_character_associations`
@@ -547,7 +569,14 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   Moving a linked stack keeps its container reference. Moving a stack in
   that container leaves the character's inventory alone.
 
-  Format 1 remains the initial placement. Format 2 adds an ordered final
+  With assigned players, the projection contains a `["players", snapshot]`
+  frame after the next stack ID and before any moves. The Rust function
+  `import_plan::open_inventory_players` checks the entire checkpoint
+  against the retained digest before returning the reconstructed snapshot.
+  It refuses inventory-only checkpoints. This does not start a session.
+
+  The checkpoint format is independent of the replay file format.
+  Checkpoint format 1 holds the initial placement. Format 2 adds an ordered final
   frame of up to 256 moves within the same 16 MiB limit. Its receipt
   binds both the moves and the resulting placements. Inspection rebuilds
   initial placement and applies every move again without the parent

@@ -600,6 +600,10 @@ impl PreparedPlayerCheckpoints<'_> {
     pub fn snapshot(&self) -> &PlayerSnapshot {
         &self.snapshot
     }
+
+    pub(crate) fn into_snapshot(self) -> PlayerSnapshot {
+        self.snapshot
+    }
 }
 
 /// Private player state bound to the exact preserved source. Indices are
