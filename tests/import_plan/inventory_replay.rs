@@ -180,13 +180,18 @@ fn replay_after_source_removal_keeps_the_whole_plan_and_checks_the_receipt() {
     assert!(!dir.join("out").exists());
 }
 
-fn inspect_rehashed(dir: &Path, digest: Sha256, slots: &[u8]) -> String {
+fn rehash(dir: &Path, digest: Sha256, slots: &[u8]) -> String {
     let manifest = dir.join("manifest.json");
     fs::write(dir.join("snapshot-inventories.jsonl"), slots).unwrap();
     let forged = icarus_bevy::steam_fetch::hex(&digest.chain_update(slots).finalize());
     let mut meta: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
     meta["sha256"] = json!(forged);
     fs::write(&manifest, serde_json::to_vec(&meta).unwrap()).unwrap();
+    forged
+}
+
+fn inspect_rehashed(dir: &Path, digest: Sha256, slots: &[u8]) -> String {
+    let forged = rehash(dir, digest, slots);
     icarus_bevy::import_plan::inspect_inventory_checkpoint(dir, &forged)
         .err()
         .unwrap()
@@ -197,7 +202,12 @@ fn inspect_rehashed(dir: &Path, digest: Sha256, slots: &[u8]) -> String {
 fn offline_checkpoint_replays_without_external_inputs_and_refuses_a_rehashed_edit() {
     use std::os::unix::fs::{PermissionsExt, symlink};
 
-    use icarus_bevy::{import_plan::inspect_inventory_checkpoint, persistence::SnapshotStore};
+    use icarus_bevy::{
+        import_plan::{
+            inspect_inventory_checkpoint, open_inventory_players, with_assigned_inventories,
+        },
+        persistence::SnapshotStore,
+    };
     let temp = TempDir::new().unwrap();
     let dir = temp.path().join("offline");
     let (receipt, digest) = {
@@ -258,7 +268,11 @@ fn offline_checkpoint_replays_without_external_inputs_and_refuses_a_rehashed_edi
     assert!(inspect(receipt.sha256()).is_err());
     fs::rename(&alias, &lock).unwrap();
     let reopened = inspect(receipt.sha256()).unwrap();
-    assert!(icarus_bevy::import_plan::open_inventory_players(&dir, receipt.sha256()).is_err());
+    assert!(open_inventory_players(&dir, receipt.sha256()).is_err());
+    assert!(
+        with_assigned_inventories::<()>(&dir, receipt.sha256(), |_, _| panic!("unassigned"))
+            .is_err()
+    );
     assert_eq!(
         serde_json::to_value(reopened).unwrap(),
         serde_json::to_value(&receipt).unwrap()
@@ -604,7 +618,10 @@ fn replay_requires_complete_fresh_assignments_for_the_exact_section() {
 #[test]
 fn moved_bag_and_projected_vitals_reopen_together_without_the_parent() {
     use icarus_bevy::{
-        import_plan::open_inventory_players, native_players::PlayerKey, persistence::SnapshotStore,
+        import_plan::{open_inventory_players, with_assigned_inventories},
+        native_player_inventory::PlayerInventoryOwnerV1,
+        native_players::PlayerKey,
+        persistence::SnapshotStore,
     };
 
     let temp = TempDir::new().unwrap();
@@ -657,26 +674,38 @@ fn moved_bag_and_projected_vitals_reopen_together_without_the_parent() {
     let published = success(server(root, &publish));
     assert_eq!(published["assigned_players"], 2);
     assert_eq!(published, serde_json::to_value(&receipt).unwrap());
-    let step = ["0", "1", "2", "1"];
-    let run = |args: &[&str]| move_stack(root, "initial", receipt.sha256(), step, args);
-    let preview = success(run(&["--dry-run"]));
-    let expected = preview["sha256"].as_str().unwrap();
-    assert_eq!(
-        success(run(&[
-            "--destination",
-            "../moved",
-            "--expect-result-sha256",
-            expected
-        ])),
+    let advance = |parent, digest, step, destination| {
+        let run = |args: &[&str]| move_stack(root, parent, digest, step, args);
+        let preview = success(run(&["--dry-run"]));
+        let expected = preview["sha256"].as_str().unwrap();
+        assert_eq!(
+            success(run(&[
+                "--destination",
+                destination,
+                "--expect-result-sha256",
+                expected
+            ])),
+            preview
+        );
         preview
+    };
+    let bag = advance("initial", receipt.sha256(), ["0", "1", "2", "1"], "bag");
+    let preview = advance(
+        "bag",
+        bag["sha256"].as_str().unwrap(),
+        ["1", "3", "2", "1"],
+        "../moved",
     );
+    let expected = preview["sha256"].as_str().unwrap();
     drop(inputs);
 
     let moved = dir.join("moved");
     assert!(open_inventory_players(&moved, receipt.sha256()).is_err());
     let players = open_inventory_players(&moved, expected).unwrap();
-    let first = players.projection(PlayerKey::new(22, 3).unwrap()).unwrap();
-    let second = players.projection(PlayerKey::new(11, 3).unwrap()).unwrap();
+    let first_key = PlayerKey::new(22, 3).unwrap();
+    let second_key = PlayerKey::new(11, 3).unwrap();
+    let first = players.projection(first_key).unwrap();
+    let second = players.projection(second_key).unwrap();
     assert_eq!((first.player_id, second.player_id), (1, 2));
     let (_, mut baseline) = character_checkpoint();
     baseline.location_cm[0] = ASSIGNED_X;
@@ -688,10 +717,44 @@ fn moved_bag_and_projected_vitals_reopen_together_without_the_parent() {
     baseline.vitals.food = 402;
     assert_eq!(first.checkpoint, baseline);
 
+    let declined = with_assigned_inventories::<()>(&moved, expected, |receipt, view| {
+        assert_eq!(receipt.sha256(), expected);
+        assert_eq!(view.players().projection(first_key), Some(first));
+        let owner = |player_id| PlayerInventoryOwnerV1 {
+            player_id,
+            incarnation: 1,
+        };
+        let bags = view.bags();
+        assert!(bags.bag(second_key, owner(first.player_id)).is_none());
+        let other = bags.bag(second_key, owner(second.player_id)).unwrap();
+        let bag = bags.bag(first_key, owner(first.player_id)).unwrap();
+        assert_eq!((bag.recorder_index, other.recorder_index), (0, 2));
+        assert_eq!(bag.initial_totals.items[0].count, 4);
+        let stack = bag.inventories[0].slots[1].as_ref().unwrap();
+        assert_eq!((stack.id.get(), stack.count), (1, 4));
+        let saved = view.saved_item(stack.id).unwrap();
+        assert_eq!(saved.location, 2);
+        assert_eq!(saved.dynamic, [(7, 4), (13, 9)]);
+        let shelf = view.linked_container(stack.id).unwrap();
+        assert_eq!(shelf.saved.index, 9);
+        let all = view.containers().containers();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[1].saved.index, 0); // Unlinked, still in saved order.
+        let inside = shelf.inventory.slots[1].as_ref().unwrap();
+        assert_eq!((inside.id.get(), inside.count), (3, 8));
+        let saved = view.saved_item(inside.id).unwrap();
+        assert_eq!(saved.location, 2);
+        assert_eq!(saved.dynamic, [(7, 8)]);
+        assert!(
+            view.linked_container(other.inventories[0].slots[1].as_ref().unwrap().id)
+                .is_none()
+        );
+        anyhow::bail!("consumer declined")
+    })
+    .unwrap_err();
+    assert_eq!(declined.to_string(), "consumer declined");
     let stream = fs::read_to_string(moved.join("snapshot-inventories.jsonl")).unwrap();
-    let frame = |line: &str| serde_json::from_str::<Value>(line).unwrap();
-    let bag = frame(stream.lines().nth(4).unwrap());
-    assert_eq!(bag[0], 0);
+    let bag: Value = serde_json::from_str(stream.lines().nth(4).unwrap()).unwrap();
     assert_eq!(bag[1][0]["slots"][1]["id"], 1);
     assert_eq!(
         stream.lines().rev().nth(1).unwrap(),
@@ -700,8 +763,11 @@ fn moved_bag_and_projected_vitals_reopen_together_without_the_parent() {
     // Edit just the projected food and recompute the outer digest.
     let edited = stream.replacen(",402,403]", ",401,403]", 1);
     assert_ne!(stream, edited);
+    let forged = rehash(&moved, digest, edited.as_bytes());
     assert_eq!(
-        inspect_rehashed(&moved, digest, edited.as_bytes()),
+        with_assigned_inventories::<()>(&moved, &forged, |_, _| panic!("unverified projection"))
+            .unwrap_err()
+            .to_string(),
         "inventory checkpoint replay mismatch"
     );
 }

@@ -575,6 +575,17 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   against the retained digest before returning the reconstructed snapshot.
   It refuses inventory-only checkpoints. This does not start a session.
 
+  To read the players and their bags together, call
+  `import_plan::with_assigned_inventories` with the directory, retained
+  digest and a callback. Only a verified checkpoint with assignments
+  reaches the callback. Use `view.bags().bag(key, owner)` for the final
+  slots and initial totals. Pass a character stack ID from those slots to
+  `view.linked_container(id)` for the container's final slots. Use
+  `view.containers()` to include unlinked containers. For either kind of
+  stack, `view.saved_item(id)` returns the original item. Its saved location
+  can differ from its current slot. Stack IDs are local to this replay.
+  Keep the view private and check the receipt for unresolved associations.
+
   The checkpoint format is independent of the replay file format.
   Checkpoint format 1 holds the initial placement. Format 2 adds an ordered final
   frame of up to 256 moves within the same 16 MiB limit. Its receipt

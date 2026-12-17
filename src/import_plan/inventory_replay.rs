@@ -6,7 +6,9 @@ use std::io::Write;
 mod checkpoint;
 mod players;
 pub(crate) use checkpoint::move_inventory_stack;
-pub use checkpoint::{inspect_inventory_checkpoint, open_inventory_players};
+pub use checkpoint::{
+    inspect_inventory_checkpoint, open_inventory_players, with_assigned_inventories,
+};
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -18,7 +20,7 @@ use super::{
     RecorderRowScope,
 };
 use crate::{
-    experimental::tagged::is_name,
+    experimental::{prospect_info::SavedItem, tagged::is_name},
     import_candidate::DecodedImportCandidate,
     json::JsonObject,
     native_inventory::{
@@ -28,8 +30,8 @@ use crate::{
     },
     native_inventory_restore::sequence,
     native_player_inventory::{
-        CharacterInventoryBindings, CharacterInventoryTypes, CompiledPlayerInventoryRecipe,
-        PreparedCatalogLinkedCharacterStacks, SavedQuantity,
+        AssignedPlayerBags, CharacterInventoryBindings, CharacterInventoryTypes,
+        CompiledPlayerInventoryRecipe, PreparedCatalogLinkedCharacterStacks, SavedQuantity,
     },
     native_players::PlayerSnapshot,
     native_world::{CompiledNativeCatalog, NativeCatalogDefinition},
@@ -252,9 +254,53 @@ pub(super) fn inventory_ids(rows: &[String]) -> Result<[u8; 32]> {
     Ok(hash.digest.finalize().into())
 }
 
-struct Replayed {
-    receipt: InventoryReplayReceipt,
-    players: Option<PlayerSnapshot>,
+/// One verified offline projection. Stack IDs belong to this replay only.
+/// The original item data and links stay attached to the IDs after moves.
+/// No account authority or live inventory is inferred.
+pub struct AssignedInventories<'a> {
+    players: PlayerSnapshot,
+    bags: AssignedPlayerBags<'a>,
+    linked: &'a PreparedCatalogLinkedCharacterStacks<'a>,
+    containers: &'a PreparedContainerStacks<'a>,
+}
+
+impl AssignedInventories<'_> {
+    pub fn players(&self) -> &PlayerSnapshot {
+        &self.players
+    }
+
+    pub fn bags(&self) -> &AssignedPlayerBags<'_> {
+        &self.bags
+    }
+
+    pub fn containers(&self) -> &PreparedContainerStacks<'_> {
+        self.containers
+    }
+
+    /// Character and container stacks have disjoint IDs in this replay.
+    /// The saved location stays at the original slot, even after a move.
+    /// Check the receipt for unresolved character associations before
+    /// interpreting item properties. Their values remain opaque (F-1498).
+    pub fn saved_item(&self, id: StackId) -> Option<&SavedItem> {
+        self.linked
+            .characters()
+            .stacks()
+            .saved_item(id)
+            .or_else(|| self.containers.saved_item(id).map(|item| &item.saved))
+    }
+
+    /// Resolve a character stack's original link to its container's final
+    /// slots. Explicit links require a single manager and use saved order.
+    pub fn linked_container(&self, id: StackId) -> Option<&super::PreparedContainerSlots<'_>> {
+        let CharacterContainerTarget::Linked {
+            container_ordinal, ..
+        } = self.linked.container_link(id)?.target
+        else {
+            return None;
+        };
+        let entry = self.containers.containers().get(container_ordinal)?;
+        std::ptr::eq(entry.saved, self.linked.container(id)?).then_some(entry)
+    }
 }
 
 impl DecodedImportCandidate {
@@ -265,16 +311,17 @@ impl DecodedImportCandidate {
         catalog: &ContentCatalog,
         bytes: &[u8],
     ) -> Result<InventoryReplayReceipt> {
-        Ok(self.write_replay(catalog, bytes, &[], None)?.receipt)
+        self.write_replay(catalog, bytes, &[], None, |receipt, _| Ok(receipt))
     }
 
-    fn write_replay(
+    fn write_replay<T>(
         &self,
         catalog: &ContentCatalog,
         bytes: &[u8],
         moves: &[InventoryMove],
         output: Option<&mut Vec<u8>>,
-    ) -> Result<Replayed> {
+        finish: impl FnOnce(InventoryReplayReceipt, Option<AssignedInventories<'_>>) -> Result<T>,
+    ) -> Result<T> {
         ensure!(
             bytes.len() as u64 <= MAX_INVENTORY_REPLAY_BYTES,
             "inventory replay size"
@@ -400,13 +447,20 @@ impl DecodedImportCandidate {
                 stacks.move_stack(&contracts, step)?;
             }
         }
-        let snapshot = spec
+        let mut assignments = Vec::new();
+        let assigned = spec
             .players
-            .map(|batch| batch.project(&players, linked.characters().stacks().bags()))
+            .map(|batch| {
+                batch.project(
+                    &players,
+                    linked.characters().stacks().bags(),
+                    &mut assignments,
+                )
+            })
             .transpose()?;
         // A combined preview must fit the same stream as a published copy.
         // Keep the original read-only replay range for inventory-only callers.
-        let remaining = if output.is_some() || !moves.is_empty() || snapshot.is_some() {
+        let remaining = if output.is_some() || !moves.is_empty() || assigned.is_some() {
             MAX_INVENTORY_STATE_BYTES
         } else {
             usize::MAX
@@ -421,14 +475,19 @@ impl DecodedImportCandidate {
             players.dropped_characters(),
             &linked,
             &stacks,
-            snapshot.as_ref(),
+            assigned.as_ref().map(|(snapshot, _)| snapshot),
             moves,
         )?;
         receipt.unresolved_character_associations = unresolved;
-        Ok(Replayed {
+        finish(
             receipt,
-            players: snapshot,
-        })
+            assigned.map(|(players, bags)| AssignedInventories {
+                players,
+                bags,
+                linked: &linked,
+                containers: &stacks,
+            }),
+        )
     }
 
     fn replay_digest(&self, bytes: &[u8], edited: bool) -> Sha256 {

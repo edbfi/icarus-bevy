@@ -588,12 +588,12 @@ pub struct PreparedPlayerCheckpoints<'a> {
     snapshot: PlayerSnapshot,
 }
 
-impl PreparedPlayerCheckpoints<'_> {
+impl<'a> PreparedPlayerCheckpoints<'a> {
     pub fn source(&self) -> &PreservedSection {
         self.source
     }
 
-    pub fn assignments(&self) -> &[PlayerAssignment] {
+    pub fn assignments(&self) -> &'a [PlayerAssignment] {
         self.assignments
     }
 
