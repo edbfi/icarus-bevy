@@ -10016,7 +10016,10 @@ fn installed_row_catalog_without_pak_opens_the_same_fresh_pawn() {
 
     let config = pinned_server_config(directory.path(), &release);
     let common = format!(
-        "{}authored_gameplay = {}\nspawn = {{ points = [{{ x = 1000, y = -2000.5, z = 30000 }}] }}\n",
+        "{}authored_gameplay = {}\n\
+         max_players = 1\n\
+         controller_startup = ['restart-pawn']\n\
+         spawn = {{ points = [{{ x = 1000, y = -2000.5, z = 30000 }}] }}\n",
         fs::read_to_string(&config).unwrap(),
         toml::Value::String(directory.path().join("gameplay.json").display().to_string())
     );
@@ -10029,8 +10032,13 @@ fn installed_row_catalog_without_pak_opens_the_same_fresh_pawn() {
         assert!(address.ip().is_loopback());
         assert_eq!(listening["release_build_id"], profile.pin.build_id);
         assert_eq!(listening["spawn_points"], 1);
-        let (mut client, replies) = join_pinned_open(address, profile.pin.network_checksum, 32);
-        exchange_profiles(&mut client, profile.engine_network_version, 9, 3);
+        let (mut client, mut opens) = join_pinned_open(address, profile.pin.network_checksum, 32);
+        opens.extend(exchange_profiles(
+            &mut client,
+            profile.engine_network_version,
+            9,
+            3,
+        ));
         // Observe the only player's record before sending its packet ACK.
         let before = server.wait_for("own record sent", |event| {
             event["event"] == "status"
@@ -10041,12 +10049,28 @@ fn installed_row_catalog_without_pak_opens_the_same_fresh_pawn() {
             before["sessions"]["connected_player_record_creations_acked"],
             0
         );
-        client.collect(Duration::from_millis(250), 32).unwrap();
+        assert_eq!(before["sessions"]["frozen_movement_releases_scheduled"], 0);
+        opens.extend(replies(
+            client.collect(Duration::from_millis(250), 32).unwrap(),
+        ));
+        assert!(frozen_movement_updates(&profile, &opens).is_empty());
         client.keepalive().unwrap();
-        let after = server.wait_for("own record acknowledged", |event| {
-            event["event"] == "status"
-                && event["sessions"]["connected_player_record_creations_acked"] == 1
+        let released = server.wait_for("movement release sent", |event| {
+            event["event"] == "status" && event["sessions"]["frozen_movement_releases_sent"] == 1
         });
+        assert_eq!(
+            released["sessions"]["connected_player_record_creations_acked"],
+            1
+        );
+        assert_eq!(released["sessions"]["frozen_movement_releases_acked"], 0);
+        let updates = replies(client.collect(Duration::from_millis(250), 32).unwrap());
+        assert_eq!(frozen_movement_updates(&profile, &updates), [false]);
+        client.keepalive().unwrap();
+        let after = server.wait_for("movement release acknowledged", |event| {
+            event["event"] == "status" && event["sessions"]["frozen_movement_releases_acked"] == 1
+        });
+        assert_eq!(after["readiness"]["controller_startup_actions_settled"], 1);
+        assert_eq!(after["readiness"]["frozen_movement_release"]["settled"], 1);
         assert_eq!(after["sessions"]["active_peers"], 1);
         assert_eq!(after["sessions"]["peers_created"], 1);
         assert_eq!(after["sessions"]["peers_replaced"], 0);
@@ -10055,8 +10079,9 @@ fn installed_row_catalog_without_pak_opens_the_same_fresh_pawn() {
         let stopped = server.event("stopped");
         assert_eq!(stopped["sessions"]["pawn_opens_sent"], 1);
         assert_eq!(stopped["sessions"]["open_errors"], 0);
+        assert_eq!(stopped["sessions"]["frozen_movement_release_errors"], 0);
         assert!(server.wait_exit().success());
-        (fresh_join_pawn_body(&replies).payload, listening)
+        (fresh_join_pawn_body(&opens).payload, listening)
     };
     let (from_pak, listening) = run(&directory.path().join("explicit-state"));
     assert_eq!(listening["data_pak"], published_pak.to_str().unwrap());
