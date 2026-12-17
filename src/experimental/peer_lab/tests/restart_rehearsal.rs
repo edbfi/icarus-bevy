@@ -345,6 +345,7 @@ struct Stopped {
     players: crate::native_players::PlayerSnapshot,
 }
 
+#[derive(Clone, Copy)]
 enum SnapshotMode {
     Durable,
     InMemory,
@@ -379,13 +380,7 @@ struct Server {
 impl Server {
     /// `run`'s startup, from configuration to the listening app.
     fn start(config: &Path) -> Self {
-        Self::try_start_config(
-            &Self::resolve_config(config),
-            None,
-            SnapshotMode::Durable,
-            None,
-        )
-        .unwrap()
+        Self::start_config(Self::resolve_config(config), None, SnapshotMode::Durable)
     }
 
     fn resolve_config(config: &Path) -> ServerConfig {
@@ -397,14 +392,18 @@ impl Server {
         .unwrap()
     }
 
-    fn start_entry_close(mut config: ServerConfig, checkpoint_health: Option<i32>) -> Self {
+    fn start_config(
+        mut config: ServerConfig,
+        checkpoint_health: Option<i32>,
+        snapshot_mode: SnapshotMode,
+    ) -> Self {
         let mut bind_retries = 2;
         let mut reserved_port = None;
         loop {
             match Self::try_start_config(
                 &config,
                 checkpoint_health,
-                SnapshotMode::InMemory,
+                snapshot_mode,
                 reserved_port.take(),
             ) {
                 Ok(server) => return server,
@@ -435,8 +434,8 @@ impl Server {
         }
     }
 
-    /// Propagate only the authenticated bind error so entry-close startup can
-    /// retry a port collision after the failed setup has been dropped.
+    /// Propagate only the authenticated bind error. A retry starts after
+    /// this attempt drops the app and any store lock, before a writer starts.
     fn try_start_config(
         config: &ServerConfig,
         checkpoint_health: Option<i32>,
@@ -2025,7 +2024,11 @@ fn rehearsal_legacy_and_early_checkpoint_entry_through_own_record_ack() {
             config.network.player_persistence = None;
             config.network.checkpoint_pawn_before_identity = false;
         }
-        let mut server = Server::start_entry_close(config, checkpoints.then_some(STAGED_HEALTH));
+        let mut server = Server::start_config(
+            config,
+            checkpoints.then_some(STAGED_HEALTH),
+            SnapshotMode::InMemory,
+        );
         assert!(server.lab().has_player_history_open());
         let mut client = StockClient::connect(&mut server, &inputs, ACCOUNT, true);
         client.hold_pawn_updates = true;
@@ -2146,7 +2149,7 @@ fn rehearsal_fresh_checkpoint_consumption_through_own_record_ack() {
 
     let key = PlayerKey::new(ACCOUNT, SLOT).unwrap();
     for debit in [false, true] {
-        let mut server = Server::start_entry_close(config.clone(), None);
+        let mut server = Server::start_config(config.clone(), None, SnapshotMode::InMemory);
         assert!(server.registry().snapshot().is_empty());
         let fresh = server.initial_vitals.unwrap();
         server
@@ -2270,7 +2273,7 @@ fn check_orderly_close(inventory_transfers: Option<bool>) {
     config.network.player_inventory_transfers = inventory_transfers.unwrap_or(false);
     config.network.pause_when_empty = true;
     config.autosave_seconds = 3600;
-    let start = || Server::try_start_config(&config, None, SnapshotMode::Durable, None).unwrap();
+    let start = || Server::start_config(config.clone(), None, SnapshotMode::Durable);
     let mut server = start();
     let mut client = enter(&mut server, &inputs, limit);
     let last_periodic = Instant::now();
@@ -2802,7 +2805,7 @@ fn check_current_release_bag_rejoin(catalog_only: bool) {
         assert!(official.join(network::OFFICIAL_ROW_CATALOG).is_file());
 
         config.network.installed_row_catalog = true;
-        Server::try_start_config(&config, None, SnapshotMode::Durable, None).unwrap()
+        Server::start_config(config, None, SnapshotMode::Durable)
     } else {
         Server::start(&inputs.config)
     };
@@ -3170,7 +3173,7 @@ fn rehearsal_existing_bag_and_location_commit_in_the_same_leave_generation() {
     let mut config = Server::resolve_config(&inputs.config);
     // Keep this rehearsal's leave save independent of the periodic writer.
     config.autosave_seconds = 60;
-    let start = || Server::try_start_config(&config, None, SnapshotMode::Durable, None).unwrap();
+    let start = || Server::start_config(config.clone(), None, SnapshotMode::Durable);
     let key = PlayerKey::new(ACCOUNT, SLOT).unwrap();
 
     // Seed a preexisting schema-15 store through native issuance and save.
