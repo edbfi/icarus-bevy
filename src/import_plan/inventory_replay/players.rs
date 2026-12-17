@@ -20,6 +20,9 @@ pub(super) struct Batch {
     recorder_indices: Vec<usize>,
     #[serde(deserialize_with = "PlayerSnapshot::from_json_bytes")]
     baselines: PlayerSnapshot,
+    /// The caller has established the same XYZ axes, centimetres and origin.
+    #[serde(default)]
+    use_saved_locations_cm: bool,
 }
 
 fn source_digest<'de, D: Deserializer<'de>>(d: D) -> Result<[u8; 32], D::Error> {
@@ -62,6 +65,17 @@ impl Batch {
                 key: record.key,
                 baseline: record.checkpoint,
             });
+        }
+        if self.use_saved_locations_cm {
+            // Staging guarantees unique scalar fields. Override only private
+            // copies before the usual ordinal, slot and checkpoint validation.
+            for (assignment, (index, saved)) in assignments.iter_mut().zip(players.characters()) {
+                assignment.baseline.location_cm = saved
+                    .state
+                    .location
+                    .with_context(|| format!("missing character location at recorder {index}"))?
+                    .map(f64::from);
+            }
         }
         players.prepare_player_checkpoints(
             self.source_sha256,

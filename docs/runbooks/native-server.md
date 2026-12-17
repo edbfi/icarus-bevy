@@ -450,6 +450,7 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   | `source_sha256` | The 64 lowercase hex digits of the SHA-256 of the current snapshot's encoded preserved sidecar. Hash the whole sidecar, including its framing. |
   | `recorder_indices` | Original zero-based recorder indices for every retained character in source order. Leave gaps for other and dropped recorders. |
   | `baselines` | A fresh native `PlayerSnapshot` in its private JSON representation, with `context`, release provenance in `written_under`, `high_water` equal to the character count and one entry per character in `records`. |
+  | `use_saved_locations_cm` | Optional boolean. Omit it or set it to `false` to keep baseline positions. |
 
   Use IDs 1 through the character count and revision 1. ID 1 selects
   the first recorder in the list, even if its account sorts last. Give
@@ -460,6 +461,17 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   Replay applies saved vital levels to these baselines and checks each
   player against the corresponding bag (F-1497, F-1499). A mismatch
   refuses the batch. The receipt adds only the `assigned_players` count.
+
+  Set `use_saved_locations_cm` to `true` only after verifying that the
+  saved and native maps share the same XYZ axes, centimetres and origin.
+  Supply valid baselines as usual. Replay replaces each position with
+  the saved vector without rounding, transforming or adding a spawn
+  offset. Each retained character must have exactly one position at
+  array index zero. A missing, repeated or malformed vector, a nonfinite
+  component or a magnitude above 1,048,576 cm on any axis refuses the
+  entire batch. This does not check terrain or clearance. Preview again
+  after editing the replay file. Even an explicit `false` changes the
+  file digest compared with omitting the field.
 
   By default, replay refuses unresolved item associations. For offline
   inspection, set the optional `preserve_unresolved_character_associations`
