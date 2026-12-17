@@ -341,7 +341,12 @@ fn empty_character_bags_still_require_a_consistent_item_table() {
 
 #[test]
 fn character_stacks_keep_each_original_item_across_reopen() {
-    use icarus_bevy::native_inventory::StackId;
+    use icarus_bevy::{
+        import_candidate::PlayerAssignment,
+        native_inventory::{PlayerInventoryOwnerV1, StackId},
+        native_player_runtime::PlayerRegistry,
+        native_players::PlayerKey,
+    };
     let recipe = recipe();
     let bindings = CharacterInventoryBindings {
         types: item_types(),
@@ -380,8 +385,27 @@ fn character_stacks_keep_each_original_item_across_reopen() {
             character(&[slot(0, "Token", &[(8, 77)])]),
         ],
     );
+    let (context, baseline) = character_checkpoint();
+    let release = row_profile().pin;
+    // Recorder 1 was dropped. All three survivors share a saved identity.
+    let assignments =
+        [(0, 33), (2, 11), (3, 22)].map(|(recorder_index, account)| PlayerAssignment {
+            recorder_index,
+            key: PlayerKey::new(account, 3).unwrap(),
+            baseline,
+        });
     let candidate = DecodedImportCandidate::decode(&bytes[..]).unwrap();
     let section = reopen_store(&bytes);
+    let separate = DecodedImportCandidate::decode(&bytes[..]).unwrap();
+    let other = separate.prepare_players().unwrap();
+    let unrelated = other
+        .prepare_player_checkpoints(
+            other.source().encoded_sha256(),
+            &context,
+            &release,
+            &assignments,
+        )
+        .unwrap();
     for players in [
         candidate.prepare_players().unwrap(),
         PreparedPlayerRecords::from_preserved(&section).unwrap(),
@@ -394,8 +418,36 @@ fn character_stacks_keep_each_original_item_across_reopen() {
         let batch = recipe
             .prepare_character_stacks(&players, &bindings)
             .unwrap();
-        let bags = batch.bags().characters();
-        assert_eq!(bags[2].recorder_index, 3);
+        assert!(batch.bags().assign_to(&unrelated).is_err());
+        let prepared = players
+            .prepare_player_checkpoints(
+                players.source().encoded_sha256(),
+                &context,
+                &release,
+                &assignments,
+            )
+            .unwrap();
+        let assigned = batch.bags().assign_to(&prepared).unwrap();
+        let mut registry = PlayerRegistry::new(prepared.snapshot().clone(), &context, 3).unwrap();
+        let owner = |player_id, incarnation| PlayerInventoryOwnerV1 {
+            player_id,
+            incarnation,
+        };
+        for id in [0, u64::MAX] {
+            assert!(assigned.bag(assignments[0].key, owner(id, 1)).is_none());
+        }
+        // Reserve in neither source nor key order and use the returned IDs.
+        let [last, first, empty] = [(1, 2), (2, 0), (3, 1)].map(|(epoch, index)| {
+            let key = assignments[index].key;
+            let id = registry.reserve(key, epoch, baseline).unwrap().player_id;
+            let other_key = assignments[(index + 1) % 3].key;
+            assert!(assigned.bag(other_key, owner(id, 1)).is_none());
+            assert!(assigned.bag(key, owner(id, 2)).is_none());
+            assigned.bag(key, owner(id, 1)).unwrap()
+        });
+        let bags = [first, empty, last];
+        assert_eq!(bags.map(|bag| bag.recorder_index), [0, 2, 3]);
+        assert!(empty.inventories[0].slots.iter().all(Option::is_none));
         assert_eq!(bags[0].initial_totals.items[0].count, 10);
         for (bag, slot, occurrence, id, count) in
             [(0, 2, 0, 1, 8), (0, 1, 1, 2, 2), (2, 0, 0, 3, 1)]
