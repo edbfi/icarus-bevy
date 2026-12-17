@@ -40,8 +40,8 @@ use crate::{
 pub const MAX_INVENTORY_REPLAY_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_MOVES: usize = 256;
 
-/// Fresh player IDs are in 1..=MAX_PLAYERS (F-1497). The pair fits
-/// in the existing move's padding, keeping the legacy replay charge.
+/// Fresh player IDs are in 1..=MAX_PLAYERS (F-1497). On x86_64 the
+/// pair fits in the existing move's padding without increasing its size.
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct AssignedDestination {
