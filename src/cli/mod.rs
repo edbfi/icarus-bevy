@@ -382,7 +382,7 @@ enum Command {
         /// Rebuild the plan from a current schema-3 preserved store without the save file.
         #[arg(long, requires = "dry_run")]
         snapshot_dir: Option<PathBuf>,
-        /// Check saved inventory placement using an authored replay file (JSON format 1).
+        /// Check inventory placement (JSON format 1) or include assigned players (format 2).
         #[arg(long, requires = "snapshot_dir")]
         inventory_replay: Option<PathBuf>,
         /// Refuse a different inventory replay receipt.
