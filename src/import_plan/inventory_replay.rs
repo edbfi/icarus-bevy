@@ -279,6 +279,8 @@ impl AssignedInventories<'_> {
 
     /// Character and container stacks have disjoint IDs in this replay.
     /// The saved location stays at the original slot, even after a move.
+    /// Check the receipt for unresolved character associations before
+    /// interpreting item properties. Their values remain opaque (F-1498).
     pub fn saved_item(&self, id: StackId) -> Option<&SavedItem> {
         self.linked
             .characters()

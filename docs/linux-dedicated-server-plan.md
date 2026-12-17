@@ -709,6 +709,12 @@ In priority order.
    value and recomputing the outer digest failed replay. A fractional
    location that had drifted by one binary64 step survived both the move
    and a separate player generation reload exactly (N-093, F-1501).
+   After a second move inside the linked container, the offline reader
+   recovered both players' bags without the original inputs or either
+   parent checkpoint. Both moved stacks kept their counts and distinct
+   saved properties. The reader exposed their new slots separately from
+   their original locations. A rehashed food edit failed before the
+   reader called the consumer (F-1503, authored inputs).
    The caller still supplies the keys and baselines. Live import of the
    combined player and bag state remains open.
    Stock-client qualification remains open.

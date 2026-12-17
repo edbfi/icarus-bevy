@@ -106,7 +106,7 @@ pub fn open_inventory_players(root: &Path, expected: &str) -> Result<PlayerSnaps
 
 /// Read the players and final inventory state together, without copying
 /// the slot arrays. Only invoke the caller after the full replay matches
-/// the external receipt. Inventory-only checkpoints have no assignments.
+/// the external receipt. Inventory-only checkpoints are refused.
 pub fn with_assigned_inventories<T>(
     root: &Path,
     expected: &str,
