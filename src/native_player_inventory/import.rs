@@ -468,6 +468,7 @@ impl PreparedCatalogLinkedCharacterStacks<'_> {
     pub(crate) fn move_stack(
         &mut self,
         recipe: &CompiledPlayerInventoryRecipe,
+        players: Option<&PreparedPlayerCheckpoints<'_>>,
         step: crate::import_plan::InventoryMove,
     ) -> Result<()> {
         let bags = &mut self.characters.stacks.bags;
@@ -475,13 +476,57 @@ impl PreparedCatalogLinkedCharacterStacks<'_> {
             recipe.identity() == bags.recipe_id,
             "different player recipe"
         );
-        let inventory = bags
+        let bag = bags
             .characters
             .iter_mut()
             .find(|bag| bag.recorder_index == step.recorder_index)
-            .and_then(|bag| bag.inventories.iter_mut().find(|inv| step.matches(inv)))
+            .context("missing character bag")?;
+        let source = bag
+            .inventories
+            .iter()
+            .position(|inv| step.matches(inv))
             .context("missing character stack")?;
-        step.apply(inventory, recipe.recipe().inventories())
+        let layouts = recipe.recipe().inventories();
+        let Some(target) = step.assigned else {
+            return step.apply(&mut bag.inventories[source], None, layouts);
+        };
+        // Source-order IDs are checked against the actual snapshot by
+        // assign_to before any move history or projection is accepted.
+        let index = usize::from(target.player_id.get() - 1);
+        ensure!(
+            players
+                .and_then(|p| p.assignments().get(index))
+                .is_some_and(|a| a.recorder_index == bag.recorder_index),
+            "inventory move player mismatch"
+        );
+        // The recipe also creates empty inventories absent from this save.
+        // Only a saved inventory inside the catalog can receive a stack.
+        ensure!(
+            usize::from(target.inventory_id) < self.characters.catalog.inventory_id_limit()
+                && bag
+                    .saved
+                    .inventories
+                    .iter()
+                    .any(|i| i.id == i32::from(target.inventory_id)),
+            "missing saved destination inventory"
+        );
+        let key = bags
+            .bindings
+            .inventories
+            .iter()
+            .find(|(id, _)| *id == target.inventory_id)
+            .context("missing destination binding")?
+            .1;
+        let destination = bag
+            .inventories
+            .iter()
+            .position(|inv| inv.key == key)
+            .context("missing destination inventory")?;
+        let [from, to] = bag
+            .inventories
+            .get_disjoint_mut([source, destination])
+            .context("expected different inventories")?;
+        step.apply(from, Some(to), layouts)
     }
 
     pub fn characters(&self) -> &PreparedCatalogCharacterStacks<'_> {

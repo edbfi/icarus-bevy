@@ -628,7 +628,9 @@ fn moved_bag_and_projected_vitals_reopen_together_without_the_parent() {
     let dir = temp.path();
     let inputs = TempDir::new_in(dir).unwrap();
     let root = inputs.path();
-    let items = character_inventories(&[slot(2, "Ore", &[(7, 4), (13, 9)])]);
+    // The second player has the same recipe but never saved inventory 5.
+    let items =
+        saved_character_inventories(&[(5, &[]), (2, &[slot(2, "Ore", &[(7, 4), (13, 9)])])]);
     let first = character_with_fields(CHARACTER, 1, vec![items, int_tag("FoodLevel", 402)]);
     let world = character_inventory::preserve_store(root, &source_with_character(8, first));
     let section = SnapshotStore::open_existing(&world)
@@ -640,6 +642,16 @@ fn moved_bag_and_projected_vitals_reopen_together_without_the_parent() {
         .preserved_prospect
         .unwrap();
     let mut spec = assigned_spec(section.encoded_sha256());
+    let mut pack = spec["player_recipe"]["inventories"][0].clone();
+    pack["key"] = json!("pack");
+    // Only the destination forbids ore in slot zero.
+    spec["player_recipe"]["inventories"][0]["slot_rules"][0]["allowed_items"] =
+        json!(["ore", "token"]);
+    spec["player_recipe"]["inventories"]
+        .as_array_mut()
+        .unwrap()
+        .push(pack);
+    spec["character_inventories"] = json!([[2, "bag"], [5, "pack"]]);
     let file = serde_json::to_vec(&spec).unwrap();
     let digest = Sha256::new()
         .chain_update(b"icarus/inventory-replay/v2\0")
@@ -674,8 +686,8 @@ fn moved_bag_and_projected_vitals_reopen_together_without_the_parent() {
     let published = success(server(root, &publish));
     assert_eq!(published["assigned_players"], 2);
     assert_eq!(published, serde_json::to_value(&receipt).unwrap());
-    let advance = |parent, digest, step, destination| {
-        let run = |args: &[&str]| move_stack(root, parent, digest, step, args);
+    let advance = |parent, digest, step, destination, flags: &[&str]| {
+        let run = |args: &[&str]| move_stack(root, parent, digest, step, &[flags, args].concat());
         let preview = success(run(&["--dry-run"]));
         let expected = preview["sha256"].as_str().unwrap();
         assert_eq!(
@@ -689,12 +701,35 @@ fn moved_bag_and_projected_vitals_reopen_together_without_the_parent() {
         );
         preview
     };
-    let bag = advance("initial", receipt.sha256(), ["0", "1", "2", "1"], "bag");
+    let linked = ["0", "1", "2", "1"];
+    let to_pack = ["--player-id", "1", "--to-inventory-id", "5"];
+    for (step, player, inventory) in [
+        (linked, "1", "2"),               // Same inventory.
+        (["0", "1", "2", "0"], "1", "5"), // Slot rejects ore.
+        (["2", "2", "1", "2"], "2", "5"), // Absent from this player's save.
+        (["1", "3", "2", "1"], "1", "5"), // Container stack.
+    ] {
+        assert_checkpoint_refused(move_stack(
+            root,
+            "initial",
+            receipt.sha256(),
+            step,
+            &[
+                "--player-id",
+                player,
+                "--to-inventory-id",
+                inventory,
+                "--dry-run",
+            ],
+        ));
+    }
+    let bag = advance("initial", receipt.sha256(), linked, "bag", &to_pack);
     let preview = advance(
         "bag",
         bag["sha256"].as_str().unwrap(),
         ["1", "3", "2", "1"],
         "../moved",
+        &[],
     );
     let expected = preview["sha256"].as_str().unwrap();
     drop(inputs);
@@ -730,7 +765,9 @@ fn moved_bag_and_projected_vitals_reopen_together_without_the_parent() {
         let bag = bags.bag(first_key, owner(first.player_id)).unwrap();
         assert_eq!((bag.recorder_index, other.recorder_index), (0, 2));
         assert_eq!(bag.initial_totals.items[0].count, 4);
-        let stack = bag.inventories[0].slots[1].as_ref().unwrap();
+        assert!(bag.inventories[0].slots.iter().all(Option::is_none));
+        assert_eq!(bag.inventories[1].key, "pack");
+        let stack = bag.inventories[1].slots[1].as_ref().unwrap();
         assert_eq!((stack.id.get(), stack.count), (1, 4));
         let saved = view.saved_item(stack.id).unwrap();
         assert_eq!(saved.location, 2);
@@ -755,10 +792,20 @@ fn moved_bag_and_projected_vitals_reopen_together_without_the_parent() {
     assert_eq!(declined.to_string(), "consumer declined");
     let stream = fs::read_to_string(moved.join("snapshot-inventories.jsonl")).unwrap();
     let bag: Value = serde_json::from_str(stream.lines().nth(4).unwrap()).unwrap();
-    assert_eq!(bag[1][0]["slots"][1]["id"], 1);
+    assert_eq!(bag[1][1]["slots"][1]["id"], 1);
     assert_eq!(
         stream.lines().rev().nth(1).unwrap(),
         serde_json::to_string(&("players", players)).unwrap()
+    );
+    // Rehash the same final slots with another player named in the history.
+    let edited = stream.replace(
+        r#""assigned":{"player_id":1"#,
+        r#""assigned":{"player_id":2"#,
+    );
+    assert_ne!(stream, edited);
+    assert_eq!(
+        inspect_rehashed(&moved, digest.clone(), edited.as_bytes()),
+        "inventory move player mismatch"
     );
     // Edit just the projected food and recompute the outer digest.
     let edited = stream.replacen(",402,403]", ",401,403]", 1);
