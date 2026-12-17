@@ -845,12 +845,49 @@ fn moved_bag_and_projected_vitals_reopen_together_without_the_parent() {
         ));
     }
     let bag = advance("initial", receipt.sha256(), linked, "bag", &to_pack);
-    let preview = advance(
+    let contents = advance(
         "bag",
         bag["sha256"].as_str().unwrap(),
         ["1", "3", "2", "1"],
-        "../moved",
+        "contents",
         &[],
+    );
+    let parent = contents["sha256"].as_str().unwrap();
+    for (recipient, inventory, slot) in [
+        ("1", "2", "0"), // An explicit transfer must change players.
+        ("3", "2", "0"), // No such player.
+        ("2", "5", "2"), // Only the sender saved this inventory.
+        ("2", "2", "1"), // The recipient already has a stack here.
+    ] {
+        assert_checkpoint_refused(move_stack(
+            root,
+            "contents",
+            parent,
+            ["0", "1", "1", slot],
+            &[
+                "--player-id",
+                "1",
+                "--to-player-id",
+                recipient,
+                "--to-inventory-id",
+                inventory,
+                "--dry-run",
+            ],
+        ));
+    }
+    let preview = advance(
+        "contents",
+        parent,
+        ["0", "1", "1", "0"],
+        "../moved",
+        &[
+            "--player-id",
+            "1",
+            "--to-player-id",
+            "2",
+            "--to-inventory-id",
+            "2",
+        ],
     );
     let expected = preview["sha256"].as_str().unwrap();
     drop(inputs);
@@ -900,9 +937,11 @@ fn moved_bag_and_projected_vitals_reopen_together_without_the_parent() {
         let bag = bags.bag(first_key, owner(first.player_id)).unwrap();
         assert_eq!((bag.recorder_index, other.recorder_index), (0, 2));
         assert_eq!(bag.initial_totals.items[0].count, 4);
+        assert_eq!(other.initial_totals.items[0].count, 3);
         assert!(bag.inventories[0].slots.iter().all(Option::is_none));
         assert_eq!(bag.inventories[1].key, "pack");
-        let stack = bag.inventories[1].slots[1].as_ref().unwrap();
+        assert!(bag.inventories[1].slots.iter().all(Option::is_none));
+        let stack = other.inventories[0].slots[0].as_ref().unwrap();
         assert_eq!((stack.id.get(), stack.count), (1, 4));
         let saved = view.saved_item(stack.id).unwrap();
         assert_eq!(saved.location, 2);
@@ -917,30 +956,37 @@ fn moved_bag_and_projected_vitals_reopen_together_without_the_parent() {
         let saved = view.saved_item(inside.id).unwrap();
         assert_eq!(saved.location, 2);
         assert_eq!(saved.dynamic, [(7, 8)]);
-        assert!(
-            view.linked_container(other.inventories[0].slots[1].as_ref().unwrap().id)
-                .is_none()
-        );
+        let original = other.inventories[0].slots[1].as_ref().unwrap();
+        assert_eq!((original.id.get(), original.count), (2, 3));
+        assert!(view.linked_container(original.id).is_none());
         anyhow::bail!("consumer declined")
     })
     .unwrap_err();
     assert_eq!(declined.to_string(), "consumer declined");
     let stream = fs::read_to_string(moved.join("snapshot-inventories.jsonl")).unwrap();
-    let bag: Value = serde_json::from_str(stream.lines().nth(4).unwrap()).unwrap();
-    assert_eq!(bag[1][1]["slots"][1]["id"], 1);
+    let bag: Value = serde_json::from_str(stream.lines().nth(5).unwrap()).unwrap();
+    assert_eq!(bag[1][0]["slots"][0]["id"], 1);
     assert_eq!(
         stream.lines().rev().nth(1).unwrap(),
         serde_json::to_string(&("players", players)).unwrap()
     );
-    // Rehash the same final slots with another player named in the history.
+    // Change only the transfer's sender, keeping the prior moves valid.
     let edited = stream.replace(
-        r#""assigned":{"player_id":1"#,
-        r#""assigned":{"player_id":2"#,
+        r#""assigned":{"player_id":1,"inventory_id":2"#,
+        r#""assigned":{"player_id":2,"inventory_id":2"#,
     );
     assert_ne!(stream, edited);
     assert_eq!(
         inspect_rehashed(&moved, digest.clone(), edited.as_bytes()),
         "inventory move player mismatch"
+    );
+    // Omitting the recipient makes the last step a valid local move, but
+    // cannot explain the stack in the other player's bag.
+    let edited = stream.replace(r#","to_player_id":2"#, "");
+    assert_ne!(stream, edited);
+    assert_eq!(
+        inspect_rehashed(&moved, digest.clone(), edited.as_bytes()),
+        "inventory checkpoint replay mismatch"
     );
     // Edit just the projected food and recompute the outer digest.
     let edited = stream.replacen(",402,403]", ",401,403]", 1);
