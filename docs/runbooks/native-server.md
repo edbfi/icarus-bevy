@@ -698,6 +698,12 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   native archive text. When `bInventoryWantsTick` is true the item row
   name must also be valid UTF-16, stats must be empty and property 13
   cannot point to another inventory (a nonnegative value).
+  After the summary, look for one `container.item.*` entry per distinct
+  problem across the manager's readable items. The suffixes are `guid`,
+  `owner`, `alterations`, `living_slots`, `dynamic_index` and `stat_index`.
+  A known true tick flag also enables `ticked_row_name`,
+  `ticked_stats` and `ticked_inventory`. A single indexed stat on a
+  ticked item triggers both `stat_index` and `ticked_stats`.
   Row identities alone cannot establish a particular inventory's capacity.
   Actual placement, item effects and full restoration remain open.
   Cosmetic armour overrides require `ArrayProperty<NameProperty>`. The
@@ -813,8 +819,13 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   accepts 0 through 13. Each stat needs index −1. An omitted index reads
   as zero. Saved owners, GUIDs and alterations are allowed. The planner
   reports `character.item_state` once per affected C026 recorder under
-  `unsupported_character_items`. Item defaults and placement still depend
-  on the pawn and its tables.
+  `unsupported_character_items`. The details `character.item.living_slots`,
+  `character.item.dynamic_index` and `character.item.stat_index` each
+  appear at most once per recorder. For both characters and containers,
+  summaries and details share the 4,096-issue limit. Check `omitted` for
+  entries beyond that limit. Use the blocker counts for the total number
+  of affected recorders. Item defaults and placement still depend on the
+  pawn and its tables.
   A recorded actor transform requires one zero-indexed translation, rotation,
   and scale in any order. The dry run reports malformed shapes as
   `actor.transform` without projecting a pose. An absent transform stays
