@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result, bail, ensure};
 
-use super::{CompiledPlayerInventoryRecipe, handle};
+use super::{CompiledPlayerInventoryRecipe, PlayerInventoryOwnerV1, handle};
 use crate::import_plan::{PreparedContainerInventories, PreparedContainerInventory};
 use crate::{
     experimental::{
@@ -13,7 +13,7 @@ use crate::{
         tagged::{MAX_HEADER_STRING_UNITS, TagProfile, is_name, read_framed_header},
         typed_value::{TypedTree, Value},
     },
-    import_candidate::PreparedPlayerRecords,
+    import_candidate::{PlayerAssignment, PreparedPlayerCheckpoints, PreparedPlayerRecords},
     import_plan::{
         CharacterContainerLink, CharacterContainerTarget, ContentCatalog,
         MAX_CATALOG_REFERENCE_UNITS, PreparedCharacterContainerLinks, valid_inventory_name,
@@ -23,7 +23,7 @@ use crate::{
         InventoryDefinitionV1, InventoryInitialTotalsV1, InventoryLiveOwnersV1, InventoryStateV1,
         MAX_INVENTORY_INSTANCES, MAX_INVENTORY_STACKS, StackId, prepare_initial_inventory_from,
     },
-    native_players::MAX_PLAYERS,
+    native_players::{MAX_PLAYERS, PlayerKey},
     preservation::PreservedSection,
 };
 
@@ -315,6 +315,70 @@ impl PreparedCharacterInventories<'_> {
 
     pub fn next_stack_id(&self) -> u64 {
         self.next_stack_id
+    }
+
+    /// Bind all retained bags to the fresh player IDs from the same preserved
+    /// section (F-1474, F-1497). Saved character identities can repeat.
+    pub fn assign_to<'a>(
+        &'a self,
+        players: &'a PreparedPlayerCheckpoints<'_>,
+    ) -> Result<AssignedPlayerBags<'a>> {
+        let assignments = players.assignments();
+        ensure!(
+            std::ptr::eq(self.source, players.source())
+                && self.characters.len() == assignments.len()
+                && self
+                    .characters
+                    .iter()
+                    .zip(assignments)
+                    .all(|(bag, assignment)| bag.recorder_index == assignment.recorder_index),
+            "character bag assignment source mismatch"
+        );
+        // Check the source-order ID invariant against the actual records,
+        // which are stored in key order. Validated IDs are unique.
+        let assigned = AssignedPlayerBags {
+            assignments,
+            bags: &self.characters,
+        };
+        let snapshot = players.snapshot();
+        ensure!(
+            snapshot.len() == assignments.len()
+                && snapshot
+                    .records
+                    .iter()
+                    .all(|record| assigned.lookup(record.key, record.id).is_some()),
+            "character bag assignment identity mismatch"
+        );
+        Ok(assigned)
+    }
+}
+
+/// Offline view of the original slots and per-character totals, including
+/// empty bags. This grants no account authority and issues no starter items.
+pub struct AssignedPlayerBags<'a> {
+    assignments: &'a [PlayerAssignment],
+    bags: &'a [PreparedCharacterInventory<'a>],
+}
+
+impl<'a> AssignedPlayerBags<'a> {
+    /// Both the key and owner must belong to this fresh player batch.
+    pub fn bag(
+        &self,
+        key: PlayerKey,
+        owner: PlayerInventoryOwnerV1,
+    ) -> Option<&'a PreparedCharacterInventory<'a>> {
+        if owner.incarnation != 1 {
+            return None;
+        }
+        self.lookup(key, owner.player_id)
+    }
+
+    fn lookup(&self, key: PlayerKey, id: u64) -> Option<&'a PreparedCharacterInventory<'a>> {
+        let index = usize::try_from(id.checked_sub(1)?).ok()?;
+        if self.assignments.get(index)?.key != key {
+            return None;
+        }
+        self.bags.get(index)
     }
 }
 
