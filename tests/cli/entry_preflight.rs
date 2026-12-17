@@ -197,8 +197,8 @@ fn entry_preflight_cli_checks_catalog_only_host_without_opening_state_or_listene
         output
     };
 
-    // Distinguish the default, one trial point and round-robin placement
-    // without printing any coordinates.
+    // Vary placement, release delay and move acknowledgements without
+    // exposing coordinates in the report.
     let point = |z| SpawnPoint {
         x: 12345.0,
         y: -6789.0,

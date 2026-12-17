@@ -119,8 +119,8 @@ session without exposing coordinates. Zero means no configured points.
 the player's record acknowledgement. `pawn_move_acks` says whether the
 server has move acknowledgements enabled. The protected entry
 procedure checks for zero delay and disabled move acknowledgements before
-writing its launch manifest. General preflight also supports comparison
-settings.
+writing its launch manifest (N-095, F-1508). The CLI accepts any valid
+delay and either move acknowledgement setting.
 On refusal, `stage` identifies where the check failed.
 If `stage` is `inputs`, check whether the map URL reuses a class package
 path. Enabled plans must agree on the checksum and `no_load` flag for
