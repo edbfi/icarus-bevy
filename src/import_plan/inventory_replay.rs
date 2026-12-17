@@ -40,6 +40,15 @@ use crate::{
 pub const MAX_INVENTORY_REPLAY_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_MOVES: usize = 256;
 
+/// Fresh player IDs are in 1..=MAX_PLAYERS (F-1497). On x86_64 the
+/// pair fits in the existing move's padding without increasing its size.
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AssignedDestination {
+    pub player_id: std::num::NonZeroU16,
+    pub inventory_id: u16,
+}
+
 /// One step after initial placement. IDs are unique across the joint replay.
 /// The saved item, link and original slot ordinal stay indexed by that ID.
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -49,6 +58,8 @@ pub(crate) struct InventoryMove {
     pub stack_id: StackId,
     pub from_slot: u16,
     pub to_slot: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assigned: Option<AssignedDestination>,
 }
 
 impl InventoryMove {
@@ -63,11 +74,13 @@ impl InventoryMove {
     pub(crate) fn apply(
         self,
         inventory: &mut InventoryStateV1,
+        destination: Option<&mut InventoryStateV1>,
         layouts: &[InventoryDefinitionV1],
     ) -> Result<()> {
+        let target = destination.as_deref().unwrap_or(inventory);
         let layout = layouts
             .iter()
-            .find(|r| r.key == inventory.key)
+            .find(|r| r.key == target.key)
             .context("missing inventory layout")?;
         let from = usize::from(self.from_slot);
         let to = usize::from(self.to_slot);
@@ -77,8 +90,14 @@ impl InventoryMove {
             .and_then(Option::as_ref)
             .filter(|s| s.id == self.stack_id)
             .context("inventory move source mismatch")?;
-        inventory.check_destination(layout, to, &stack.item)?;
-        inventory.slots.swap(from, to);
+        target.check_destination(layout, to, &stack.item)?;
+        // Moving the whole stack leaves the character totals and the
+        // stack ID used for saved metadata and links unchanged.
+        if let Some(other) = destination {
+            std::mem::swap(&mut inventory.slots[from], &mut other.slots[to]);
+        } else {
+            inventory.slots.swap(from, to);
+        }
         Ok(())
     }
 }
@@ -439,23 +458,25 @@ impl DecodedImportCandidate {
         let mut stacks =
             containers.prepare_stacks_after(&contracts, layouts, &rows, Some(bags), budget)?;
 
+        let mut assignments = Vec::new();
+        let prepared = spec
+            .players
+            .map(|batch| batch.prepare(&players, &mut assignments))
+            .transpose()?;
         let first_container = bags.next_stack_id();
         for &step in moves {
             if step.stack_id.get() < first_container {
-                linked.move_stack(&recipe, step)?;
+                linked.move_stack(&recipe, prepared.as_ref(), step)?;
             } else {
+                ensure!(step.assigned.is_none(), "expected character stack");
                 stacks.move_stack(&contracts, step)?;
             }
         }
-        let mut assignments = Vec::new();
-        let assigned = spec
-            .players
-            .map(|batch| {
-                batch.project(
-                    &players,
-                    linked.characters().stacks().bags(),
-                    &mut assignments,
-                )
+        // Check the final bags against all assigned keys and IDs (F-1499).
+        let assigned = prepared
+            .map(|players| -> Result<_> {
+                let bags = linked.characters().stacks().bags().assign_to(&players)?;
+                Ok((players.into_snapshot(), bags))
             })
             .transpose()?;
         // A combined preview must fit the same stream as a published copy.

@@ -575,6 +575,18 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   Moving a linked stack keeps its container reference. Moving a stack in
   that container leaves the character's inventory alone.
 
+  To move a character stack to another inventory on the same assigned
+  player, add both `--player-id "$player"` and `--to-inventory-id "$inventory"`
+  to the `move` array before preview. Use the fresh numeric player ID
+  assigned in recorder order and the destination's saved inventory ID
+  from `character_inventories`. Both inventories must occur in that
+  character's save. With an installed catalog, the destination ID must be
+  below the number of `D_InventoryID` rows (F-1505). An empty inventory
+  supplied only by the recipe cannot receive a stack. The same slot
+  number can be used in different inventories.
+  The new flags cannot move a container's contents or transfer items
+  between players. They grant no account authority.
+
   With assigned players, the projection contains a `["players", snapshot]`
   frame after the next stack ID and before any moves. The Rust function
   `import_plan::open_inventory_players` checks the entire checkpoint
@@ -600,8 +612,8 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   directory. Use the new digest and directory as input for the next move.
   At the limit the checkpoint remains readable and further moves fail
   (F-1495).
-  No split, merge, consumption or transfer between inventories is supported
-  here.
+  Stacks cannot be split, merged, consumed, moved between players or
+  transferred into or out of a container.
 
   In the dry run, `content.roles` reports `unmapped_references` for every
   unresolved occurrence in each role, including repeats. `unmapped_distinct`

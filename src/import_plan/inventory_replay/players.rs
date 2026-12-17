@@ -5,10 +5,9 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Deserializer, de::Error};
 
 use crate::{
-    import_candidate::{PlayerAssignment, PreparedPlayerRecords},
+    import_candidate::{PlayerAssignment, PreparedPlayerCheckpoints, PreparedPlayerRecords},
     native_inventory::{Budget, InventoryDecodeScope},
     native_inventory_restore::sequence,
-    native_player_inventory::{AssignedPlayerBags, PreparedCharacterInventories},
     native_players::{MAX_PLAYER_BYTES, MAX_PLAYERS, PlayerSnapshot},
 };
 
@@ -43,12 +42,11 @@ impl Batch {
 
     /// ID k explicitly selects the kth supplied recorder, regardless of
     /// account order. No existing player history can be reset here.
-    pub(super) fn project<'a>(
+    pub(super) fn prepare<'a>(
         mut self,
         players: &'a PreparedPlayerRecords<'_>,
-        bags: &'a PreparedCharacterInventories<'_>,
         assignments: &'a mut Vec<PlayerAssignment>,
-    ) -> Result<(PlayerSnapshot, AssignedPlayerBags<'a>)> {
+    ) -> Result<PreparedPlayerCheckpoints<'a>> {
         let baselines = &mut self.baselines;
         ensure!(
             baselines.len() == self.recorder_indices.len()
@@ -65,17 +63,13 @@ impl Batch {
                 baseline: record.checkpoint,
             });
         }
-        let prepared = players.prepare_player_checkpoints(
+        players.prepare_player_checkpoints(
             self.source_sha256,
             baselines.context(),
             baselines
                 .written_under()
                 .context("missing baseline release")?,
             assignments,
-        )?;
-        // Verify the actual final bag order and owner keys before writing
-        // any frame, including when replaying an edited checkpoint (F-1499).
-        let assigned = bags.assign_to(&prepared)?;
-        Ok((prepared.into_snapshot(), assigned))
+        )
     }
 }
