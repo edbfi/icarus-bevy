@@ -8,7 +8,7 @@ use crate::{
     import_candidate::{PlayerAssignment, PreparedPlayerRecords},
     native_inventory::{Budget, InventoryDecodeScope},
     native_inventory_restore::sequence,
-    native_player_inventory::PreparedCharacterInventories,
+    native_player_inventory::{AssignedPlayerBags, PreparedCharacterInventories},
     native_players::{MAX_PLAYER_BYTES, MAX_PLAYERS, PlayerSnapshot},
 };
 
@@ -43,11 +43,12 @@ impl Batch {
 
     /// ID k explicitly selects the kth supplied recorder, regardless of
     /// account order. No existing player history can be reset here.
-    pub(super) fn project(
+    pub(super) fn project<'a>(
         mut self,
-        players: &PreparedPlayerRecords<'_>,
-        bags: &PreparedCharacterInventories<'_>,
-    ) -> Result<PlayerSnapshot> {
+        players: &'a PreparedPlayerRecords<'_>,
+        bags: &'a PreparedCharacterInventories<'_>,
+        assignments: &'a mut Vec<PlayerAssignment>,
+    ) -> Result<(PlayerSnapshot, AssignedPlayerBags<'a>)> {
         let baselines = &mut self.baselines;
         ensure!(
             baselines.len() == self.recorder_indices.len()
@@ -55,7 +56,7 @@ impl Batch {
             "player baseline count mismatch"
         );
         baselines.records.sort_unstable_by_key(|r| r.id);
-        let mut assignments = Vec::with_capacity(baselines.len());
+        assignments.reserve_exact(baselines.len());
         for (recorder_index, record) in self.recorder_indices.into_iter().zip(&baselines.records) {
             ensure!(record.revision == 1, "expected fresh player baselines");
             assignments.push(PlayerAssignment {
@@ -70,11 +71,11 @@ impl Batch {
             baselines
                 .written_under()
                 .context("missing baseline release")?,
-            &assignments,
+            assignments,
         )?;
         // Verify the actual final bag order and owner keys before writing
         // any frame, including when replaying an edited checkpoint (F-1499).
-        bags.assign_to(&prepared)?;
-        Ok(prepared.into_snapshot())
+        let assigned = bags.assign_to(&prepared)?;
+        Ok((prepared.into_snapshot(), assigned))
     }
 }
