@@ -144,6 +144,8 @@ struct Container {
 #[serde(deny_unknown_fields)]
 struct Replay {
     format: u32,
+    #[serde(default)]
+    preserve_unresolved_character_associations: bool,
     player_recipe: PlayerInventoryRecipe,
     native_world: NativeCatalogDefinition,
     container_contracts: InventoryContractsV1,
@@ -168,6 +170,8 @@ pub struct InventoryReplayReceipt {
     sha256: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     moves: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unresolved_character_associations: Option<usize>,
     characters: usize,
     dropped_characters: usize,
     character_inventories: usize,
@@ -187,6 +191,12 @@ impl InventoryReplayReceipt {
 
     pub fn sha256(&self) -> &str {
         &self.sha256
+    }
+
+    /// Opaque association pairs retained on character items. A nonzero
+    /// count prevents all moves, including moves inside a linked container.
+    pub fn unresolved_character_associations(&self) -> usize {
+        self.unresolved_character_associations.unwrap_or_default()
     }
 }
 
@@ -307,14 +317,21 @@ impl DecodedImportCandidate {
             inventories: &inventories,
             items: &items,
         };
+        let mut unresolved = spec.preserve_unresolved_character_associations.then_some(0);
         let (mut linked, mut budget) = recipe.prepare_linked_with_budget(
             &players,
             &links,
             &containers,
-            &bindings,
-            &expected,
+            (&bindings, &expected),
+            unresolved.as_mut(),
             budget,
         )?;
+        // An unknown association could depend on any original slot. Enforce
+        // this during replay too, including on rehashed move histories.
+        ensure!(
+            moves.is_empty() || unresolved.unwrap_or_default() == 0,
+            "unresolved character item associations prevent inventory moves"
+        );
         let bags = linked.characters().stacks().bags();
         let layouts = spec.container_inventories.iter().map(|JsonObject(b)| {
             (
@@ -349,14 +366,16 @@ impl DecodedImportCandidate {
                 stacks.move_stack(&contracts, step)?;
             }
         }
-        self.receipt(
+        let mut receipt = self.receipt(
             Fingerprint(self.replay_digest(bytes, !moves.is_empty()), output),
             world.identity(),
             players.dropped_characters(),
             &linked,
             &stacks,
             moves,
-        )
+        )?;
+        receipt.unresolved_character_associations = unresolved;
+        Ok(receipt)
     }
 
     fn replay_digest(&self, bytes: &[u8], edited: bool) -> Sha256 {
@@ -470,6 +489,7 @@ impl DecodedImportCandidate {
         Ok(InventoryReplayReceipt {
             format: if moves.is_empty() { 1 } else { 2 },
             moves: (!moves.is_empty()).then_some(moves.len()),
+            unresolved_character_associations: None,
             sha256: crate::hex_lower(&hash.0.finalize()),
             characters: bags.characters().len(),
             dropped_characters: dropped.len(),

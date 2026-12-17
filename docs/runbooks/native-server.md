@@ -433,6 +433,19 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   | `container_inventories` | Up to 256 objects with `name`, `expected_row`, `slots`, `native_class` and `inventory` |
   | `character_items`, `container_items` | Each array holds up to 1,024 objects with `name`, `expected_row`, `item` and `quantity` (`singleton` or `itemable_stack`) |
 
+  By default, replay refuses unresolved item associations. For offline
+  inspection, set the optional `preserve_unresolved_character_associations`
+  field to `true`. Each affected character item must have exactly one pair
+  of consecutive dynamic entries with literal indices `0` then `1` and both
+  values present. Replay retains the signed values in the preserved source
+  without interpreting them. Even two zeroes have no established meaning
+  (F-1479). Container contents still use the strict checks.
+
+  With this option the receipt includes `unresolved_character_associations`,
+  the number of affected items. A nonzero count blocks **all** moves in
+  that checkpoint, including moves inside containers. You can still
+  publish the initial placement and inspect it (F-1498).
+
   Replay first reads the player records, including retained controller
   assignments. A mistyped assignment prevents replay even with empty
   inventories. Omit `--inventory-replay` to see the ordinary plan.
