@@ -344,7 +344,7 @@ fn check_growth_rows(rows: &[String]) -> Result<(), RowsDefect> {
     Ok(())
 }
 
-fn validate_release(release: &ReleasePin) -> Result<(), PlayerError> {
+pub(crate) fn validate_release(release: &ReleasePin) -> Result<(), PlayerError> {
     if release.app_id != DEDICATED_SERVER_APP_ID
         || release.build_id == 0
         || release.project_version.is_empty()

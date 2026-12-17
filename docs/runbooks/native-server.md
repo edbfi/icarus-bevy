@@ -482,6 +482,26 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   after editing the replay file. Even an explicit `false` changes the
   file digest compared with omitting the field.
 
+  If a format 2 preview fails while applying saved positions or vitals,
+  read `issues.issues` in the fatal JSON on stderr. Each
+  `invalid_character_projection` entry identifies the original recorder
+  index and one of `character.location`, `character.is_alive`,
+  `character.health`, `character.oxygen`, `character.water` or
+  `character.food`. The report lists up to 4,096 failures and counts
+  the rest in `issues.omitted`. The report does not copy saved values.
+  Keep it private because a field name can reveal a condition such as death.
+  Location checks apply only when requested. A saved death requires a
+  separate transition. Health must remain positive and all four levels
+  must fit their baseline bounds. Missing levels and `-1` keep the
+  baseline. If inherited zero health is the only problem, the preview
+  refuses the batch without naming a saved field (N-096, F-1509).
+
+  Details require readable records and a complete assignment matching
+  the source digest, recorder order and slots. A request with
+  `--expect-inventory-sha256` returns only a generic failure. To diagnose
+  it, preview the same inputs without that option and keep the original
+  receipt for verification. Checkpoint commands also keep errors generic.
+
   By default, replay refuses unresolved item associations. For offline
   inspection, set the optional `preserve_unresolved_character_associations`
   field to `true`. Each affected character item must have exactly one pair

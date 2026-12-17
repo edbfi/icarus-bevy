@@ -742,6 +742,11 @@ In priority order.
    test, both positions reopened exactly after the inputs were removed.
    A missing position refused the batch without publishing a checkpoint.
    The default still uses baseline positions (F-1507).
+   On a failed preview with two assigned characters, the CLI identified
+   seven field errors by original recorder index. It reported explicitly saved
+   zero health and omitted inherited zero health. An authored batch of
+   683 characters reached the 4,096 issue limit with two more counted
+   as omitted (N-096, F-1509).
    The caller still supplies the keys and baselines. Live import of the
    combined player and bag state remains open.
    Stock-client qualification remains open.
