@@ -40,13 +40,15 @@ use crate::{
 pub const MAX_INVENTORY_REPLAY_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_MOVES: usize = 256;
 
-/// Fresh player IDs are in 1..=MAX_PLAYERS (F-1497). On x86_64 the
-/// pair fits in the existing move's padding without increasing its size.
+/// Fresh player IDs are in 1..=MAX_PLAYERS (F-1497). Older moves
+/// name only the current player and a destination on that same player.
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct AssignedDestination {
     pub player_id: std::num::NonZeroU16,
     pub inventory_id: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_player_id: Option<std::num::NonZeroU16>,
 }
 
 /// One step after initial placement. IDs are unique across the joint replay.
@@ -54,13 +56,19 @@ pub(crate) struct AssignedDestination {
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct InventoryMove {
-    pub recorder_index: usize,
+    pub recorder_index: u16,
     pub stack_id: StackId,
     pub from_slot: u16,
     pub to_slot: u16,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assigned: Option<AssignedDestination>,
 }
+
+// All valid recorder ordinals fit. Keep the existing 256-step allocation
+// charge even for histories written before cross-player transfers.
+const _: () = assert!(crate::experimental::recorders::MAX_RECORDERS <= u16::MAX as usize);
+#[cfg(target_arch = "x86_64")]
+const _: () = assert!(size_of::<InventoryMove>() == 24);
 
 impl InventoryMove {
     pub(crate) fn matches(self, inventory: &InventoryStateV1) -> bool {
@@ -91,8 +99,8 @@ impl InventoryMove {
             .filter(|s| s.id == self.stack_id)
             .context("inventory move source mismatch")?;
         target.check_destination(layout, to, &stack.item)?;
-        // Moving the whole stack leaves the character totals and the
-        // stack ID used for saved metadata and links unchanged.
+        // The entire stack carries its ID, saved metadata and links.
+        // Each character's initial totals still describe the original save.
         if let Some(other) = destination {
             std::mem::swap(&mut inventory.slots[from], &mut other.slots[to]);
         } else {

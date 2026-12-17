@@ -605,8 +605,24 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   below the number of `D_InventoryID` rows (F-1505). An empty inventory
   supplied only by the recipe cannot receive a stack. The same slot
   number can be used in different inventories.
-  The new flags cannot move a container's contents or transfer items
-  between players. They grant no account authority.
+
+  To transfer the stack to a different assigned player, add all three
+  flags to the `move` array before preview. For example, with the
+  sender's recorder index and the current source slot already selected,
+  use the following arguments.
+
+  ```bash
+  move+=(--player-id "$sender" --to-player-id "$recipient" --to-inventory-id "$inventory")
+  ```
+
+  Use the recipient's saved inventory ID. It must meet the same catalog
+  and slot rules. Two players can use the same inventory ID and slot
+  number. After a transfer, use the recipient's recorder index for
+  the next move of that stack. Within its new inventory, omit all three
+  flags. To change inventories or players again, use the current holder's
+  ID for `--player-id`. The stack keeps its ID,
+  count, original metadata and any link to a container. The linked
+  container stays in place. These offline edits grant no account authority.
 
   With assigned players, the projection contains a `["players", snapshot]`
   frame after the next stack ID and before any moves. The Rust function
@@ -618,7 +634,9 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   `import_plan::with_assigned_inventories` with the directory, retained
   digest and a callback. Only a verified checkpoint with assignments
   reaches the callback. Use `view.bags().bag(key, owner)` for the final
-  slots and initial totals. Pass a character stack ID from those slots to
+  slots and initial totals. After transfers, sum each item's stack counts
+  in the final slots for that player's current quantity. The initial totals
+  still describe the original save. Pass a character stack ID from the final slots to
   `view.linked_container(id)` for the container's final slots. Use
   `view.containers()` to include unlinked containers. For either kind of
   stack, `view.saved_item(id)` returns the original item. Its saved location
@@ -633,8 +651,8 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   directory. Use the new digest and directory as input for the next move.
   At the limit the checkpoint remains readable and further moves fail
   (F-1495).
-  Stacks cannot be split, merged, consumed, moved between players or
-  transferred into or out of a container.
+  Stacks cannot be split, merged, consumed or transferred into, out of
+  or between containers.
 
   In the dry run, `content.roles` reports `unmapped_references` for every
   unresolved occurrence in each role, including repeats. `unmapped_distinct`

@@ -351,10 +351,13 @@ enum Command {
         from_slot: u16,
         #[arg(long)]
         to_slot: u16,
-        /// Fresh player ID in the checkpoint, required to change inventories.
+        /// Current holder's fresh player ID, required to change inventories.
         #[arg(long, requires = "to_inventory_id")]
         player_id: Option<std::num::NonZeroU16>,
-        /// Another saved inventory ID on the same assigned character.
+        /// Another assigned player to receive the stack. Omit for a local move.
+        #[arg(long, requires = "player_id")]
+        to_player_id: Option<std::num::NonZeroU16>,
+        /// Saved inventory ID on the receiving character.
         #[arg(long, requires = "player_id")]
         to_inventory_id: Option<u16>,
         #[arg(long, conflicts_with_all = ["destination", "expect_result_sha256"])]
@@ -1297,6 +1300,7 @@ fn execute(cli: Cli) -> Result<()> {
             from_slot,
             to_slot,
             player_id,
+            to_player_id,
             to_inventory_id,
             dry_run,
             destination,
@@ -1317,13 +1321,14 @@ fn execute(cli: Cli) -> Result<()> {
                     |(player_id, inventory_id)| crate::import_plan::AssignedDestination {
                         player_id,
                         inventory_id,
+                        to_player_id,
                     },
                 );
             let receipt = crate::import_plan::move_inventory_stack(
                 &checkpoint,
                 &expect_inventory_sha256,
                 crate::import_plan::InventoryMove {
-                    recorder_index,
+                    recorder_index: u16::try_from(recorder_index)?,
                     stack_id: crate::native_inventory::StackId::new(stack_id)?,
                     from_slot,
                     to_slot,
