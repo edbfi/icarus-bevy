@@ -283,7 +283,7 @@ pub(super) fn inventory_ids(rows: &[String]) -> Result<[u8; 32]> {
 }
 
 /// One recipe item in a verified character bag. Sent and received are
-/// cumulative, so returning a stack contributes to both (F-1510).
+/// cumulative, so returning a stack contributes to both (F-1512).
 pub struct AssignedItemBalance<'a> {
     pub item: &'a str,
     pub initial: u64,
