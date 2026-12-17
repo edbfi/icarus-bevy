@@ -24,6 +24,7 @@ use crate::{
             StagedRecorderDecision, StagedRootValues, lookup_recorder_ctor_defaults,
             read_recorders, stage_prospect_save_state_for_import,
         },
+        release::ReleasePin,
         restore_rules::{RecorderCtorDefaults, names_match, recorded_level},
         struct_array::MAX_BOUNDED_STRUCT_ARRAY_BYTES,
         tagged::{TagProfile, read_root},
@@ -31,7 +32,7 @@ use crate::{
             TypedBudgetExceeded, TypedComponent, TypedSummary, TypingBudget, typing_requirement,
         },
     },
-    native_players::{PlayerCheckpoint, PlayerContext},
+    native_players::{PlayerCheckpoint, PlayerContext, PlayerKey, PlayerSnapshot},
     preservation::{PreserveLimits, PreservedSection},
     prospect::{EnvelopeInspection, decode_envelope},
 };
@@ -570,6 +571,37 @@ pub struct PreparedCharacterVitals<'a> {
     pub checkpoint: PlayerCheckpoint,
 }
 
+/// Caller-supplied native identity and baseline for one retained character.
+/// The index is the original recorder position, including excluded records.
+#[derive(Clone, Copy)]
+pub struct PlayerAssignment {
+    pub recorder_index: usize,
+    pub key: PlayerKey,
+    pub baseline: PlayerCheckpoint,
+}
+
+/// Offline checkpoint projection with its source and explicit assignments.
+/// Other saved state, including controllers and bags, stays in the source.
+pub struct PreparedPlayerCheckpoints<'a> {
+    source: &'a PreservedSection,
+    assignments: &'a [PlayerAssignment],
+    snapshot: PlayerSnapshot,
+}
+
+impl PreparedPlayerCheckpoints<'_> {
+    pub fn source(&self) -> &PreservedSection {
+        self.source
+    }
+
+    pub fn assignments(&self) -> &[PlayerAssignment] {
+        self.assignments
+    }
+
+    pub fn snapshot(&self) -> &PlayerSnapshot {
+        &self.snapshot
+    }
+}
+
 /// Private player state bound to the exact preserved source. Indices are
 /// zero-based positions in its recorder array, before filtering. Keep
 /// repeated identities and slots in saved order, without pairing the lists.
@@ -751,6 +783,50 @@ impl<'a> PreparedPlayerRecords<'a> {
             });
         }
         Ok(prepared)
+    }
+
+    /// Prepare a fresh checkpoint for every retained character in source order
+    /// (F-1466, F-1494). Supply the encoded section digest used when assigning
+    /// keys. The caller must establish account authority, the destination
+    /// context and the baselines independently. No world is published.
+    pub fn prepare_player_checkpoints<'b>(
+        &'b self,
+        source_sha256: [u8; 32],
+        context: &PlayerContext,
+        release: &ReleasePin,
+        assignments: &'b [PlayerAssignment],
+    ) -> Result<PreparedPlayerCheckpoints<'b>> {
+        ensure!(
+            source_sha256 == self.source.encoded_sha256(),
+            "player assignment source mismatch"
+        );
+        ensure!(
+            assignments.len() == self.characters.len(),
+            "expected one assignment per retained character"
+        );
+        PlayerSnapshot::check_capacity(assignments.len())?;
+        let mut baselines = Vec::with_capacity(assignments.len());
+        for (assignment, (ordinal, saved)) in assignments.iter().zip(&self.characters) {
+            ensure!(
+                assignment.key.slot == saved.chr_slot,
+                "player slot mismatch at recorder {ordinal}"
+            );
+            baselines.push((assignment.recorder_index, assignment.baseline));
+        }
+        let prepared = self.prepare_character_vitals(context, &baselines)?;
+        let snapshot = PlayerSnapshot::from_checkpoints(
+            context.clone(),
+            release,
+            assignments
+                .iter()
+                .zip(prepared)
+                .map(|(a, p)| (a.key, p.checkpoint)),
+        )?;
+        Ok(PreparedPlayerCheckpoints {
+            source: self.source,
+            assignments,
+            snapshot,
+        })
     }
 
     /// Group retained records by signed slot and saved ID as in native

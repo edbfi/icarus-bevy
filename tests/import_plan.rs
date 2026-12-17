@@ -3279,12 +3279,57 @@ fn character_vitals_require_exact_values_and_complete_baselines() {
 }
 
 #[test]
+fn player_assignments_require_the_exact_source_ordinals_slots_and_distinct_keys() {
+    use icarus_bevy::{import_candidate::PlayerAssignment, native_players::PlayerKey};
+
+    let (context, baseline) = character_checkpoint();
+    let release = row_profile().pin;
+    let candidate = |food| {
+        let records = [
+            character_with_fields(CHARACTER, 1, vec![]),
+            character_with_fields(CHARACTER, 0, vec![]),
+            character_with_fields(CHARACTER, 1, vec![int_tag("FoodLevel", food)]),
+        ];
+        DecodedImportCandidate::decode(&link_prospect(2, &records)[..]).unwrap()
+    };
+    let input = candidate(402);
+    let players = input.prepare_players().unwrap();
+    let digest = input.preserved().encoded_sha256();
+    let assign = |recorder_index, account, slot| PlayerAssignment {
+        recorder_index,
+        key: PlayerKey::new(account, slot).unwrap(),
+        baseline,
+    };
+    let a = assign(0, 1, 3);
+    let b = assign(2, 2, 3);
+    let accepts = |hash, rows: &[_]| {
+        players
+            .prepare_player_checkpoints(hash, &context, &release, rows)
+            .is_ok()
+    };
+    assert!(!accepts(
+        candidate(401).preserved().encoded_sha256(),
+        &[a, b]
+    ));
+    assert!(!accepts(digest, &[a]));
+    assert!(!accepts(digest, &[a, b, b]));
+    assert!(!accepts(digest, &[b, a]));
+    assert!(!accepts(digest, &[a, assign(1, 2, 3)]));
+    assert!(!accepts(digest, &[a, assign(2, 1, 3)]));
+    assert!(!accepts(digest, &[a, assign(2, 2, 4)]));
+    let mut invalid = b;
+    invalid.baseline.vitals.growth_row = 1;
+    assert!(!accepts(digest, &[a, invalid]));
+    assert!(accepts(digest, &[a, b]));
+}
+
+#[test]
 fn prepared_vitals_survive_store_reopen_and_only_the_active_player_consumes_food() {
     use icarus_bevy::{
         config::ServerConfig,
-        import_candidate::PreparedPlayerRecords,
+        import_candidate::{PlayerAssignment, PreparedPlayerRecords},
         native_player_runtime::{ConsumptionRates, PlayerRegistry, consume_player_vitals, install},
-        native_players::{PlayerKey, PlayerSnapshot},
+        native_players::PlayerKey,
         persistence::SnapshotStore,
         simulation::{SNAPSHOT_SCHEMA_PLAYERS, WorldSnapshot, build_app, capture},
     };
@@ -3315,40 +3360,45 @@ fn prepared_vitals_survive_store_reopen_and_only_the_active_player_consumes_food
         location_cm: [10., 20., 30.],
         ..base
     };
-    let prepared = saved
-        .prepare_character_vitals(&context, &[(0, base), (2, other)])
-        .unwrap();
-    let [a, b] = prepared.as_slice() else {
-        panic!("expected two retained characters")
-    };
-    assert_eq!((a.recorder_index, b.recorder_index), (0, 2));
     // Both records have the same saved identity. The fixture supplies independent
     // keys by original ordinal. No account is inferred from the preserved input.
     let first = PlayerKey::new(22, 3).unwrap();
     let second = PlayerKey::new(11, 3).unwrap();
     let start = |snapshot: &WorldSnapshot| {
         let mut app = build_app(&ServerConfig::default(), snapshot).unwrap();
-        install(app.world_mut(), &context, 2).unwrap();
+        install(app.world_mut(), &context, 3).unwrap();
         app
     };
     let dir = TempDir::new().unwrap();
     let (mut active, idle) = {
+        let assignments = [
+            PlayerAssignment {
+                recorder_index: 0,
+                key: first,
+                baseline: base,
+            },
+            PlayerAssignment {
+                recorder_index: 2,
+                key: second,
+                baseline: other,
+            },
+        ];
+        let prepared = saved
+            .prepare_player_checkpoints(section.encoded_sha256(), &context, &release, &assignments)
+            .unwrap();
+        assert!(std::ptr::eq(prepared.source(), &*section));
+        assert!(std::ptr::eq(prepared.assignments(), &assignments[..]));
+        let players = prepared.snapshot();
+        assert_eq!(players.len(), 2);
+        let active = players.projection(first).unwrap();
+        let idle = players.projection(second).unwrap();
+        assert_eq!((active.player_id, idle.player_id), (1, 2));
+        assert_eq!((active.revision, idle.revision), (1, 1));
         let mut app = start(&WorldSnapshot {
             schema_version: SNAPSHOT_SCHEMA_PLAYERS,
-            native_players: Some(PlayerSnapshot::fresh(context.clone(), &release).unwrap()),
+            native_players: Some(players.clone()),
             ..Default::default()
         });
-        let mut attach = |key, epoch, checkpoint| {
-            let mut players = app.world_mut().resource_mut::<PlayerRegistry>();
-            assert!(players.reserve(key, epoch, checkpoint).unwrap().is_new);
-            let mut projection = players.activate(epoch).unwrap();
-            // Both later reservations must return existing players.
-            projection.is_new = false;
-            projection
-        };
-        let active = attach(first, 1, a.checkpoint);
-        let idle = attach(second, 2, b.checkpoint);
-        assert_ne!(active.player_id, idle.player_id);
         let mut expected = base;
         expected.vitals.food = 402;
         assert_eq!(active.checkpoint, expected);
@@ -3396,6 +3446,10 @@ fn prepared_vitals_survive_store_reopen_and_only_the_active_player_consumes_food
     let mut players = app.world_mut().resource_mut::<PlayerRegistry>();
     assert_eq!(players.reserve(second, 1, base).unwrap(), idle);
     assert_eq!(players.reserve(first, 2, base).unwrap(), active);
+    let next = players
+        .reserve(PlayerKey::new(33, 3).unwrap(), 3, base)
+        .unwrap();
+    assert_eq!(next.player_id, 3);
     assert_eq!(store_files(&preserved), original);
 }
 
