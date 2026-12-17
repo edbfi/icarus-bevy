@@ -745,6 +745,11 @@ In priority order.
    changed only the active player's food and revision. A separate run
    with a mismatched map left generation 3 unchanged. The original
    configuration then reopened it and saved generation 4 (F-1511).
+   After the test damaged generation 4, the next offline process
+   reported recovery from generation 3. It saved generation 5 at
+   tick 6 with both players and the food edit intact. In a separate
+   run with both retained generations damaged,
+   startup failed and left all four top-level files unchanged (F-1515).
    In an authored test, three characters sharing a saved identity had
    different native keys. Their player IDs and keys retrieved the correct
    bags despite different recorder, key and reservation orders. One bag
