@@ -464,12 +464,15 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
 
   Set `use_saved_locations_cm` to `true` only after verifying that the
   saved and native maps share the same XYZ axes, centimetres and origin.
+  Both positions must also refer to the same point on the character.
+  For example, a foot position and a capsule centre differ in height.
   Supply valid baselines as usual. Replay replaces each position with
   the saved vector without rounding, transforming or adding a spawn
   offset. Each retained character must have exactly one position at
   array index zero. A missing, repeated or malformed vector, a nonfinite
   component or a magnitude above 1,048,576 cm on any axis refuses the
-  entire batch. This does not check terrain or clearance. Preview again
+  entire batch. Facing direction, terrain and clearance are outside the
+  scope of this position check (F-1507). Preview again
   after editing the replay file. Even an explicit `false` changes the
   file digest compared with omitting the field.
 
