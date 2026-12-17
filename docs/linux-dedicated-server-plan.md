@@ -577,7 +577,14 @@ In priority order.
    returning the stack restored both players' original quantities. Each
    still had four ore sent and four received. Moves inside a character's
    bags and a linked container contributed nothing to those totals (F-1512).
-   Splits, live ownership and playable import remain open.
+   In an offline test, one assigned player sent two units from a plain
+   stack of three. The recipient returned one from the new stack.
+   After the parent checkpoints were removed, all three parts reopened
+   with one unit each and referred to the same original item. For
+   each player, the initial quantity plus receipts minus transfers
+   out matched the final quantity (F-1514).
+   Splitting items with additional state, live ownership and playable
+   import remain open.
    In an authored test using the 3.0.32 profile, a nonpositive or repeated
    quest actor ID caused native restore to skip all three quests and their
    manager. Planning now requires a unique positive integer ID for each

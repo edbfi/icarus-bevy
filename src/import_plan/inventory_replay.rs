@@ -25,8 +25,8 @@ use crate::{
     json::JsonObject,
     native_inventory::{
         CompiledInventoryContractsV1, InventoryContractsV1, InventoryDecodeScope,
-        InventoryDefinitionV1, InventoryStateV1, MAX_INVENTORY_STATE_BYTES, PlayerInventoryRecipe,
-        StackId,
+        InventoryDefinitionV1, InventoryStateV1, MAX_INVENTORY_STACKS, MAX_INVENTORY_STATE_BYTES,
+        PlayerInventoryRecipe, StackId, StackV1,
     },
     native_inventory_restore::sequence,
     native_player_inventory::{
@@ -53,7 +53,7 @@ pub(crate) struct AssignedDestination {
 }
 
 /// One step after initial placement. IDs are unique across the joint replay.
-/// The saved item, link and original slot ordinal stay indexed by that ID.
+/// A split leaves the original ID in place and gives the moved part a new ID.
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct InventoryMove {
@@ -63,6 +63,8 @@ pub(crate) struct InventoryMove {
     pub to_slot: u16,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assigned: Option<AssignedDestination>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split_count: Option<std::num::NonZeroU32>,
 }
 
 // All valid recorder ordinals fit. Keep the existing 256-step allocation
@@ -85,6 +87,7 @@ impl InventoryMove {
         inventory: &mut InventoryStateV1,
         destination: Option<&mut InventoryStateV1>,
         layouts: &[InventoryDefinitionV1],
+        split_id: Option<StackId>,
     ) -> Result<()> {
         let target = destination.as_deref().unwrap_or(inventory);
         let layout = layouts
@@ -100,9 +103,17 @@ impl InventoryMove {
             .filter(|s| s.id == self.stack_id)
             .context("inventory move source mismatch")?;
         target.check_destination(layout, to, &stack.item)?;
-        // The entire stack carries its ID, saved metadata and links.
-        // Each character's initial totals still describe the original save.
-        if let Some(other) = destination {
+        if let Some(count) = self.split_count {
+            let count = count.get();
+            ensure!(count < stack.count, "expected a partial stack");
+            let part = StackV1 {
+                id: split_id.context("missing split identity")?,
+                item: stack.item.clone(),
+                count,
+            };
+            inventory.slots[from].as_mut().unwrap().count -= count;
+            destination.unwrap_or(inventory).slots[to] = Some(part);
+        } else if let Some(other) = destination {
             std::mem::swap(&mut inventory.slots[from], &mut other.slots[to]);
         } else {
             inventory.slots.swap(from, to);
@@ -292,6 +303,49 @@ pub struct AssignedItemBalance<'a> {
     pub current: u64,
 }
 
+// Split IDs follow both ranges of saved stacks. Store the original ID
+// directly so splitting a split never requires walking a chain.
+struct Splits {
+    first: u64,
+    originals: Vec<StackId>,
+}
+
+impl Splits {
+    fn original(&self, id: StackId) -> Option<StackId> {
+        match id.get().checked_sub(self.first) {
+            Some(index) => self.originals.get(usize::try_from(index).ok()?).copied(),
+            None => Some(id),
+        }
+    }
+
+    fn allocate(
+        &mut self,
+        linked: &PreparedCatalogLinkedCharacterStacks<'_>,
+        id: StackId,
+    ) -> Result<StackId> {
+        let original = self.original(id).context("unknown split source")?;
+        let saved = linked
+            .characters()
+            .stacks()
+            .saved_item(original)
+            .context("expected character stack")?;
+        // The initial conversion already rejects GUIDs, owners and living slots.
+        // Only a literal count and an optional explicit no-link may be shared.
+        ensure!(
+            saved.stats.is_empty()
+                && saved.alterations.is_empty()
+                && saved
+                    .dynamic
+                    .iter()
+                    .all(|&(i, v)| i == 7 || (i, v) == (13, -1)),
+            "expected plain character stack"
+        );
+        let next = StackId::new(self.first + self.originals.len() as u64)?;
+        self.originals.push(original);
+        Ok(next)
+    }
+}
+
 /// One verified offline projection. Stack IDs belong to this replay only.
 /// The original item data and links stay attached to the IDs after moves.
 /// No account authority or live inventory is inferred.
@@ -299,6 +353,7 @@ pub struct AssignedInventories<'a> {
     players: PlayerSnapshot,
     bags: AssignedPlayerBags<'a>,
     transfers: &'a [Option<AssignedTransfer>],
+    splits: &'a Splits,
     linked: &'a PreparedCatalogLinkedCharacterStacks<'a>,
     containers: &'a PreparedContainerStacks<'a>,
 }
@@ -363,15 +418,18 @@ impl AssignedInventories<'_> {
         Ok(rows)
     }
 
+    /// The container ID range ends before any split character stacks.
     pub fn containers(&self) -> &PreparedContainerStacks<'_> {
         self.containers
     }
 
     /// Character and container stacks have disjoint IDs in this replay.
-    /// The saved location stays at the original slot, even after a move.
+    /// Split stacks share the original saved item, including its original
+    /// count and location. Use the final slots for current quantities.
     /// Check the receipt for unresolved character associations before
     /// interpreting item properties. Their values remain opaque (F-1498).
     pub fn saved_item(&self, id: StackId) -> Option<&SavedItem> {
+        let id = self.splits.original(id)?;
         self.linked
             .characters()
             .stacks()
@@ -470,6 +528,13 @@ impl DecodedImportCandidate {
             ensure!(moves.len() <= MAX_MOVES, "inventory move limit");
             budget.array::<InventoryMove>(MAX_MOVES)?;
         }
+        // Each split clones one item key (at most 64 bytes) into an existing slot.
+        let split_count = moves
+            .iter()
+            .filter(|step| step.split_count.is_some())
+            .count();
+        budget.array::<[u8; 64]>(split_count)?;
+        let originals = budget.import_buffer(split_count)?;
         recipe.charge_replay_recipe(&mut budget)?;
         let mut capacities = budget.import_buffer(spec.container_inventories.len())?;
         capacities.extend(spec.container_inventories.iter().map(|JsonObject(b)| {
@@ -554,14 +619,31 @@ impl DecodedImportCandidate {
             .map(|batch| batch.prepare(&players, &mut assignments, issues))
             .transpose()?;
         let first_container = bags.next_stack_id();
+        let mut splits = Splits {
+            first: stacks.next_stack_id(),
+            originals,
+        };
+        ensure!(
+            splits.first - 1 + split_count as u64 <= MAX_INVENTORY_STACKS as u64,
+            "inventory stack limit"
+        );
         // Keep the derived counts out of the stored moves and their heap budget.
         let mut transfers = [None; MAX_MOVES];
         for (index, &step) in moves.iter().enumerate() {
-            if step.stack_id.get() < first_container {
-                transfers[index] = linked.move_stack(&recipe, prepared.as_ref(), step)?;
-            } else {
-                ensure!(step.assigned.is_none(), "expected character stack");
+            if (first_container..splits.first).contains(&step.stack_id.get()) {
+                ensure!(
+                    step.assigned.is_none() && step.split_count.is_none(),
+                    "expected character stack"
+                );
                 stacks.move_stack(&contracts, step)?;
+            } else {
+                let split_id = if step.split_count.is_some() {
+                    ensure!(prepared.is_some(), "split requires assigned players");
+                    Some(splits.allocate(&linked, step.stack_id)?)
+                } else {
+                    None
+                };
+                transfers[index] = linked.move_stack(&recipe, prepared.as_ref(), step, split_id)?;
             }
         }
         // Check the final bags against all assigned keys and IDs (F-1499).
@@ -589,7 +671,7 @@ impl DecodedImportCandidate {
             &linked,
             &stacks,
             assigned.as_ref().map(|(snapshot, _)| snapshot),
-            moves,
+            (moves, splits.originals.len()),
         )?;
         receipt.unresolved_character_associations = unresolved;
         finish(
@@ -598,6 +680,7 @@ impl DecodedImportCandidate {
                 players,
                 bags,
                 transfers: &transfers[..moves.len()],
+                splits: &splits,
                 linked: &linked,
                 containers: &stacks,
             }),
@@ -623,7 +706,7 @@ impl DecodedImportCandidate {
         linked: &PreparedCatalogLinkedCharacterStacks<'_>,
         stacks: &PreparedContainerStacks<'_>,
         snapshot: Option<&PlayerSnapshot>,
-        moves: &[InventoryMove],
+        (moves, split_count): (&[InventoryMove], usize),
     ) -> Result<InventoryReplayReceipt> {
         let bags = linked.characters().stacks().bags();
         let containers = stacks.source();
@@ -688,7 +771,8 @@ impl DecodedImportCandidate {
                 manager.containers.len(),
             ))?;
         }
-        let next = stacks.next_stack_id();
+        let container_stacks = usize::try_from(stacks.next_stack_id() - bags.next_stack_id())?;
+        let next = stacks.next_stack_id() + split_count as u64;
         for entry in stacks.containers() {
             let saved = entry.saved;
             hash.add((
@@ -728,7 +812,7 @@ impl DecodedImportCandidate {
                 .iter()
                 .map(|bag| bag.inventories.len())
                 .sum(),
-            character_stacks,
+            character_stacks: character_stacks + split_count,
             linked_stacks,
             managers: containers.managers().len(),
             dropped_managers: containers
@@ -738,7 +822,7 @@ impl DecodedImportCandidate {
                 .filter(|r| !r.decision().retained && is_name(r.class_units(), CONTAINER_MANAGER))
                 .count(),
             containers: stacks.containers().len(),
-            container_stacks: usize::try_from(next - bags.next_stack_id())?,
+            container_stacks,
             next_stack_id: next,
         })
     }

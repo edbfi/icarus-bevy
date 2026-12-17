@@ -644,6 +644,20 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   and any link to a container. The linked container stays in place
   (F-1510). These offline edits grant no account authority.
 
+  To move part of a stack, add `--split-count N` to the move before
+  preview. Choose a positive number smaller than the current count.
+  This works within an assigned character's inventory, between that
+  character's saved inventories or in a transfer to another assigned
+  player. The original stack keeps its ID and the remaining units.
+  The moved units get the parent's `next_stack_id`, after all original
+  character and container IDs. The limit is 65,536 stacks in total.
+
+  Only plain character stacks can split. The saved item must have a
+  literal count property (index 7), optionally an explicit no-link
+  (index 13 with value `-1`), and no other dynamic data, additional stats
+  or alterations. A linked stack can only move whole. Splitting a stack
+  again keeps the same original saved item for every part.
+
   With assigned players, the projection contains a `["players", snapshot]`
   frame after the next stack ID and before any moves. The Rust function
   `import_plan::open_inventory_players` checks the entire checkpoint
@@ -662,8 +676,8 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   Pass a character stack ID from the final slots to
   `view.linked_container(id)` for the container's final slots. Use
   `view.containers()` to include unlinked containers. For either kind of
-  stack, `view.saved_item(id)` returns the original item. Its saved location
-  can differ from its current slot. Stack IDs are local to this replay.
+  stack, `view.saved_item(id)` returns the original item. Use the final
+  slots for current locations and counts. Stack IDs are local to this replay.
   Keep the view private and check the receipt for unresolved associations.
 
   The checkpoint format is independent of the replay file format.
@@ -674,8 +688,8 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   directory. Use the new digest and directory as input for the next move.
   At the limit the checkpoint remains readable and further moves fail
   (F-1495).
-  Stacks cannot be split, merged, consumed or transferred into, out of
-  or between containers.
+  Stacks cannot be merged, consumed or transferred into, out of or
+  between containers. Container contents cannot be split.
 
   In the dry run, `content.roles` reports `unmapped_references` for every
   unresolved occurrence in each role, including repeats. `unmapped_distinct`

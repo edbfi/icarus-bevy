@@ -337,7 +337,7 @@ enum Command {
         #[arg(long)]
         expect_inventory_sha256: String,
     },
-    /// Preview or save a whole-stack move in an offline inventory checkpoint.
+    /// Preview or save a stack move in an offline inventory checkpoint.
     MoveInventoryStack {
         #[arg(long)]
         checkpoint: PathBuf,
@@ -360,6 +360,9 @@ enum Command {
         /// Saved inventory ID on the receiving character.
         #[arg(long, requires = "player_id")]
         to_inventory_id: Option<u16>,
+        /// Move this many units of a plain assigned stack, leaving the rest in place.
+        #[arg(long)]
+        split_count: Option<std::num::NonZeroU32>,
         #[arg(long, conflicts_with_all = ["destination", "expect_result_sha256"])]
         dry_run: bool,
         #[arg(long, required_unless_present = "dry_run")]
@@ -1297,6 +1300,7 @@ fn execute(cli: Cli) -> Result<()> {
             player_id,
             to_player_id,
             to_inventory_id,
+            split_count,
             dry_run,
             destination,
             expect_result_sha256,
@@ -1328,6 +1332,7 @@ fn execute(cli: Cli) -> Result<()> {
                     from_slot,
                     to_slot,
                     assigned,
+                    split_count,
                 },
                 publish,
             )?;
