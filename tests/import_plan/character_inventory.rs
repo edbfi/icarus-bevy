@@ -149,10 +149,15 @@ pub(super) fn preserve_store(root: &Path, bytes: &[u8]) -> std::path::PathBuf {
 pub(super) fn reopen_store(
     bytes: &[u8],
 ) -> std::sync::Arc<icarus_bevy::preservation::PreservedSection> {
-    use icarus_bevy::persistence::SnapshotStore;
     let dir = TempDir::new().unwrap();
     let world = preserve_store(dir.path(), bytes);
-    let loaded = SnapshotStore::open_existing(&world)
+    read_section(&world)
+}
+
+pub(super) fn read_section(
+    world: &Path,
+) -> std::sync::Arc<icarus_bevy::preservation::PreservedSection> {
+    let loaded = icarus_bevy::persistence::SnapshotStore::open_existing(world)
         .unwrap()
         .load()
         .unwrap()

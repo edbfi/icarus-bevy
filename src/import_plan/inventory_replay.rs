@@ -338,7 +338,25 @@ impl DecodedImportCandidate {
         catalog: &ContentCatalog,
         bytes: &[u8],
     ) -> Result<InventoryReplayReceipt> {
-        self.write_replay(catalog, bytes, &[], None, |receipt, _| Ok(receipt))
+        self.write_replay(catalog, bytes, &[], None, None, |receipt, _| Ok(receipt))
+    }
+
+    /// Only an unpinned snapshot preview can request field diagnostics.
+    pub(crate) fn preview_inventories(
+        &self,
+        catalog: &ContentCatalog,
+        bytes: &[u8],
+    ) -> Result<InventoryReplayReceipt, super::ImportIssueReport> {
+        let mut issues = super::IssueCollector::default();
+        self.write_replay(
+            catalog,
+            bytes,
+            &[],
+            None,
+            Some(&mut issues),
+            |receipt, _| Ok(receipt),
+        )
+        .map_err(|_| issues.report)
     }
 
     fn write_replay<T>(
@@ -347,6 +365,7 @@ impl DecodedImportCandidate {
         bytes: &[u8],
         moves: &[InventoryMove],
         output: Option<&mut Vec<u8>>,
+        issues: Option<&mut super::IssueCollector>,
         finish: impl FnOnce(InventoryReplayReceipt, Option<AssignedInventories<'_>>) -> Result<T>,
     ) -> Result<T> {
         ensure!(
@@ -469,7 +488,7 @@ impl DecodedImportCandidate {
         let mut assignments = Vec::new();
         let prepared = spec
             .players
-            .map(|batch| batch.prepare(&players, &mut assignments))
+            .map(|batch| batch.prepare(&players, &mut assignments, issues))
             .transpose()?;
         let first_container = bags.next_stack_id();
         for &step in moves {

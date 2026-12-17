@@ -5,10 +5,12 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Deserializer, de::Error};
 
 use crate::{
+    experimental::restore_rules::recorded_level,
     import_candidate::{PlayerAssignment, PreparedPlayerCheckpoints, PreparedPlayerRecords},
+    import_plan::{ImportIssueCategory, IssueCollector},
     native_inventory::{Budget, InventoryDecodeScope},
     native_inventory_restore::sequence,
-    native_players::{MAX_PLAYER_BYTES, MAX_PLAYERS, PlayerSnapshot},
+    native_players::{MAX_PLAYER_BYTES, MAX_PLAYERS, PlayerSnapshot, validate_release},
 };
 
 #[derive(Deserialize)]
@@ -49,6 +51,7 @@ impl Batch {
         mut self,
         players: &'a PreparedPlayerRecords<'_>,
         assignments: &'a mut Vec<PlayerAssignment>,
+        issues: Option<&mut IssueCollector>,
     ) -> Result<PreparedPlayerCheckpoints<'a>> {
         let baselines = &mut self.baselines;
         ensure!(
@@ -58,7 +61,12 @@ impl Batch {
         );
         baselines.records.sort_unstable_by_key(|r| r.id);
         assignments.reserve_exact(baselines.len());
-        for (recorder_index, record) in self.recorder_indices.into_iter().zip(&baselines.records) {
+        for (recorder_index, record) in self
+            .recorder_indices
+            .iter()
+            .copied()
+            .zip(&baselines.records)
+        {
             ensure!(record.revision == 1, "expected fresh player baselines");
             assignments.push(PlayerAssignment {
                 recorder_index,
@@ -66,6 +74,21 @@ impl Batch {
                 baseline: record.checkpoint,
             });
         }
+        let result = self.project(players, assignments);
+        if result.is_err()
+            && let Some(issues) = issues
+        {
+            self.report_invalid_fields(players, issues);
+        }
+        result
+    }
+
+    fn project<'a>(
+        &self,
+        players: &'a PreparedPlayerRecords<'_>,
+        assignments: &'a mut [PlayerAssignment],
+    ) -> Result<PreparedPlayerCheckpoints<'a>> {
+        let baselines = &self.baselines;
         if self.use_saved_locations_cm {
             // Staging guarantees unique scalar fields. Override only private
             // copies before the usual ordinal, slot and checkpoint validation.
@@ -85,5 +108,70 @@ impl Batch {
                 .context("missing baseline release")?,
             assignments,
         )
+    }
+
+    fn report_invalid_fields(
+        &self,
+        players: &PreparedPlayerRecords<'_>,
+        issues: &mut IssueCollector,
+    ) {
+        // A bad value can stop projection before even the last key is checked.
+        // Never attribute any field until the entire batch matches the source.
+        let baselines = &self.baselines;
+        if self.source_sha256 != players.source().encoded_sha256()
+            || !baselines
+                .written_under()
+                .is_some_and(|release| validate_release(release).is_ok())
+            || baselines.len() != players.characters().len()
+            || self
+                .recorder_indices
+                .iter()
+                .zip(&baselines.records)
+                .zip(players.characters())
+                .any(|((&ordinal, record), (index, saved))| {
+                    ordinal != *index || record.key.slot != saved.chr_slot
+                })
+        {
+            return;
+        }
+        for (record, (index, saved)) in baselines.records.iter().zip(players.characters()) {
+            let mut reject = |field| {
+                issues.push(
+                    Some(*index),
+                    field,
+                    ImportIssueCategory::InvalidCharacterProjection,
+                )
+            };
+            // Start with the validated baseline, even after a missing vector.
+            let mut checkpoint = record.checkpoint;
+            if self.use_saved_locations_cm
+                && !saved.state.location.is_some_and(|position| {
+                    checkpoint.location_cm = position.map(f64::from);
+                    checkpoint.validate().is_ok()
+                })
+            {
+                reject("character.location");
+            }
+            if saved.state.is_alive == Some(false) {
+                reject("character.is_alive");
+            }
+            // Inherited zero health also blocks a living projection, but it
+            // isn't a bad saved field. Only diagnose explicitly recorded levels.
+            let state = &saved.state;
+            let v = checkpoint.vitals;
+            for (field, level, bounds) in [
+                ("character.health", state.health, 1..=v.max_health),
+                ("character.oxygen", state.oxygen_level, 0..=v.max_oxygen),
+                ("character.water", state.water_level, 0..=v.max_water),
+                ("character.food", state.food_level, 0..=v.max_food),
+            ] {
+                if level
+                    .and_then(recorded_level)
+                    .is_some_and(|value| !bounds.contains(&value))
+                {
+                    reject(field);
+                }
+            }
+        }
     }
 }

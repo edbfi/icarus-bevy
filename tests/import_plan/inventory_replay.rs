@@ -644,12 +644,85 @@ fn saved_positions_require_one_explicit_in_bounds_vector_per_retained_character(
 }
 
 #[test]
+fn rejected_player_preview_reports_only_fields_from_a_fully_bound_batch() {
+    let temp = TempDir::new().unwrap();
+    let dir = temp.path();
+    let first = character_with_fields(
+        CHARACTER,
+        1,
+        vec![
+            tag("bIsAlive", "BoolProperty", &[0, 0], &[]),
+            int_tag("Health", 0),
+            int_tag("OxygenLevel", -1),
+            int_tag("WaterLevel", 0),
+            int_tag("FoodLevel", 404),
+        ],
+    );
+    let second = character_with_fields(
+        CHARACTER,
+        1,
+        vec![
+            struct_tag("Location", "Vector", &floats(&[f32::NAN, 0., 0.])),
+            int_tag("OxygenLevel", -2),
+            int_tag("WaterLevel", 303),
+        ],
+    );
+    let bytes = source_with_characters(8, first, second);
+    let world = character_inventory::preserve_store(dir, &bytes);
+    let before = store_files(&world);
+    fs::write(dir.join("catalog"), replay_catalog()).unwrap();
+    let mut replay = assigned_spec(character_inventory::read_section(&world).encoded_sha256());
+    replay["players"]["use_saved_locations_cm"] = json!(true);
+    // The second character inherits zero health. Only the first explicitly saved it.
+    replay["players"]["baselines"]["records"][0]["vitals"][0] = json!(0);
+    let refuse = |spec: &Value, extra: &[&str]| {
+        fs::write(dir.join("PrivateReplay"), serde_json::to_vec(spec).unwrap()).unwrap();
+        let mut args = vec![
+            "import-save",
+            "--snapshot-dir",
+            "world",
+            "--catalog",
+            "catalog",
+            "--dry-run",
+            "--destination",
+            "out",
+            "--inventory-replay",
+            "PrivateReplay",
+        ];
+        args.extend_from_slice(extra);
+        let output = server(dir, &args);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        serde_json::from_slice::<Value>(&output.stderr).unwrap()
+    };
+    let generic = json!({"event":"fatal","error":"snapshot import planning failed"});
+    let mut detailed = generic.clone();
+    let issue = |index, field: &str| {
+        json!({"category":"invalid_character_projection",
+        "recorder_index":index, "field":format!("character.{field}")})
+    };
+    detailed["issues"] = json!({"issues":[
+        issue(0, "location"), issue(0, "is_alive"), issue(0, "health"), issue(0, "food"),
+        issue(2, "location"), issue(2, "oxygen"), issue(2, "water")
+    ], "omitted":0});
+    assert_eq!(refuse(&replay, &[]), detailed);
+    assert_eq!(
+        refuse(&replay, &["--expect-inventory-sha256", &"0".repeat(64)]),
+        generic
+    );
+    // The first record by key belongs to the last retained character.
+    replay["players"]["baselines"]["records"][0]["slot"] = json!(4);
+    assert_eq!(refuse(&replay, &[]), generic);
+    assert_eq!(store_files(&world), before);
+    assert!(!dir.join("out").exists());
+}
+
+#[test]
 fn moved_bag_and_projected_vitals_reopen_together_without_the_parent() {
     use icarus_bevy::{
         import_plan::{open_inventory_players, with_assigned_inventories},
         native_player_inventory::PlayerInventoryOwnerV1,
         native_players::PlayerKey,
-        persistence::SnapshotStore,
     };
 
     let temp = TempDir::new().unwrap();
@@ -676,14 +749,7 @@ fn moved_bag_and_projected_vitals_reopen_together_without_the_parent() {
     );
     let world =
         character_inventory::preserve_store(root, &source_with_characters(8, first, second));
-    let section = SnapshotStore::open_existing(&world)
-        .unwrap()
-        .load()
-        .unwrap()
-        .unwrap()
-        .snapshot
-        .preserved_prospect
-        .unwrap();
+    let section = character_inventory::read_section(&world);
     let mut spec = assigned_spec(section.encoded_sha256());
     let mut pack = spec["player_recipe"]["inventories"][0].clone();
     pack["key"] = json!("pack");

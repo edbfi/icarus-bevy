@@ -35,6 +35,7 @@ impl DecodedImportCandidate {
             replay,
             moves,
             publish.is_some().then_some(&mut frames),
+            None,
             |receipt, _| Ok(receipt),
         )?;
         if let Some((destination, expected)) = publish {
@@ -165,6 +166,7 @@ fn verify<T>(
         &catalog,
         &record.replay,
         &moves,
+        None,
         None,
         |receipt, assigned| {
             ensure!(
