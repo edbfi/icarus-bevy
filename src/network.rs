@@ -356,17 +356,30 @@ fn item_matches_any_tag(
     Ok(false)
 }
 
+fn ticked_item_restrictions(
+    item: &SavedItem,
+) -> impl Iterator<Item = (ContainerItemGap, &'static str)> {
+    let nested = item.dynamic.iter().any(|&(property, value)| {
+        property == i32::from(DYNAMIC_PROP_ASSOCIATED_INVENTORY_ID) && value >= 0
+    });
+    [
+        (!item.stats.is_empty()).then_some((
+            ContainerItemGap::TickedStats,
+            "a ticked container item carries custom stats",
+        )),
+        nested.then_some((
+            ContainerItemGap::TickedInventory,
+            "a ticked container item carries a nested inventory",
+        )),
+    ]
+    .into_iter()
+    .flatten()
+}
+
 fn ticked_item_name(item: &SavedItem) -> Result<String> {
-    ensure!(
-        item.stats.is_empty(),
-        "a ticked container item carries custom stats"
-    );
-    ensure!(
-        !item.dynamic.iter().any(|&(property, value)| {
-            property == i32::from(DYNAMIC_PROP_ASSOCIATED_INVENTORY_ID) && value >= 0
-        }),
-        "a ticked container item carries a nested inventory"
-    );
+    if let Some((_, reason)) = ticked_item_restrictions(item).next() {
+        bail!(reason);
+    }
     String::from_utf16(&item.row_name).context("saved item row name")
 }
 
@@ -985,12 +998,34 @@ fn info_inventory(tables: &mut DataTables, name: &[u16]) -> Result<PawnInventory
     })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum ContainerItemGap {
+    Guid,
+    Owner,
+    Alterations,
+    LivingSlots,
+    DynamicIndex,
+    StatIndex,
+    TickedStats,
+    TickedInventory,
+    TickedRowName,
+}
+
+fn unsent_container_fields(item: &SavedItem) -> impl Iterator<Item = ContainerItemGap> {
+    use ContainerItemGap::*;
+    [
+        (!item.guid.is_empty()).then_some(Guid),
+        (item.owner_lookup_id != -1).then_some(Owner),
+        (!item.alterations.is_empty()).then_some(Alterations),
+        (item.living_slots != 0).then_some(LivingSlots),
+    ]
+    .into_iter()
+    .flatten()
+}
+
 fn check_container_item_fields(item: &SavedItem) -> Result<()> {
     ensure!(
-        item.guid.is_empty()
-            && item.owner_lookup_id == -1
-            && item.alterations.is_empty()
-            && item.living_slots == 0,
+        unsent_container_fields(item).next().is_none(),
         "a saved item carries fields the native server does not send yet"
     );
     Ok(())
@@ -1003,9 +1038,42 @@ fn container_property(property: i32) -> Result<u32> {
         .context("a saved dynamic item property is out of range")
 }
 
-fn container_stat(index: i32, name: &[u16]) -> Result<ArchiveText> {
+fn check_stat_index(index: i32) -> Result<()> {
     ensure!(index == -1, "a saved item stat is indexed, not named");
+    Ok(())
+}
+
+fn container_stat(index: i32, name: &[u16]) -> Result<ArchiveText> {
+    check_stat_index(index)?;
     ArchiveText::new(name)
+}
+
+/// Collect each C016 mapping gap on a decoded item (F-1458). Stat names
+/// already passed read_string_frame, which enforces the ArchiveText limits.
+pub(crate) fn container_item_gaps(
+    item: &SavedItem,
+    wants_tick: bool,
+) -> impl Iterator<Item = ContainerItemGap> {
+    use ContainerItemGap::*;
+    let dynamic = item
+        .dynamic
+        .iter()
+        .any(|&(index, _)| container_property(index).is_err());
+    let indexed = item
+        .stats
+        .iter()
+        .any(|(index, _, _)| check_stat_index(*index).is_err());
+    let tick = wants_tick.then_some(item).into_iter().flat_map(|item| {
+        let invalid_name =
+            char::decode_utf16(item.row_name.iter().copied()).any(|unit| unit.is_err());
+        ticked_item_restrictions(item)
+            .map(|(field, _)| field)
+            .chain(invalid_name.then_some(TickedRowName))
+    });
+    unsent_container_fields(item)
+        .chain(dynamic.then_some(DynamicIndex))
+        .chain(indexed.then_some(StatIndex))
+        .chain(tick)
 }
 
 /// Check the C016 item fields that can prevent mapping without consulting tables.
