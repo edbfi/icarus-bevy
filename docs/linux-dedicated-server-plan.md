@@ -566,8 +566,13 @@ In priority order.
    inventories of one assigned player. After a second move inside the
    container, both stacks reopened in their new slots with their original
    IDs and saved properties. Replay refused a history that named the
-   other player (F-1505). Splits, transfers between players, live ownership
-   and playable import remain open.
+   other player (F-1505).
+   In a further offline test, the linked stack transferred to a second
+   assigned player. After the parent checkpoints were removed, the
+   recipient held both character stacks. The sender held neither. The link
+   still led to the edited container. Removing the recipient from the
+   history and recalculating the digest failed inspection (F-1510).
+   Splits, live ownership and playable import remain open.
    In an authored test using the 3.0.32 profile, a nonpositive or repeated
    quest actor ID caused native restore to skip all three quests and their
    manager. Planning now requires a unique positive integer ID for each

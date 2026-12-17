@@ -642,7 +642,8 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   flags. To change inventories or players again, use the current holder's
   ID for `--player-id`. The stack keeps its ID,
   count, original metadata and any link to a container. The linked
-  container stays in place. These offline edits grant no account authority.
+  container stays in place (F-1510). These offline edits grant no account
+  authority.
 
   With assigned players, the projection contains a `["players", snapshot]`
   frame after the next stack ID and before any moves. The Rust function
