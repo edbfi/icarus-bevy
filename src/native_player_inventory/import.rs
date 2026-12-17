@@ -464,7 +464,7 @@ pub struct PreparedCatalogLinkedCharacterStacks<'a> {
     containers: &'a PreparedContainerInventories<'a>,
 }
 
-/// One successful whole-stack transfer. All character bags have the same
+/// One successful transfer. All character bags have the same
 /// sorted recipe keys, including items with zero initial quantity.
 #[derive(Clone, Copy)]
 pub(crate) struct AssignedTransfer {
@@ -480,6 +480,7 @@ impl PreparedCatalogLinkedCharacterStacks<'_> {
         recipe: &CompiledPlayerInventoryRecipe,
         players: Option<&PreparedPlayerCheckpoints<'_>>,
         step: crate::import_plan::InventoryMove,
+        split_id: Option<StackId>,
     ) -> Result<Option<AssignedTransfer>> {
         let bags = &mut self.characters.stacks.bags;
         ensure!(
@@ -499,7 +500,7 @@ impl PreparedCatalogLinkedCharacterStacks<'_> {
             .context("missing character stack")?;
         let layouts = recipe.recipe().inventories();
         let Some(target) = step.assigned else {
-            step.apply(&mut bag.inventories[source], None, layouts)?;
+            step.apply(&mut bag.inventories[source], None, layouts, split_id)?;
             return Ok(None);
         };
         // Source-order IDs are checked against the actual snapshot by
@@ -545,7 +546,12 @@ impl PreparedCatalogLinkedCharacterStacks<'_> {
                 .get_disjoint_mut([holder, recipient])
                 .context("expected different players")?;
             let destination = &mut to.inventories[destination];
-            step.apply(&mut from.inventories[source], Some(destination), layouts)?;
+            step.apply(
+                &mut from.inventories[source],
+                Some(destination),
+                layouts,
+                split_id,
+            )?;
             let stack = destination.slots[usize::from(step.to_slot)]
                 .as_ref()
                 .context("missing transferred stack")?;
@@ -566,7 +572,7 @@ impl PreparedCatalogLinkedCharacterStacks<'_> {
             .inventories
             .get_disjoint_mut([source, destination])
             .context("expected different inventories")?;
-        step.apply(from, Some(to), layouts)?;
+        step.apply(from, Some(to), layouts, split_id)?;
         Ok(None)
     }
 

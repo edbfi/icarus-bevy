@@ -904,6 +904,59 @@ fn moved_bag_and_projected_vitals_reopen_together_without_the_parent() {
             "2",
         ],
     );
+    for (step, count) in [
+        (linked, "1"),               // Would duplicate a container link.
+        (["1", "3", "2", "1"], "1"), // Container contents.
+        (["2", "2", "1", "2"], "3"), // Must leave a remainder.
+    ] {
+        assert_checkpoint_refused(move_stack(
+            root,
+            "initial",
+            receipt.sha256(),
+            step,
+            &["--split-count", count, "--dry-run"],
+        ));
+    }
+    // Send two units to the first player, then return one from the new stack.
+    let split = |sender, recipient, count| {
+        [
+            "--player-id",
+            sender,
+            "--to-player-id",
+            recipient,
+            "--to-inventory-id",
+            "2",
+            "--split-count",
+            count,
+        ]
+    };
+    let part = advance(
+        "initial",
+        receipt.sha256(),
+        ["2", "2", "1", "1"],
+        "part",
+        &split("2", "1", "2"),
+    );
+    let part_digest = part["sha256"].as_str().unwrap();
+    // The recipient can also split the new stack locally or into the pack.
+    for (slot, flags) in [("0", &[][..]), ("1", &to_pack[..])] {
+        let args = [flags, &["--split-count", "1", "--dry-run"]].concat();
+        let local = success(move_stack(
+            root,
+            "part",
+            part_digest,
+            ["0", "4", "1", slot],
+            &args,
+        ));
+        assert_eq!(local["character_stacks"], 4);
+    }
+    let divided = advance(
+        "part",
+        part_digest,
+        ["0", "4", "1", "2"],
+        "../divided",
+        &split("1", "2", "1"),
+    );
     drop(inputs);
 
     let moved = dir.join("moved");
@@ -942,6 +995,39 @@ fn moved_bag_and_projected_vitals_reopen_together_without_the_parent() {
         player_id,
         incarnation: 1,
     };
+    let split_dir = dir.join("divided");
+    assert_eq!(divided["character_stacks"], 4);
+    assert_eq!(divided["container_stacks"], 1);
+    assert_eq!(divided["next_stack_id"], 6);
+    with_assigned_inventories(
+        &split_dir,
+        divided["sha256"].as_str().unwrap(),
+        |_, view| {
+            for (key, id, totals) in [(first_key, 1, (4, 1, 2, 5)), (second_key, 2, (3, 2, 1, 2))] {
+                let rows = view.balances(key, owner(id))?;
+                let ore = &rows[0];
+                assert_eq!((ore.initial, ore.sent, ore.received, ore.current), totals);
+            }
+            let a = view.bags().bag(first_key, owner(1)).unwrap();
+            let b = view.bags().bag(second_key, owner(2)).unwrap();
+            for (bag, slot, id) in [(b, 1, 2), (a, 1, 4), (b, 2, 5)] {
+                let stack = bag.inventories[0].slots[slot].as_ref().unwrap();
+                assert_eq!((stack.id.get(), stack.count), (id, 1));
+                let saved = view.saved_item(stack.id).unwrap();
+                assert_eq!(saved.dynamic, [(7, 3), (13, -1)]);
+                assert!(view.linked_container(stack.id).is_none());
+            }
+            Ok(())
+        },
+    )
+    .unwrap();
+    let stream = fs::read_to_string(split_dir.join("snapshot-inventories.jsonl")).unwrap();
+    let edited = stream.replace(r#""split_count":2"#, r#""split_count":1"#);
+    assert_eq!(
+        inspect_rehashed(&split_dir, digest.clone(), edited.as_bytes()),
+        "expected a partial stack"
+    );
+
     // A round trip restores the slot quantities but still counts both transfers.
     with_assigned_inventories(
         &dir.join("returned"),
@@ -1085,6 +1171,13 @@ fn offline_moves_keep_the_linked_bag_and_its_contents_across_two_reopens() {
     let bag = ["0", "1", "2", "1"];
     let preview = &["--dry-run"][..];
     assert_checkpoint_refused(run("initial", &"0".repeat(64), bag, preview));
+    // A plain character stack still needs player assignments for splitting.
+    assert_checkpoint_refused(run(
+        "initial",
+        digest,
+        ["2", "3", "1", "2"],
+        &["--split-count", "1", "--dry-run"],
+    ));
     for args in [
         ["2", "1", "2", "1"], // wrong character
         ["0", "1", "1", "2"], // wrong source
