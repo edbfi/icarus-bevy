@@ -742,6 +742,13 @@ In priority order.
    active peer and published manifest intact. The next periodic save committed
    after the fault cleared, and the new generation reopened. A pending leave
    retained its original deadline through the refusal (F-1410, N-049).
+   In an authored schema 14 test, the writer committed a fractional
+   player position that the private leave verifier rejected. Correcting
+   the retained generation read exposed the same mismatch in the sealed
+   exit files. Both reads now use the store's coordinate decoder. After
+   pruning and reopening in the same process, the returning reservation
+   matched all three coordinate bit patterns, including signed zero
+   (N-094, F-1504). A stock-client return remains unverified.
    On REL-3.1.0, after SIGKILL following a save commit, the offline native
    store reopened a generation newer than its seed and recovered the same
    authored player checkpoint without fallback (F-1423).

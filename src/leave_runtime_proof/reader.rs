@@ -111,10 +111,10 @@ fn check_commit(dir: &Directory, e: &Evidence) -> Result<()> {
             && digest(&bytes) == actual.sha256,
         ProofFailure::Mismatch,
     )?;
-    let snapshot: WorldSnapshot = decode(&bytes)?;
+    let snapshot =
+        SnapshotStore::parse_player_generation(&bytes).map_err(|_| error(ProofFailure::Binding))?;
     require(
         snapshot.schema_version == crate::simulation::SNAPSHOT_SCHEMA_PLAYERS
-            && snapshot.preserved_prospect.is_none()
             && snapshot.tick == actual.tick,
         ProofFailure::Mismatch,
     )?;
@@ -199,10 +199,10 @@ fn check_exit_files(
             GENERATION_CAP,
         )?;
         require(digest(&bytes) == g.sha256, ProofFailure::Mismatch)?;
-        let snapshot: WorldSnapshot = decode(&bytes)?;
+        let snapshot = SnapshotStore::parse_player_generation(&bytes)
+            .map_err(|_| error(ProofFailure::Binding))?;
         require(
-            snapshot.schema_version == crate::simulation::SNAPSHOT_SCHEMA_PLAYERS
-                && snapshot.preserved_prospect.is_none(),
+            snapshot.schema_version == crate::simulation::SNAPSHOT_SCHEMA_PLAYERS,
             ProofFailure::Mismatch,
         )?;
         SnapshotStore::preflight(&snapshot).map_err(|_| error(ProofFailure::Mismatch))?;

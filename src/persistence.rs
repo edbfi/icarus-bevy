@@ -1411,6 +1411,26 @@ impl SnapshotStore {
         Ok(snapshot)
     }
 
+    /// Parse the schema 14 generation with the same round-trip coordinate
+    /// decoder for store loads and private leave evidence (N-093). Callers
+    /// must still validate or preflight the snapshot before using it.
+    pub(crate) fn parse_player_generation(bytes: &[u8]) -> Result<WorldSnapshot> {
+        ensure!(
+            bytes.len() as u64 <= MAX_DOMAIN_SNAPSHOT_BYTES,
+            "player snapshot exceeds size limit"
+        );
+        let dto = serde_json::from_slice::<JsonObject<PlayersIn>>(bytes)
+            .map_err(|_| anyhow::anyhow!("invalid private player snapshot"))?
+            .0;
+        Ok(WorldSnapshot {
+            schema_version: dto.schema_version,
+            tick: dto.tick,
+            entities: dto.entities,
+            native_players: Some(dto.native_players),
+            ..WorldSnapshot::default()
+        })
+    }
+
     /// Decode checksummed generation bytes completely, including any referenced
     /// sidecar, which is verified by size and digest before it is decoded.
     fn decode_generation(&self, bytes: &[u8]) -> Result<(WorldSnapshot, Option<SectionReference>)> {
@@ -1453,20 +1473,7 @@ impl SnapshotStore {
                 return Err(ReleaseBoundPlayerStore.into());
             }
             Some(schema) if schema == u64::from(SNAPSHOT_SCHEMA_PLAYERS) => {
-                ensure!(
-                    bytes.len() as u64 <= MAX_DOMAIN_SNAPSHOT_BYTES,
-                    "player snapshot exceeds size limit"
-                );
-                let dto = serde_json::from_slice::<JsonObject<PlayersIn>>(bytes)
-                    .map_err(|_| anyhow::anyhow!("invalid private player snapshot"))?
-                    .0;
-                let snapshot = WorldSnapshot {
-                    schema_version: dto.schema_version,
-                    tick: dto.tick,
-                    entities: dto.entities,
-                    native_players: Some(dto.native_players),
-                    ..WorldSnapshot::default()
-                };
+                let snapshot = Self::parse_player_generation(bytes)?;
                 snapshot.validate()?;
                 return Ok((snapshot, None));
             }
