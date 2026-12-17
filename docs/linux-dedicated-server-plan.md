@@ -722,6 +722,12 @@ In priority order.
    two reopens. The next reservation received ID 3 (F-1497). The caller
    must still establish ownership, placement and gameplay bounds. The
    standalone player snapshot does not store the assignment history.
+   In an authored fixture, two offline native server processes reopened
+   a schema 14 store seeded directly from those assignments. On restart
+   the IDs and positions stayed fixed. Between runs, one direct update
+   changed only the active player's food and revision. A separate run
+   with a mismatched map left generation 3 unchanged. The original
+   configuration then reopened it and saved generation 4 (F-1511).
    In an authored test, three characters sharing a saved identity had
    different native keys. Their player IDs and keys retrieved the correct
    bags despite different recorder, key and reservation orders. One bag
