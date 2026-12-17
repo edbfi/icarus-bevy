@@ -2168,10 +2168,13 @@ fn entry_preflight(options: &ConfigOptions) -> Result<serde_json::Value> {
         .build_id;
     // The records plan exists only with controller, pawn, player-state and
     // game-state opens. Also require the possession and movement-release steps.
+    let release_delay = session
+        .lab
+        .frozen_movement_release_delay()
+        .ok_or(EntryPreflightFailure("entry_plan"))?;
     if session.tables.is_none()
         || !session.lab.has_connected_player_records()
         || !session.lab.has_controller_possession_properties()
-        || session.lab.frozen_movement_release_delay().is_none()
     {
         return Err(EntryPreflightFailure("entry_plan").into());
     }
@@ -2182,12 +2185,15 @@ fn entry_preflight(options: &ConfigOptions) -> Result<serde_json::Value> {
         .map_err(|_| EntryPreflightFailure("advert"))?
         .is_some();
 
+    let lab = &prepared.session_mut().lab;
     Ok(json!({
         "event": "entry_preflight",
         "release_build_id": release_build_id,
         "catalog_source": catalog_source,
         "hosting": hosting,
-        "spawn_points": prepared.session_mut().lab.spawn_point_count(),
+        "spawn_points": lab.spawn_point_count(),
+        "server_frozen_movement_release_delay_ms": release_delay.as_millis(),
+        "pawn_move_acks": lab.has_pawn_move_acks(),
         "player_persistence": players.is_some(),
         "icarus_compatible": false,
         "gameplay_ready": false,

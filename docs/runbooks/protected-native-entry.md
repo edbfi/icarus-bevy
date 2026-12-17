@@ -26,7 +26,8 @@ well as the connected window for hosting and joining.
   Check immediately before launching the client and again at the main menu
   before **Join Session**. A missing or different build ends the attempt.
 - Use a native binary whose `check-config --preflight-entry` report includes
-  `spawn_points`. Plain `check-config` validates configuration shape only.
+  `spawn_points`, `server_frozen_movement_release_delay_ms` and
+  `pawn_move_acks`. Plain `check-config` validates configuration shape only.
 - Supply a receipt-verified row projection for the pinned public
   dedicated-server distribution. Use only its row identities and independently
   authored gameplay values (F-828, F-993, F-1334, F-1355). Keep any retained pak
@@ -175,7 +176,9 @@ run (F-1185). Entry and movement on this release remain open. Keep checkpoints,
 authored leave, preserved worlds, and visibility experiments disabled. Leave
 the possession, connected-player records and frozen-movement release defaults
 enabled (F-1077, F-1088, F-1099). Privately confirm the map, prospect, spawn and
-ports match the scheduled case. Use the template's exact paths. Keep only
+ports match the scheduled case. Keep the default zero release delay and
+leave move acknowledgements off. A comparison delay can outlast the trial.
+Use the template's exact paths. Keep only
 `official/` under `state/` and finish any installation before preparation.
 Run preflight and launch in the same Bash terminal so both use the function
 below. Keep the case private and its inputs unchanged throughout the trial.
@@ -242,6 +245,8 @@ PY
     and .catalog_source == "installed_rows"
     and .hosting == true
     and .spawn_points == 1
+    and .server_frozen_movement_release_delay_ms == 0
+    and .pawn_move_acks == false
     and .player_persistence == false' entry-preflight.json > /dev/null
   checked=$(protected_entry_inputs)
   [[ $inputs == "$checked" ]]

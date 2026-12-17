@@ -197,8 +197,8 @@ fn entry_preflight_cli_checks_catalog_only_host_without_opening_state_or_listene
         output
     };
 
-    // Distinguish the default, one trial point and round-robin placement
-    // without printing any coordinates.
+    // Vary placement, release delay and move acknowledgements without
+    // exposing coordinates in the report.
     let point = |z| SpawnPoint {
         x: 12345.0,
         y: -6789.0,
@@ -206,8 +206,14 @@ fn entry_preflight_cli_checks_catalog_only_host_without_opening_state_or_listene
         yaw: None,
     };
     let mut placed = config.clone();
-    for points in [vec![], vec![point(150.0)], vec![point(150.0), point(300.0)]] {
+    for (points, delay, acks) in [
+        (vec![], 0, false),
+        (vec![point(150.0)], 600_000, false),
+        (vec![point(150.0), point(300.0)], 0, true),
+    ] {
         placed.network.spawn.points = points;
+        placed.network.server_frozen_movement_release_delay_ms = delay;
+        placed.network.pawn_move_acks = acks;
         let success = check(&placed);
         assert!(
             success.status.success(),
@@ -223,6 +229,8 @@ fn entry_preflight_cli_checks_catalog_only_host_without_opening_state_or_listene
                 "catalog_source": "installed_rows",
                 "hosting": true,
                 "spawn_points": placed.network.spawn.points.len(),
+                "server_frozen_movement_release_delay_ms": delay,
+                "pawn_move_acks": acks,
                 "player_persistence": false,
                 "icarus_compatible": false,
                 "gameplay_ready": false,
