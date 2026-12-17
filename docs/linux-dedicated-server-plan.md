@@ -689,6 +689,11 @@ In priority order.
    depleted vitals and location, applied one correction and saved a later
    move. An acknowledged bag edit survived both restart paths, including
    the one with the authored package removed (F-1423).
+   When a test held the loopback port after shutdown, the restart
+   rehearsal failed to bind. With up to two retries, the second app
+   reopened the same store on another port and the returning peer
+   recovered its checkpoint. Only the test harness retries this way
+   (N-097, F-1513).
    With only the installed 27305548 row catalog and receipt as official
    inputs, an authored schema 14 loopback peer entered with 431 health.
    After normal shutdown the second native app restored the same player ID,
