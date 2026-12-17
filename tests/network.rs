@@ -9963,6 +9963,10 @@ fn fresh_join_pawn_body(replies: &[Vec<u8>]) -> icarus_bevy::experimental::packe
 fn installed_row_catalog_without_pak_opens_the_same_fresh_pawn() {
     use icarus_bevy::{
         data_pak::DataPak,
+        experimental::{
+            actor_channel::{ActorChannelCodec, read_spawn},
+            archive::ByteOrder,
+        },
         gameplay_profile::{FreshPlayerValues, fresh_player_profile},
     };
     use sha2::{Digest, Sha256};
@@ -10012,7 +10016,7 @@ fn installed_row_catalog_without_pak_opens_the_same_fresh_pawn() {
 
     let config = pinned_server_config(directory.path(), &release);
     let common = format!(
-        "{}authored_gameplay = {}\n",
+        "{}authored_gameplay = {}\nspawn = {{ points = [{{ x = 1000, y = -2000.5, z = 30000 }}] }}\n",
         fs::read_to_string(&config).unwrap(),
         toml::Value::String(directory.path().join("gameplay.json").display().to_string())
     );
@@ -10022,7 +10026,9 @@ fn installed_row_catalog_without_pak_opens_the_same_fresh_pawn() {
     let run = |state: &std::path::Path| {
         let mut server = spawn_run(&config, state);
         let (address, listening) = listening_address(&mut server);
+        assert!(address.ip().is_loopback());
         assert_eq!(listening["release_build_id"], profile.pin.build_id);
+        assert_eq!(listening["spawn_points"], 1);
         let (mut client, replies) = join_pinned_open(address, profile.pin.network_checksum, 32);
         exchange_profiles(&mut client, profile.engine_network_version, 9, 3);
         // Observe the only player's record before sending its packet ACK.
@@ -10042,6 +10048,9 @@ fn installed_row_catalog_without_pak_opens_the_same_fresh_pawn() {
                 && event["sessions"]["connected_player_record_creations_acked"] == 1
         });
         assert_eq!(after["sessions"]["active_peers"], 1);
+        assert_eq!(after["sessions"]["peers_created"], 1);
+        assert_eq!(after["sessions"]["peers_replaced"], 0);
+        assert_eq!(after["sessions"]["pawn_spawns_configured"], 1);
         sigterm(&server);
         let stopped = server.event("stopped");
         assert_eq!(stopped["sessions"]["pawn_opens_sent"], 1);
@@ -10065,6 +10074,19 @@ fn installed_row_catalog_without_pak_opens_the_same_fresh_pawn() {
         catalog_path.to_str().unwrap()
     );
     assert_eq!(from_catalog, from_pak);
+    // Both paths could agree on the wrong position. Read what the peer received.
+    let codec = ActorChannelCodec {
+        engine_net_version: profile.engine_network_version,
+        exports_enabled: false,
+        has_level: true,
+        order: ByteOrder::Little,
+        limits: Default::default(),
+    };
+    let spawn = read_spawn(&mut from_catalog.reader(), &codec).unwrap();
+    assert_eq!(
+        spawn.dynamic.unwrap().location.unwrap().decode(),
+        [1000.0, -2000.5, 30_000.0]
+    );
 }
 
 /// With a data pak and a fresh-player profile written over its catalog
