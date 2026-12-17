@@ -117,6 +117,12 @@ In priority order.
    none active after both had closed. The protected entry procedure now
    checks cumulative counts for activity between reports. They cannot
    identify the connecting player (N-090, F-1493).
+   In an isolated native CLI run, the only official inputs were the
+   installed row catalog and receipt for build 27305548. An authored
+   loopback peer received the configured synthetic position in its pawn
+   opening and acknowledged its player record. One peer remained active
+   with no replacement. This checks delivery of a position, leaving
+   terrain and stock-client behavior unverified (F-1502).
    Verify placement before a matched stock-client trial (U-038).
    On the previous 3.0.39 profile, native startup verifies the installed row catalog and refuses stale receipts before opening a listener (F-1334, authored fixtures). With the source pak removed, the projected catalog produced the same fresh-pawn payload and the sole authored peer acknowledged its player record (F-1337, F-1338). Empty clocks F-1271/F-1272; native opt-in pause F-1286 (off by default, 3.0.37 behaviour unobserved). Crop key comparison F-1274; gameplay fidelity open. No client dependency or packaged values.
    After both authored pak paths were removed, the fresh-player profile
