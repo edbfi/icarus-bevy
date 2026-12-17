@@ -889,6 +889,8 @@ impl Serialize for PlayerSnapshot {
         dto.serialize(s)
     }
 }
+/// Generic Serde inputs use the deserializer's float precision. For stored JSON
+/// bytes use `PlayerSnapshot::from_json_bytes` to preserve exact coordinates.
 impl<'de> Deserialize<'de> for PlayerSnapshot {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         // Already parsed values and other Serde inputs have no decimal tokens.

@@ -364,12 +364,7 @@ fn checkpoint_cli_needs_only_the_new_directory_and_receipt_to_reopen() {
             )
         };
         let nested = path("world/invalid");
-        let fail = write(&nested);
-        assert!(!fail.status.success() && fail.stdout.is_empty());
-        assert_eq!(
-            serde_json::from_slice::<Value>(&fail.stderr).unwrap(),
-            json!({"event":"fatal","error":"inventory checkpoint failed"})
-        );
+        assert_checkpoint_refused(write(&nested));
         let result = write("offline");
         assert!(result.status.success());
         assert_eq!(
@@ -627,7 +622,8 @@ fn moved_bag_and_projected_vitals_reopen_together_without_the_parent() {
         .snapshot
         .preserved_prospect
         .unwrap();
-    let file = serde_json::to_vec(&assigned_spec(section.encoded_sha256())).unwrap();
+    let mut spec = assigned_spec(section.encoded_sha256());
+    let file = serde_json::to_vec(&spec).unwrap();
     let digest = Sha256::new()
         .chain_update(b"icarus/inventory-replay/v2\0")
         .chain_update(section.payload_sha256())
@@ -637,23 +633,28 @@ fn moved_bag_and_projected_vitals_reopen_together_without_the_parent() {
         .replay_inventories(&ContentCatalog::parse(&replay_catalog()).unwrap(), &file)
         .unwrap();
     fs::write(root.join("catalog"), replay_catalog()).unwrap();
+    let publish = [
+        "checkpoint-inventories",
+        "--snapshot-dir",
+        "world",
+        "--catalog",
+        "catalog",
+        "--inventory-replay",
+        "spec",
+        "--expect-inventory-sha256",
+        receipt.sha256(),
+        "--destination",
+        "initial",
+    ];
+    let before = store_files(&world);
+    spec["players"]["recorder_indices"] = json!([0]);
+    fs::write(root.join("spec"), serde_json::to_vec(&spec).unwrap()).unwrap();
+    assert_checkpoint_refused(server(root, &publish));
+    assert!(!root.join("initial").exists());
+    assert_eq!(store_files(&world), before);
+
     fs::write(root.join("spec"), file).unwrap();
-    let published = success(server(
-        root,
-        &[
-            "checkpoint-inventories",
-            "--snapshot-dir",
-            "world",
-            "--catalog",
-            "catalog",
-            "--inventory-replay",
-            "spec",
-            "--expect-inventory-sha256",
-            receipt.sha256(),
-            "--destination",
-            "initial",
-        ],
-    ));
+    let published = success(server(root, &publish));
     assert_eq!(published["assigned_players"], 2);
     assert_eq!(published, serde_json::to_value(&receipt).unwrap());
     let step = ["0", "1", "2", "1"];
@@ -705,6 +706,15 @@ fn moved_bag_and_projected_vitals_reopen_together_without_the_parent() {
     );
 }
 
+fn assert_checkpoint_refused(result: std::process::Output) {
+    assert_eq!(result.status.code(), Some(1));
+    assert!(result.stdout.is_empty());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&result.stderr).unwrap(),
+        json!({"event":"fatal","error":"inventory checkpoint failed"})
+    );
+}
+
 #[test]
 fn offline_moves_keep_the_linked_bag_and_its_contents_across_two_reopens() {
     let temp = TempDir::new().unwrap();
@@ -739,20 +749,12 @@ fn offline_moves_keep_the_linked_bag_and_its_contents_across_two_reopens() {
     let run = |source: &str, digest: &str, step: [&str; 4], mode: &[&str]| {
         move_stack(dir, source, digest, step, mode)
     };
-    let refuses = |result: std::process::Output| {
-        assert_eq!(result.status.code(), Some(1));
-        assert!(result.stdout.is_empty());
-        assert_eq!(
-            serde_json::from_slice::<Value>(&result.stderr).unwrap(),
-            json!({"event":"fatal","error":"inventory checkpoint failed"})
-        );
-    };
     let parent = dir.join("initial");
     let before = store_files(&parent);
     let digest = original["sha256"].as_str().unwrap();
     let bag = ["0", "1", "2", "1"];
     let preview = &["--dry-run"][..];
-    refuses(run("initial", &"0".repeat(64), bag, preview));
+    assert_checkpoint_refused(run("initial", &"0".repeat(64), bag, preview));
     for args in [
         ["2", "1", "2", "1"], // wrong character
         ["0", "1", "1", "2"], // wrong source
@@ -762,7 +764,7 @@ fn offline_moves_keep_the_linked_bag_and_its_contents_across_two_reopens() {
         ["1", "4", "2", "3"], // outside the container
         ["1", "4", "2", "0"], // incompatible container slot
     ] {
-        refuses(run("initial", digest, args, preview));
+        assert_checkpoint_refused(run("initial", digest, args, preview));
     }
 
     let moved = success(run("initial", digest, bag, preview));
@@ -775,8 +777,8 @@ fn offline_moves_keep_the_linked_bag_and_its_contents_across_two_reopens() {
             &["--destination", name, "--expect-result-sha256", result],
         )
     };
-    refuses(publish("initial", digest, bag, "initial/nested", first));
-    refuses(publish("initial", digest, bag, "bag", digest));
+    assert_checkpoint_refused(publish("initial", digest, bag, "initial/nested", first));
+    assert_checkpoint_refused(publish("initial", digest, bag, "bag", digest));
     assert!(!dir.join("bag").exists());
     assert_eq!(
         success(publish("initial", digest, bag, "bag", first)),
@@ -793,7 +795,7 @@ fn offline_moves_keep_the_linked_bag_and_its_contents_across_two_reopens() {
     fs::rename(&parent, dir.join("retired")).unwrap();
 
     let bag_files = store_files(&dir.join("bag"));
-    refuses(run("bag", first, bag, preview));
+    assert_checkpoint_refused(run("bag", first, bag, preview));
     let shelf = ["1", "4", "2", "1"];
     let final_receipt = success(run("bag", first, shelf, preview));
     let last = final_receipt["sha256"].as_str().unwrap();
