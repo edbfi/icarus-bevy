@@ -280,7 +280,10 @@ fn complete(proof: &PrivateLeaveProof, registry: &mut PlayerRegistry) {
 
 #[test]
 fn exact_writer_readback_is_retained_after_pruning_and_restart_guards_first_record() {
-    writer_restart(context_fixture(), checkpoint());
+    let mut initial = checkpoint();
+    // The generic JSON reader rounds this authored decimal by one binary64 step (N-093).
+    initial.location_cm[1] = 123.456_789_012_345_67;
+    writer_restart(context_fixture(), initial);
 }
 
 #[test]
@@ -424,6 +427,10 @@ fn writer_restart(ctx: PlayerContext, initial: PlayerCheckpoint) {
         .unwrap();
     let p = returning.reserve(key, 1, initial).unwrap();
     assert!(!p.is_new);
+    assert_eq!(
+        p.checkpoint.location_cm.map(f64::to_bits),
+        initial.location_cm.map(f64::to_bits)
+    );
     assert_eq!(p.checkpoint.vitals.food, 99);
     assert_eq!(p.checkpoint.vitals.growth_row, initial.vitals.growth_row);
     assert!(returning.activate(1).is_err());
