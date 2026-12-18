@@ -48,10 +48,14 @@ fn source_with_items(count: i32, items: &[Vec<u8>]) -> Vec<u8> {
 }
 
 fn source_with_characters(count: i32, first: Vec<u8>, second: Vec<u8>) -> Vec<u8> {
+    source_with_contents(first, second, &[slot(2, "Ore", &[(7, count)])])
+}
+
+fn source_with_contents(first: Vec<u8>, second: Vec<u8>, contents: &[Vec<u8>]) -> Vec<u8> {
     let target = struct_element(&[
         inventory_index(9),
         bag_info(),
-        container_inventory(&[slot(2, "Ore", &[(7, count)])]),
+        container_inventory(contents),
     ]);
     link_prospect(
         2,
@@ -453,11 +457,44 @@ fn unresolved_character_associations_survive_reopen_and_block_all_moves() {
     let public = serde_json::to_value(receipt).unwrap();
     assert_eq!(public["unresolved_character_associations"], 2);
     assert!(public.get("unresolved_character_item_owners").is_none());
+    assert!(public.get("unresolved_container_associations").is_none());
+}
+
+fn accepts_replay(bytes: &[u8], replay: &Value) -> bool {
+    let catalog = ContentCatalog::parse(&replay_catalog()).unwrap();
+    DecodedImportCandidate::decode(bytes)
+        .unwrap()
+        .replay_inventories(&catalog, &serde_json::to_vec(replay).unwrap())
+        .is_ok()
+}
+
+#[test]
+fn unresolved_container_associations_survive_reopen_and_block_all_moves() {
+    let source = |dynamic: &[(i32, i32)]| {
+        source_with_contents(
+            character(&[slot(2, "Ore", &[(7, 4), (13, 9)]), slot(0, "Token", &[])]),
+            character(&[slot(1, "ore", &[(7, 3)])]),
+            &[slot(2, "Ore", dynamic)],
+        )
+    };
+    let bytes = source(&[(7, 8), (0, 0), (1, 0)]);
+    let mut character_only = spec();
+    character_only["preserve_unresolved_character_associations"] = json!(true);
+    assert!(!accepts_replay(&bytes, &character_only));
+
+    let mut replay = spec();
+    replay["preserve_unresolved_container_associations"] = json!(true);
+    let receipt = check_immovable_checkpoint(&bytes, &replay);
+    assert_eq!(receipt.unresolved_container_associations(), 1);
+    let public = serde_json::to_value(receipt).unwrap();
+    assert_eq!(public["unresolved_container_associations"], 1);
+    assert!(public.get("unresolved_character_associations").is_none());
+    assert!(!accepts_replay(&source(&[(7, 0), (0, 0), (1, 0)]), &replay));
+    assert!(!accepts_replay(&source(&[(0, 0), (7, 8), (1, 0)]), &replay));
 }
 
 #[test]
 fn offline_character_item_owners_require_both_explicit_fields() {
-    let catalog = ContentCatalog::parse(&replay_catalog()).unwrap();
     let source = |owner: Option<i32>, guid: Option<&str>, dynamic: &[(i32, i32)]| {
         let mut fields = character_inventory::item_fields(2, "Ore", dynamic);
         fields.remove(1); // Remove the fixture's explicit -1 owner.
@@ -480,26 +517,20 @@ fn offline_character_item_owners_require_both_explicit_fields() {
     assert_eq!(public["unresolved_character_item_owners"], 1);
     assert!(!public.to_string().contains("PrivateItemGuid"));
 
-    let accepts = |bytes: &[u8], spec: &Value| {
-        DecodedImportCandidate::decode(bytes)
-            .unwrap()
-            .replay_inventories(&catalog, &serde_json::to_vec(spec).unwrap())
-            .is_ok()
-    };
     for (owner, name) in [
         (None, guid),
         (Some(-1), guid),
         (Some(0), None),
         (Some(0), Some("")),
     ] {
-        assert!(!accepts(&source(owner, name, linked), &replay));
+        assert!(!accepts_replay(&source(owner, name, linked), &replay));
     }
     let both = source(Some(i32::MIN), guid, &[(7, 4), (0, 0), (1, 0)]);
-    assert!(!accepts(&both, &replay));
+    assert!(!accepts_replay(&both, &replay));
     replay["preserve_unresolved_character_associations"] = json!(true);
-    assert!(accepts(&both, &replay));
+    assert!(accepts_replay(&both, &replay));
     replay["preserve_unresolved_character_item_owners"] = json!(false);
-    assert!(!accepts(&both, &replay));
+    assert!(!accepts_replay(&both, &replay));
 }
 
 fn check_immovable_checkpoint(

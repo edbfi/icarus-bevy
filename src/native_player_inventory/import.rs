@@ -180,7 +180,7 @@ pub(crate) struct UnresolvedItems {
 
 enum ItemState<'a> {
     Plain,
-    Saved,
+    Saved(Option<&'a mut usize>),
     WithContainerLink(CharacterContainerTarget, &'a mut UnresolvedItems),
 }
 
@@ -190,8 +190,12 @@ struct LinkCursor<'a> {
 }
 
 impl SavedQuantity {
-    pub(crate) fn container_count(self, item: &SavedItem) -> Result<u32> {
-        self.count(item, ItemState::Saved)
+    pub(crate) fn container_count(
+        self,
+        item: &SavedItem,
+        associations: Option<&mut usize>,
+    ) -> Result<u32> {
+        self.count(item, ItemState::Saved(associations))
             .map_err(|_| anyhow::anyhow!("unsupported container item state or quantity"))
     }
 
@@ -234,7 +238,8 @@ impl SavedQuantity {
         let mut selector = None;
         let mut association = match &mut state {
             ItemState::WithContainerLink(_, unresolved) => unresolved.associations.as_mut(),
-            _ => None,
+            ItemState::Saved(counter) => counter.as_deref_mut(),
+            ItemState::Plain => None,
         };
         let mut properties = item.dynamic.iter();
         while let Some(&(index, value)) = properties.next() {
@@ -283,7 +288,7 @@ impl SavedQuantity {
                 },
                 _,
             ) => selector == Some(inventory_index),
-            ItemState::Plain | ItemState::Saved => matches!(selector, None | Some(-1)),
+            ItemState::Plain | ItemState::Saved(_) => matches!(selector, None | Some(-1)),
         };
         ensure!(resolved, "unresolved character item link");
         match (self, count) {
@@ -1052,7 +1057,7 @@ impl<'a, 'b> CharacterRouter<'a, 'b> {
                     );
                     ItemState::WithContainerLink(entry.target, cursor.unresolved)
                 } else if sources.is_some() {
-                    ItemState::Saved
+                    ItemState::Saved(None)
                 } else {
                     ItemState::Plain
                 };
