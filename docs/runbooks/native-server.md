@@ -1223,10 +1223,11 @@ even when the actor cannot use a fixed placement. Keep these records private.
 This lookup grants no role, ownership or native placement.
 
 Both controller link functions require complete player readback and
-lossless typing of every retained recorder. A malformed actor GUID or
-a nonzero assignment without exactly one positive actor match rejects
-the whole batch. A direct state recorder can dispute a match but cannot
-serve as a target. Dropped records do not participate.
+lossless typing of every retained recorder. A malformed actor GUID on
+any retained recorder rejects the whole batch. Each nonzero assignment
+must match a positive GUID on exactly one retained recorder, which must
+be an actor recorder. A direct state recorder can dispute a match but
+cannot serve as a target. Dropped records do not participate.
 
 `PreparedPlayerRecords::prepare_character_vitals` takes a native player
 context and one baseline checkpoint per retained character in source
