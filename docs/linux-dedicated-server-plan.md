@@ -868,6 +868,14 @@ In priority order.
    After three offline server ticks without the source store, generation 2
    reproduced the prepared player snapshot byte for byte on serialization.
    Gameplay limits and real-world placement remain unverified (F-1527).
+   Combining those assignments with the inventory rules from F-1526
+   produced 28 field errors per copy at the default limits, one for each
+   vital on each character. At the diagnostic ceiling, the checkpoint
+   reproduced the inventory stream and appended a player frame matching
+   the serialized F-1527 snapshot byte for byte. A fresh process verified
+   each receipt without the source store or installation. Both assigned
+   readers refused access because the two zero-quantity items had no
+   native stacks (F-1530).
    On a failed preview with two assigned characters, the CLI identified
    seven field errors by original recorder index. It reported explicitly saved
    zero health and omitted inherited zero health. An authored batch of
