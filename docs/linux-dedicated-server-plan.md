@@ -562,6 +562,16 @@ In priority order.
    container link after the inputs were removed. Both a character move
    and a container move failed without changing the checkpoint (F-1498).
    The meaning of the pairs in the historical stores remains open (F-1479).
+   In each historical 3.0.39 Olympus store copy, resolving container
+   links raised the number of character items passing the individual
+   checks from 79 to 99 of 234. Preserving unresolved pairs raised it
+   to 213. All 21 remaining items had both a GUID and an owner lookup
+   value other than −1. Separately, 49 of 63 container items passed.
+   Of the 14 refusals, 13 involved property indices with low byte 0 or 1
+   and two failed the quantity check. One item had both problems.
+   The counts cover native quantity and metadata checks on decoded
+   items. Recipe bindings, native slot layout and acceptance of the
+   inventory batch remain unverified (F-1518).
    In an offline checkpoint, a linked stack moved between two saved
    inventories of one assigned player. After a second move inside the
    container, both stacks reopened in their new slots with their original
