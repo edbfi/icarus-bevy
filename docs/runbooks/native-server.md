@@ -509,17 +509,20 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   receipt for verification. Checkpoint commands also keep errors generic.
 
   By default, replay refuses unresolved item associations. For offline
-  inspection, set the optional `preserve_unresolved_character_associations`
-  field to `true`. Each affected character item must have exactly one pair
+  inspection, set `preserve_unresolved_character_associations` to `true`
+  for character items or `preserve_unresolved_container_associations`
+  to `true` for container contents. Enable both if both have unresolved
+  associations. Each affected item must have exactly one pair
   of consecutive dynamic entries with literal indices `0` then `1` and both
   values present. Replay retains the signed values in the preserved source
   without interpreting them. Even two zeroes have no established meaning
-  (F-1479). Container contents still use the strict checks.
+  (F-1479, F-1520). Counted stacks still require a positive quantity.
 
-  With this option the receipt includes `unresolved_character_associations`,
-  the number of affected items. A nonzero count blocks **all** moves in
+  Each enabled option adds its count of affected items to the receipt as
+  `unresolved_character_associations` or `unresolved_container_associations`,
+  respectively. A nonzero count blocks **all** moves in
   that checkpoint, including moves inside containers. You can still
-  publish the initial placement and inspect it (F-1498).
+  publish the initial placement and inspect it (F-1498, F-1521).
 
   To keep unresolved character item ownership fields for offline
   inspection, set `preserve_unresolved_character_item_owners` to `true`.
@@ -531,7 +534,8 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   reports only the number of affected items as
   `unresolved_character_item_owners`. A nonzero count blocks all moves.
   Items with both kinds of unresolved data require both options and count
-  once in each total. Neither option relaxes checks on container contents.
+  once in each total. Container contents still require an empty GUID
+  and an owner lookup of −1.
 
   Replay first reads the player records, including retained controller
   assignments. A mistyped assignment prevents replay even with empty
@@ -922,10 +926,11 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   Larger containers remain readable through the preceding step.
 
   Singleton items must have no stack property. Counted items need exactly
-  one positive property 7 within the native stack limit. Properties 0 and
-  1, unknown properties and nested links fail. A single explicit pair
-  `(13, -1)` is allowed. Other supported properties stay on the saved
-  item in their original order and do not affect the count.
+  one positive property 7 within the native stack limit. Direct calls to
+  `prepare_stacks` reject properties 0 and 1 even though offline replay
+  can preserve the pair. Unknown properties and nested links fail.
+  A single explicit pair `(13, -1)` is allowed. Other supported properties
+  stay on the saved item in their original order and do not affect the count.
   A failed check or ineligible slot refuses the
   entire batch without overflow. Stack IDs start at one in saved order
   across managers and belong only to this batch. Use `saved_item(id)` for

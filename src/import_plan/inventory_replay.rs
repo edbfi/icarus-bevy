@@ -194,6 +194,8 @@ struct Replay {
     preserve_unresolved_character_associations: bool,
     #[serde(default)]
     preserve_unresolved_character_item_owners: bool,
+    #[serde(default)]
+    preserve_unresolved_container_associations: bool,
     player_recipe: PlayerInventoryRecipe,
     native_world: NativeCatalogDefinition,
     container_contracts: InventoryContractsV1,
@@ -222,6 +224,8 @@ pub struct InventoryReplayReceipt {
     unresolved_character_associations: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     unresolved_character_item_owners: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unresolved_container_associations: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     assigned_players: Option<usize>,
     characters: usize,
@@ -255,6 +259,12 @@ impl InventoryReplayReceipt {
     /// A nonzero count prevents all moves.
     pub fn unresolved_character_item_owners(&self) -> usize {
         self.unresolved_character_item_owners.unwrap_or_default()
+    }
+
+    /// Opaque association pairs retained on container items. A nonzero
+    /// count prevents all moves, including moves in character inventories.
+    pub fn unresolved_container_associations(&self) -> usize {
+        self.unresolved_container_associations.unwrap_or_default()
     }
 }
 
@@ -636,8 +646,20 @@ impl DecodedImportCandidate {
                     quantity: b.quantity,
                 }),
         );
-        let mut stacks =
-            containers.prepare_stacks_after(&contracts, layouts, &rows, Some(bags), budget)?;
+        let mut container_associations =
+            spec.preserve_unresolved_container_associations.then_some(0);
+        let mut stacks = containers.prepare_stacks_after(
+            &contracts,
+            layouts,
+            &rows,
+            Some(bags),
+            container_associations.as_mut(),
+            budget,
+        )?;
+        ensure!(
+            moves.is_empty() || container_associations.unwrap_or_default() == 0,
+            "unresolved container item associations prevent inventory moves"
+        );
 
         let mut assignments = Vec::new();
         let prepared = spec
@@ -701,6 +723,7 @@ impl DecodedImportCandidate {
         )?;
         receipt.unresolved_character_associations = unresolved.associations;
         receipt.unresolved_character_item_owners = unresolved.owners;
+        receipt.unresolved_container_associations = container_associations;
         finish(
             receipt,
             assigned.map(|(players, bags)| AssignedInventories {
@@ -831,6 +854,7 @@ impl DecodedImportCandidate {
             moves: (!moves.is_empty()).then_some(moves.len()),
             unresolved_character_associations: None,
             unresolved_character_item_owners: None,
+            unresolved_container_associations: None,
             assigned_players: snapshot.map(PlayerSnapshot::len),
             sha256: crate::hex_lower(&hash.digest.finalize()),
             characters: bags.characters().len(),

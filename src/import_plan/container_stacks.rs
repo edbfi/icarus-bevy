@@ -128,6 +128,7 @@ impl PreparedContainerInventories<'_> {
             inventories.iter().map(|&binding| (binding, None)),
             items,
             None,
+            None,
             Self::stack_budget(contracts)?,
         )
     }
@@ -142,6 +143,7 @@ impl PreparedContainerInventories<'_> {
         inventories: impl ExactSizeIterator<Item = (ContainerInventoryBinding<'b>, Option<u16>)>,
         items: &[ContainerItemBinding<'_>],
         prior: Option<&PreparedCharacterInventories<'_>>,
+        mut associations: Option<&mut usize>,
         mut budget: Budget,
     ) -> Result<PreparedContainerStacks<'a>> {
         let (first_stack_id, prior_count) = prior.map_or((1, 0usize), |bags| {
@@ -247,7 +249,8 @@ impl PreparedContainerInventories<'_> {
                     Ok(ExactSlot {
                         slot: usize::try_from(item.saved.location)?,
                         item_index,
-                        count: quantity.container_count(&item.saved)?,
+                        count: quantity
+                            .container_count(&item.saved, associations.as_deref_mut())?,
                     })
                 });
                 let (inventory, initial_totals) = contracts.prepare_exact_slots(
