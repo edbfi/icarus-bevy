@@ -762,6 +762,14 @@ In priority order.
    1,767 and 1,766 respectively. In each save, 693 actors passed these
    checks with distinct owner identities. Two were C001 recorders.
    The test verified no native placements (F-1448).
+   A later test declared synthetic placements for every complete actor
+   identity in each preserved store. The native planner linked 693 actors
+   per copy. Every linked domain ID matched the separately prepared test
+   world. Changing one object name removed just that link. A stale catalog
+   digest removed all links. In each copy, the seven controllers’ dropship
+   spawn and ship IDs matched 14 distinct actors by GUID. None qualified
+   for fixed placement under the planner’s resolution and stitching rules.
+   The whole plan still blocked controller preparation (F-1531).
    All-or-nothing import still needs overrides, source-backed owner and subclass bindings, and
    coordinates. Publication stays closed (F-660). See the
    [procedures](runbooks/authored-worlds.md) and costs F-926.
