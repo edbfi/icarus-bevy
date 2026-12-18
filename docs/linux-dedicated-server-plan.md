@@ -587,14 +587,15 @@ In priority order.
    remain open.
    The test checked container records without converting their contents
    to native stacks (F-1522).
-   Both historical stores reopened. In each copy, native stack placement
-   rejected the full batch of 98 container positions in both modes. The
-   test used layouts based on observed slots and rows and required a
-   positive saved quantity for each item. Tested separately, 94 positions
-   passed under strict rules and 49 stacks were placed. Preserving opaque
-   pairs raised those counts to 96 positions and 61 stacks. Passing
-   positions included empty containers. Each of the two remaining positions
-   held one zero-quantity item. One position was linked from a character
+   A follow-up test reopened both historical stores and tried to place
+   container contents using layouts based on observed slots and rows.
+   Each item required a positive saved quantity. Native stack placement
+   rejected each full batch of 98 positions under strict rules and again
+   with opaque pairs preserved. Testing each position separately in each
+   copy gave 94 passing positions and 49 stacks under strict rules, or
+   96 passing positions and 61 stacks with pairs preserved. Passing
+   positions included empty containers. The two remaining positions each
+   held only one item with a zero quantity. One was linked from a character
    and one was unlinked. The test published no partial inventory (F-1524).
    In a separate authored test, offline replay preserved an explicit
    character item GUID and owner lookup together. After removing the
