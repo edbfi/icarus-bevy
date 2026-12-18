@@ -513,6 +513,8 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   The preview withholds these details if any container layout or item
   lacks a binding. It lists at most 4,096 failures and counts the rest
   in `issues.omitted`. It omits item names, slots and quantities.
+  The report covers quantity problems throughout the batch. Other
+  placement errors can remain after you resolve them (F-1523).
 
   A request with `--expect-inventory-sha256` returns only a generic
   failure. To diagnose it, preview the same inputs without that option
