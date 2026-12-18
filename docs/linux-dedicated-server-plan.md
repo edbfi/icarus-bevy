@@ -779,6 +779,10 @@ In priority order.
    test, both positions reopened exactly after the inputs were removed.
    A missing position refused the batch without publishing a checkpoint.
    The default still uses baseline positions (F-1507).
+   Direct player preparation supports the same choice. In an authored
+   offline test, both saved positions survived two native server restarts
+   and recovery after damage to the newest generation. Each component
+   matched the widened saved value bit for bit (F-1517).
    On a failed preview with two assigned characters, the CLI identified
    seven field errors by original recorder index. It reported explicitly saved
    zero health and omitted inherited zero health. An authored batch of
