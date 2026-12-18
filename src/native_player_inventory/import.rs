@@ -190,6 +190,35 @@ struct LinkCursor<'a> {
 }
 
 impl SavedQuantity {
+    fn record_count(count: &mut Option<u32>, value: i32) -> Result<()> {
+        ensure!(
+            count.is_none() && value > 0,
+            "invalid character stack count"
+        );
+        *count = Some(value as u32);
+        Ok(())
+    }
+
+    fn units(self, count: Option<u32>) -> Result<u32> {
+        match (self, count) {
+            (Self::Singleton, None) => Ok(1),
+            (Self::ItemableStack, Some(n)) => Ok(n),
+            _ => bail!("unsupported character item quantity"),
+        }
+    }
+
+    /// Check the row's quantity rule independently of links and ownership.
+    pub(crate) fn quantity_only(self, item: &SavedItem) -> Result<u32> {
+        use DynamicItemPropertyKind as Kind;
+        let mut count = None;
+        for &(index, value) in &item.dynamic {
+            if matches!(Kind::from_saved_index(index), Some(Kind::ItemableStack)) {
+                Self::record_count(&mut count, value)?;
+            }
+        }
+        self.units(count)
+    }
+
     pub(crate) fn container_count(
         self,
         item: &SavedItem,
@@ -246,13 +275,7 @@ impl SavedQuantity {
             // Interpret the low byte (F-1459), retaining the original signed
             // pair on the item. Container selectors must be literal and unique.
             match Kind::from_saved_index(index).context("unknown character item property")? {
-                Kind::ItemableStack => {
-                    ensure!(
-                        count.is_none() && value > 0,
-                        "invalid character stack count"
-                    );
-                    count = Some(value as u32);
-                }
+                Kind::ItemableStack => Self::record_count(&mut count, value)?,
                 Kind::InventoryContainerLinkedInventoryId
                     if keep_state && index == 13 && selector.is_none() =>
                 {
@@ -291,11 +314,7 @@ impl SavedQuantity {
             ItemState::Plain | ItemState::Saved(_) => matches!(selector, None | Some(-1)),
         };
         ensure!(resolved, "unresolved character item link");
-        match (self, count) {
-            (Self::Singleton, None) => Ok(1),
-            (Self::ItemableStack, Some(n)) => Ok(n),
-            _ => bail!("unsupported character item quantity"),
-        }
+        self.units(count)
     }
 }
 

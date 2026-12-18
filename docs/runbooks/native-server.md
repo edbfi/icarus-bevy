@@ -502,11 +502,22 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   baseline. If inherited zero health is the only problem, the preview
   refuses the batch without naming a saved field (N-096, F-1509).
 
-  Details require readable records and a complete assignment matching
-  the source digest, recorder order and slots. A request with
-  `--expect-inventory-sha256` returns only a generic failure. To diagnose
-  it, preview the same inputs without that option and keep the original
-  receipt for verification. Checkpoint commands also keep errors generic.
+  Player details require readable records and a complete assignment
+  matching the source digest, recorder order and slots.
+
+  In either replay format, if container placement fails, check
+  `issues.issues` for `unsupported_container_item` entries with the field
+  `container.item.quantity`. Each identifies the original manager recorder
+  index and represents one item. A counted stack needs exactly one
+  positive count within its stack limit. A singleton must omit the count.
+  The preview withholds these details if any container layout or item
+  lacks a binding. It lists at most 4,096 failures and counts the rest
+  in `issues.omitted`. It omits item names, slots and quantities.
+
+  A request with `--expect-inventory-sha256` returns only a generic
+  failure. To diagnose it, preview the same inputs without that option
+  and keep the original receipt for verification. Checkpoint commands
+  also keep errors generic.
 
   By default, replay refuses unresolved item associations. For offline
   inspection, set `preserve_unresolved_character_associations` to `true`
