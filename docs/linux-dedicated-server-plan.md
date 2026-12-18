@@ -583,6 +583,10 @@ In priority order.
    with one unit each and referred to the same original item. For
    each player, the initial quantity plus receipts minus transfers
    out matched the final quantity (F-1514).
+   Two characters had identical ore in the same numbered slot. After
+   transfers and repeated splits, the offline reader traced each part
+   to its original stack, character recorder and position in the saved
+   inventory and slot arrays without the parent checkpoints (F-1516).
    Splitting items with additional state, live ownership and playable
    import remain open.
    In an authored test using the 3.0.32 profile, a nonpositive or repeated
