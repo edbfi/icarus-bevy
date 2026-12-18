@@ -1,7 +1,7 @@
 use super::*;
 use character_inventory::{character, item_types, player_recipe, slot};
 use container_inventories::{contracts, manager};
-use icarus_bevy::native_world::CompiledNativeCatalog;
+use icarus_bevy::{import_plan::with_saved_inventories, native_world::CompiledNativeCatalog};
 
 fn spec() -> Value {
     let types = item_types();
@@ -276,6 +276,11 @@ fn offline_checkpoint_replays_without_external_inputs_and_refuses_a_rehashed_edi
     assert!(inspect(receipt.sha256()).is_err());
     fs::rename(&alias, &lock).unwrap();
     let reopened = inspect(receipt.sha256()).unwrap();
+    with_saved_inventories(&dir, receipt.sha256(), |_, saved| {
+        assert!(saved.characters().map(|(index, _)| index).eq([0, 2]));
+        Ok(())
+    })
+    .unwrap();
     assert!(open_inventory_players(&dir, receipt.sha256()).is_err());
     assert!(
         with_assigned_inventories::<()>(&dir, receipt.sha256(), |_, _| panic!("unassigned"))
@@ -536,7 +541,7 @@ fn offline_character_item_owners_require_both_explicit_fields() {
 #[test]
 fn zero_quantity_container_items_are_preserved_without_granting_a_stack() {
     use icarus_bevy::import_plan::{
-        open_inventory_players, with_assigned_inventories, with_saved_containers,
+        CharacterContainerTarget::Linked, open_inventory_players, with_assigned_inventories,
     };
 
     let source = |location, dynamic: &[(i32, i32)]| {
@@ -566,8 +571,22 @@ fn zero_quantity_container_items_are_preserved_without_granting_a_stack() {
         ))
         .is_err()
     );
-    with_saved_containers(&path, receipt.sha256(), |_, managers| {
-        let items = &managers[0].containers[0].items;
+    with_saved_inventories(&path, receipt.sha256(), |_, saved| {
+        let (_, first) = saved.characters().next().unwrap();
+        assert_eq!(first[0].items[0].dynamic, [(7, 4), (13, 9)]);
+        let Linked {
+            manager_index,
+            inventory_index,
+            container_ordinal,
+        } = saved.links[0].target
+        else {
+            panic!("missing saved link")
+        };
+        let manager = &saved.managers[0];
+        assert_eq!(manager_index, manager.recorder_index);
+        let container = &manager.containers[container_ordinal];
+        assert_eq!(container.index, inventory_index);
+        let items = &container.items;
         assert_eq!(items[0].saved.location, 1);
         assert_eq!(items[0].saved.dynamic, [(7, 0)]);
         assert_eq!(items[1].saved.dynamic, [(7, 8)]);
@@ -1208,6 +1227,23 @@ fn moved_bag_and_projected_vitals_reopen_together_without_the_parent() {
         },
     )
     .unwrap();
+    with_saved_inventories(
+        &split_dir,
+        divided["sha256"].as_str().unwrap(),
+        |_, saved| {
+            let mut characters = saved.characters();
+            let (_, first) = characters.next().unwrap();
+            let (_, second) = characters.next().unwrap();
+            assert_eq!((first[0].id, first[1].id), (5, 2));
+            assert!(first[0].items.is_empty());
+            assert_eq!(first[1].items[0].location, 2);
+            assert_eq!(second[0].items[0].dynamic, [(7, 3), (13, -1)]);
+            assert_eq!(saved.links.len(), 2);
+            assert_eq!(saved.managers[0].containers[0].items[0].saved.location, 2);
+            Ok(())
+        },
+    )
+    .unwrap();
     let stream = fs::read_to_string(split_dir.join("snapshot-inventories.jsonl")).unwrap();
     let edited = stream.replace(r#""split_count":2"#, r#""split_count":1"#);
     assert_eq!(
@@ -1305,6 +1341,9 @@ fn moved_bag_and_projected_vitals_reopen_together_without_the_parent() {
     let edited = stream.replacen(",402,403]", ",401,403]", 1);
     assert_ne!(stream, edited);
     let forged = rehash(&moved, digest, edited.as_bytes());
+    assert!(
+        with_saved_inventories::<()>(&moved, &forged, |_, _| panic!("unverified source")).is_err()
+    );
     assert_eq!(
         with_assigned_inventories::<()>(&moved, &forged, |_, _| panic!("unverified projection"))
             .unwrap_err()

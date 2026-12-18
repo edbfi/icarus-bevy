@@ -105,6 +105,18 @@ pub fn with_saved_containers<T>(
     expected: &str,
     read: impl FnOnce(InventoryReplayReceipt, &[PreparedContainerManager]) -> Result<T>,
 ) -> Result<T> {
+    with_saved_inventories(root, expected, |receipt, saved| {
+        read(receipt, saved.managers)
+    })
+}
+
+/// Read the original character and container slots together after full
+/// verification. No player assignment or native inventory access is required.
+pub fn with_saved_inventories<T>(
+    root: &Path,
+    expected: &str,
+    read: impl FnOnce(InventoryReplayReceipt, SavedInventories<'_>) -> Result<T>,
+) -> Result<T> {
     let directory = inventory_checkpoint::Directory::open(root)?;
     Ok(verify(&directory, expected, |receipt, _, saved| {
         read(receipt, saved)
@@ -156,7 +168,7 @@ fn verify<T>(
     read: impl FnOnce(
         InventoryReplayReceipt,
         Option<AssignedInventories<'_>>,
-        &[PreparedContainerManager],
+        SavedInventories<'_>,
     ) -> Result<T>,
 ) -> Result<Verified<T>> {
     let record = inventory_checkpoint::read(directory, expected)?;

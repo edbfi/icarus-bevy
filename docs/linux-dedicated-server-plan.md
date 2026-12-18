@@ -628,6 +628,16 @@ In priority order.
    and counted all 63 items, including both zero quantities. Gameplay
    rules, ownership and current-release save compatibility remain open
    (F-1526).
+   The offline reader now returns saved character inventories, checked
+   links and container contents together after verifying the checkpoint.
+   An authored test recovered the original slots and counts after moves
+   and splits. A rehashed edit to projected food failed verification
+   before the reader returned any records (F-1528).
+   For each historical Olympus checkpoint, the reader matched all 42
+   inventory arrays, including ten empty ones, against the corresponding
+   source store. It also matched the links and all 63 saved container
+   items. Without the source store, a fresh process reproduced the
+   receipt and counts for each copy (F-1529).
    In an offline checkpoint, a linked stack moved between two saved
    inventories of one assigned player. After a second move inside the
    container, both stacks reopened in their new slots with their original
