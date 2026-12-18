@@ -581,8 +581,10 @@ In priority order.
    with the original quantities and no overflow. A separate lookup by
    stack ID returned each saved item with its metadata. All 47 links
    reached the original container positions. Each copy had 118 unresolved
-   pairs and 21 items with owner fields. Each recipe allowed only the
-   rows seen in each slot. Gameplay capacity and eligibility remain open.
+   pairs and 21 items with owner fields. Strict preparation and each
+   option alone refused the batch. Each recipe allowed only the rows
+   seen in each slot. Gameplay recipe bindings, capacity and eligibility
+   remain open.
    The test checked container records without converting their contents
    to native stacks (F-1522).
    In a separate authored test, offline replay preserved an explicit
