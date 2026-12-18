@@ -92,7 +92,14 @@ pub(crate) fn inventory_shape(tree: &TypedTree) -> Result<InventoryShape> {
     let mut shape = InventoryShape::default();
     // Staging already checks top-level uniqueness and index zero.
     for inv in inventory_array(tree, "SavedInventories", &mut shape.inventories)? {
-        shape.observe_inventory(inv)?;
+        // The general reader fills an absent integer with zero. Require
+        // the field itself before accepting zero alongside an opaque GUID.
+        for item in shape.observe_inventory(inv)? {
+            ensure!(
+                item.get("ItemOwnerLookupId").is_some(),
+                "missing character item owner field"
+            );
+        }
     }
     Ok(shape)
 }
@@ -111,9 +118,10 @@ impl InventoryShape {
         Ok(())
     }
 
-    pub(crate) fn observe_inventory(&mut self, inv: &TypedTree) -> Result<()> {
+    pub(crate) fn observe_inventory<'a>(&mut self, inv: &'a TypedTree) -> Result<&'a [TypedTree]> {
         Self::check_fields(inv, &["InventoryID", "Slots"])?;
-        for item in inventory_array(inv, "Slots", &mut self.slots)? {
+        let slots = inventory_array(inv, "Slots", &mut self.slots)?;
+        for item in slots {
             Self::check_fields(
                 item,
                 &[
@@ -152,7 +160,7 @@ impl InventoryShape {
             }
             inventory_array(item, "LivingItemSlots", &mut self.living_item_slots)?;
         }
-        Ok(())
+        Ok(slots)
     }
 }
 
@@ -163,15 +171,22 @@ pub enum SavedQuantity {
     ItemableStack,
 }
 
+/// Only offline replay can opt in. Each enabled count starts at zero.
+#[derive(Default)]
+pub(crate) struct UnresolvedItems {
+    pub associations: Option<usize>,
+    pub owners: Option<usize>,
+}
+
 enum ItemState<'a> {
     Plain,
     Saved,
-    WithContainerLink(CharacterContainerTarget, Option<&'a mut usize>),
+    WithContainerLink(CharacterContainerTarget, &'a mut UnresolvedItems),
 }
 
 struct LinkCursor<'a> {
     entries: std::slice::Iter<'a, CharacterContainerLink>,
-    unresolved: Option<&'a mut usize>,
+    unresolved: &'a mut UnresolvedItems,
 }
 
 impl SavedQuantity {
@@ -184,10 +199,20 @@ impl SavedQuantity {
         use DynamicItemPropertyKind as Kind;
 
         let keep_state = !matches!(state, ItemState::Plain);
-        ensure!(
-            item.owner_lookup_id == -1 && item.guid.is_empty() && item.living_slots == 0,
-            "unsupported character item state"
-        );
+        ensure!(item.living_slots == 0, "unsupported character item state");
+        if item.owner_lookup_id != -1 || !item.guid.is_empty() {
+            let ItemState::WithContainerLink(_, unresolved) = &mut state else {
+                bail!("unsupported character item state");
+            };
+            ensure!(
+                item.owner_lookup_id != -1 && valid_inventory_name(&item.guid),
+                "incomplete character item ownership"
+            );
+            *unresolved
+                .owners
+                .as_mut()
+                .context("unsupported character item state")? += 1;
+        }
         if keep_state {
             ensure!(
                 item.stats
@@ -207,6 +232,10 @@ impl SavedQuantity {
         }
         let mut count = None;
         let mut selector = None;
+        let mut association = match &mut state {
+            ItemState::WithContainerLink(_, unresolved) => unresolved.associations.as_mut(),
+            _ => None,
+        };
         let mut properties = item.dynamic.iter();
         while let Some(&(index, value)) = properties.next() {
             // Interpret the low byte (F-1459), retaining the original signed
@@ -227,10 +256,9 @@ impl SavedQuantity {
                 // F-1479 (3.0.39) does not establish a meaning for zero.
                 // Keep one literal, consecutive pair on the original SavedItem.
                 Kind::AssociatedItemInventoryId if index == 0 => {
-                    let ItemState::WithContainerLink(_, counter) = &mut state else {
-                        bail!("unresolved character item link");
-                    };
-                    let total = counter.take().context("unresolved character item link")?;
+                    let total = association
+                        .take()
+                        .context("unresolved character item link")?;
                     ensure!(
                         matches!(properties.next(), Some((1, _))),
                         "incomplete character item association"
@@ -698,7 +726,7 @@ impl CompiledPlayerInventoryRecipe {
             Some(&mut items),
             Some(LinkCursor {
                 entries: links.items().iter(),
-                unresolved: None,
+                unresolved: &mut UnresolvedItems::default(),
             }),
             None,
             Budget::default(),
@@ -726,7 +754,7 @@ impl CompiledPlayerInventoryRecipe {
                 links,
                 containers,
                 (bindings, expected_indices),
-                None,
+                &mut UnresolvedItems::default(),
                 Budget::default(),
             )?
             .0)
@@ -743,7 +771,7 @@ impl CompiledPlayerInventoryRecipe {
         links: &'a PreparedCharacterContainerLinks<'_>,
         containers: &'a PreparedContainerInventories<'_>,
         (bindings, expected_indices): (&'a CharacterInventoryBindings<'a>, &'a [u16]),
-        unresolved: Option<&mut usize>,
+        unresolved: &mut UnresolvedItems,
         budget: Budget,
     ) -> Result<(PreparedCatalogLinkedCharacterStacks<'a>, Budget)> {
         ensure!(
@@ -1022,7 +1050,7 @@ impl<'a, 'b> CharacterRouter<'a, 'b> {
                         ) == (recorder_index, inventory_ordinal, slot_ordinal),
                         "character container link order mismatch"
                     );
-                    ItemState::WithContainerLink(entry.target, cursor.unresolved.as_deref_mut())
+                    ItemState::WithContainerLink(entry.target, cursor.unresolved)
                 } else if sources.is_some() {
                     ItemState::Saved
                 } else {

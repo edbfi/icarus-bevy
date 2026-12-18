@@ -56,7 +56,7 @@ pub(super) fn slot(location: i32, name: &str, data: &[(i32, i32)]) -> Vec<u8> {
     struct_element(&item_fields(location, name, data))
 }
 
-fn item_fields(location: i32, name: &str, data: &[(i32, i32)]) -> Vec<Vec<u8>> {
+pub(super) fn item_fields(location: i32, name: &str, data: &[(i32, i32)]) -> Vec<Vec<u8>> {
     let entries: Vec<_> = data
         .iter()
         .map(|&(i, v)| struct_element(&[int_tag("Index", i), int_tag("Value", v)]))

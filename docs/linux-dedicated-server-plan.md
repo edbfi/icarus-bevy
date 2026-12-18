@@ -576,6 +576,12 @@ In priority order.
    The counts cover native quantity and metadata checks on decoded
    items. Recipe bindings, native slot layout and acceptance of the
    inventory batch remain unverified (F-1518).
+   In a separate authored test, offline replay preserved an explicit
+   character item GUID and owner lookup together. After removing the
+   inputs, the private reader recovered both fields and the container
+   link. The receipt reported only a count for unresolved owners.
+   Replay refused character and container moves, including a rehashed
+   container move. Ownership remains unresolved (F-1519).
    In an offline checkpoint, a linked stack moved between two saved
    inventories of one assigned player. After a second move inside the
    container, both stacks reopened in their new slots with their original
