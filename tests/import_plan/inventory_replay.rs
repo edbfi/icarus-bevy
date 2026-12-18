@@ -439,14 +439,8 @@ fn move_stack(
 
 #[test]
 fn unresolved_character_associations_survive_reopen_and_block_all_moves() {
-    use icarus_bevy::import_plan::inspect_inventory_checkpoint;
-
-    let temp = TempDir::new().unwrap();
-    let dir = temp.path();
-    let catalog = ContentCatalog::parse(&replay_catalog()).unwrap();
     let mut replay = spec();
     replay["preserve_unresolved_character_associations"] = json!(true);
-    let file = serde_json::to_vec(&replay).unwrap();
     let bytes = source_with_items(
         8,
         &[
@@ -454,21 +448,83 @@ fn unresolved_character_associations_survive_reopen_and_block_all_moves() {
             slot(0, "Token", &[(0, i32::MIN), (1, i32::MAX)]),
         ],
     );
-    let candidate = DecodedImportCandidate::decode(&bytes[..]).unwrap();
+    let receipt = check_immovable_checkpoint(&bytes, &replay);
+    assert_eq!(receipt.unresolved_character_associations(), 2);
+    let public = serde_json::to_value(receipt).unwrap();
+    assert_eq!(public["unresolved_character_associations"], 2);
+    assert!(public.get("unresolved_character_item_owners").is_none());
+}
+
+#[test]
+fn offline_character_item_owners_require_both_explicit_fields() {
+    let catalog = ContentCatalog::parse(&replay_catalog()).unwrap();
+    let source = |owner: Option<i32>, guid: Option<&str>, dynamic: &[(i32, i32)]| {
+        let mut fields = character_inventory::item_fields(2, "Ore", dynamic);
+        fields.remove(1); // Remove the fixture's explicit -1 owner.
+        if let Some(id) = owner {
+            fields.push(int_tag("ItemOwnerLookupId", id));
+        }
+        if let Some(value) = guid {
+            fields.push(tag("ItemGuid", "StrProperty", &[0], &fstring(value)));
+        }
+        source_with_items(8, &[struct_element(&fields), slot(0, "Token", &[])])
+    };
+    let mut replay = spec();
+    replay["preserve_unresolved_character_item_owners"] = json!(true);
+    let guid = Some("PrivateItemGuid");
+    let linked = &[(7, 4), (13, 9)];
+    let bytes = source(Some(0), guid, linked);
+    let receipt = check_immovable_checkpoint(&bytes, &replay);
+    assert_eq!(receipt.unresolved_character_item_owners(), 1);
+    let public = serde_json::to_value(receipt).unwrap();
+    assert_eq!(public["unresolved_character_item_owners"], 1);
+    assert!(!public.to_string().contains("PrivateItemGuid"));
+
+    let accepts = |bytes: &[u8], spec: &Value| {
+        DecodedImportCandidate::decode(bytes)
+            .unwrap()
+            .replay_inventories(&catalog, &serde_json::to_vec(spec).unwrap())
+            .is_ok()
+    };
+    for (owner, name) in [
+        (None, guid),
+        (Some(-1), guid),
+        (Some(0), None),
+        (Some(0), Some("")),
+    ] {
+        assert!(!accepts(&source(owner, name, linked), &replay));
+    }
+    let both = source(Some(i32::MIN), guid, &[(7, 4), (0, 0), (1, 0)]);
+    assert!(!accepts(&both, &replay));
+    replay["preserve_unresolved_character_associations"] = json!(true);
+    assert!(accepts(&both, &replay));
+    replay["preserve_unresolved_character_item_owners"] = json!(false);
+    assert!(!accepts(&both, &replay));
+}
+
+fn check_immovable_checkpoint(
+    bytes: &[u8],
+    replay: &Value,
+) -> icarus_bevy::import_plan::InventoryReplayReceipt {
+    use icarus_bevy::import_plan::inspect_inventory_checkpoint;
+
+    let temp = TempDir::new().unwrap();
+    let dir = temp.path();
+    let catalog = ContentCatalog::parse(&replay_catalog()).unwrap();
+    let file = serde_json::to_vec(replay).unwrap();
+    let candidate = DecodedImportCandidate::decode(bytes).unwrap();
     assert!(
         candidate
             .replay_inventories(&catalog, &serde_json::to_vec(&spec()).unwrap())
             .is_err()
     );
     let receipt = candidate.replay_inventories(&catalog, &file).unwrap();
-    assert_eq!(receipt.unresolved_character_associations(), 2);
     let expected = serde_json::to_value(&receipt).unwrap();
     assert_eq!(expected["linked_stacks"], 1);
-    assert_eq!(expected["unresolved_character_associations"], 2);
     let (sidecar, original) = {
         let inputs = TempDir::new_in(dir).unwrap();
         let root = inputs.path();
-        let world = character_inventory::preserve_store(root, &bytes);
+        let world = character_inventory::preserve_store(root, bytes);
         // Direct decoding can use a different encoding for the same payload.
         let saved = store_files(&world)
             .into_iter()
@@ -516,6 +572,7 @@ fn unresolved_character_associations_survive_reopen_and_block_all_moves() {
         assert!(result.stdout.is_empty());
     }
     assert_eq!(store_files(&output), before);
+    receipt
 }
 
 #[test]

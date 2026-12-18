@@ -521,6 +521,18 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   that checkpoint, including moves inside containers. You can still
   publish the initial placement and inspect it (F-1498).
 
+  To keep unresolved character item ownership fields for offline
+  inspection, set `preserve_unresolved_character_item_owners` to `true`.
+  Each affected item must have a nonempty `ItemGuid` string in well-formed
+  UTF-16 without embedded NULs and an explicit `ItemOwnerLookupId`
+  other than −1.
+  An omitted lookup cannot stand in for zero. Replay preserves the two
+  fields without interpreting them or granting ownership. The receipt
+  reports only the number of affected items as
+  `unresolved_character_item_owners`. A nonzero count blocks all moves.
+  Items with both kinds of unresolved data require both options and count
+  once in each total. Neither option relaxes checks on container contents.
+
   Replay first reads the player records, including retained controller
   assignments. A mistyped assignment prevents replay even with empty
   inventories. Omit `--inventory-replay` to see the ordinary plan.
@@ -668,7 +680,9 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   frame after the next stack ID and before any moves. The Rust function
   `import_plan::open_inventory_players` checks the entire checkpoint
   against the retained digest before returning the reconstructed snapshot.
-  It refuses inventory-only checkpoints. This does not start a session.
+  It refuses inventory-only checkpoints. The snapshot alone does not
+  report unresolved associations or item owners. Use the receipt for
+  those counts. This does not start a session.
 
   To read the players and their bags together, call
   `import_plan::with_assigned_inventories` with the directory, retained
@@ -689,7 +703,8 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   and container link. The ordinals describe saved array order even when
   the inventory ID or slot number differs. All split parts share the same
   origin across transfers. Container contents have no character origin.
-  Keep the view private and check the receipt for unresolved associations.
+  Keep the view private and check the receipt for unresolved associations
+  and item owners.
 
   The checkpoint format is independent of the replay file format.
   Checkpoint format 1 holds the initial placement. Format 2 adds an ordered final

@@ -32,7 +32,7 @@ use crate::{
     native_player_inventory::{
         AssignedPlayerBags, AssignedTransfer, CharacterInventoryBindings, CharacterInventoryTypes,
         CompiledPlayerInventoryRecipe, PlayerInventoryOwnerV1,
-        PreparedCatalogLinkedCharacterStacks, SavedQuantity,
+        PreparedCatalogLinkedCharacterStacks, SavedQuantity, UnresolvedItems,
     },
     native_players::{PlayerKey, PlayerSnapshot},
     native_world::{CompiledNativeCatalog, NativeCatalogDefinition},
@@ -192,6 +192,8 @@ struct Replay {
     players: Option<players::Batch>,
     #[serde(default)]
     preserve_unresolved_character_associations: bool,
+    #[serde(default)]
+    preserve_unresolved_character_item_owners: bool,
     player_recipe: PlayerInventoryRecipe,
     native_world: NativeCatalogDefinition,
     container_contracts: InventoryContractsV1,
@@ -219,6 +221,8 @@ pub struct InventoryReplayReceipt {
     #[serde(skip_serializing_if = "Option::is_none")]
     unresolved_character_associations: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    unresolved_character_item_owners: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     assigned_players: Option<usize>,
     characters: usize,
     dropped_characters: usize,
@@ -245,6 +249,12 @@ impl InventoryReplayReceipt {
     /// count prevents all moves, including moves inside a linked container.
     pub fn unresolved_character_associations(&self) -> usize {
         self.unresolved_character_associations.unwrap_or_default()
+    }
+
+    /// Items with a preserved GUID and owner lookup, never an ownership grant.
+    /// A nonzero count prevents all moves.
+    pub fn unresolved_character_item_owners(&self) -> usize {
+        self.unresolved_character_item_owners.unwrap_or_default()
     }
 }
 
@@ -329,7 +339,7 @@ impl Splits {
             .stacks()
             .saved_item(original)
             .context("expected character stack")?;
-        // The initial conversion already rejects GUIDs, owners and living slots.
+        // Replay excludes unresolved owners from moves and refuses living slots.
         // Only a literal count and an optional explicit no-link may be shared.
         ensure!(
             saved.stats.is_empty()
@@ -435,7 +445,7 @@ impl AssignedInventories<'_> {
     /// Character and container stacks have disjoint IDs in this replay.
     /// Split stacks share the original saved item, including its original
     /// count and location. Use the final slots for current quantities.
-    /// Check the receipt for unresolved character associations before
+    /// Check the receipt for unresolved item owners and associations before
     /// interpreting item properties. Their values remain opaque (F-1498).
     pub fn saved_item(&self, id: StackId) -> Option<&SavedItem> {
         let id = self.splits.original(id)?;
@@ -581,20 +591,27 @@ impl DecodedImportCandidate {
             inventories: &inventories,
             items: &items,
         };
-        let mut unresolved = spec.preserve_unresolved_character_associations.then_some(0);
+        let mut unresolved = UnresolvedItems {
+            associations: spec.preserve_unresolved_character_associations.then_some(0),
+            owners: spec.preserve_unresolved_character_item_owners.then_some(0),
+        };
         let (mut linked, mut budget) = recipe.prepare_linked_with_budget(
             &players,
             &links,
             &containers,
             (&bindings, &expected),
-            unresolved.as_mut(),
+            &mut unresolved,
             budget,
         )?;
         // An unknown association could depend on any original slot. Enforce
         // this during replay too, including on rehashed move histories.
         ensure!(
-            moves.is_empty() || unresolved.unwrap_or_default() == 0,
+            moves.is_empty() || unresolved.associations.unwrap_or_default() == 0,
             "unresolved character item associations prevent inventory moves"
+        );
+        ensure!(
+            moves.is_empty() || unresolved.owners.unwrap_or_default() == 0,
+            "unresolved character item owners prevent inventory moves"
         );
         let bags = linked.characters().stacks().bags();
         let layouts = spec.container_inventories.iter().map(|JsonObject(b)| {
@@ -682,7 +699,8 @@ impl DecodedImportCandidate {
             assigned.as_ref().map(|(snapshot, _)| snapshot),
             (moves, splits.originals.len()),
         )?;
-        receipt.unresolved_character_associations = unresolved;
+        receipt.unresolved_character_associations = unresolved.associations;
+        receipt.unresolved_character_item_owners = unresolved.owners;
         finish(
             receipt,
             assigned.map(|(players, bags)| AssignedInventories {
@@ -812,6 +830,7 @@ impl DecodedImportCandidate {
             format: if moves.is_empty() { 1 } else { 2 },
             moves: (!moves.is_empty()).then_some(moves.len()),
             unresolved_character_associations: None,
+            unresolved_character_item_owners: None,
             assigned_players: snapshot.map(PlayerSnapshot::len),
             sha256: crate::hex_lower(&hash.digest.finalize()),
             characters: bags.characters().len(),
