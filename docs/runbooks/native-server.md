@@ -1214,6 +1214,20 @@ controllers and characters unpaired. Gameplay mappings and import
 readiness remain unverified.
 Existing startup and native player checkpoint behavior are unchanged.
 
+`prepare_saved_controller_links(&candidate)` follows the three saved
+assignments without a catalog. It returns controllers in source order
+with their original recorder indices. Each target is omitted, explicitly
+unassigned (zero), or a borrowed actor recorder. Its `source_index()` and
+`decision()` let the caller inspect the original ordinal and staging rules
+even when the actor cannot use a fixed placement. Keep these records private.
+This lookup grants no role, ownership or native placement.
+
+Both controller link functions require complete player readback and
+lossless typing of every retained recorder. A malformed actor GUID or
+a nonzero assignment without exactly one positive actor match rejects
+the whole batch. A direct state recorder can dispute a match but cannot
+serve as a target. Dropped records do not participate.
+
 `PreparedPlayerRecords::prepare_character_vitals` takes a native player
 context and one baseline checkpoint per retained character in source
 order. It checks each original recorder index, baseline and growth row.

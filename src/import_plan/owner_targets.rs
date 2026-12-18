@@ -18,7 +18,7 @@ use crate::{
         tagged::{TagKind, TagProfile, is_name, read_framed_header},
         typed_value::{Scalar, TypedTree, Value},
     },
-    import_candidate::{DecodedImportCandidate, PreparedPlayerRecords},
+    import_candidate::{DecodedImportCandidate, DecodedRecorder, PreparedPlayerRecords},
     native_import::{
         AuthoredCoordinatesV1, C001_INERT_METADATA_FORMAT, C001InertAdapter, C001InertBindingsV1,
         C001InertInspection, C001PlacementBindingV1, CompiledC001InertBindings,
@@ -367,11 +367,31 @@ pub enum ControllerTarget {
     },
 }
 
-pub struct ControllerLinks {
+/// A saved assignment can identify a source actor even when its policy
+/// prevents fixed placement. The match establishes no role or ownership.
+#[derive(Clone, Copy)]
+pub enum SavedControllerTarget<'a> {
+    Omitted,
+    Unassigned,
+    Actor(&'a DecodedRecorder),
+}
+
+pub struct ControllerLinks<T = ControllerTarget> {
     pub recorder_index: usize,
-    pub dropship_spawn: ControllerTarget,
-    pub dropship: ControllerTarget,
-    pub gravestone: ControllerTarget,
+    pub dropship_spawn: T,
+    pub dropship: T,
+    pub gravestone: T,
+}
+
+/// Follow the original C025 assignments in source order without a world
+/// catalog. Every nonzero ID must name one retained actor (F-1465).
+/// Nothing is returned if any controller or target fails validation.
+pub fn prepare_saved_controller_links(
+    candidate: &DecodedImportCandidate,
+) -> Result<Vec<ControllerLinks<SavedControllerTarget<'_>>>> {
+    controller_links(candidate, &candidate.prepare_players()?, |target, _| {
+        Ok(target)
+    })
 }
 
 /// All retained controllers in source order, with the original player
@@ -413,38 +433,12 @@ pub fn prepare_controller_links<'a>(
         .context("missing native owner bindings")?;
     let native_map_index = targets.native_map_index.context("missing native map")?;
     let players = candidate.prepare_players()?;
-
-    // Generic planning allows repeated observations of one owner. For a
-    // controller link require a unique source ordinal, including direct
-    // recorders in the ambiguity check even though they have no placement.
-    let mut observations = BTreeMap::new();
-    for recorder in candidate
-        .recorders()
-        .iter()
-        .filter(|r| r.decision().retained)
-    {
-        let (component, _) = recorder.typing().lossless().context("untyped recorder")?;
-        if let Some(guid) = owner_guid(&component.tree) {
-            observations
-                .entry(guid)
-                .and_modify(|index| *index = None)
-                .or_insert(Some(recorder.source_index()));
-        }
-    }
-    let resolve = |uid, role| -> Result<ControllerTarget> {
-        // Historical C025 stitching skips zero (F-648, F-650). Keep omission
-        // distinct and refuse any nonzero value without a verified target.
-        let Some(uid) = uid else {
-            return Ok(ControllerTarget::Omitted);
+    let links = controller_links(candidate, &players, |saved, role| {
+        let index = match saved {
+            SavedControllerTarget::Omitted => return Ok(ControllerTarget::Omitted),
+            SavedControllerTarget::Unassigned => return Ok(ControllerTarget::Unassigned),
+            SavedControllerTarget::Actor(actor) => actor.source_index(),
         };
-        if uid == 0 {
-            return Ok(ControllerTarget::Unassigned);
-        }
-        let index = observations
-            .get(&uid)
-            .copied()
-            .flatten()
-            .context("missing or ambiguous controller target")?;
         let position = targets
             .links
             .binary_search_by_key(&index, |link| link.recorder_index)
@@ -458,6 +452,53 @@ pub fn prepare_controller_links<'a>(
             recorder_index: index,
             domain_id: target.domain_id,
         })
+    })?;
+    Ok(PreparedControllerLinks {
+        players,
+        catalog_id: native.identity().to_owned(),
+        native_map_index,
+        links,
+    })
+}
+
+fn controller_links<'a, T>(
+    candidate: &'a DecodedImportCandidate,
+    players: &PreparedPlayerRecords<'_>,
+    bind: impl Fn(SavedControllerTarget<'a>, ControllerTargetRole) -> Result<T>,
+) -> Result<Vec<ControllerLinks<T>>> {
+    // Generic planning allows repeated observations of one owner. For a
+    // controller link require a unique source ordinal, including direct
+    // recorders in the ambiguity check even though they have no placement.
+    let mut observations = BTreeMap::new();
+    for recorder in candidate
+        .recorders()
+        .iter()
+        .filter(|r| r.decision().retained)
+    {
+        let (component, _) = recorder.typing().lossless().context("untyped recorder")?;
+        if let Some(guid) = owner_guid(&component.tree)? {
+            observations
+                .entry(guid)
+                .and_modify(|actor| *actor = None)
+                .or_insert(Some(recorder));
+        }
+    }
+    let resolve = |uid, role| {
+        // Historical C025 stitching skips zero (F-648, F-650). Keep omission
+        // distinct and refuse any nonzero value without a verified target.
+        let Some(uid) = uid else {
+            return bind(SavedControllerTarget::Omitted, role);
+        };
+        if uid == 0 {
+            return bind(SavedControllerTarget::Unassigned, role);
+        }
+        let actor = observations
+            .get(&uid)
+            .copied()
+            .flatten()
+            .filter(|r| r.defaults().is_some_and(|d| d.is_actor_recorder))
+            .context("missing or ambiguous controller target")?;
+        bind(SavedControllerTarget::Actor(actor), role)
     };
     let mut links = Vec::with_capacity(players.controllers().len());
     for (index, saved) in players.controller_assignments() {
@@ -471,12 +512,7 @@ pub fn prepare_controller_links<'a>(
             gravestone: resolve(saved.gravestone_uid, ControllerTargetRole::Gravestone)?,
         });
     }
-    Ok(PreparedControllerLinks {
-        players,
-        catalog_id: native.identity().to_owned(),
-        native_map_index,
-        links,
-    })
+    Ok(links)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -575,11 +611,15 @@ impl<'a> IdentityFields<'a> {
 
 // Candidate staging has already required exact top-level uniqueness and
 // zero array indices. TypedTree::get does not search nested properties.
-fn owner_guid(tree: &TypedTree) -> Option<i32> {
-    let p = tree.get("IcarusActorGUID")?;
+fn owner_guid(tree: &TypedTree) -> Result<Option<i32>> {
+    let Some(p) = tree.get("IcarusActorGUID") else {
+        return Ok(None);
+    };
     match p.value {
-        Value::Scalar(Scalar::Int(id)) if id > 0 && header_valid(&p.header, p.kind) => Some(id),
-        _ => None,
+        Value::Scalar(Scalar::Int(id)) if header_valid(&p.header, p.kind) => {
+            Ok((id > 0).then_some(id))
+        }
+        _ => anyhow::bail!("invalid actor GUID"),
     }
 }
 
@@ -597,7 +637,7 @@ fn identity_fields(tree: &TypedTree) -> IdentityFields<'_> {
         class: text(ACTOR_CLASS, TagKind::Name),
         path: text(ACTOR_PATH, TagKind::String),
         object_name: text(OBJECT_NAME, TagKind::Name),
-        guid: owner_guid(tree),
+        guid: owner_guid(tree).ok().flatten(),
         policy_valid: policy_header_valid(tree),
         skip_valid: tree.get("bSkipDefaultOwnerResolution").is_none_or(|skip| {
             matches!(skip.value, Value::Scalar(Scalar::Bool(_)))
