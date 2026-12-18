@@ -524,7 +524,8 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   To keep unresolved character item ownership fields for offline
   inspection, set `preserve_unresolved_character_item_owners` to `true`.
   Each affected item must have a nonempty `ItemGuid` string in well-formed
-  UTF-16 and an explicit `ItemOwnerLookupId` other than −1.
+  UTF-16 without embedded NULs and an explicit `ItemOwnerLookupId`
+  other than −1.
   An omitted lookup cannot stand in for zero. Replay preserves the two
   fields without interpreting them or granting ownership. The receipt
   reports only the number of affected items as
@@ -679,7 +680,9 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   frame after the next stack ID and before any moves. The Rust function
   `import_plan::open_inventory_players` checks the entire checkpoint
   against the retained digest before returning the reconstructed snapshot.
-  It refuses inventory-only checkpoints. This does not start a session.
+  It refuses inventory-only checkpoints. The snapshot alone does not
+  report unresolved associations or item owners. Use the receipt for
+  those counts. This does not start a session.
 
   To read the players and their bags together, call
   `import_plan::with_assigned_inventories` with the directory, retained
