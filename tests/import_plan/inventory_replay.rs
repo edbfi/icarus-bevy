@@ -1013,6 +1013,9 @@ fn moved_bag_and_projected_vitals_reopen_together_without_the_parent() {
             for (bag, slot, id) in [(b, 1, 2), (a, 1, 4), (b, 2, 5)] {
                 let stack = bag.inventories[0].slots[slot].as_ref().unwrap();
                 assert_eq!((stack.id.get(), stack.count), (id, 1));
+                let (original, source) = view.character_origin(stack.id).unwrap();
+                assert_eq!((original.get(), source.recorder_index), (2, 2));
+                assert_eq!((source.inventory_ordinal, source.slot_ordinal), (0, 0));
                 let saved = view.saved_item(stack.id).unwrap();
                 assert_eq!(saved.dynamic, [(7, 3), (13, -1)]);
                 assert!(view.linked_container(stack.id).is_none());
@@ -1065,6 +1068,9 @@ fn moved_bag_and_projected_vitals_reopen_together_without_the_parent() {
         assert!(bag.inventories[1].slots.iter().all(Option::is_none));
         let stack = other.inventories[0].slots[0].as_ref().unwrap();
         assert_eq!((stack.id.get(), stack.count), (1, 4));
+        let (original, source) = view.character_origin(stack.id).unwrap();
+        assert_eq!((original.get(), source.recorder_index), (1, 0));
+        assert_eq!((source.inventory_ordinal, source.slot_ordinal), (1, 0));
         let saved = view.saved_item(stack.id).unwrap();
         assert_eq!(saved.location, 2);
         assert_eq!(saved.dynamic, [(7, 4), (13, 9)]);
@@ -1075,6 +1081,7 @@ fn moved_bag_and_projected_vitals_reopen_together_without_the_parent() {
         assert_eq!(all[1].saved.index, 0); // Unlinked, still in saved order.
         let inside = shelf.inventory.slots[1].as_ref().unwrap();
         assert_eq!((inside.id.get(), inside.count), (3, 8));
+        assert!(view.character_origin(inside.id).is_none());
         let saved = view.saved_item(inside.id).unwrap();
         assert_eq!(saved.location, 2);
         assert_eq!(saved.dynamic, [(7, 8)]);
