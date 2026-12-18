@@ -614,6 +614,20 @@ In priority order.
    or the request supplied an expected digest. With 4,098 invalid items
    across three managers it reported 4,096 and counted two omitted.
    The source stayed unchanged (F-1523).
+   An opt-in offline checkpoint kept a container item with an explicit
+   zero quantity in its saved slot without granting units or a stack ID.
+   The private reader recovered both saved items. Moves and both assigned
+   readers refused the checkpoint (F-1525).
+   A native test then published one offline inventory checkpoint for each
+   historical 3.0.39 Olympus copy under synthetic recipes. Strict preview
+   failed, as did each trial with one of the four preservation options
+   disabled. With all four enabled, each checkpoint recorded 234 character
+   stacks, 47 links and 61 container stacks. All 63 saved container items
+   matched in order, including their locations and metadata. A fresh
+   process without the source store or installation verified each receipt
+   and counted all 63 items, including both zero quantities. Gameplay
+   rules, ownership and current-release save compatibility remain open
+   (F-1526).
    In an offline checkpoint, a linked stack moved between two saved
    inventories of one assigned player. After a second move inside the
    container, both stacks reopened in their new slots with their original

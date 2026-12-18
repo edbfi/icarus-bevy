@@ -544,7 +544,7 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   in bounds and eligible for the item. An association on the same item
   also requires the container association option.
 
-  The original item keeps its slot and zero value (F-1520). Replay marks
+  The original item keeps its slot and zero value (F-1525). Replay marks
   it as `preserved_zero` in the private checkpoint and assigns it no
   stack ID or units. It still counts toward the 65,536 stack limit.
   The receipt counts these items separately in
@@ -554,8 +554,8 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   To inspect the original container contents, pass the directory,
   retained digest and a callback to `import_plan::with_saved_containers`.
   After verifying the whole checkpoint, it passes the receipt and all
-  retained container managers to the callback. These are the saved slots
-  before any moves. Keep the contents private.
+  retained container managers to the callback. This includes the original
+  slots and item metadata before any moves. Keep the contents private.
 
   To keep unresolved character item ownership fields for offline
   inspection, set `preserve_unresolved_character_item_owners` to `true`.
