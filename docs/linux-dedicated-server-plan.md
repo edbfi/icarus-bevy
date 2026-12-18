@@ -582,6 +582,11 @@ In priority order.
    link. The receipt reported only a count for unresolved owners.
    Replay refused character and container moves, including a rehashed
    container move. Ownership remains unresolved (F-1519).
+   With a separate option for container items, an authored checkpoint
+   retained the exact association pairs in a linked container and an
+   unlinked one. The receipt counted both separately from one affected
+   character item. Replay refused zero quantities and blocked all moves
+   while container associations remained unresolved (F-1521).
    In an offline checkpoint, a linked stack moved between two saved
    inventories of one assigned player. After a second move inside the
    container, both stacks reopened in their new slots with their original

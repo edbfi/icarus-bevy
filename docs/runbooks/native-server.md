@@ -516,13 +516,13 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   of consecutive dynamic entries with literal indices `0` then `1` and both
   values present. Replay retains the signed values in the preserved source
   without interpreting them. Even two zeroes have no established meaning
-  (F-1479). Counted stacks still require a positive quantity.
+  (F-1479, F-1520). Counted stacks still require a positive quantity.
 
   Each enabled option adds its count of affected items to the receipt as
   `unresolved_character_associations` or `unresolved_container_associations`,
   respectively. A nonzero count blocks **all** moves in
   that checkpoint, including moves inside containers. You can still
-  publish the initial placement and inspect it (F-1498).
+  publish the initial placement and inspect it (F-1498, F-1521).
 
   To keep unresolved character item ownership fields for offline
   inspection, set `preserve_unresolved_character_item_owners` to `true`.
