@@ -423,8 +423,8 @@ impl AssignedInventories<'_> {
         self.containers
     }
 
-    /// Original stack ID and saved character item occurrence (F-1514).
-    /// All split parts share this origin even after transfers. The recorder
+    /// Original stack ID and saved character item occurrence (F-1516).
+    /// Split parts retain shared metadata (F-1514) across transfers. The recorder
     /// identifies the source character, independent of the current holder.
     /// Container stacks and unknown IDs have no character origin.
     pub fn character_origin(&self, id: StackId) -> Option<(StackId, &CharacterContainerLink)> {
