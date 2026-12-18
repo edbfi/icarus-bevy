@@ -190,9 +190,14 @@ struct LinkCursor<'a> {
 }
 
 impl SavedQuantity {
-    fn record_count(count: &mut Option<u32>, value: i32) -> Result<()> {
+    fn record_count(
+        count: &mut Option<u32>,
+        index: i32,
+        value: i32,
+        preserve_zero: bool,
+    ) -> Result<()> {
         ensure!(
-            count.is_none() && value > 0,
+            count.is_none() && (value > 0 || (preserve_zero && (index, value) == (7, 0))),
             "invalid character stack count"
         );
         *count = Some(value as u32);
@@ -208,12 +213,12 @@ impl SavedQuantity {
     }
 
     /// Check the row's quantity rule independently of links and ownership.
-    pub(crate) fn quantity_only(self, item: &SavedItem) -> Result<u32> {
+    pub(crate) fn quantity_only(self, item: &SavedItem, preserve_zero: bool) -> Result<u32> {
         use DynamicItemPropertyKind as Kind;
         let mut count = None;
         for &(index, value) in &item.dynamic {
             if matches!(Kind::from_saved_index(index), Some(Kind::ItemableStack)) {
-                Self::record_count(&mut count, value)?;
+                Self::record_count(&mut count, index, value, preserve_zero)?;
             }
         }
         self.units(count)
@@ -223,12 +228,13 @@ impl SavedQuantity {
         self,
         item: &SavedItem,
         associations: Option<&mut usize>,
+        preserve_zero: bool,
     ) -> Result<u32> {
-        self.count(item, ItemState::Saved(associations))
+        self.count(item, ItemState::Saved(associations), preserve_zero)
             .map_err(|_| anyhow::anyhow!("unsupported container item state or quantity"))
     }
 
-    fn count(self, item: &SavedItem, mut state: ItemState<'_>) -> Result<u32> {
+    fn count(self, item: &SavedItem, mut state: ItemState<'_>, preserve_zero: bool) -> Result<u32> {
         use DynamicItemPropertyKind as Kind;
 
         let keep_state = !matches!(state, ItemState::Plain);
@@ -275,7 +281,7 @@ impl SavedQuantity {
             // Interpret the low byte (F-1459), retaining the original signed
             // pair on the item. Container selectors must be literal and unique.
             match Kind::from_saved_index(index).context("unknown character item property")? {
-                Kind::ItemableStack => Self::record_count(&mut count, value)?,
+                Kind::ItemableStack => Self::record_count(&mut count, index, value, preserve_zero)?,
                 Kind::InventoryContainerLinkedInventoryId
                     if keep_state && index == 13 && selector.is_none() =>
                 {
@@ -1095,7 +1101,7 @@ impl<'a, 'b> CharacterRouter<'a, 'b> {
                     inventory: definition.key.clone(),
                     requested_slot: slot,
                     item: key.to_owned(),
-                    count: quantity.count(item, state)?,
+                    count: quantity.count(item, state, false)?,
                 });
             }
         }
