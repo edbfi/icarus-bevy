@@ -31,6 +31,12 @@ pub struct ContainerItemBinding<'a> {
     pub quantity: SavedQuantity,
 }
 
+pub(super) struct ContainerReplay<'a> {
+    pub bags: &'a PreparedCharacterInventories<'a>,
+    pub associations: Option<&'a mut usize>,
+    pub issues: Option<&'a mut super::IssueCollector>,
+}
+
 /// One occupied position in saved order. The class selects a layout only.
 pub struct PreparedContainerSlots<'a> {
     pub recorder_index: usize,
@@ -128,7 +134,6 @@ impl PreparedContainerInventories<'_> {
             inventories.iter().map(|&binding| (binding, None)),
             items,
             None,
-            None,
             Self::stack_budget(contracts)?,
         )
     }
@@ -142,11 +147,11 @@ impl PreparedContainerInventories<'_> {
         contracts: &'a CompiledInventoryContractsV1,
         inventories: impl ExactSizeIterator<Item = (ContainerInventoryBinding<'b>, Option<u16>)>,
         items: &[ContainerItemBinding<'_>],
-        prior: Option<&PreparedCharacterInventories<'_>>,
-        mut associations: Option<&mut usize>,
+        replay: Option<ContainerReplay<'_>>,
         mut budget: Budget,
     ) -> Result<PreparedContainerStacks<'a>> {
-        let (first_stack_id, prior_count) = prior.map_or((1, 0usize), |bags| {
+        let (first_stack_id, prior_count) = replay.as_ref().map_or((1, 0usize), |r| {
+            let bags = r.bags;
             (
                 bags.next_stack_id(),
                 bags.characters()
@@ -225,6 +230,37 @@ impl PreparedContainerInventories<'_> {
                     .context("container stack limit")?;
             }
         }
+        let resolve = |item: &PreparedContainerItem| -> Result<_> {
+            let i = rows
+                .binary_search_by_key(&item.item_row, |r| r.0)
+                .ok()
+                .context("unbound container item")?;
+            Ok(rows[i].1)
+        };
+        let invalid_quantities = || {
+            // Replay already required a capacity for each layout. A late
+            // missing item binding discards all provisional issues.
+            let mut invalid = super::IssueCollector::default();
+            for manager in self.managers() {
+                for entry in &manager.containers {
+                    for item in &entry.items {
+                        let (index, rule) = resolve(item).ok()?;
+                        let limit = definition.items[index].stack_limit;
+                        if !rule.quantity_only(&item.saved).is_ok_and(|n| n <= limit) {
+                            invalid.push(
+                                Some(manager.recorder_index),
+                                "container.item.quantity",
+                                super::ImportIssueCategory::UnsupportedContainerItem,
+                            );
+                        }
+                    }
+                }
+            }
+            Some(invalid)
+        };
+        let (mut associations, mut issues) = replay
+            .map(|r| (r.associations, r.issues))
+            .unwrap_or_default();
         let mut containers = budget.import_buffer(count - prior_count)?;
         let mut sources = budget.import_buffer(stacks - prior_stacks)?;
         for manager in self.managers() {
@@ -241,11 +277,7 @@ impl PreparedContainerInventories<'_> {
                     "container capacity mismatch"
                 );
                 let entries = saved.items.iter().map(|item| {
-                    let i = rows
-                        .binary_search_by_key(&item.item_row, |r| r.0)
-                        .ok()
-                        .context("unbound container item")?;
-                    let (item_index, quantity) = rows[i].1;
+                    let (item_index, quantity) = resolve(item)?;
                     Ok(ExactSlot {
                         slot: usize::try_from(item.saved.location)?,
                         item_index,
@@ -253,12 +285,20 @@ impl PreparedContainerInventories<'_> {
                             .container_count(&item.saved, associations.as_deref_mut())?,
                     })
                 });
-                let (inventory, initial_totals) = contracts.prepare_exact_slots(
-                    recipe,
-                    &mut budget,
-                    first_stack_id + sources.len() as u64,
-                    entries,
-                )?;
+                let (inventory, initial_totals) = contracts
+                    .prepare_exact_slots(
+                        recipe,
+                        &mut budget,
+                        first_stack_id + sources.len() as u64,
+                        entries,
+                    )
+                    .inspect_err(|_| {
+                        if let Some(issues) = issues.take()
+                            && let Some(invalid) = invalid_quantities()
+                        {
+                            *issues = invalid;
+                        }
+                    })?;
                 sources.extend(&saved.items);
                 containers.push(PreparedContainerSlots {
                     recorder_index: manager.recorder_index,

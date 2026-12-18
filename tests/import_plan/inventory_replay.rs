@@ -731,6 +731,69 @@ fn saved_positions_require_one_explicit_in_bounds_vector_per_retained_character(
     }
 }
 
+fn rejected_preview(dir: &Path, spec: &Value, extra: &[&str]) -> Value {
+    fs::write(dir.join("PrivateReplay"), serde_json::to_vec(spec).unwrap()).unwrap();
+    let mut args = vec![
+        "import-save",
+        "--snapshot-dir",
+        "world",
+        "--catalog",
+        "catalog",
+        "--dry-run",
+        "--destination",
+        "out",
+        "--inventory-replay",
+        "PrivateReplay",
+    ];
+    args.extend_from_slice(extra);
+    let output = server(dir, &args);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert!(!dir.join("out").exists());
+    serde_json::from_slice::<Value>(&output.stderr).unwrap()
+}
+
+#[test]
+fn rejected_preview_counts_bad_quantities_only_for_bound_container_items() {
+    let temp = TempDir::new().unwrap();
+    let dir = temp.path();
+    let bytes = source_with_contents(
+        character(&[]),
+        character(&[]),
+        &[
+            slot(1, "Ore", &[(0, 0), (1, 0), (7, 0)]),
+            slot(2, "Ore", &[(7, 11)]),
+            slot(0, "Token", &[]),
+        ],
+    );
+    let world = character_inventory::preserve_store(dir, &bytes);
+    let before = store_files(&world);
+    fs::write(dir.join("catalog"), replay_catalog()).unwrap();
+    let mut replay = spec();
+    replay["preserve_unresolved_container_associations"] = json!(true);
+    let generic = json!({"event":"fatal","error":"snapshot import planning failed"});
+    // The last item has no binding yet. Withhold the earlier issues.
+    assert_eq!(rejected_preview(dir, &replay, &[]), generic);
+    replay["container_items"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"name":"Token","expected_row":2,"item":"single","quantity":"singleton"}));
+    let mut detailed = generic.clone();
+    let issue = json!({"category":"unsupported_container_item","recorder_index":1,
+                      "field":"container.item.quantity"});
+    detailed["issues"] = json!({"issues":[issue,issue],"omitted":0});
+    assert_eq!(rejected_preview(dir, &replay, &[]), detailed);
+    assert_eq!(
+        rejected_preview(
+            dir,
+            &replay,
+            &["--expect-inventory-sha256", &"0".repeat(64)]
+        ),
+        generic
+    );
+    assert_eq!(store_files(&world), before);
+}
+
 #[test]
 fn rejected_player_preview_reports_only_fields_from_a_fully_bound_batch() {
     let temp = TempDir::new().unwrap();
@@ -763,26 +826,7 @@ fn rejected_player_preview_reports_only_fields_from_a_fully_bound_batch() {
     replay["players"]["use_saved_locations_cm"] = json!(true);
     // The second character inherits zero health. Only the first explicitly saved it.
     replay["players"]["baselines"]["records"][0]["vitals"][0] = json!(0);
-    let refuse = |spec: &Value, extra: &[&str]| {
-        fs::write(dir.join("PrivateReplay"), serde_json::to_vec(spec).unwrap()).unwrap();
-        let mut args = vec![
-            "import-save",
-            "--snapshot-dir",
-            "world",
-            "--catalog",
-            "catalog",
-            "--dry-run",
-            "--destination",
-            "out",
-            "--inventory-replay",
-            "PrivateReplay",
-        ];
-        args.extend_from_slice(extra);
-        let output = server(dir, &args);
-        assert_eq!(output.status.code(), Some(1));
-        assert!(output.stdout.is_empty());
-        serde_json::from_slice::<Value>(&output.stderr).unwrap()
-    };
+    let refuse = |spec: &Value, extra: &[&str]| rejected_preview(dir, spec, extra);
     let generic = json!({"event":"fatal","error":"snapshot import planning failed"});
     let mut detailed = generic.clone();
     let issue = |index, field: &str| {
@@ -802,7 +846,6 @@ fn rejected_player_preview_reports_only_fields_from_a_fully_bound_batch() {
     replay["players"]["baselines"]["records"][0]["slot"] = json!(4);
     assert_eq!(refuse(&replay, &[]), generic);
     assert_eq!(store_files(&world), before);
-    assert!(!dir.join("out").exists());
 }
 
 #[test]

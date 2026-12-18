@@ -607,6 +607,12 @@ In priority order.
    unlinked one. The receipt counted both separately from one affected
    character item. Replay refused zero quantities and blocked all moves
    while container associations remained unresolved (F-1521).
+   In an authored preview, a zero count and an over-limit count each
+   produced a quantity issue identifying the container manager recorder.
+   The preview withheld both details when an item binding was missing
+   or the request supplied an expected digest. With 4,098 invalid items
+   across three managers it reported 4,096 and counted two omitted.
+   The source stayed unchanged (F-1523).
    In an offline checkpoint, a linked stack moved between two saved
    inventories of one assigned player. After a second move inside the
    container, both stacks reopened in their new slots with their original
