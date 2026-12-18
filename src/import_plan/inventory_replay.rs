@@ -515,7 +515,7 @@ impl DecodedImportCandidate {
         bytes: &[u8],
         moves: &[InventoryMove],
         output: Option<&mut Vec<u8>>,
-        issues: Option<&mut super::IssueCollector>,
+        mut issues: Option<&mut super::IssueCollector>,
         finish: impl FnOnce(InventoryReplayReceipt, Option<AssignedInventories<'_>>) -> Result<T>,
     ) -> Result<T> {
         ensure!(
@@ -652,8 +652,11 @@ impl DecodedImportCandidate {
             &contracts,
             layouts,
             &rows,
-            Some(bags),
-            container_associations.as_mut(),
+            Some(super::container_stacks::ContainerReplay {
+                bags,
+                associations: container_associations.as_mut(),
+                issues: issues.as_deref_mut(),
+            }),
             budget,
         )?;
         ensure!(
