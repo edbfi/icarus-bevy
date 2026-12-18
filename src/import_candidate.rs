@@ -580,6 +580,17 @@ pub struct PlayerAssignment {
     pub baseline: PlayerCheckpoint,
 }
 
+/// Position source for a complete batch of offline character assignments.
+#[derive(Clone, Copy)]
+pub enum CharacterPlacement {
+    /// Keep each caller-supplied position.
+    Baseline,
+    /// Require every retained character's saved XYZ vector (F-1507).
+    /// The caller must establish matching axes, origin, centimetres and
+    /// character reference point. This does not check terrain or clearance.
+    SavedLocationCm,
+}
+
 /// Offline checkpoint projection with its source and explicit assignments.
 /// Other saved state, including controllers and bags, stays in the source.
 pub struct PreparedPlayerCheckpoints<'a> {
@@ -800,6 +811,25 @@ impl<'a> PreparedPlayerRecords<'a> {
         release: &ReleasePin,
         assignments: &'b [PlayerAssignment],
     ) -> Result<PreparedPlayerCheckpoints<'b>> {
+        self.prepare_player_checkpoints_with_placement(
+            source_sha256,
+            context,
+            release,
+            assignments,
+            CharacterPlacement::Baseline,
+        )
+    }
+
+    /// Like [`Self::prepare_player_checkpoints`] with an explicit position
+    /// source. Baselines must still be valid and remain unchanged.
+    pub fn prepare_player_checkpoints_with_placement<'b>(
+        &'b self,
+        source_sha256: [u8; 32],
+        context: &PlayerContext,
+        release: &ReleasePin,
+        assignments: &'b [PlayerAssignment],
+        placement: CharacterPlacement,
+    ) -> Result<PreparedPlayerCheckpoints<'b>> {
         ensure!(
             source_sha256 == self.source.encoded_sha256(),
             "player assignment source mismatch"
@@ -817,7 +847,19 @@ impl<'a> PreparedPlayerRecords<'a> {
             );
             baselines.push((assignment.recorder_index, assignment.baseline));
         }
-        let prepared = self.prepare_character_vitals(context, &baselines)?;
+        let mut prepared = self.prepare_character_vitals(context, &baselines)?;
+        if let CharacterPlacement::SavedLocationCm = placement {
+            // Staging guarantees unique scalar fields. Snapshot validation
+            // checks the widened positions along with the projected vitals.
+            for entry in &mut prepared {
+                let index = entry.recorder_index;
+                let position =
+                    entry.saved.state.location.with_context(|| {
+                        format!("missing character location at recorder {index}")
+                    })?;
+                entry.checkpoint.location_cm = position.map(f64::from);
+            }
+        }
         let snapshot = PlayerSnapshot::from_checkpoints(
             context.clone(),
             release,
