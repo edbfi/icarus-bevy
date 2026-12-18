@@ -1782,7 +1782,7 @@ impl CompiledInventoryContractsV1 {
     }
 }
 
-fn eligible(recipe: &InventoryDefinitionV1, slot: usize, item: &str) -> bool {
+pub(crate) fn eligible(recipe: &InventoryDefinitionV1, slot: usize, item: &str) -> bool {
     recipe.slot_rules.get(slot).is_some_and(|r| {
         r.allowed_items
             .binary_search_by(|key| key.as_str().cmp(item))

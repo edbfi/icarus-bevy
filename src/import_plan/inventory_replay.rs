@@ -8,6 +8,7 @@ mod players;
 pub(crate) use checkpoint::move_inventory_stack;
 pub use checkpoint::{
     inspect_inventory_checkpoint, open_inventory_players, with_assigned_inventories,
+    with_saved_containers,
 };
 
 use anyhow::{Context, Result, ensure};
@@ -17,7 +18,7 @@ use sha2::{Digest, Sha256};
 use super::{
     CONTAINER_MANAGER, CharacterContainerLink, CharacterContainerTarget, ContainerCapacity,
     ContainerInventoryBinding, ContainerItemBinding, ContentCatalog, MAX_CATALOG_REFERENCE_UNITS,
-    PreparedContainerStacks, RecorderRowScope,
+    PreparedContainerManager, PreparedContainerStacks, RecorderRowScope,
 };
 use crate::{
     experimental::{prospect_info::SavedItem, tagged::is_name},
@@ -196,6 +197,8 @@ struct Replay {
     preserve_unresolved_character_item_owners: bool,
     #[serde(default)]
     preserve_unresolved_container_associations: bool,
+    #[serde(default)]
+    preserve_container_zero_quantities: bool,
     player_recipe: PlayerInventoryRecipe,
     native_world: NativeCatalogDefinition,
     container_contracts: InventoryContractsV1,
@@ -226,6 +229,8 @@ pub struct InventoryReplayReceipt {
     unresolved_character_item_owners: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     unresolved_container_associations: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    preserved_container_zero_quantities: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     assigned_players: Option<usize>,
     characters: usize,
@@ -265,6 +270,11 @@ impl InventoryReplayReceipt {
     /// count prevents all moves, including moves in character inventories.
     pub fn unresolved_container_associations(&self) -> usize {
         self.unresolved_container_associations.unwrap_or_default()
+    }
+
+    /// Occupied saved slots with no native stack. Blocks moves and assigned readback.
+    pub fn preserved_container_zero_quantities(&self) -> usize {
+        self.preserved_container_zero_quantities.unwrap_or_default()
     }
 }
 
@@ -488,7 +498,7 @@ impl DecodedImportCandidate {
         catalog: &ContentCatalog,
         bytes: &[u8],
     ) -> Result<InventoryReplayReceipt> {
-        self.write_replay(catalog, bytes, &[], None, None, |receipt, _| Ok(receipt))
+        self.write_replay(catalog, bytes, &[], None, None, |receipt, _, _| Ok(receipt))
     }
 
     /// Only an unpinned snapshot preview can request field diagnostics.
@@ -504,7 +514,7 @@ impl DecodedImportCandidate {
             &[],
             None,
             Some(&mut issues),
-            |receipt, _| Ok(receipt),
+            |receipt, _, _| Ok(receipt),
         )
         .map_err(|_| issues.report)
     }
@@ -516,7 +526,11 @@ impl DecodedImportCandidate {
         moves: &[InventoryMove],
         output: Option<&mut Vec<u8>>,
         mut issues: Option<&mut super::IssueCollector>,
-        finish: impl FnOnce(InventoryReplayReceipt, Option<AssignedInventories<'_>>) -> Result<T>,
+        finish: impl FnOnce(
+            InventoryReplayReceipt,
+            Option<AssignedInventories<'_>>,
+            &[PreparedContainerManager],
+        ) -> Result<T>,
     ) -> Result<T> {
         ensure!(
             bytes.len() as u64 <= MAX_INVENTORY_REPLAY_BYTES,
@@ -648,6 +662,7 @@ impl DecodedImportCandidate {
         );
         let mut container_associations =
             spec.preserve_unresolved_container_associations.then_some(0);
+        let mut zero_quantities = spec.preserve_container_zero_quantities.then_some(0);
         let mut stacks = containers.prepare_stacks_after(
             &contracts,
             layouts,
@@ -655,6 +670,7 @@ impl DecodedImportCandidate {
             Some(super::container_stacks::ContainerReplay {
                 bags,
                 associations: container_associations.as_mut(),
+                zero_quantities: zero_quantities.as_mut(),
                 issues: issues.as_deref_mut(),
             }),
             budget,
@@ -662,6 +678,10 @@ impl DecodedImportCandidate {
         ensure!(
             moves.is_empty() || container_associations.unwrap_or_default() == 0,
             "unresolved container item associations prevent inventory moves"
+        );
+        ensure!(
+            moves.is_empty() || zero_quantities.unwrap_or_default() == 0,
+            "preserved zero quantities prevent inventory moves"
         );
 
         let mut assignments = Vec::new();
@@ -727,6 +747,7 @@ impl DecodedImportCandidate {
         receipt.unresolved_character_associations = unresolved.associations;
         receipt.unresolved_character_item_owners = unresolved.owners;
         receipt.unresolved_container_associations = container_associations;
+        receipt.preserved_container_zero_quantities = zero_quantities;
         finish(
             receipt,
             assigned.map(|(players, bags)| AssignedInventories {
@@ -737,6 +758,7 @@ impl DecodedImportCandidate {
                 linked: &linked,
                 containers: &stacks,
             }),
+            containers.managers(),
         )
     }
 
@@ -842,7 +864,11 @@ impl DecodedImportCandidate {
                 saved.items.len(),
             ))?;
             for item in &saved.items {
-                hash.add((item.item_row, item.saved.location))?;
+                if item.saved.dynamic.contains(&(7, 0)) {
+                    hash.add(("preserved_zero", item.item_row, item.saved.location))?;
+                } else {
+                    hash.add((item.item_row, item.saved.location))?;
+                }
             }
         }
         hash.add(next)?;
@@ -858,6 +884,7 @@ impl DecodedImportCandidate {
             unresolved_character_associations: None,
             unresolved_character_item_owners: None,
             unresolved_container_associations: None,
+            preserved_container_zero_quantities: None,
             assigned_players: snapshot.map(PlayerSnapshot::len),
             sha256: crate::hex_lower(&hash.digest.finalize()),
             characters: bags.characters().len(),
