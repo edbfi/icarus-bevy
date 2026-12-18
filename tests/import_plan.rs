@@ -3539,7 +3539,7 @@ fn prepared_vitals_survive_store_reopen_and_only_the_active_player_consumes_food
     };
     drop(section);
 
-    let restart = |generation, tick| {
+    let restart = |generation, tick, recovered| {
         let output = Command::new(env!("CARGO_BIN_EXE_icarus-server"))
             .arg("run")
             .arg("--config")
@@ -3552,6 +3552,11 @@ fn prepared_vitals_survive_store_reopen_and_only_the_active_player_consumes_food
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
+        let fallback = output.stderr.split(|&b| b == b'\n').any(|line| {
+            serde_json::from_slice::<Value>(line)
+                .is_ok_and(|msg| msg["event"] == "recovered_previous_generation")
+        });
+        assert_eq!(fallback, recovered);
         let store = SnapshotStore::open_existing(&config.data_dir).unwrap();
         let mut loaded = store.load_current().unwrap();
         assert_eq!(loaded.selected_generation, generation);
@@ -3562,7 +3567,7 @@ fn prepared_vitals_survive_store_reopen_and_only_the_active_player_consumes_food
         (store, start(&loaded.snapshot))
     };
     {
-        let (mut store, mut app) = restart(2, 3);
+        let (mut store, mut app) = restart(2, 3, false);
         {
             let mut players = app.world_mut().resource_mut::<PlayerRegistry>();
             assert_eq!(players.reserve(first, 1, base).unwrap(), active);
@@ -3576,14 +3581,21 @@ fn prepared_vitals_survive_store_reopen_and_only_the_active_player_consumes_food
     }
     active.revision += 1;
     active.checkpoint.vitals.food -= 1;
-    let (_store, mut app) = restart(4, 6);
-    let mut players = app.world_mut().resource_mut::<PlayerRegistry>();
-    assert_eq!(players.reserve(second, 1, base).unwrap(), idle);
-    assert_eq!(players.reserve(first, 2, base).unwrap(), active);
-    let next = players
-        .reserve(PlayerKey::new(33, 3).unwrap(), 3, base)
-        .unwrap();
-    assert_eq!(next.player_id, 3);
+    for (generation, recovered) in [(4, false), (5, true)] {
+        if recovered {
+            // Generation 3 already contains the edit at tick 3. Recovering it
+            // and running three ticks must reproduce the clean restart.
+            fs::write(config.data_dir.join("snapshot-4.json"), b"partial").unwrap();
+        }
+        let (_store, mut app) = restart(generation, 6, recovered);
+        let mut players = app.world_mut().resource_mut::<PlayerRegistry>();
+        assert_eq!(players.reserve(second, 1, base).unwrap(), idle);
+        assert_eq!(players.reserve(first, 2, base).unwrap(), active);
+        let next = players
+            .reserve(PlayerKey::new(33, 3).unwrap(), 3, base)
+            .unwrap();
+        assert_eq!(next.player_id, 3);
+    }
     assert_eq!(store_files(&preserved), original);
 }
 
