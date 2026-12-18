@@ -849,6 +849,15 @@ In priority order.
    offline test, both saved positions survived two native server restarts
    and recovery after damage to the newest generation. Each component
    matched the widened saved value bit for bit (F-1517).
+   In each historical 3.0.39 Olympus copy, all seven characters exceeded
+   the native fresh limits of 100 for health, oxygen, water and food.
+   The whole batch failed with either baseline or saved positions. Both
+   choices passed with the diagnostic ceiling of 10,000,000 for each vital.
+   At that ceiling, the test wrote a player-only schema 14 store per copy
+   using synthetic keys and the saved positions in a test coordinate frame.
+   After three offline server ticks without the source store, generation 2
+   reproduced the prepared player snapshot byte for byte on serialization.
+   Gameplay limits and real-world placement remain unverified (F-1527).
    On a failed preview with two assigned characters, the CLI identified
    seven field errors by original recorder index. It reported explicitly saved
    zero health and omitted inherited zero health. An authored batch of
