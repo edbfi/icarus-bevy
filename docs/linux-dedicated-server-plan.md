@@ -573,9 +573,20 @@ In priority order.
    raised the pass count to 61. The two remaining items had explicit
    zero quantities. One also had the pair. The meaning of these fields
    remains open (F-1520).
-   The counts cover native quantity and metadata checks on decoded
-   items. Recipe bindings, native slot layout and acceptance of the
-   inventory batch remain unverified (F-1518).
+   Those counts cover individual quantity and metadata checks (F-1518).
+   A later native test used the installed build 27305548 row identities
+   and a test recipe derived separately from each historical copy.
+   In each copy, enabling both character preservation options placed
+   all 234 native stacks for seven characters in their saved slots
+   with the original quantities and no overflow. A separate lookup by
+   stack ID returned each saved item with its metadata. All 47 links
+   reached the original container positions. Each copy had 118 unresolved
+   pairs and 21 items with owner fields. Strict preparation and each
+   option alone refused the batch. Each recipe allowed only the rows
+   seen in each slot. Gameplay recipe bindings, capacity and eligibility
+   remain open.
+   The test checked container records without converting their contents
+   to native stacks (F-1522).
    In a separate authored test, offline replay preserved an explicit
    character item GUID and owner lookup together. After removing the
    inputs, the private reader recovered both fields and the container
