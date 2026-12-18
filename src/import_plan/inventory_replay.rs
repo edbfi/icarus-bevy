@@ -15,9 +15,9 @@ use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::{
-    CONTAINER_MANAGER, CharacterContainerTarget, ContainerCapacity, ContainerInventoryBinding,
-    ContainerItemBinding, ContentCatalog, MAX_CATALOG_REFERENCE_UNITS, PreparedContainerStacks,
-    RecorderRowScope,
+    CONTAINER_MANAGER, CharacterContainerLink, CharacterContainerTarget, ContainerCapacity,
+    ContainerInventoryBinding, ContainerItemBinding, ContentCatalog, MAX_CATALOG_REFERENCE_UNITS,
+    PreparedContainerStacks, RecorderRowScope,
 };
 use crate::{
     experimental::{prospect_info::SavedItem, tagged::is_name},
@@ -421,6 +421,15 @@ impl AssignedInventories<'_> {
     /// The container ID range ends before any split character stacks.
     pub fn containers(&self) -> &PreparedContainerStacks<'_> {
         self.containers
+    }
+
+    /// Original stack ID and saved character item occurrence (F-1514).
+    /// All split parts share this origin even after transfers. The recorder
+    /// identifies the source character, independent of the current holder.
+    /// Container stacks and unknown IDs have no character origin.
+    pub fn character_origin(&self, id: StackId) -> Option<(StackId, &CharacterContainerLink)> {
+        let original = self.splits.original(id)?;
+        Some((original, self.linked.container_link(original)?))
     }
 
     /// Character and container stacks have disjoint IDs in this replay.

@@ -678,6 +678,11 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   `view.containers()` to include unlinked containers. For either kind of
   stack, `view.saved_item(id)` returns the original item. Use the final
   slots for current locations and counts. Stack IDs are local to this replay.
+  For a character stack, `view.character_origin(id)` returns the original
+  stack ID and its saved recorder index, inventory and slot array ordinals,
+  and container link. The ordinals describe saved array order even when
+  the inventory ID or slot number differs. All split parts share the same
+  origin across transfers. Container contents have no character origin.
   Keep the view private and check the receipt for unresolved associations.
 
   The checkpoint format is independent of the replay file format.
