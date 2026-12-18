@@ -3397,7 +3397,7 @@ fn prepared_vitals_survive_store_reopen_and_only_the_active_player_consumes_food
         authored_world_bootstrap::AuthoredWorldBootstrap,
         config::{NetworkConfig, PlayerPersistenceConfig, ServerConfig},
         gameplay_profile::{FreshPlayerValues, fresh_player_profile_from_catalog},
-        import_candidate::{PlayerAssignment, PreparedPlayerRecords},
+        import_candidate::{CharacterPlacement, PlayerAssignment, PreparedPlayerRecords},
         native_player_runtime::{ConsumptionRates, PlayerRegistry, consume_player_vitals},
         native_players::PlayerKey,
         network,
@@ -3461,12 +3461,14 @@ fn prepared_vitals_survive_store_reopen_and_only_the_active_player_consumes_food
         vitals: inputs.initial_vitals,
     };
     let source = TempDir::new().unwrap();
+    let positions = [[0.1_f32, -0.0, 7.5], [-8.25, 16., 3.]];
+    let location = |i: usize| struct_tag("Location", "Vector", &floats(&positions[i]));
     let bytes = link_prospect(
         2,
         &[
-            character_with_fields(CHARACTER, 1, vec![int_tag("FoodLevel", 402)]),
+            character_with_fields(CHARACTER, 1, vec![int_tag("FoodLevel", 402), location(0)]),
             character_with_fields(CHARACTER, 0, vec![int_tag("Health", 0)]),
-            character_with_fields(CHARACTER, 1, vec![int_tag("Health", 34)]),
+            character_with_fields(CHARACTER, 1, vec![int_tag("Health", 34), location(1)]),
         ],
     );
     let preserved = character_inventory::preserve_store(source.path(), &bytes);
@@ -3506,14 +3508,20 @@ fn prepared_vitals_survive_store_reopen_and_only_the_active_player_consumes_food
                 baseline: other,
             },
         ];
-        let prepared = saved
-            .prepare_player_checkpoints(
+        let prepare = |rows| {
+            saved.prepare_player_checkpoints_with_placement(
                 section.encoded_sha256(),
                 &inputs.context,
                 &inputs.release,
-                &assignments,
+                rows,
+                CharacterPlacement::SavedLocationCm,
             )
-            .unwrap();
+        };
+        // A valid saved position must not hide an invalid baseline.
+        let mut invalid = assignments;
+        invalid[1].baseline.location_cm[2] = f64::NAN;
+        assert!(prepare(&invalid).is_err());
+        let prepared = prepare(&assignments).unwrap();
         assert!(std::ptr::eq(prepared.source(), &*section));
         assert!(std::ptr::eq(prepared.assignments(), &assignments[..]));
         let players = prepared.snapshot();
@@ -3528,9 +3536,11 @@ fn prepared_vitals_survive_store_reopen_and_only_the_active_player_consumes_food
             ..Default::default()
         };
         let mut expected = base;
+        expected.location_cm = positions[0].map(f64::from);
         expected.vitals.food = 402;
         assert_eq!(active.checkpoint, expected);
         expected = other;
+        expected.location_cm = positions[1].map(f64::from);
         expected.vitals.health = 34;
         assert_eq!(idle.checkpoint, expected);
         let mut store = SnapshotStore::open(&config.data_dir).unwrap();
@@ -3590,7 +3600,12 @@ fn prepared_vitals_survive_store_reopen_and_only_the_active_player_consumes_food
         let (_store, mut app) = restart(generation, 6, recovered);
         let mut players = app.world_mut().resource_mut::<PlayerRegistry>();
         assert_eq!(players.reserve(second, 1, base).unwrap(), idle);
-        assert_eq!(players.reserve(first, 2, base).unwrap(), active);
+        let restored = players.reserve(first, 2, base).unwrap();
+        assert_eq!(restored, active);
+        assert_eq!(
+            restored.checkpoint.location_cm[1].to_bits(),
+            (-0.0_f64).to_bits()
+        );
         let next = players
             .reserve(PlayerKey::new(33, 3).unwrap(), 3, base)
             .unwrap();
