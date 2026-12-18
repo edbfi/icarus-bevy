@@ -567,8 +567,12 @@ In priority order.
    checks from 79 to 99 of 234. Preserving unresolved pairs raised it
    to 213. All 21 remaining items had both a GUID and an owner lookup
    value other than −1. Separately, 49 of 63 container items passed.
-   Of the 14 refusals, 13 involved property indices with low byte 0 or 1
-   and two failed the quantity check. One item had both problems.
+   Of the 14 refused items, 13 had one explicit property at index 0
+   immediately followed by one at index 1. Both values were zero.
+   Removing only those adjacent entries from temporary item copies
+   raised the pass count to 61. The two remaining items had explicit
+   zero quantities. One also had the pair. The meaning of these fields
+   remains open (F-1520).
    The counts cover native quantity and metadata checks on decoded
    items. Recipe bindings, native slot layout and acceptance of the
    inventory batch remain unverified (F-1518).
