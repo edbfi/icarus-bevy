@@ -64,8 +64,8 @@ pub use container_stacks::{
 };
 pub use inventory_replay::{
     AssignedInventories, AssignedItemBalance, InventoryReplayReceipt, MAX_INVENTORY_REPLAY_BYTES,
-    inspect_inventory_checkpoint, open_inventory_players, with_assigned_inventories,
-    with_saved_containers,
+    SavedInventories, inspect_inventory_checkpoint, open_inventory_players,
+    with_assigned_inventories, with_saved_containers, with_saved_inventories,
 };
 pub use owner_targets::{
     C001PreparationPlan, ControllerLinks, ControllerTarget, ControllerTargetRole, NativeOwnerLink,

@@ -551,11 +551,16 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   `preserved_container_zero_quantities`. A nonzero count blocks all moves,
   `open_inventory_players` and `with_assigned_inventories`.
 
-  To inspect the original container contents, pass the directory,
-  retained digest and a callback to `import_plan::with_saved_containers`.
-  After verifying the whole checkpoint, it passes the receipt and all
-  retained container managers to the callback. This includes the original
-  slots and item metadata before any moves. Keep the contents private.
+  To inspect the original inventories, pass the directory, retained digest
+  and a callback to `import_plan::with_saved_inventories`. After verifying
+  the whole checkpoint, it passes the receipt and a read-only view to the
+  callback. This works with or without player assignments. `characters()`
+  yields each retained recorder index and its saved inventories in array
+  order, including empty inventories. `links` has one entry per character
+  item in that order. `managers` holds the original container contents.
+  The slots and item metadata describe the save before any moves or splits.
+  For containers alone, use `import_plan::with_saved_containers`. Keep
+  these records private. Neither reader grants ownership.
 
   To keep unresolved character item ownership fields for offline
   inspection, set `preserve_unresolved_character_item_owners` to `true`.

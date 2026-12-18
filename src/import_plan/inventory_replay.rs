@@ -8,7 +8,7 @@ mod players;
 pub(crate) use checkpoint::move_inventory_stack;
 pub use checkpoint::{
     inspect_inventory_checkpoint, open_inventory_players, with_assigned_inventories,
-    with_saved_containers,
+    with_saved_containers, with_saved_inventories,
 };
 
 use anyhow::{Context, Result, ensure};
@@ -21,7 +21,11 @@ use super::{
     PreparedContainerManager, PreparedContainerStacks, RecorderRowScope,
 };
 use crate::{
-    experimental::{prospect_info::SavedItem, tagged::is_name},
+    experimental::{
+        prospect_info::{SavedActorInventory, SavedItem},
+        recorders::SavedPlayerCharacter,
+        tagged::is_name,
+    },
     import_candidate::DecodedImportCandidate,
     json::JsonObject,
     native_inventory::{
@@ -376,6 +380,24 @@ impl Splits {
     }
 }
 
+/// Original inventory records before moves or splits, including occupied
+/// container slots that have no native stack (F-1525). Keep these data private.
+pub struct SavedInventories<'a> {
+    characters: &'a [(usize, SavedPlayerCharacter)],
+    /// One checked link per original character item, in saved array order.
+    pub links: &'a [CharacterContainerLink],
+    pub managers: &'a [PreparedContainerManager],
+}
+
+impl SavedInventories<'_> {
+    /// Retained recorder indices and their inventories, including empty ones.
+    pub fn characters(&self) -> impl ExactSizeIterator<Item = (usize, &[SavedActorInventory])> {
+        self.characters
+            .iter()
+            .map(|(index, saved)| (*index, saved.inventories.as_slice()))
+    }
+}
+
 /// One verified offline projection. Stack IDs belong to this replay only.
 /// The original item data and links stay attached to the IDs after moves.
 /// No account authority or live inventory is inferred.
@@ -529,7 +551,7 @@ impl DecodedImportCandidate {
         finish: impl FnOnce(
             InventoryReplayReceipt,
             Option<AssignedInventories<'_>>,
-            &[PreparedContainerManager],
+            SavedInventories<'_>,
         ) -> Result<T>,
     ) -> Result<T> {
         ensure!(
@@ -758,7 +780,11 @@ impl DecodedImportCandidate {
                 linked: &linked,
                 containers: &stacks,
             }),
-            containers.managers(),
+            SavedInventories {
+                characters: players.characters(),
+                links: links.items(),
+                managers: containers.managers(),
+            },
         )
     }
 
