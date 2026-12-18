@@ -587,6 +587,16 @@ In priority order.
    remain open.
    The test checked container records without converting their contents
    to native stacks (F-1522).
+   A follow-up test reopened both historical stores and tried to place
+   container contents using layouts based on observed slots and rows.
+   Each item required a positive saved quantity. Native stack placement
+   rejected each full batch of 98 positions under strict rules and again
+   with opaque pairs preserved. Testing each position separately in each
+   copy gave 94 passing positions and 49 stacks under strict rules, or
+   96 passing positions and 61 stacks with pairs preserved. Passing
+   positions included empty containers. The two remaining positions each
+   held only one item with a zero quantity. One was linked from a character
+   and one was unlinked. The test published no partial inventory (F-1524).
    In a separate authored test, offline replay preserved an explicit
    character item GUID and owner lookup together. After removing the
    inputs, the private reader recovered both fields and the container
