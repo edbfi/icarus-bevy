@@ -482,6 +482,12 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   after editing the replay file. Even an explicit `false` changes the
   file digest compared with omitting the field.
 
+  For offline player preparation without inventory replay, use
+  `PreparedPlayerRecords::prepare_player_checkpoints_with_placement` with
+  `CharacterPlacement::SavedLocationCm` under the same conditions.
+  `prepare_player_checkpoints` keeps the supplied baseline positions.
+  Both paths leave the original assignments unchanged.
+
   If a format 2 preview fails while applying saved positions or vitals,
   read `issues.issues` in the fatal JSON on stderr. Each
   `invalid_character_projection` entry identifies the original recorder

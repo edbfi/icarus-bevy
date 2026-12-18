@@ -6,7 +6,9 @@ use serde::{Deserialize, Deserializer, de::Error};
 
 use crate::{
     experimental::restore_rules::recorded_level,
-    import_candidate::{PlayerAssignment, PreparedPlayerCheckpoints, PreparedPlayerRecords},
+    import_candidate::{
+        CharacterPlacement, PlayerAssignment, PreparedPlayerCheckpoints, PreparedPlayerRecords,
+    },
     import_plan::{ImportIssueCategory, IssueCollector},
     native_inventory::{Budget, InventoryDecodeScope},
     native_inventory_restore::sequence,
@@ -74,40 +76,26 @@ impl Batch {
                 baseline: record.checkpoint,
             });
         }
-        let result = self.project(players, assignments);
-        if result.is_err()
-            && let Some(issues) = issues
-        {
-            self.report_invalid_fields(players, issues);
-        }
-        result
-    }
-
-    fn project<'a>(
-        &self,
-        players: &'a PreparedPlayerRecords<'_>,
-        assignments: &'a mut [PlayerAssignment],
-    ) -> Result<PreparedPlayerCheckpoints<'a>> {
-        let baselines = &self.baselines;
-        if self.use_saved_locations_cm {
-            // Staging guarantees unique scalar fields. Override only private
-            // copies before the usual ordinal, slot and checkpoint validation.
-            for (assignment, (index, saved)) in assignments.iter_mut().zip(players.characters()) {
-                assignment.baseline.location_cm = saved
-                    .state
-                    .location
-                    .with_context(|| format!("missing character location at recorder {index}"))?
-                    .map(f64::from);
-            }
-        }
-        players.prepare_player_checkpoints(
+        let placement = if self.use_saved_locations_cm {
+            CharacterPlacement::SavedLocationCm
+        } else {
+            CharacterPlacement::Baseline
+        };
+        let result = players.prepare_player_checkpoints_with_placement(
             self.source_sha256,
             baselines.context(),
             baselines
                 .written_under()
                 .context("missing baseline release")?,
             assignments,
-        )
+            placement,
+        );
+        if result.is_err()
+            && let Some(issues) = issues
+        {
+            self.report_invalid_fields(players, issues);
+        }
+        result
     }
 
     fn report_invalid_fields(
