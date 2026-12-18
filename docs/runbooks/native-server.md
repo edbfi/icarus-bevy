@@ -508,7 +508,7 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   In either replay format, if container placement fails, check
   `issues.issues` for `unsupported_container_item` entries with the field
   `container.item.quantity`. Each identifies the original manager recorder
-  index and represents one item. A counted stack needs exactly one
+  index and represents one item. By default a counted stack needs one
   positive count within its stack limit. A singleton must omit the count.
   The preview withholds these details if any container layout or item
   lacks a binding. It lists at most 4,096 failures and counts the rest
@@ -529,13 +529,33 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   of consecutive dynamic entries with literal indices `0` then `1` and both
   values present. Replay retains the signed values in the preserved source
   without interpreting them. Even two zeroes have no established meaning
-  (F-1479, F-1520). Counted stacks still require a positive quantity.
+  (F-1479, F-1520).
 
   Each enabled option adds its count of affected items to the receipt as
   `unresolved_character_associations` or `unresolved_container_associations`,
   respectively. A nonzero count blocks **all** moves in
   that checkpoint, including moves inside containers. You can still
   publish the initial placement and inspect it (F-1498, F-1521).
+
+  By default, an explicit zero quantity on a container item blocks replay.
+  For private inspection, set `preserve_container_zero_quantities` to
+  `true`. This applies only to a bound `itemable_stack` row with one
+  explicit count at literal index 7. The saved slot must still be unique,
+  in bounds and eligible for the item. An association on the same item
+  also requires the container association option.
+
+  The original item keeps its slot and zero value (F-1525). Replay marks
+  it as `preserved_zero` in the private checkpoint and assigns it no
+  stack ID or units. It still counts toward the 65,536 stack limit.
+  The receipt counts these items separately in
+  `preserved_container_zero_quantities`. A nonzero count blocks all moves,
+  `open_inventory_players` and `with_assigned_inventories`.
+
+  To inspect the original container contents, pass the directory,
+  retained digest and a callback to `import_plan::with_saved_containers`.
+  After verifying the whole checkpoint, it passes the receipt and all
+  retained container managers to the callback. This includes the original
+  slots and item metadata before any moves. Keep the contents private.
 
   To keep unresolved character item ownership fields for offline
   inspection, set `preserve_unresolved_character_item_owners` to `true`.

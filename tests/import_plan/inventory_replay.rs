@@ -452,7 +452,7 @@ fn unresolved_character_associations_survive_reopen_and_block_all_moves() {
             slot(0, "Token", &[(0, i32::MIN), (1, i32::MAX)]),
         ],
     );
-    let receipt = check_immovable_checkpoint(&bytes, &replay);
+    let (_, receipt) = check_immovable_checkpoint(&bytes, |_| replay);
     assert_eq!(receipt.unresolved_character_associations(), 2);
     let public = serde_json::to_value(receipt).unwrap();
     assert_eq!(public["unresolved_character_associations"], 2);
@@ -484,7 +484,7 @@ fn unresolved_container_associations_survive_reopen_and_block_all_moves() {
 
     let mut replay = spec();
     replay["preserve_unresolved_container_associations"] = json!(true);
-    let receipt = check_immovable_checkpoint(&bytes, &replay);
+    let (_, receipt) = check_immovable_checkpoint(&bytes, |_| replay.clone());
     assert_eq!(receipt.unresolved_container_associations(), 1);
     let public = serde_json::to_value(receipt).unwrap();
     assert_eq!(public["unresolved_container_associations"], 1);
@@ -511,7 +511,7 @@ fn offline_character_item_owners_require_both_explicit_fields() {
     let guid = Some("PrivateItemGuid");
     let linked = &[(7, 4), (13, 9)];
     let bytes = source(Some(0), guid, linked);
-    let receipt = check_immovable_checkpoint(&bytes, &replay);
+    let (_, receipt) = check_immovable_checkpoint(&bytes, |_| replay.clone());
     assert_eq!(receipt.unresolved_character_item_owners(), 1);
     let public = serde_json::to_value(receipt).unwrap();
     assert_eq!(public["unresolved_character_item_owners"], 1);
@@ -533,17 +533,69 @@ fn offline_character_item_owners_require_both_explicit_fields() {
     assert!(!accepts_replay(&both, &replay));
 }
 
+#[test]
+fn zero_quantity_container_items_are_preserved_without_granting_a_stack() {
+    use icarus_bevy::import_plan::{
+        open_inventory_players, with_assigned_inventories, with_saved_containers,
+    };
+
+    let source = |location, dynamic: &[(i32, i32)]| {
+        source_with_contents(
+            character(&[slot(2, "Ore", &[(7, 4), (13, 9)]), slot(0, "Token", &[])]),
+            character(&[slot(1, "ore", &[(7, 3)])]),
+            &[slot(location, "Ore", dynamic), slot(2, "Ore", &[(7, 8)])],
+        )
+    };
+    let preserve = |mut replay: Value| {
+        replay["preserve_container_zero_quantities"] = json!(true);
+        replay
+    };
+    let bytes = source(1, &[(7, 0)]);
+    let (temp, receipt) =
+        check_immovable_checkpoint(&bytes, |digest| preserve(assigned_spec(digest)));
+    let public = serde_json::to_value(&receipt).unwrap();
+    assert_eq!(public["assigned_players"], 2);
+    assert_eq!(public["preserved_container_zero_quantities"], 1);
+    assert_eq!(public["container_stacks"], 1);
+    assert_eq!(public["next_stack_id"], 5);
+    let path = temp.path().join("offline");
+    assert!(open_inventory_players(&path, receipt.sha256()).is_err());
+    assert!(
+        with_assigned_inventories::<()>(&path, receipt.sha256(), |_, _| panic!(
+            "partial inventory"
+        ))
+        .is_err()
+    );
+    with_saved_containers(&path, receipt.sha256(), |_, managers| {
+        let items = &managers[0].containers[0].items;
+        assert_eq!(items[0].saved.location, 1);
+        assert_eq!(items[0].saved.dynamic, [(7, 0)]);
+        assert_eq!(items[1].saved.dynamic, [(7, 8)]);
+        Ok(())
+    })
+    .unwrap();
+    let replay = preserve(spec());
+    assert!(accepts_replay(&bytes, &replay));
+    assert!(!accepts_replay(&source(0, &[(7, 0)]), &replay));
+    assert!(!accepts_replay(&source(1, &[(7, 0), (7, 2)]), &replay));
+    assert!(!accepts_replay(&source(1, &[(7, -1)]), &replay));
+}
+
 fn check_immovable_checkpoint(
     bytes: &[u8],
-    replay: &Value,
-) -> icarus_bevy::import_plan::InventoryReplayReceipt {
+    replay: impl FnOnce([u8; 32]) -> Value,
+) -> (TempDir, icarus_bevy::import_plan::InventoryReplayReceipt) {
     use icarus_bevy::import_plan::inspect_inventory_checkpoint;
 
     let temp = TempDir::new().unwrap();
     let dir = temp.path();
     let catalog = ContentCatalog::parse(&replay_catalog()).unwrap();
-    let file = serde_json::to_vec(replay).unwrap();
-    let candidate = DecodedImportCandidate::decode(bytes).unwrap();
+    let inputs = TempDir::new_in(dir).unwrap();
+    let root = inputs.path();
+    let world = character_inventory::preserve_store(root, bytes);
+    let section = character_inventory::read_section(&world);
+    let file = serde_json::to_vec(&replay(section.encoded_sha256())).unwrap();
+    let candidate = DecodedImportCandidate::from_preserved(section).unwrap();
     assert!(
         candidate
             .replay_inventories(&catalog, &serde_json::to_vec(&spec()).unwrap())
@@ -553,10 +605,6 @@ fn check_immovable_checkpoint(
     let expected = serde_json::to_value(&receipt).unwrap();
     assert_eq!(expected["linked_stacks"], 1);
     let (sidecar, original) = {
-        let inputs = TempDir::new_in(dir).unwrap();
-        let root = inputs.path();
-        let world = character_inventory::preserve_store(root, bytes);
-        // Direct decoding can use a different encoding for the same payload.
         let saved = store_files(&world)
             .into_iter()
             .find(|(name, _)| name.to_str().unwrap().starts_with("preserved-"))
@@ -586,6 +634,7 @@ fn check_immovable_checkpoint(
         );
         saved
     };
+    drop(inputs);
     let output = dir.join("offline");
     let before = store_files(&output);
     assert_eq!(before[&sidecar], original);
@@ -603,7 +652,7 @@ fn check_immovable_checkpoint(
         assert!(result.stdout.is_empty());
     }
     assert_eq!(store_files(&output), before);
-    receipt
+    (temp, receipt)
 }
 
 #[test]
@@ -791,6 +840,10 @@ fn rejected_preview_counts_bad_quantities_only_for_bound_container_items() {
         ),
         generic
     );
+    // The preserved zero is no longer an issue. The over-limit stack still is.
+    replay["preserve_container_zero_quantities"] = json!(true);
+    detailed["issues"]["issues"] = json!([issue]);
+    assert_eq!(rejected_preview(dir, &replay, &[]), detailed);
     assert_eq!(store_files(&world), before);
 }
 

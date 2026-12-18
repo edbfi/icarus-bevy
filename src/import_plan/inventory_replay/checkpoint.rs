@@ -36,7 +36,7 @@ impl DecodedImportCandidate {
             moves,
             publish.is_some().then_some(&mut frames),
             None,
-            |receipt, _| Ok(receipt),
+            |receipt, _, _| Ok(receipt),
         )?;
         if let Some((destination, expected)) = publish {
             ensure!(
@@ -95,7 +95,21 @@ fn checkpoint_catalog(slots: &[u8]) -> Result<ContentCatalog> {
 /// This neither grants ownership nor opens a playable world.
 pub fn inspect_inventory_checkpoint(root: &Path, expected: &str) -> Result<InventoryReplayReceipt> {
     let directory = inventory_checkpoint::Directory::open(root)?;
-    Ok(verify(&directory, expected, |receipt, _| Ok(receipt))?.result)
+    Ok(verify(&directory, expected, |receipt, _, _| Ok(receipt))?.result)
+}
+
+/// Read all original container positions and their saved items after full
+/// verification. These are source slots, even in a checkpoint with moves.
+pub fn with_saved_containers<T>(
+    root: &Path,
+    expected: &str,
+    read: impl FnOnce(InventoryReplayReceipt, &[PreparedContainerManager]) -> Result<T>,
+) -> Result<T> {
+    let directory = inventory_checkpoint::Directory::open(root)?;
+    Ok(verify(&directory, expected, |receipt, _, saved| {
+        read(receipt, saved)
+    })?
+    .result)
 }
 
 /// Recover the private player snapshot only after verifying the entire
@@ -107,14 +121,19 @@ pub fn open_inventory_players(root: &Path, expected: &str) -> Result<PlayerSnaps
 
 /// Read the players and final inventory state together, without copying
 /// the slot arrays. Only invoke the caller after the full replay matches
-/// the external receipt. Inventory-only checkpoints are refused.
+/// the external receipt. Refuse inventory-only checkpoints and any saved
+/// zero quantities, since native slots cannot represent those items.
 pub fn with_assigned_inventories<T>(
     root: &Path,
     expected: &str,
     read: impl FnOnce(InventoryReplayReceipt, AssignedInventories<'_>) -> Result<T>,
 ) -> Result<T> {
     let directory = inventory_checkpoint::Directory::open(root)?;
-    Ok(verify(&directory, expected, |receipt, assigned| {
+    Ok(verify(&directory, expected, |receipt, assigned, _| {
+        ensure!(
+            receipt.preserved_container_zero_quantities() == 0,
+            "inventory checkpoint has unplaced items"
+        );
         read(
             receipt,
             assigned.context("inventory checkpoint has no assigned players")?,
@@ -134,7 +153,11 @@ struct Verified<T> {
 fn verify<T>(
     directory: &inventory_checkpoint::Directory,
     expected: &str,
-    read: impl FnOnce(InventoryReplayReceipt, Option<AssignedInventories<'_>>) -> Result<T>,
+    read: impl FnOnce(
+        InventoryReplayReceipt,
+        Option<AssignedInventories<'_>>,
+        &[PreparedContainerManager],
+    ) -> Result<T>,
 ) -> Result<Verified<T>> {
     let record = inventory_checkpoint::read(directory, expected)?;
     let candidate = DecodedImportCandidate::from_preserved(record.source.into())?;
@@ -168,12 +191,12 @@ fn verify<T>(
         &moves,
         None,
         None,
-        |receipt, assigned| {
+        |receipt, assigned, saved| {
             ensure!(
                 receipt.sha256() == expected,
                 "inventory checkpoint replay mismatch"
             );
-            read(receipt, assigned)
+            read(receipt, assigned, saved)
         },
     )?;
     Ok(Verified {
@@ -194,7 +217,7 @@ pub(crate) fn move_inventory_stack(
     publish: Option<(&Path, &str)>,
 ) -> Result<InventoryReplayReceipt> {
     let directory = inventory_checkpoint::Directory::open(root)?;
-    let mut parent = verify(&directory, expected, |_, _| Ok(()))?;
+    let mut parent = verify(&directory, expected, |_, _, _| Ok(()))?;
     ensure!(parent.moves.len() < MAX_MOVES, "inventory move limit");
     parent.moves.push(step);
     let destination = match publish {
