@@ -1,6 +1,9 @@
 use std::{process::Output, sync::Arc};
 
-use icarus_bevy::import_plan::{ControllerTarget, ControllerTargetRole, prepare_controller_links};
+use icarus_bevy::import_plan::{
+    ControllerTarget, ControllerTargetRole, SavedControllerTarget, prepare_controller_links,
+    prepare_saved_controller_links,
+};
 use icarus_bevy::native_world::{CompiledNativeCatalog, prepare_authored_world};
 use icarus_bevy::simulation::DomainId;
 
@@ -249,9 +252,40 @@ fn controller_links_require_unique_observed_owners_of_the_declared_role() {
     assert!(prepare_controller_links(&source, &catalog, &wrong).is_err());
     let repeated = [roles[0], roles[1], roles[1]];
     assert!(prepare_controller_links(&source, &catalog, &repeated).is_err());
+
+    // A respawn-only ship still has a source record, but no fixed placement.
+    let ship = identity(SECOND_PATH, SECOND_NAME, 902, 1);
+    let moving = candidate(902, recorder_fields(ACTOR, &ship));
+    assert!(prepare_controller_links(&moving, &catalog, &roles).is_err());
+    let saved = prepare_saved_controller_links(&moving).unwrap();
+    let [a, b] = saved.as_slice() else {
+        panic!("expected both saved controllers")
+    };
+    assert_eq!((a.recorder_index, b.recorder_index), (0, 3));
+    for link in [a, b] {
+        assert!(
+            matches!(link.dropship_spawn, SavedControllerTarget::Actor(r) if r.source_index() == 2)
+        );
+    }
+    assert!(matches!(a.dropship, SavedControllerTarget::Omitted));
+    assert!(matches!(b.gravestone, SavedControllerTarget::Unassigned));
+    assert!(
+        matches!(b.dropship, SavedControllerTarget::Actor(r) if std::ptr::eq(r, &moving.recorders()[4]))
+    );
+
+    // Ignoring a mistyped claim would make the spawn look unique.
+    let malformed = controller(vec![tag(
+        "IcarusActorGUID",
+        "UInt32Property",
+        &[0],
+        &701u32.to_le_bytes(),
+    )]);
+    assert!(prepare_saved_controller_links(&candidate(0, malformed)).is_err());
+
     for unresolved in [
         candidate(-1, actor()),
         candidate(902, recorder_fields(NO_RECORDER, &second())),
+        candidate(902, controller(second())), // Only a direct recorder claims the ship.
         candidate(0, recorder_fields(ACTOR, &first())),
         candidate(0, controller(first())), // Direct recorder with the same owner identity.
     ] {
@@ -261,6 +295,7 @@ fn controller_links_require_unique_observed_owners_of_the_declared_role() {
                 .importable
         );
         assert!(prepare_controller_links(&unresolved, &catalog, &roles).is_err());
+        assert!(prepare_saved_controller_links(&unresolved).is_err());
     }
 }
 

@@ -378,6 +378,15 @@ In priority order.
    declarations produced the same domain IDs as the independently
    prepared native world. The other 21 cases rejected the whole batch.
    Live actor resolution remains unverified (F-1468).
+   The offline reader can also follow a saved controller assignment to
+   a unique retained actor without a native catalog. On authored inputs,
+   it distinguished omission from zero and found a respawn-only ship
+   that the fixed placement path refused (F-1532).
+   In each historical 3.0.39 Olympus store, the seven spawn assignments
+   and seven ship assignments led to 14 distinct actors. Each used
+   respawn-only resolution and had a finite saved transform. None skipped
+   default resolution or required stitching. The lookup establishes
+   no gameplay role, ownership or native placement (F-1533).
    On 40 authored saves with two retained characters sharing an identity,
    a test compared checkpoint preparation with native pawn restore for
    health, oxygen, water and food. Values matched on 23 saves under
