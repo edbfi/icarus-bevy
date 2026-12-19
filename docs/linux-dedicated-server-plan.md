@@ -782,12 +782,13 @@ In priority order.
    In a separate test, the native lifecycle spawned 129 respawn-only
    actors from the historical Olympus copy and 127 from its resave in
    synthetic slots. Each batch included all 14 actors referenced by
-   positive controller assignments. A stale incarnation on the last
-   request blocked each batch. With correct expectations, both worlds
-   reopened under schema 7 with the same bindings, pose bits and preserved
-   payloads. An exact retry left each snapshot unchanged. The test used
-   one synthetic class and established no gameplay roles or coordinate
-   mapping (F-1534).
+   positive controller assignments. The test deliberately supplied a
+   stale incarnation on the last request and verified that the whole
+   batch failed. After correction, each synthetic world reopened under
+   schema 7 with its expected bindings and its own source’s exact pose
+   bits and preserved payload. An exact retry left each snapshot unchanged.
+   The test used one synthetic class and established no gameplay roles
+   or coordinate mapping (F-1534).
    All-or-nothing import still needs overrides, source-backed owner and subclass bindings, and
    coordinates. Publication stays closed (F-660). See the
    [procedures](runbooks/authored-worlds.md) and costs F-926.
