@@ -1260,6 +1260,27 @@ fn validate_retry_outcomes(
                 || command.create_if_missing,
             "native restore retry outcome {index} unexpected component creation"
         );
+        if outcome.disposition == RestoreDisposition::Attached {
+            // Every spawn or replacement installs a component. Only an initially
+            // empty live slot can still lack one, and later batches need not
+            // tell us whether another GUID previously attached there.
+            let had_component = slot.initial_component.is_some()
+                || slot.initial_presence == Presence::Absent
+                || command.expected_incarnation > 1
+                || matches!(
+                    command.source,
+                    RecorderSource::Detached {
+                        expected_prior_binding: Some(_)
+                    }
+                );
+            if had_component || batch.sequence == 1 {
+                ensure!(
+                    (outcome.component_disposition == ComponentDisposition::Existing)
+                        == had_component,
+                    "native restore retry outcome {index} attachment component mismatch"
+                );
+            }
+        }
     }
     Ok(())
 }

@@ -986,6 +986,36 @@ fn detached_find_spawn_and_replace_obey_incarnations_and_retire_incumbents() {
 }
 
 #[test]
+fn attachment_retry_checks_component_creation_and_reuse() -> anyhow::Result<()> {
+    let mut snapshot = world();
+    let mut recorder = command(&snapshot, "b", 20, ResolvePolicy::FindOnly);
+    recorder.create_if_missing = true;
+    let mut accepted = Vec::new();
+    for (sequence, wrong) in [
+        (1, ComponentDisposition::Existing),
+        (2, ComponentDisposition::Created),
+    ] {
+        let request = batch(&snapshot, sequence, vec![recorder.clone()]);
+        snapshot = prepare_owner_restore(&snapshot, &request)?.into_snapshot();
+        assert!(prepare_owner_restore(&snapshot, &request)?.already_completed());
+        let mut changed = snapshot.clone();
+        let lifecycle = changed.native_lifecycle.as_mut().unwrap();
+        let outcome = &mut lifecycle.completed.as_mut().unwrap().outcomes[0];
+        assert_ne!(outcome.component_disposition, wrong);
+        recorder.source = RecorderSource::Detached {
+            expected_prior_binding: Some(outcome.owner),
+        };
+        outcome.component_disposition = wrong;
+        changed.validate()?;
+        if prepare_owner_restore(&changed, &request).is_ok() {
+            accepted.push(wrong);
+        }
+    }
+    assert!(accepted.is_empty(), "retry accepted {accepted:?}");
+    Ok(())
+}
+
+#[test]
 fn missing_components_require_creation_for_found_and_spawned_owners() {
     let world = world();
     for policy in [ResolvePolicy::FindOnly, ResolvePolicy::FindOrRespawn] {

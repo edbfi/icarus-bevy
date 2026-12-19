@@ -567,11 +567,9 @@ fn exact_retry_requires_all_reopened_outcomes_to_match_the_request() -> anyhow::
             "wrong spawn policy"
         };
         changed.validate()?;
-        let before = changed.clone();
         if prepare_owner_restore(&changed, &batch).is_ok() {
             accepted.push(fault);
         }
-        assert_eq!(changed, before);
     }
     assert!(accepted.is_empty(), "retry accepted {accepted:?}");
     Ok(())
