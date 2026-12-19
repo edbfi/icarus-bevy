@@ -106,8 +106,12 @@ undeclared spawning. Sequence starts at 1, increments, matches
 Older requests and changed requests at the same sequence fail. A retry also
 requires one saved outcome per command, with the same target, resolution
 policy, source and prior state. Any recorded component creation needs the
-command's permission. Reload validates the snapshot without replaying the
-commands. Completion is durable only after autosave or shutdown publishes it.
+command's permission. Attachment retries also check creation or reuse when
+the initial slot, sequence, incarnation or prior binding establishes whether
+the component existed (N-099, F-1537). An earlier attachment under another
+GUID can leave that history unknown. Reload validates the snapshot without
+replaying the commands. Completion is durable only after autosave or shutdown
+publishes it.
 
 Owner mutations and capture reject managed-owner ECS hooks, requirements and
 lifecycle observers, even on untouched owners or uninstantiated optional types
