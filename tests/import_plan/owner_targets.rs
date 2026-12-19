@@ -2,10 +2,17 @@ use std::{process::Output, sync::Arc};
 
 use icarus_bevy::import_plan::{
     ControllerTarget, ControllerTargetRole, SavedControllerTarget, prepare_controller_links,
-    prepare_saved_controller_links,
+    prepare_restored_controller_links, prepare_saved_controller_links,
+};
+use icarus_bevy::native_lifecycle::{
+    CompiledNativeLifecycle, LifecycleDefinition, OwnerHandle, Presence, RecorderKind,
+    RecorderSource, ResolvePolicy, RestoreBatch, RestoreRecorder, SlotDeclaration, SpawnComponent,
+    prepare_lifecycle_world, prepare_owner_restore,
 };
 use icarus_bevy::native_world::{CompiledNativeCatalog, prepare_authored_world};
-use icarus_bevy::simulation::DomainId;
+use icarus_bevy::persistence::SnapshotStore;
+use icarus_bevy::preservation::{PreserveLimits, PreservedSection};
+use icarus_bevy::simulation::{DomainId, WorldSnapshot};
 
 use super::*;
 
@@ -186,6 +193,33 @@ fn assert_issue(report: &Value, recorder: Option<usize>, category: &str) {
     );
 }
 
+fn controller(mut fields: Vec<Vec<u8>>) -> Vec<u8> {
+    fields.push(int_tag("PlayerRecorderVersion", 1));
+    recorder_fields("/Script/Icarus.PlayerRecorderComponent", &fields)
+}
+
+fn controller_candidate(spawn_policy: u8, ship: i32, extra: Vec<u8>) -> DecodedImportCandidate {
+    let spawn = identity(FIRST_PATH, FIRST_NAME, 701, spawn_policy);
+    let bytes = envelope_with_prospect_info(
+        2,
+        &[
+            controller(vec![int_tag("AssignedDropshipSpawnUID", 701)]),
+            recorder_fields(NO_RECORDER, &first()),
+            recorder_fields(ACTOR, &spawn),
+            controller(vec![
+                int_tag("AssignedDropshipSpawnUID", 701),
+                int_tag("AssignedDropshipUID", ship),
+                int_tag("AssignedGravestoneUID", 0),
+            ]),
+            extra,
+        ],
+        &end(),
+        None,
+        Some(MAP),
+    );
+    DecodedImportCandidate::decode(bytes.as_slice()).unwrap()
+}
+
 #[test]
 fn controller_links_require_unique_observed_owners_of_the_declared_role() {
     use ControllerTarget::{Omitted, Placement, Unassigned};
@@ -197,30 +231,7 @@ fn controller_links_require_unique_observed_owners_of_the_declared_role() {
         .with_native_world_catalog(native.clone())
         .unwrap();
     let roles = [("NativeMarker", DropshipSpawn), ("NativeSign", Dropship)];
-    let controller = |mut fields: Vec<Vec<u8>>| {
-        fields.push(int_tag("PlayerRecorderVersion", 1));
-        recorder_fields("/Script/Icarus.PlayerRecorderComponent", &fields)
-    };
-    let candidate = |ship, extra| {
-        let bytes = envelope_with_prospect_info(
-            2,
-            &[
-                controller(vec![int_tag("AssignedDropshipSpawnUID", 701)]),
-                recorder_fields(NO_RECORDER, &first()),
-                recorder_fields(ACTOR, &first()),
-                controller(vec![
-                    int_tag("AssignedDropshipSpawnUID", 701),
-                    int_tag("AssignedDropshipUID", ship),
-                    int_tag("AssignedGravestoneUID", 0),
-                ]),
-                extra,
-            ],
-            &end(),
-            None,
-            Some(MAP),
-        );
-        DecodedImportCandidate::decode(bytes.as_slice()).unwrap()
-    };
+    let candidate = |ship, extra| controller_candidate(0, ship, extra);
     let actor = || recorder_fields(ACTOR, &second());
     let source = candidate(902, actor());
     let batch = prepare_controller_links(&source, &catalog, &roles).unwrap();
@@ -297,6 +308,190 @@ fn controller_links_require_unique_observed_owners_of_the_declared_role() {
         assert!(prepare_controller_links(&unresolved, &catalog, &roles).is_err());
         assert!(prepare_saved_controller_links(&unresolved).is_err());
     }
+}
+
+#[test]
+fn restored_controller_links_require_the_current_completion_after_reopen() -> anyhow::Result<()> {
+    use ControllerTargetRole::{Dropship, DropshipSpawn, Gravestone};
+    use icarus_bevy::import_plan::RestoredControllerTarget::{Omitted, Owner, Unassigned};
+
+    let native = CompiledNativeCatalog::parse(NATIVE)?;
+    let mapping = content(native.identity());
+    let catalog = ContentCatalog::parse(&mapping)?.with_native_world_catalog(native.clone())?;
+    let roles = [("NativeMarker", DropshipSpawn), ("NativeSign", Dropship)];
+    let ship = identity(SECOND_PATH, SECOND_NAME, 902, 1);
+    let source = controller_candidate(1, 902, recorder_fields(ACTOR, &ship));
+    let digest = source.preserved().payload_sha256();
+    let (initial, mut batch) = controller_restore(&native, &source)?;
+    let pin = batch.lifecycle_id.as_str();
+    let lookup = |snapshot: &WorldSnapshot, catalog: &ContentCatalog| {
+        prepare_restored_controller_links(snapshot, catalog, &roles, digest, pin)
+    };
+    assert!(lookup(&initial, &catalog).is_err());
+    // The completed restore cannot override a different saved policy.
+    let fixed = controller_candidate(0, 902, recorder_fields(ACTOR, &ship));
+    let (fixed_base, _) = controller_restore(&native, &fixed)?;
+    let fixed_world = prepare_owner_restore(&fixed_base, &batch)?;
+    assert!(
+        prepare_restored_controller_links(
+            fixed_world.snapshot(),
+            &catalog,
+            &roles,
+            fixed.preserved().payload_sha256(),
+            pin,
+        )
+        .is_err()
+    );
+
+    // The slot and name match, but the actor restored there has a different GUID.
+    let mut unrelated = batch.clone();
+    unrelated.recorders[1].guid += 1;
+    let mismatched = prepare_owner_restore(&initial, &unrelated)?;
+    let error = lookup(mismatched.snapshot(), &catalog).err().unwrap();
+    assert_eq!(error.to_string(), "controller 3 dropship");
+    assert_eq!(
+        error.root_cause().to_string(),
+        "controller target restore mismatch"
+    );
+    let restored = prepare_owner_restore(&initial, &batch)?;
+    let directory = TempDir::new()?;
+    SnapshotStore::open(directory.path())?.save_new(restored.snapshot())?;
+    let reopened = SnapshotStore::open_existing(directory.path())?
+        .load_current()?
+        .snapshot;
+    let links = lookup(&reopened, &catalog)?;
+    let [a, b] = links.as_slice() else {
+        panic!("expected both restored controllers")
+    };
+    assert_eq!((a.recorder_index, b.recorder_index), (0, 3));
+    let spawn = OwnerHandle {
+        id: DomainId(3),
+        incarnation: 1,
+    };
+    for link in [a, b] {
+        assert!(
+            matches!(link.dropship_spawn, Owner { recorder_index: 2, owner } if owner == spawn)
+        );
+    }
+    assert!(matches!(a.dropship, Omitted));
+    assert!(matches!(b.gravestone, Unassigned));
+    assert!(matches!(
+        b.dropship,
+        Owner {
+            recorder_index: 4,
+            owner: OwnerHandle {
+                id: DomainId(1),
+                incarnation: 1
+            }
+        }
+    ));
+
+    let wrong = [roles[0], ("NativeSign", Gravestone)];
+    assert!(prepare_restored_controller_links(&reopened, &catalog, &wrong, digest, pin).is_err());
+    assert!(prepare_restored_controller_links(&reopened, &catalog, &roles, [0; 32], pin).is_err());
+    assert!(
+        prepare_restored_controller_links(&reopened, &catalog, &roles, digest, native.identity())
+            .is_err()
+    );
+    let renamed = ContentCatalog::parse(&mapping.replace(SECOND_NAME, "OtherOwner"))?
+        .with_native_world_catalog(native.clone())?;
+    assert!(lookup(&reopened, &renamed).is_err());
+    let redirected = ContentCatalog::parse(&mapping.replace("'alpha'", "'unobserved'"))?
+        .with_native_world_catalog(native)?;
+    assert!(lookup(&reopened, &redirected).is_err());
+
+    // A bound update keeps its incarnation even with the respawn-only policy.
+    batch.sequence += 1;
+    for request in &mut batch.recorders {
+        request.expected_presence = Presence::Live;
+        request.expected_incarnation = 1;
+        request.source = RecorderSource::Bound;
+    }
+    let kept = prepare_owner_restore(&reopened, &batch)?;
+    assert!(lookup(kept.snapshot(), &catalog).is_err());
+
+    for (request, id) in batch.recorders.iter_mut().zip([DomainId(3), DomainId(1)]) {
+        request.source = RecorderSource::Detached {
+            expected_prior_binding: Some(OwnerHandle { id, incarnation: 1 }),
+        };
+    }
+    let replaced = prepare_owner_restore(&reopened, &batch)?;
+    let updated = lookup(replaced.snapshot(), &catalog)?;
+    assert!(matches!(
+        updated[1].dropship,
+        Owner {
+            owner: OwnerHandle { incarnation: 2, .. },
+            ..
+        }
+    ));
+
+    // Both owners are still bound, but the ship is absent from the latest completion.
+    batch.recorders.truncate(1);
+    let partial = prepare_owner_restore(&reopened, &batch)?;
+    let error = lookup(partial.snapshot(), &catalog).err().unwrap();
+    assert_eq!(
+        error.root_cause().to_string(),
+        "controller target absent from latest restore"
+    );
+    Ok(())
+}
+
+fn controller_restore(
+    native: &CompiledNativeCatalog,
+    source: &DecodedImportCandidate,
+) -> anyhow::Result<(WorldSnapshot, RestoreBatch)> {
+    let map = "NativeWorkshop";
+    let mut base = prepare_authored_world(Arc::new(native.clone()), map)?.initial_snapshot();
+    base.preserved_prospect = Some(Arc::new(PreservedSection::from_inner_payload(
+        source.payload(),
+        PreserveLimits::default(),
+    )?));
+    let actors = [("zulu", FIRST_NAME, 701), ("alpha", SECOND_NAME, 902)];
+    let slots = actors
+        .into_iter()
+        .chain([("unobserved", "Unused", 0)])
+        .map(|(placement, name, _)| SlotDeclaration {
+            placement: placement.into(),
+            owner_name: name.encode_utf16().collect(),
+            recorder_kind: RecorderKind::SpatialStateV1,
+            initial_presence: Presence::Absent,
+            initial_component: None,
+            spawn_component: SpawnComponent::DeclaredKind,
+        })
+        .collect();
+    let lifecycle = CompiledNativeLifecycle::compile(
+        LifecycleDefinition {
+            lifecycle_format: 1,
+            native_catalog_id: native.identity().into(),
+            map: map.into(),
+            slots,
+        },
+        native,
+    )?;
+    let world = prepare_lifecycle_world(base, &lifecycle)?;
+    let batch = RestoreBatch {
+        lifecycle_id: lifecycle.identity().into(),
+        sequence: 1,
+        recorders: actors
+            .into_iter()
+            .map(|(placement, name, guid)| RestoreRecorder {
+                guid,
+                kind: RecorderKind::SpatialStateV1,
+                target_placement: placement.into(),
+                owner_name: name.encode_utf16().collect(),
+                policy: ResolvePolicy::RespawnOnly,
+                source: RecorderSource::Detached {
+                    expected_prior_binding: None,
+                },
+                create_if_missing: false,
+                expected_presence: Presence::Absent,
+                expected_incarnation: 0,
+                transform: Default::default(),
+                variables: vec![],
+            })
+            .collect(),
+    };
+    Ok((world.into_snapshot(), batch))
 }
 
 #[test]
