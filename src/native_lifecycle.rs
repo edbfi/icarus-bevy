@@ -1194,7 +1194,7 @@ pub(crate) fn stage_owner_restore_parts(
                 request_digest == completed.request_digest,
                 "native restore sequence conflict"
             );
-            validate_retry_outcomes(&compiled.definition, &canonical, completed)?;
+            validate_retry_outcomes(lifecycle, &canonical, completed)?;
             return Ok(StagedOwnerRestoreParts {
                 native: native.clone(),
                 lifecycle: lifecycle.clone(),
@@ -1225,7 +1225,7 @@ pub(crate) fn stage_owner_restore_parts(
 // immutable command fields separately. Poses, variables and links
 // may have been edited since the restore and must survive an exact retry.
 fn validate_retry_outcomes(
-    definition: &LifecycleDefinition,
+    lifecycle: &LifecycleSnapshot,
     batch: &RestoreBatch,
     completed: &CompletedRestore,
 ) -> Result<()> {
@@ -1233,10 +1233,12 @@ fn validate_retry_outcomes(
         batch.recorders.len() == completed.outcomes.len(),
         "native restore retry outcome count mismatch"
     );
+    let mut newly_bound = 0;
     // Canonical commands sort by placement. Validated outcomes sort by the
     // corresponding one-based slot ID, including gaps for untouched slots.
     for (index, (command, outcome)) in batch.recorders.iter().zip(&completed.outcomes).enumerate() {
-        let slot = definition
+        let slot = lifecycle
+            .definition
             .slots
             .get(slot_index(outcome.target)?)
             .context("native restore retry target missing")?;
@@ -1260,7 +1262,11 @@ fn validate_retry_outcomes(
                 || command.create_if_missing,
             "native restore retry outcome {index} unexpected component creation"
         );
-        if outcome.disposition == RestoreDisposition::Attached {
+        if outcome.disposition == RestoreDisposition::Spawned {
+            newly_bound += 1;
+        } else if outcome.disposition == RestoreDisposition::Attached {
+            newly_bound +=
+                usize::from(outcome.component_disposition == ComponentDisposition::Created);
             // Every spawn or replacement installs a component. Only an initially
             // empty live slot can still lack one, and later batches need not
             // tell us whether another GUID previously attached there.
@@ -1282,6 +1288,12 @@ fn validate_retry_outcomes(
             }
         }
     }
+    // Every previous batch bound at least one slot. A replacement can change
+    // the GUID or incarnation but never leaves the slot without a binding.
+    ensure!(
+        batch.sequence == 1 || newly_bound < lifecycle.bindings.len(),
+        "native restore retry outcomes leave no previously bound slot"
+    );
     Ok(())
 }
 
