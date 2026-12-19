@@ -322,7 +322,7 @@ fn restored_controller_links_require_the_current_completion_after_reopen() -> an
     let ship = identity(SECOND_PATH, SECOND_NAME, 902, 1);
     let source = controller_candidate(1, 902, recorder_fields(ACTOR, &ship));
     let digest = source.preserved().payload_sha256();
-    let (initial, mut batch) = controller_restore(&native, &source)?;
+    let (initial, mut batch) = controller_restore(&native, &source, SECOND_NAME)?;
     let pin = batch.lifecycle_id.as_str();
     let lookup = |snapshot: &WorldSnapshot, catalog: &ContentCatalog| {
         prepare_restored_controller_links(snapshot, catalog, &roles, digest, pin)
@@ -330,7 +330,7 @@ fn restored_controller_links_require_the_current_completion_after_reopen() -> an
     assert!(lookup(&initial, &catalog).is_err());
     // The completed restore cannot override a different saved policy.
     let fixed = controller_candidate(0, 902, recorder_fields(ACTOR, &ship));
-    let (fixed_base, _) = controller_restore(&native, &fixed)?;
+    let (fixed_base, _) = controller_restore(&native, &fixed, SECOND_NAME)?;
     let fixed_world = prepare_owner_restore(&fixed_base, &batch)?;
     assert!(
         prepare_restored_controller_links(
@@ -342,6 +342,12 @@ fn restored_controller_links_require_the_current_completion_after_reopen() -> an
         )
         .is_err()
     );
+
+    // Both policies can spawn the absent ship. Only one matches its saved policy.
+    let mut alternate = batch.clone();
+    alternate.recorders[1].policy = ResolvePolicy::FindOrRespawn;
+    let spawned = prepare_owner_restore(&initial, &alternate)?;
+    assert!(lookup(spawned.snapshot(), &catalog).is_err());
 
     // The slot and name match, but the actor restored there has a different GUID.
     let mut unrelated = batch.clone();
@@ -396,9 +402,23 @@ fn restored_controller_links_require_the_current_completion_after_reopen() -> an
     let renamed = ContentCatalog::parse(&mapping.replace(SECOND_NAME, "OtherOwner"))?
         .with_native_world_catalog(native.clone())?;
     assert!(lookup(&reopened, &renamed).is_err());
-    let redirected = ContentCatalog::parse(&mapping.replace("'alpha'", "'unobserved'"))?
-        .with_native_world_catalog(native)?;
-    assert!(lookup(&reopened, &redirected).is_err());
+    // The restore is valid under its own lifecycle pin. Only the slot name
+    // disagrees with the saved actor and its catalog binding.
+    let (other_base, other_batch) = controller_restore(&native, &source, "OtherOwner")?;
+    let other = prepare_owner_restore(&other_base, &other_batch)?;
+    let error = prepare_restored_controller_links(
+        other.snapshot(),
+        &catalog,
+        &roles,
+        digest,
+        &other_batch.lifecycle_id,
+    )
+    .err()
+    .unwrap();
+    assert_eq!(
+        error.root_cause().to_string(),
+        "missing or ambiguous controller target owner name"
+    );
 
     // A bound update keeps its incarnation even with the respawn-only policy.
     batch.sequence += 1;
@@ -439,6 +459,7 @@ fn restored_controller_links_require_the_current_completion_after_reopen() -> an
 fn controller_restore(
     native: &CompiledNativeCatalog,
     source: &DecodedImportCandidate,
+    ship_name: &str,
 ) -> anyhow::Result<(WorldSnapshot, RestoreBatch)> {
     let map = "NativeWorkshop";
     let mut base = prepare_authored_world(Arc::new(native.clone()), map)?.initial_snapshot();
@@ -446,7 +467,7 @@ fn controller_restore(
         source.payload(),
         PreserveLimits::default(),
     )?));
-    let actors = [("zulu", FIRST_NAME, 701), ("alpha", SECOND_NAME, 902)];
+    let actors = [("zulu", FIRST_NAME, 701), ("alpha", ship_name, 902)];
     let slots = actors
         .into_iter()
         .chain([("unobserved", "Unused", 0)])
