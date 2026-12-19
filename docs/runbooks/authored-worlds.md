@@ -108,8 +108,9 @@ requires one saved outcome per command, with the same target, resolution
 policy, source and prior state. Any recorded component creation needs the
 command's permission. Attachment retries also check creation or reuse when
 the initial slot, sequence, incarnation or prior binding establishes whether
-the component existed (N-099, F-1537). An earlier attachment under another
-GUID can leave that history unknown. Reload validates the snapshot without
+the component existed (N-099, F-1537). After the first batch, at least one
+bound slot must predate the latest restore (N-100, F-1538). Multiple bindings
+can leave the history of a particular slot unknown. Reload validates the snapshot without
 replaying the commands. Completion is durable only after autosave or shutdown
 publishes it.
 
