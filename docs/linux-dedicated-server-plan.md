@@ -770,6 +770,15 @@ In priority order.
    spawn and ship IDs matched 14 distinct actors by GUID. None qualified
    for fixed placement under the planner’s resolution and stitching rules.
    The whole plan still blocked controller preparation (F-1531).
+   In a separate test, the native lifecycle spawned 129 respawn-only
+   actors from the historical Olympus copy and 127 from its resave in
+   synthetic slots. Each batch included all 14 actors referenced by
+   positive controller assignments. A stale incarnation on the last
+   request blocked each batch. With correct expectations, both worlds
+   reopened under schema 7 with the same bindings, pose bits and preserved
+   payloads. An exact retry left each snapshot unchanged. The test used
+   one synthetic class and established no gameplay roles or coordinate
+   mapping (F-1534).
    All-or-nothing import still needs overrides, source-backed owner and subclass bindings, and
    coordinates. Publication stays closed (F-660). See the
    [procedures](runbooks/authored-worlds.md) and costs F-926.
