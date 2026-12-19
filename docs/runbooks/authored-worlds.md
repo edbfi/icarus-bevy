@@ -102,8 +102,12 @@ rejecting failed attachment; `respawn_only` replaces live/spawns absent.
 Replacement keeps domain ID/edited live-endpoint edges, increments incarnation.
 All commands validate before mutation; no forced/manual resolution or
 undeclared spawning. Sequence starts at 1, increments, matches
-`restore_sequence`; exact latest retries preserve edits, altered/older reject. Reload never replays policies. Completion is
-durable only after autosave or shutdown publishes it.
+`restore_sequence`. An exact retry of the latest batch preserves later edits.
+Older requests and changed requests at the same sequence fail. A retry also
+requires one saved outcome per command, with the same target, resolution
+policy, source and prior state. Any recorded component creation needs the
+command's permission. Reload validates the snapshot without replaying the
+commands. Completion is durable only after autosave or shutdown publishes it.
 
 Owner mutations and capture reject managed-owner ECS hooks, requirements and
 lifecycle observers, even on untouched owners or uninstantiated optional types

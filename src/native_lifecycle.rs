@@ -585,14 +585,15 @@ impl CompiledNativeLifecycle {
 fn sort_bindings(bindings: &mut [RecorderBinding]) {
     bindings.sort_by_key(|binding| (binding.guid, binding.owner.id, binding.owner.incarnation));
 }
+fn slot_index(id: DomainId) -> Result<usize> {
+    id.0.checked_sub(1)
+        .and_then(|n| usize::try_from(n).ok())
+        .context("native lifecycle owner ID invalid")
+}
 fn slot_by_id(lifecycle: &LifecycleSnapshot, id: DomainId) -> Result<&SlotRecord> {
-    let index =
-        id.0.checked_sub(1)
-            .and_then(|n| usize::try_from(n).ok())
-            .context("native lifecycle owner ID invalid")?;
     lifecycle
         .slots
-        .get(index)
+        .get(slot_index(id)?)
         .filter(|slot| slot.id == id)
         .context("native lifecycle owner ID missing")
 }
@@ -780,7 +781,7 @@ fn validate_completed(lifecycle: &LifecycleSnapshot, completed: &CompletedRestor
         );
         previous = Some(outcome.target);
         let slot = slot_by_id(lifecycle, outcome.target)?;
-        let declaration = &lifecycle.definition.slots[(outcome.target.0 - 1) as usize];
+        let declaration = &lifecycle.definition.slots[slot_index(outcome.target)?];
         validate_presence(
             outcome.before_presence,
             outcome.before_incarnation,
@@ -1193,6 +1194,7 @@ pub(crate) fn stage_owner_restore_parts(
                 request_digest == completed.request_digest,
                 "native restore sequence conflict"
             );
+            validate_retry_outcomes(&compiled.definition, &canonical, completed)?;
             return Ok(StagedOwnerRestoreParts {
                 native: native.clone(),
                 lifecycle: lifecycle.clone(),
@@ -1217,6 +1219,49 @@ pub(crate) fn stage_owner_restore_parts(
         &canonical,
         |_, _| Ok(request_digest.to_owned()),
     )
+}
+
+// The digest covers only the request. Check each outcome against the
+// immutable command fields separately. Poses, variables and links
+// may have been edited since the restore and must survive an exact retry.
+fn validate_retry_outcomes(
+    definition: &LifecycleDefinition,
+    batch: &RestoreBatch,
+    completed: &CompletedRestore,
+) -> Result<()> {
+    ensure!(
+        batch.recorders.len() == completed.outcomes.len(),
+        "native restore retry outcome count mismatch"
+    );
+    // Canonical commands sort by placement. Validated outcomes sort by the
+    // corresponding one-based slot ID, including gaps for untouched slots.
+    for (index, (command, outcome)) in batch.recorders.iter().zip(&completed.outcomes).enumerate() {
+        let slot = definition
+            .slots
+            .get(slot_index(outcome.target)?)
+            .context("native restore retry target missing")?;
+        ensure!(
+            slot.placement == command.target_placement
+                && slot.recorder_kind == command.kind
+                && outcome.guid == command.guid,
+            "native restore retry outcome {index} target mismatch"
+        );
+        ensure!(
+            outcome.policy == command.policy && outcome.source == command.source,
+            "native restore retry outcome {index} resolution mismatch"
+        );
+        ensure!(
+            outcome.before_presence == command.expected_presence
+                && outcome.before_incarnation == command.expected_incarnation,
+            "native restore retry outcome {index} prior state mismatch"
+        );
+        ensure!(
+            outcome.component_disposition != ComponentDisposition::Created
+                || command.create_if_missing,
+            "native restore retry outcome {index} unexpected component creation"
+        );
+    }
+    Ok(())
 }
 
 /// Initial source adapters can derive a complete request from admitted owner
