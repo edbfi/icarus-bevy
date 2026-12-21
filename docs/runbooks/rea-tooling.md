@@ -5,7 +5,7 @@ Restore REA and the three reference environments. Usage rules:
 
 ## REA runtime
 
-[REA](https://github.com/morluto/rea) is pinned to `rea-agents@7.0.0` in
+[REA](https://github.com/morluto/rea) is pinned to `rea-agents@7.2.0` in
 `.agents/rea/package-lock.json`. Codex uses `.codex/config.toml` and Claude
 uses `.mcp.json`. The shared skill lives in
 `.agents/skills/reverse-engineer-anything/` and is linked under `.claude/skills/`.
