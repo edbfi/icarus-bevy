@@ -28,7 +28,8 @@ pub struct SharedObjectMove {
 }
 
 /// Move one opted-in object within reach of an active player. Use at an
-/// exclusive simulation boundary before replication. Success changes the
+/// exclusive simulation boundary before replication. The pawn must have
+/// opened at a configured or saved position. Success changes the
 /// live position only. Durability requires a later successful save.
 pub fn move_shared_object(
     world: &mut World,
@@ -44,15 +45,10 @@ pub fn move_shared_object(
     ensure!(
         !registry.writer_failed
             && registry.private_leave_proof.is_none()
-            && !registry.leaves.contains_key(&key)
-            && registry
-                .attachments
-                .get(&epoch)
-                .is_some_and(|held| held.key == key && held.activated && held.pending.is_none())
-            && registry
-                .projection(epoch)
-                .is_some_and(|player| player.player_id == request.player_id
-                    && player.checkpoint.vitals.health > 0),
+            && matches!(
+                registry.active_player(key, epoch, request.player_id),
+                Ok(Some(player)) if player.checkpoint.vitals.health > 0
+            ),
         "shared object move requires an active player"
     );
     let location = world

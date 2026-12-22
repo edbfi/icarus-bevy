@@ -326,6 +326,24 @@ impl PlayerRegistry {
                     .map(|r| r.projection(a.is_new))
             })
     }
+    /// Keep a missing epoch distinct from a refused action on a known attachment.
+    fn active_player(
+        &self,
+        key: PlayerKey,
+        epoch: u64,
+        player_id: u64,
+    ) -> Result<Option<PlayerProjection>, PlayerError> {
+        let held = self.attachments.get(&epoch).ok_or(PlayerError::Missing)?;
+        if held.key != key
+            || !held.activated
+            || held.pending.is_some()
+            || self.leaves.contains_key(&key)
+        {
+            return Ok(None);
+        }
+        Ok(self.projection(epoch).filter(|p| p.player_id == player_id))
+    }
+
     /// In-memory acceptance only. A later successful snapshot publishes this revision.
     pub fn edit(
         &mut self,
@@ -587,18 +605,10 @@ pub fn apply_player_inventory_transfer(
             request.destination.owner,
         ),
     ] {
-        let held = registry
-            .attachments
-            .get(&epoch)
-            .ok_or(PlayerError::Missing)?;
         anyhow::ensure!(
-            held.key == key
-                && held.activated
-                && held.pending.is_none()
-                && !registry.leaves.contains_key(&key)
-                && registry
-                    .projection(epoch)
-                    .is_some_and(|p| p.player_id == owner.player_id),
+            registry
+                .active_player(key, epoch, owner.player_id)?
+                .is_some(),
             "player inventory authority refused"
         );
     }

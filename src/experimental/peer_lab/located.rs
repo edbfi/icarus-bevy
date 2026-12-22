@@ -281,6 +281,9 @@ impl PeerLab {
             .peers
             .values()
             .find(|peer| peer.checkpoint_epoch == Some(epoch))?;
+        // Only a configured or saved opening position bounds the first
+        // move. A world-bounded first report alone cannot establish reach.
+        entry.pawn_moves.placement?;
         let Offer::Save(save) = location_save(entry) else {
             return None;
         };

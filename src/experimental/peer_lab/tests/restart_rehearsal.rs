@@ -3321,6 +3321,81 @@ fn sees_shared_object(player: &StockClient, location: [f32; 3], opening: bool) -
     true
 }
 
+#[test]
+fn current_release_requires_placement_and_an_active_player_to_move_objects() {
+    use crate::{
+        native_player_runtime::{MovableObject, SharedObjectMove, move_shared_object},
+        simulation::{DomainId, Position},
+    };
+
+    let release = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
+    let key = PlayerKey::new(ACCOUNT, SLOT).unwrap();
+    for (placed, authoritative) in [(false, true), (true, false), (true, true)] {
+        let inputs = Inputs::with_release(false, None, &release, &[]);
+        let mut config = Server::resolve_config(&inputs.config);
+        config.network.authoritative_movement = authoritative;
+        if !placed {
+            config.network.spawn.points.clear();
+        }
+        let mut server = Server::start_config(config, None, SnapshotMode::InMemory);
+        let limit = Duration::from_secs(5);
+        let mut client = enter(&mut server, &inputs, limit);
+        client.exchange(
+            &mut server,
+            &[authored_move(10., SPAWN, Some(MOVEMENT_MODE_WALKING))],
+        );
+        client.until(&mut server, limit, "first move", |seen, _| {
+            seen.acks().last() == Some(&10.)
+        });
+        let peer = &server.lab().peers[&client.address];
+        assert_eq!(peer.pawn_moves.placement.is_some(), placed);
+        assert_eq!(peer.pawn_moves.location.unwrap().0, SPAWN.map(f64::from));
+        assert!(peer.pawn_moves.saves_location);
+        let epoch = peer.checkpoint_epoch.unwrap();
+        let player = server.registry().projection(epoch).unwrap();
+        let [x, y, z] = SPAWN;
+        let request = SharedObjectMove {
+            player_id: player.player_id,
+            object: DomainId(42),
+            expected: Position(SPAWN),
+            destination: Position([x + 1., y, z]),
+        };
+        let world = server.app.world_mut();
+        world.spawn((request.object, request.expected, MovableObject));
+        let refused = |world: &mut bevy::prelude::World, request: &SharedObjectMove| {
+            let before = capture(world).unwrap();
+            assert!(move_shared_object(world, key, epoch, request).is_err());
+            assert_eq!(capture(world).unwrap(), before);
+        };
+        if !placed || !authoritative {
+            refused(world, &request);
+            continue;
+        }
+        let mut dead = player.checkpoint;
+        dead.vitals.health = 0;
+        let dead = world
+            .resource_mut::<PlayerRegistry>()
+            .edit(key, player.revision, dead)
+            .unwrap();
+        refused(world, &request);
+        let alive = world
+            .resource_mut::<PlayerRegistry>()
+            .edit(key, dead.revision, player.checkpoint)
+            .unwrap();
+        move_shared_object(world, key, epoch, &request).unwrap();
+        world
+            .resource_mut::<PlayerRegistry>()
+            .request_leave(key, epoch, alive.revision, Instant::now(), limit)
+            .unwrap();
+        let back = SharedObjectMove {
+            expected: request.destination,
+            destination: request.expected,
+            ..request
+        };
+        refused(world, &back);
+    }
+}
+
 /// The two players take turns moving one cart. Only walking is client input.
 /// The server issues the interaction after the acting player's move is accepted.
 #[test]
