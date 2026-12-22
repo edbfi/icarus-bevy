@@ -833,23 +833,32 @@ fn transferred_stack_keeps_assigned_controller_links_after_reopen() -> anyhow::R
     let reopened = SnapshotStore::open_existing(&world)?
         .load_current()?
         .snapshot;
-    // The same source and catalog can produce checkpoints for different maps.
-    let foreign = TempDir::new()?;
-    let wrong = inventory_replay::transfer_assigned_stack(
-        foreign.path(),
-        section.clone(),
-        "ForeignWorkshop",
+    // Keep source and transfer fixed. Change the map or the catalog alone.
+    let changed = CompiledNativeCatalog::parse(&NATIVE.replace("8.125", "8.375"))?;
+    assert_ne!(native.identity(), changed.identity());
+    for (world_catalog, map) in [(&native, "ForeignWorkshop"), (&changed, "NativeWorkshop")] {
+        let foreign = TempDir::new()?;
+        let wrong = inventory_replay::transfer_assigned_stack(
+            foreign.path(),
+            section.clone(),
+            world_catalog,
+            map,
+        )?;
+        with_assigned_inventories(&foreign.path().join("moved"), &wrong, |_, view| {
+            let error = view
+                .controller_links(&reopened, &catalog, &roles, digest, pin)
+                .err()
+                .unwrap();
+            assert_eq!(error.to_string(), "controller inventory world mismatch");
+            Ok(())
+        })?;
+    }
+    let expected = inventory_replay::transfer_assigned_stack(
+        directory.path(),
+        section,
+        &native,
+        "NativeWorkshop",
     )?;
-    with_assigned_inventories(&foreign.path().join("moved"), &wrong, |_, view| {
-        let error = view
-            .controller_links(&reopened, &catalog, &roles, digest, pin)
-            .err()
-            .unwrap();
-        assert_eq!(error.to_string(), "controller inventory world mismatch");
-        Ok(())
-    })?;
-    let expected =
-        inventory_replay::transfer_assigned_stack(directory.path(), section, "NativeWorkshop")?;
     with_assigned_inventories(&directory.path().join("moved"), &expected, |_, view| {
         let sender = PlayerKey::new(22, 3)?;
         let recipient = PlayerKey::new(11, 3)?;

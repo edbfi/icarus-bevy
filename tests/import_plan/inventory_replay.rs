@@ -965,6 +965,7 @@ fn advance(
 pub(super) fn transfer_assigned_stack(
     dir: &Path,
     section: std::sync::Arc<icarus_bevy::preservation::PreservedSection>,
+    native: &CompiledNativeCatalog,
     map: &str,
 ) -> anyhow::Result<String> {
     use icarus_bevy::{
@@ -980,8 +981,12 @@ pub(super) fn transfer_assigned_stack(
         ..Default::default()
     })?;
     let mut spec = assigned_spec(section.encoded_sha256());
+    spec["native_world"] = json!(native.definition());
     let contracts = &mut spec["container_contracts"];
+    contracts["native_catalog_id"] = json!(native.identity());
     contracts["native_map"] = json!(map);
+    // Contracts must cover every placed class. Both maps have signs,
+    // but only NativeWorkshop has a marker, which has no inventories.
     if map == "NativeWorkshop" {
         contracts["classes"].as_array_mut().unwrap().push(json!({
             "native_class": "NativeMarker", "inventories": []
