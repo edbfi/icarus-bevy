@@ -70,8 +70,8 @@ pub use inventory_replay::{
 pub use owner_targets::{
     C001PreparationPlan, ControllerLinks, ControllerTarget, ControllerTargetRole, NativeOwnerLink,
     NativeOwnerTarget, NativeOwnerTargetPlan, PreparedControllerLinks, RestoredControllerTarget,
-    SavedControllerTarget, prepare_controller_links, prepare_restored_controller_links,
-    prepare_saved_controller_links,
+    SavedControllerTarget, prepare_controller_links, prepare_controller_target_restore,
+    prepare_restored_controller_links, prepare_saved_controller_links,
 };
 use recorder_rows::{RecorderRowScope, RecorderRowTable, RecorderRowTablesFile, RecorderRows};
 use world_catalog::{WorldCatalog, WorldCatalogFile};
