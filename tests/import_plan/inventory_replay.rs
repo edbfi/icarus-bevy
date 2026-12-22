@@ -920,6 +920,99 @@ fn rejected_player_preview_reports_only_fields_from_a_fully_bound_batch() {
     assert_eq!(store_files(&world), before);
 }
 
+fn publish_assigned(root: &Path, expected: &str, destination: &str) -> std::process::Output {
+    server(
+        root,
+        &[
+            "checkpoint-inventories",
+            "--snapshot-dir",
+            "world",
+            "--catalog",
+            "catalog",
+            "--inventory-replay",
+            "spec",
+            "--expect-inventory-sha256",
+            expected,
+            "--destination",
+            destination,
+        ],
+    )
+}
+
+fn advance(
+    root: &Path,
+    parent: &str,
+    digest: &str,
+    step: [&str; 4],
+    destination: &str,
+    flags: &[&str],
+) -> Value {
+    let run = |args: &[&str]| move_stack(root, parent, digest, step, &[flags, args].concat());
+    let preview = success(run(&["--dry-run"]));
+    let expected = preview["sha256"].as_str().unwrap();
+    assert_eq!(
+        success(run(&[
+            "--destination",
+            destination,
+            "--expect-result-sha256",
+            expected
+        ])),
+        preview
+    );
+    preview
+}
+
+pub(super) fn transfer_assigned_stack(
+    dir: &Path,
+    section: std::sync::Arc<icarus_bevy::preservation::PreservedSection>,
+    map: &str,
+) -> anyhow::Result<String> {
+    use icarus_bevy::{
+        persistence::SnapshotStore,
+        simulation::{SNAPSHOT_SCHEMA_REFERENCED, WorldSnapshot},
+    };
+
+    let inputs = TempDir::new_in(dir)?;
+    let root = inputs.path();
+    SnapshotStore::open(&root.join("world"))?.save_new(&WorldSnapshot {
+        schema_version: SNAPSHOT_SCHEMA_REFERENCED,
+        preserved_prospect: Some(section.clone()),
+        ..Default::default()
+    })?;
+    let mut spec = assigned_spec(section.encoded_sha256());
+    let contracts = &mut spec["container_contracts"];
+    contracts["native_map"] = json!(map);
+    if map == "NativeWorkshop" {
+        contracts["classes"].as_array_mut().unwrap().push(json!({
+            "native_class": "NativeMarker", "inventories": []
+        }));
+    }
+    let replay = serde_json::to_vec(&spec)?;
+    let candidate = DecodedImportCandidate::from_preserved(section)?;
+    let receipt =
+        candidate.replay_inventories(&ContentCatalog::parse(&replay_catalog())?, &replay)?;
+    fs::write(root.join("catalog"), replay_catalog())?;
+    fs::write(root.join("spec"), replay)?;
+    success(publish_assigned(root, receipt.sha256(), "initial"));
+    let moved = advance(
+        root,
+        "initial",
+        receipt.sha256(),
+        ["0", "1", "2", "2"],
+        "../moved",
+        &[
+            "--player-id",
+            "1",
+            "--to-player-id",
+            "2",
+            "--to-inventory-id",
+            "2",
+        ],
+    );
+    inputs.close()?;
+    Ok(moved["sha256"].as_str().unwrap().to_owned())
+}
+
 #[test]
 fn moved_bag_and_projected_vitals_reopen_together_without_the_parent() {
     use icarus_bevy::{
@@ -973,24 +1066,7 @@ fn moved_bag_and_projected_vitals_reopen_together_without_the_parent() {
     let catalog = ContentCatalog::parse(&replay_catalog()).unwrap();
     let receipt = candidate.replay_inventories(&catalog, &file).unwrap();
     fs::write(root.join("catalog"), replay_catalog()).unwrap();
-    let publish = |expected: &str, destination: &str| {
-        server(
-            root,
-            &[
-                "checkpoint-inventories",
-                "--snapshot-dir",
-                "world",
-                "--catalog",
-                "catalog",
-                "--inventory-replay",
-                "spec",
-                "--expect-inventory-sha256",
-                expected,
-                "--destination",
-                destination,
-            ],
-        )
-    };
+    let publish = |expected: &str, destination: &str| publish_assigned(root, expected, destination);
     // Both replays use the same source. Only the opt-in replaces baseline positions.
     let mut positioned = spec.clone();
     positioned["players"]["use_saved_locations_cm"] = json!(true);
@@ -1010,21 +1086,6 @@ fn moved_bag_and_projected_vitals_reopen_together_without_the_parent() {
     let published = success(publish(receipt.sha256(), "initial"));
     assert_eq!(published["assigned_players"], 2);
     assert_eq!(published, serde_json::to_value(&receipt).unwrap());
-    let advance = |parent, digest, step, destination, flags: &[&str]| {
-        let run = |args: &[&str]| move_stack(root, parent, digest, step, &[flags, args].concat());
-        let preview = success(run(&["--dry-run"]));
-        let expected = preview["sha256"].as_str().unwrap();
-        assert_eq!(
-            success(run(&[
-                "--destination",
-                destination,
-                "--expect-result-sha256",
-                expected
-            ])),
-            preview
-        );
-        preview
-    };
     let linked = ["0", "1", "2", "1"];
     let to_pack = ["--player-id", "1", "--to-inventory-id", "5"];
     for (step, player, inventory) in [
@@ -1047,8 +1108,9 @@ fn moved_bag_and_projected_vitals_reopen_together_without_the_parent() {
             ],
         ));
     }
-    let bag = advance("initial", receipt.sha256(), linked, "bag", &to_pack);
+    let bag = advance(root, "initial", receipt.sha256(), linked, "bag", &to_pack);
     let contents = advance(
+        root,
         "bag",
         bag["sha256"].as_str().unwrap(),
         ["1", "3", "2", "1"],
@@ -1079,6 +1141,7 @@ fn moved_bag_and_projected_vitals_reopen_together_without_the_parent() {
         ));
     }
     let preview = advance(
+        root,
         "contents",
         parent,
         ["0", "1", "1", "0"],
@@ -1094,6 +1157,7 @@ fn moved_bag_and_projected_vitals_reopen_together_without_the_parent() {
     );
     let expected = preview["sha256"].as_str().unwrap();
     let returned = advance(
+        root,
         "../moved",
         expected,
         ["2", "1", "0", "2"],
@@ -1134,6 +1198,7 @@ fn moved_bag_and_projected_vitals_reopen_together_without_the_parent() {
         ]
     };
     let part = advance(
+        root,
         "initial",
         receipt.sha256(),
         ["2", "2", "1", "1"],
@@ -1154,6 +1219,7 @@ fn moved_bag_and_projected_vitals_reopen_together_without_the_parent() {
         assert_eq!(local["character_stacks"], 4);
     }
     let divided = advance(
+        root,
         "part",
         part_digest,
         ["0", "4", "1", "2"],

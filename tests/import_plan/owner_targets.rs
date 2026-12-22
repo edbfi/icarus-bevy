@@ -771,6 +771,130 @@ fn assigned_controller_links_require_unique_pairs_after_reopen() -> anyhow::Resu
 }
 
 #[test]
+fn transferred_stack_keeps_assigned_controller_links_after_reopen() -> anyhow::Result<()> {
+    use ControllerTargetRole::{Dropship, DropshipSpawn};
+    use character_inventory::slot;
+    use icarus_bevy::import_plan::RestoredControllerTarget::{Omitted, Owner};
+    use icarus_bevy::import_plan::with_assigned_inventories;
+    use icarus_bevy::native_import::AuthoredCoordinatesV1;
+    use icarus_bevy::native_player_inventory::PlayerInventoryOwnerV1;
+    use icarus_bevy::native_players::PlayerKey;
+
+    let other = "SecondPlayer";
+    let members = player_check_members_for(&[0], [(LINK_PLAYER, 3), (other, 3)]);
+    let character = |user, guid, location, count| {
+        recorder_fields(
+            CHARACTER,
+            &[
+                player_check_id_for(user, 3, &[0]),
+                int_tag("PlayerStateRecorderVersion", 1),
+                int_tag("IcarusActorGUID", guid),
+                character_inventories(&[slot(location, "Ore", &[(7, count), (13, -1)])]),
+            ],
+        )
+    };
+    // Both controllers and account keys are in reverse character order.
+    let records = [
+        character(LINK_PLAYER, 801, 2, 4),
+        controller(vec![
+            player_check_id_for(other, 3, &[0]),
+            int_tag("AssignedDropshipSpawnUID", 701),
+        ]),
+        character(other, 802, 1, 3),
+        controller(vec![
+            player_check_id(3),
+            int_tag("AssignedDropshipSpawnUID", 701),
+            int_tag("AssignedDropshipUID", 902),
+        ]),
+        inert_owner(identity(FIRST_PATH, FIRST_NAME, 701, 1), 6.25, 1.0),
+        inert_owner(identity(SECOND_PATH, SECOND_NAME, 902, 1), -3.5, 1.0),
+    ];
+    let bytes = envelope_with_prospect_info(2, &records, &members, None, Some(MAP));
+    let source = DecodedImportCandidate::decode(bytes.as_slice())?;
+    let digest = source.preserved().payload_sha256();
+    let native = CompiledNativeCatalog::parse(NATIVE)?;
+    let catalog = ContentCatalog::parse(&content(native.identity()))?
+        .with_native_world_catalog(native.clone())?;
+    let roles = [("NativeMarker", DropshipSpawn), ("NativeSign", Dropship)];
+    let (initial, batch) = controller_restore(&native, &source, SECOND_NAME, "Unused")?;
+    let pin = batch.lifecycle_id.as_str();
+    let restored = prepare_controller_target_restore(
+        &initial,
+        &catalog,
+        &roles,
+        digest,
+        pin,
+        AuthoredCoordinatesV1::RightHandedZUpMetersQuatXyzwWorldSpace,
+    )?;
+    let directory = TempDir::new()?;
+    let world = directory.path().join("restored");
+    SnapshotStore::open(&world)?.save_new(restored.snapshot())?;
+    let section = initial.preserved_prospect.unwrap();
+    let reopened = SnapshotStore::open_existing(&world)?
+        .load_current()?
+        .snapshot;
+    // The same source and catalog can produce checkpoints for different maps.
+    let foreign = TempDir::new()?;
+    let wrong = inventory_replay::transfer_assigned_stack(
+        foreign.path(),
+        section.clone(),
+        "ForeignWorkshop",
+    )?;
+    with_assigned_inventories(&foreign.path().join("moved"), &wrong, |_, view| {
+        let error = view
+            .controller_links(&reopened, &catalog, &roles, digest, pin)
+            .err()
+            .unwrap();
+        assert_eq!(error.to_string(), "controller inventory world mismatch");
+        Ok(())
+    })?;
+    let expected =
+        inventory_replay::transfer_assigned_stack(directory.path(), section, "NativeWorkshop")?;
+    with_assigned_inventories(&directory.path().join("moved"), &expected, |_, view| {
+        let sender = PlayerKey::new(22, 3)?;
+        let recipient = PlayerKey::new(11, 3)?;
+        let owner = |player_id| PlayerInventoryOwnerV1 {
+            player_id,
+            incarnation: 1,
+        };
+        let sent = view.bags().bag(sender, owner(1)).unwrap();
+        let received = view.bags().bag(recipient, owner(2)).unwrap();
+        assert!(sent.inventories[0].slots.iter().all(Option::is_none));
+        let slots = &received.inventories[0].slots;
+        assert_eq!(slots[1].as_ref().unwrap().count, 3);
+        let moved = slots[2].as_ref().unwrap();
+        assert_eq!((moved.id.get(), moved.count), (1, 4));
+        assert_eq!(view.character_origin(moved.id).unwrap().1.recorder_index, 0);
+
+        assert!(
+            view.controller_links(&reopened, &catalog, &roles, [0; 32], pin)
+                .is_err()
+        );
+        let links = view.controller_links(&reopened, &catalog, &roles, digest, pin)?;
+        let first = links.get(sender, 1).unwrap();
+        let second = links.get(recipient, 2).unwrap();
+        assert_eq!((first.recorder_index, second.recorder_index), (3, 1));
+        assert!(first.dropship_spawn == second.dropship_spawn);
+        assert!(matches!(
+            first.dropship_spawn,
+            Owner {
+                recorder_index: 4,
+                ..
+            }
+        ));
+        assert!(matches!(
+            first.dropship,
+            Owner {
+                recorder_index: 5,
+                ..
+            }
+        ));
+        assert!(second.dropship == Omitted);
+        Ok(())
+    })
+}
+
+#[test]
 fn assigned_controller_links_reject_missing_or_invalid_identities() -> anyhow::Result<()> {
     use icarus_bevy::import_candidate::{PlayerAssignment, PreparedPlayerRecords};
     use icarus_bevy::import_plan::prepare_assigned_controller_links;

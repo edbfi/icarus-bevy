@@ -26,7 +26,7 @@ use crate::{
         recorders::SavedPlayerCharacter,
         tagged::is_name,
     },
-    import_candidate::DecodedImportCandidate,
+    import_candidate::{DecodedImportCandidate, PreparedPlayerCheckpoints},
     json::JsonObject,
     native_inventory::{
         CompiledInventoryContractsV1, InventoryContractsV1, InventoryDecodeScope,
@@ -402,7 +402,8 @@ impl SavedInventories<'_> {
 /// The original item data and links stay attached to the IDs after moves.
 /// No account authority or live inventory is inferred.
 pub struct AssignedInventories<'a> {
-    players: PlayerSnapshot,
+    checkpoints: PreparedPlayerCheckpoints<'a>,
+    contracts: &'a InventoryContractsV1,
     bags: AssignedPlayerBags<'a>,
     transfers: &'a [Option<AssignedTransfer>],
     splits: &'a Splits,
@@ -412,7 +413,35 @@ pub struct AssignedInventories<'a> {
 
 impl AssignedInventories<'_> {
     pub fn players(&self) -> &PlayerSnapshot {
-        &self.players
+        self.checkpoints.snapshot()
+    }
+
+    /// Resolve restored targets using the assignments verified by this
+    /// replay, even after transfers. Stack ownership is independent of
+    /// controller identity (F-1510, F-1576). No live authority is granted.
+    pub fn controller_links(
+        &self,
+        snapshot: &crate::simulation::WorldSnapshot,
+        catalog: &ContentCatalog,
+        roles: &[(&str, super::ControllerTargetRole)],
+        expected_payload_sha256: [u8; 32],
+        expected_lifecycle_id: &str,
+    ) -> Result<super::AssignedControllerLinks> {
+        ensure!(
+            snapshot.native_world.as_ref().is_some_and(|world| {
+                world.catalog_id == self.contracts.native_catalog_id
+                    && world.map == self.contracts.native_map
+            }),
+            "controller inventory world mismatch"
+        );
+        super::prepare_assigned_controller_links(
+            snapshot,
+            catalog,
+            roles,
+            expected_payload_sha256,
+            expected_lifecycle_id,
+            &self.checkpoints,
+        )
     }
 
     pub fn bags(&self) -> &AssignedPlayerBags<'_> {
@@ -743,7 +772,7 @@ impl DecodedImportCandidate {
         let assigned = prepared
             .map(|players| -> Result<_> {
                 let bags = linked.characters().stacks().bags().assign_to(&players)?;
-                Ok((players.into_snapshot(), bags))
+                Ok((players, bags))
             })
             .transpose()?;
         // A combined preview must fit the same stream as a published copy.
@@ -763,7 +792,7 @@ impl DecodedImportCandidate {
             players.dropped_characters(),
             &linked,
             &stacks,
-            assigned.as_ref().map(|(snapshot, _)| snapshot),
+            assigned.as_ref().map(|(players, _)| players.snapshot()),
             (moves, splits.originals.len()),
         )?;
         receipt.unresolved_character_associations = unresolved.associations;
@@ -772,8 +801,9 @@ impl DecodedImportCandidate {
         receipt.preserved_container_zero_quantities = zero_quantities;
         finish(
             receipt,
-            assigned.map(|(players, bags)| AssignedInventories {
-                players,
+            assigned.map(|(checkpoints, bags)| AssignedInventories {
+                checkpoints,
+                contracts: contracts.definition(),
                 bags,
                 transfers: &transfers[..moves.len()],
                 splits: &splits,

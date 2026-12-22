@@ -128,7 +128,9 @@ pub fn with_saved_inventories<T>(
 /// checkpoint, including the saved bags and any move history. The caller
 /// still has to establish account authority before any live use.
 pub fn open_inventory_players(root: &Path, expected: &str) -> Result<PlayerSnapshot> {
-    with_assigned_inventories(root, expected, |_, assigned| Ok(assigned.players))
+    with_assigned_inventories(root, expected, |_, assigned| {
+        Ok(assigned.checkpoints.into_snapshot())
+    })
 }
 
 /// Read the players and final inventory state together, without copying
