@@ -338,7 +338,9 @@ fn serve<H: Host, T: Send + 'static>(
         let value = client(link);
         let _ = done.send(value);
     });
-    let deadline = Instant::now() + Duration::from_secs(1_800);
+    // A client thread that panics strands the others at their barrier. This
+    // ends the test, and prints that panic, well inside CI's own limit.
+    let deadline = Instant::now() + Duration::from_secs(600);
     let mut gone: Vec<(SocketAddrV4, mpsc::Sender<()>)> = Vec::new();
     let mut snapshots: Vec<(usize, mpsc::Sender<Snapshot>)> = Vec::new();
     loop {
@@ -367,7 +369,10 @@ fn serve<H: Host, T: Send + 'static>(
                         alone: entry.remote_players.is_empty()
                             && !entry.connected_players_pending
                             && entry.connected_players_sent.len() == 1
-                            && entry.connected_player_receipts.is_empty(),
+                            && entry.connected_player_receipts.is_empty()
+                            && host.lab().game_state_open.as_ref().is_none_or(|session| {
+                                entry.peer.actor_channel_settled(session.channel_index)
+                            }),
                     });
                     let _ = reply.send(progress);
                 }
@@ -1077,7 +1082,7 @@ fn eight_concurrent_peers_churn_retains_no_session_state() {
 }
 
 /// Seven players come and go beside one who stays, so finalised players open
-/// on each other's connections and leave at any point of those opens.
+/// on each other's connections and may leave before those opens finish.
 #[test]
 fn eight_shown_peers_churn_retains_no_session_state() {
     let mut lab = shown_lab();
