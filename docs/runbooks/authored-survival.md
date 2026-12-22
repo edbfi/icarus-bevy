@@ -129,8 +129,8 @@ F-1336 records the earlier 3.0.39 rehearsal.
 
 The experimental Rust helper `move_shared_object` lets the server move a
 foundation object for a player. Enable `network.authoritative_movement`
-and `network.pawn_move_acks` with checkpoints. Attach `MovableObject` to an entity
-with a stable `DomainId` and a `Position` in centimetres. On reopen, attach
+and `network.pawn_move_acks` with checkpoints. Attach `MovableObject` to
+an entity with a stable `DomainId` and a `Position` in centimetres. On reopen, attach
 the marker to the loaded object by ID and keep its saved position.
 
 At an exclusive simulation boundary before replication, supply the live
@@ -142,7 +142,8 @@ nearby destination cannot bring a distant object into reach (F-1579).
 The pawn must have opened at a configured or saved position. With the
 default placement the first reported move is checked only against the
 world bounds. That session cannot move shared objects, even after an
-acknowledged move or a correction. The check covers the current opening.
+acknowledged move or a correction (N-108, F-1581).
+The check covers the current opening.
 It does not verify how an earlier session obtained a saved position.
 The lookup requires a completed join, positive health and a location eligible
 for checkpoint capture (historical rules in F-1128 and F-1206). A returning
