@@ -146,7 +146,7 @@ each part of the absolute package path accept ASCII letters, digits and
 underscores. Supply a nonzero class checksum. Keep names short. The
 initial export, including the map path and space for full-width network
 IDs, must fit in one packet. Even offline startup checks this before
-creating the store. The server sends these
+creating the store (N-109, F-1583). The server sends these
 objects to all joined peers, so keep private state out of the declaration.
 It does not wait for a level visibility report.
 

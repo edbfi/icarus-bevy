@@ -118,6 +118,11 @@ In priority order.
    player then moved the cart through the server and consumed water.
    The latest save matched the cart, players and inventories after both
    shutdowns (F-1577). The test installed the replication plugins itself.
+   The same rehearsal now uses the server's startup path. Both peers
+   saw the saved cart and a fixed bench after restart. Changing the
+   bench's movement permission prevented reopening the store. Offline
+   startup refused a missing object without replacing the manifest and
+   rejected an oversized object export before creating state (F-1583, N-109).
    The server still needs to accept the interaction from stock clients
    and let both players resume play in a shared region (CP-037).
    For the 3.1.0 offline entry case, the native publisher rebuilt the row catalog
