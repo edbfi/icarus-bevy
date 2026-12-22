@@ -224,7 +224,7 @@ pub use located::{
     RELOCATION_TOLERANCE_CM, SavedLocationCounts,
 };
 mod remote_players;
-pub use remote_players::{REMOTE_MOVEMENT_INTERVAL, RemotePlayerCounts};
+pub use remote_players::{REMOTE_MOVEMENT_INTERVAL, REMOTE_VITALS_INTERVAL, RemotePlayerCounts};
 mod pawn_receive;
 use pawn_receive::{
     MoveOutcomes, PawnSubobjectMapping, observe_pawn_bunch, observe_pawn_transport_drop,

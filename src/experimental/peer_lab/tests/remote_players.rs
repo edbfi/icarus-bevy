@@ -5,7 +5,7 @@ use super::super::super::{
     actor_channel::{ActorBunchBody, BlockTarget, SubObjectClass, read_actor_bunch_body},
     archive::ByteOrder,
     packet::Bunch,
-    pawn_open::{handle, remote_pawn_movement},
+    pawn_open::{character_state_handle as state, handle, remote_pawn_movement},
     rep_layout::{RepCommand, parse_rep_properties},
     sequencing::PacketSequencer,
 };
@@ -256,7 +256,115 @@ fn accepted_moves_reach_the_other_player_and_a_lost_one_is_sent_again() {
 }
 
 #[test]
-fn a_nearly_full_ring_takes_turns_between_moving_players() {
+fn changed_vitals_reach_the_other_player_even_when_the_update_is_lost() {
+    let mut lab = shown_lab();
+    let now = Instant::now();
+    let mut first = join(&mut lab, 1);
+    let mut second = join(&mut lab, 2);
+    finalise(&mut lab, &[&mut first, &mut second]);
+    settle(&mut lab, &mut [&mut first, &mut second], now);
+    assert_eq!(lab.stats.remote_players.vitals_sent, 0, "nothing changed");
+    let pawn = lab.peers[&second.address].remote_players[&1].channels()[0];
+    let layout = lab.pawn_open.as_ref().unwrap().0.content.clone();
+    let vitals = |bunches: &[Bunch]| -> Vec<BTreeMap<u32, RepValue>> {
+        bunches
+            .iter()
+            .filter(|bunch| Some(bunch.header.channel_index) == pawn && bunch.header.reliable)
+            .map(|bunch| {
+                let body = body(bunch);
+                let [block] = body.blocks.as_slice() else {
+                    panic!("one character state block");
+                };
+                assert!(matches!(
+                    &block.target,
+                    BlockTarget::SubObject {
+                        class: SubObjectClass::StablyNamed,
+                        ..
+                    }
+                ));
+                let layout = &layout.character_state_layout;
+                let values = parse_rep_properties(&block.payload, layout, &record_codec());
+                let entries = values.unwrap().entries.into_iter();
+                entries.map(|entry| (entry.handle, entry.value)).collect()
+            })
+            .collect()
+    };
+    let set = |lab: &mut PeerLab, values: [(u32, RepValue); 2]| {
+        let entry = lab.peers.get_mut(&first.address).unwrap();
+        entry
+            .pawn_character_state
+            .get_or_insert_default()
+            .extend(values);
+    };
+    let died = [
+        (state::HEALTH, RepValue::Int(0)),
+        (state::CURRENT_ALIVE_STATE, RepValue::Enum(1)),
+    ];
+    set(&mut lab, died.clone());
+    let lost = pass(&mut lab, &mut second, now, false);
+    assert_eq!(vitals(&lost), [BTreeMap::from(died.clone())]);
+    // Later values wait for the lost update's repair instead of passing it.
+    let revived = [
+        (state::HEALTH, RepValue::Int(80)),
+        (state::CURRENT_ALIVE_STATE, RepValue::Enum(0)),
+    ];
+    set(&mut lab, revived.clone());
+    let entry = lab.peers.get_mut(&first.address).unwrap();
+    let now = now + REMOTE_VITALS_INTERVAL;
+    entry.pawn_moves.location = Some(([50.0, 0.0, 300.0], now));
+    lab.replicate_remote_players(now);
+    assert_eq!(lab.stats.remote_players.vitals_sent, 1);
+    // Movement does not wait for it.
+    assert_eq!(lab.stats.remote_players.movements_sent, 1);
+    let entry = lab.peers.get_mut(&second.address).unwrap();
+    let repair = entry.peer.ack_packet().unwrap();
+    assert!(lab.send(&repair, second.address));
+    let now = now + REMOTE_VITALS_INTERVAL;
+    let seen = settle(&mut lab, &mut [&mut second], now).remove(0);
+    assert_eq!(vitals(&seen), [died, revived].map(BTreeMap::from));
+    assert_eq!(lab.stats.remote_players.vitals_sent, 2);
+    assert_eq!(lab.stats.remote_players.errors, 0);
+    // The owner is told nothing about themselves on this path.
+    let own = deliver_bunches(&mut lab, &first.socket, &mut first.client, |_| true);
+    assert!(own.is_empty());
+
+    // A temperature sent to the owner reaches the other player the same way.
+    let patch = PawnTemperatureState {
+        external: Some(-7),
+        ..Default::default()
+    };
+    lab.refresh_pawn_temperature(1, patch).unwrap();
+    assert!(lab.update_pawn_properties(None, false).is_empty());
+    // Too soon after the last update; later changes would join this one.
+    assert!(vitals(&settle(&mut lab, &mut [&mut second], now)[0]).is_empty());
+    let now = now + REMOTE_VITALS_INTERVAL;
+    let seen = settle(&mut lab, &mut [&mut second], now).remove(0);
+    let external = (state::EXTERNAL_TEMPERATURE, RepValue::Int(-7));
+    assert_eq!(vitals(&seen), [BTreeMap::from([external])]);
+
+    // A value that cannot be composed refuses the whole update. The change
+    // beside it is not lost, and the retry keeps the interval.
+    let unknown = state::LAST + 1;
+    let hungry = (state::FOOD, RepValue::Int(5));
+    set(&mut lab, [hungry.clone(), (unknown, RepValue::Int(0))]);
+    let now = now + REMOTE_VITALS_INTERVAL;
+    for _ in 0..3 {
+        assert!(vitals(&settle(&mut lab, &mut [&mut second], now)[0]).is_empty());
+        assert_eq!(lab.stats.remote_players.errors, 1);
+    }
+    let owner = lab.peers.get_mut(&first.address).unwrap();
+    owner
+        .pawn_character_state
+        .as_mut()
+        .unwrap()
+        .remove(&unknown);
+    let now = now + REMOTE_VITALS_INTERVAL;
+    let seen = settle(&mut lab, &mut [&mut second], now).remove(0);
+    assert_eq!(vitals(&seen), [BTreeMap::from([hungry])]);
+}
+
+#[test]
+fn a_nearly_full_ring_takes_turns_between_players_and_kinds_of_update() {
     let mut lab = shown_lab();
     let mut now = Instant::now();
     let mut players = [1, 2, 3].map(|connection| join(&mut lab, connection));
@@ -268,7 +376,7 @@ fn a_nearly_full_ring_takes_turns_between_moving_players() {
         now,
     );
     let mut served = Vec::new();
-    for step in 1..=4_u8 {
+    for step in 1..=8_u8 {
         now += Duration::from_secs(1);
         let at = [f32::from(step) * 10.0, 0.0, 300.0];
         for player in [&mut *first, &mut *second] {
@@ -280,6 +388,9 @@ fn a_nearly_full_ring_takes_turns_between_moving_players() {
                 Some(field),
                 now,
             );
+            let entry = lab.peers.get_mut(&player.address).unwrap();
+            let values = entry.pawn_character_state.get_or_insert_default();
+            values.insert(state::HEALTH, RepValue::Int(i32::from(step)));
         }
         // Unanswered packets leave room for one more update.
         loop {
@@ -293,18 +404,19 @@ fn a_nearly_full_ring_takes_turns_between_moving_players() {
         }
         lab.replicate_remote_players(now);
         let shown = &lab.peers[&viewer.address].remote_players;
-        served.extend(
-            [1, 2]
-                .into_iter()
-                .filter(|o| shown[o].movement_at == Some(now)),
-        );
+        for owner in [1, 2] {
+            let times = [shown[&owner].movement_at, shown[&owner].vitals_at];
+            let sent = times.map(|at| at == Some(now));
+            served.extend(sent[0].then_some((owner, "movement")));
+            served.extend(sent[1].then_some((owner, "vitals")));
+        }
         deliver_bunches(&mut lab, &viewer.socket, &mut viewer.client, |_| true);
     }
-    assert_eq!(served.len(), 4, "one update fits each time");
-    assert!(
-        served.windows(2).all(|pair| pair[0] != pair[1]),
-        "{served:?}"
-    );
+    assert_eq!(served.len(), 8, "one update fits each time");
+    // In each round of four updates everyone's movement and vitals went out once.
+    for round in served.chunks(4) {
+        assert_eq!(BTreeSet::from_iter(round).len(), 4, "{served:?}");
+    }
 }
 
 #[test]

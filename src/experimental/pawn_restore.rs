@@ -749,6 +749,39 @@ pub fn compose_live_pawn_vitals_update(
     )
 }
 
+/// Frame changed `UPlayerCharacterState` values as one update of the open
+/// character-state component `component`. The connection must have ACKed the
+/// pawn's open, which exported the component's path, so none is sent again.
+pub fn compose_character_state_update(
+    plan: &PawnOpenPlan,
+    component: u32,
+    values: &BTreeMap<u32, RepValue>,
+    order: ByteOrder,
+) -> Result<Payload> {
+    ensure!(
+        !values.is_empty(),
+        "a character state update carries values"
+    );
+    let codec = actor_codec(plan.engine_net_version, order);
+    let rep_codec = RepLayoutCodec {
+        actor: codec,
+        checksums: false,
+        limits: RepLayoutLimits::default(),
+    };
+    let target = BlockTarget::SubObject {
+        object: NetGuidRef::plain(component),
+        class: SubObjectClass::StablyNamed,
+    };
+    let layout = &plan.content.character_state_layout;
+    encode_actor_bunch_body(
+        &ActorBunchBody {
+            spawn: None,
+            blocks: vec![rep_block(target, values, layout, &rep_codec)?],
+        },
+        &codec,
+    )
+}
+
 /// [`compose_live_pawn_vitals_update`] plus explicit slot deltas of inventories
 /// the pawn opened, as a restore sends them (F-978): each delta is relative to
 /// the slots and key its `opened` says the client holds. An authored weight
