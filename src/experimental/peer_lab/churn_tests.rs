@@ -287,6 +287,8 @@ struct Progress {
     /// Other players open on this connection, and how many it has ACKed.
     others: usize,
     others_settled: usize,
+    /// Nothing of another player is open, listed or on its way here.
+    alone: bool,
 }
 
 enum Request {
@@ -347,7 +349,7 @@ fn serve<H: Host, T: Send + 'static>(
                     let progress = host.lab().peers.get(&address).map(|entry| Progress {
                         completed: entry.profiles.completed,
                         finalised: entry.profiles.finalised,
-                        record_settled: entry.connected_player_creations_settled > 0,
+                        record_settled: entry.own_record_acked,
                         level_opens_settled: entry
                             .level_actors
                             .values()
@@ -362,6 +364,10 @@ fn serve<H: Host, T: Send + 'static>(
                             .values()
                             .filter(|remote| remote.settled)
                             .count(),
+                        alone: entry.remote_players.is_empty()
+                            && !entry.connected_players_pending
+                            && entry.connected_players_sent.len() == 1
+                            && entry.connected_player_receipts.is_empty(),
                     });
                     let _ = reply.send(progress);
                 }
@@ -680,11 +686,15 @@ const WARMUP: u64 = 2;
 
 /// Cycles per run; `ICARUS_CHURN_CYCLES` overrides it for measurements.
 fn cycles() -> u64 {
+    cycles_or(1_000)
+}
+
+fn cycles_or(default: u64) -> u64 {
     std::env::var("ICARUS_CHURN_CYCLES")
         .ok()
         .and_then(|value| value.parse().ok())
         .filter(|cycles| *cycles >= WARMUP)
-        .unwrap_or(1_000)
+        .unwrap_or(default)
 }
 
 fn release() -> (u32, u32) {
@@ -704,8 +714,13 @@ impl Run {
     fn report(&self) {
         for (sessions, snapshot) in &self.checkpoints {
             eprintln!(
-                "churn {} k={sessions}: {:?} {:?} live={:?} wall={:?}",
-                self.label, snapshot.retained, snapshot.counters, snapshot.live, self.wall
+                "churn {} k={sessions}: {:?} {:?} live={:?} {:?} wall={:?}",
+                self.label,
+                snapshot.retained,
+                snapshot.counters,
+                snapshot.live,
+                snapshot.stats.remote_players,
+                self.wall
             );
         }
     }
@@ -793,9 +808,12 @@ fn sequential<H: Host>(host: &mut H, ending: Ending, cycles: u64) -> Run {
 
 /// `workers` concurrent clients, each running `rounds` clean full-path
 /// sessions; snapshots after warm-up rounds and at checkpoint rounds, when
-/// every worker has closed its session.
+/// every worker has closed its session. When players are shown to each other,
+/// one more finalised client stays joined throughout: the snapshots are taken
+/// once nothing of the others is left on its connection.
 fn concurrent<H: Host>(host: &mut H, workers: usize, rounds: u64) -> Run {
     let server = host.lab().local_addr().expect("server address");
+    let shown = host.lab().has_remote_player_pawns();
     let (version, engine) = release();
     let points: Vec<u64> = [WARMUP, 13, rounds]
         .into_iter()
@@ -805,17 +823,51 @@ fn concurrent<H: Host>(host: &mut H, workers: usize, rounds: u64) -> Run {
     let checkpoints = serve(host, move |link| {
         let barrier = Arc::new(Barrier::new(workers));
         let snapshots = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (watch, watched) = mpsc::channel::<mpsc::Sender<Snapshot>>();
+        let watch = shown.then_some(watch);
         thread::scope(|scope| {
+            if shown {
+                let link = link.clone();
+                let socket = server_socket(server);
+                let mut observer = join(&socket, version, engine, Ending::Clean);
+                observer.pump(&link, |_, progress| {
+                    progress.is_some_and(|p| p.finalised && p.record_settled)
+                });
+                scope.spawn(move || {
+                    loop {
+                        observer.service();
+                        match watched.try_recv() {
+                            Ok(reply) => {
+                                observer.pump(&link, |_, p| p.is_some_and(|p| p.alone));
+                                reply.send(link.snapshot(1)).expect("a waiting worker");
+                            }
+                            Err(mpsc::TryRecvError::Empty) => {}
+                            Err(mpsc::TryRecvError::Disconnected) => break,
+                        }
+                    }
+                    let address = observer.address;
+                    observer.client.close().expect("close");
+                    link.gone(address);
+                });
+            }
             for _ in 0..workers {
                 let (link, barrier, snapshots, points) =
                     (link.clone(), barrier.clone(), snapshots.clone(), &points);
+                let watch = watch.clone();
                 scope.spawn(move || {
                     for round in 1..=rounds {
                         let socket = server_socket(server);
                         session(&link, &socket, version, engine, Ending::Clean, &mut []);
                         if points.contains(&round) {
                             if barrier.wait().is_leader() {
-                                let snapshot = link.snapshot(0);
+                                let snapshot = match &watch {
+                                    None => link.snapshot(0),
+                                    Some(watch) => {
+                                        let (reply, answer) = mpsc::channel();
+                                        watch.send(reply).expect("observer alive");
+                                        answer.recv_timeout(STEP * 6).expect("observer alone")
+                                    }
+                                };
                                 snapshots
                                     .lock()
                                     .expect("snapshots")
@@ -826,6 +878,8 @@ fn concurrent<H: Host>(host: &mut H, workers: usize, rounds: u64) -> Run {
                     }
                 });
             }
+            // The observer leaves once the last worker has dropped its handle.
+            drop(watch);
         });
         Arc::try_unwrap(snapshots)
             .expect("workers joined")
@@ -833,7 +887,7 @@ fn concurrent<H: Host>(host: &mut H, workers: usize, rounds: u64) -> Run {
             .expect("snapshots")
     });
     Run {
-        label: format!("Concurrent{workers}"),
+        label: format!("Concurrent{workers}{}", if shown { "Shown" } else { "" }),
         checkpoints,
         wall: started.elapsed(),
     }
@@ -886,9 +940,7 @@ fn observed<H: Host>(host: &mut H, cycles: u64) -> Run {
             }
             if points.contains(&cycle) {
                 // Let the observer ACK what the departure sent it.
-                for _ in 0..4 {
-                    observers[0].service();
-                }
+                observers[0].pump(&link, |_, p| p.is_some_and(|p| p.alone));
                 snapshots.push((cycle, link.snapshot(1)));
             }
         }
@@ -899,7 +951,7 @@ fn observed<H: Host>(host: &mut H, cycles: u64) -> Run {
         snapshots
     });
     Run {
-        label: "Observed".to_owned(),
+        label: format!("Observed{}", if shown { "Shown" } else { "" }),
         checkpoints,
         wall: started.elapsed(),
     }
@@ -1021,35 +1073,48 @@ fn reported_levels_churn_retains_no_session_state() {
 
 #[test]
 fn eight_concurrent_peers_churn_retains_no_session_state() {
-    eight_concurrent_peers_retain_nothing(&mut lab());
+    concurrent_peers_retain_nothing(&mut lab(), 8);
 }
 
-/// The same with players opening on, and leaving, each other's connections
-/// at every stage of their joins.
+/// Seven players come and go beside one who stays, so finalised players open
+/// on each other's connections and leave at any point of those opens.
 #[test]
 fn eight_shown_peers_churn_retains_no_session_state() {
     let mut lab = shown_lab();
-    eight_concurrent_peers_retain_nothing(&mut lab);
+    let workers = 7;
+    let run = concurrent_peers_retain_nothing(&mut lab, workers);
+    let baseline = run.baseline().live.clone();
+    for (sessions, snapshot) in &run.checkpoints {
+        // How many indices were ever in use depends on the overlap.
+        assert!(snapshot.live.released_channels <= 2 * workers);
+        let live = PeerRetained {
+            sent_records: baseline.sent_records,
+            released_channels: baseline.released_channels,
+            ..snapshot.live.clone()
+        };
+        assert_eq!(live, baseline, "observer after {sessions} sessions");
+    }
     let counts = lab.stats.remote_players;
-    assert!(counts.pawns_opened > 0, "players overlapped");
+    assert!(counts.pawns_opened > 0 && counts.channels_closed > 0);
     assert_eq!(counts.errors, 0);
 }
 
-fn eight_concurrent_peers_retain_nothing(lab: &mut PeerLab) {
-    let workers = 8;
+fn concurrent_peers_retain_nothing(lab: &mut PeerLab, workers: usize) -> Run {
     // A small override still needs a warm-up round to compare against.
     let rounds = cycles().div_ceil(workers as u64).max(WARMUP);
+    let sessions = rounds * workers as u64;
+    let shown = lab.has_remote_player_pawns();
     let run = concurrent(lab, workers, rounds);
     run.assert_retained();
-    assert_eq!(
-        run.last().stats.connected_player_record_creations_acked,
-        rounds * workers as u64
-    );
-    assert_eq!(
-        run.last().stats.controller_possession_updates_acked,
-        rounds * workers as u64
-    );
-    assert_eq!(run.last().stats.peers_rejected, 0);
+    let stats = &run.last().stats;
+    let joined = sessions + u64::from(shown);
+    assert_eq!(stats.players_finalised, joined);
+    assert_eq!(stats.controller_possession_updates_acked, joined);
+    assert_eq!(stats.peers_rejected, 0);
+    // Shown players also ACK each other's records.
+    let records = stats.connected_player_record_creations_acked;
+    assert!(records == joined || shown && records > joined, "{records}");
+    run
 }
 
 #[test]
@@ -1057,10 +1122,12 @@ fn a_live_observer_retains_nothing_per_departed_session() {
     observer_retains_nothing(&mut lab(), cycles());
 }
 
-/// Each visitor's character opens and closes on the observer's connection.
+/// Each visitor's character opens and closes on the observer's connection. A
+/// leak shows within ten visits, so the default is a fifth of the others';
+/// `ICARUS_CHURN_CYCLES` overrides it as well.
 #[test]
 fn a_live_observer_retains_nothing_per_shown_player() {
-    let cycles = cycles();
+    let cycles = cycles_or(200);
     let mut lab = shown_lab();
     observer_retains_nothing(&mut lab, cycles);
     let counts = lab.stats.remote_players;
