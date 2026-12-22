@@ -18,7 +18,9 @@ use crate::{
         tagged::{TagKind, TagProfile, is_name, read_framed_header},
         typed_value::{Scalar, TypedTree, Value},
     },
-    import_candidate::{DecodedImportCandidate, DecodedRecorder, PreparedPlayerRecords},
+    import_candidate::{
+        DecodedImportCandidate, DecodedRecorder, PreparedPlayerCheckpoints, PreparedPlayerRecords,
+    },
     native_import::{
         AuthoredCoordinatesV1, C001_INERT_METADATA_FORMAT, C001InertAdapter, C001InertBindingsV1,
         C001InertInspection, C001PlacementBindingV1, CompiledC001InertBindings,
@@ -30,6 +32,7 @@ use crate::{
         ResolvePolicy, RestoreBatch, RestoreDisposition, RestoreRecorder, SpawnComponent,
         prepare_owner_restore,
     },
+    native_players::PlayerKey,
     native_world::{
         CompiledNativeCatalog, MAX_NATIVE_PLACEMENTS, placement_domain_id, validate_key,
     },
@@ -484,6 +487,107 @@ pub enum RestoredControllerTarget {
     },
 }
 
+/// Offline links for one checked world and one fresh checkpoint batch.
+/// A caller-supplied key does not establish account or gameplay ownership.
+pub struct AssignedControllerLinks {
+    by_player: Vec<(PlayerKey, ControllerLinks<RestoredControllerTarget>)>,
+}
+
+impl AssignedControllerLinks {
+    /// Require both the assigned native key and its fresh player ID.
+    pub fn get(
+        &self,
+        key: PlayerKey,
+        player_id: u64,
+    ) -> Option<&ControllerLinks<RestoredControllerTarget>> {
+        let index = usize::try_from(player_id.checked_sub(1)?).ok()?;
+        let (assigned, links) = self.by_player.get(index)?;
+        (*assigned == key).then_some(links)
+    }
+
+    fn bind(
+        players: &PreparedPlayerRecords<'_>,
+        links: Vec<ControllerLinks<RestoredControllerTarget>>,
+        checkpoints: &PreparedPlayerCheckpoints<'_>,
+    ) -> Result<Self> {
+        ensure!(
+            players.source().encoded_sha256() == checkpoints.source().encoded_sha256(),
+            "controller checkpoint source mismatch"
+        );
+        ensure!(!links.is_empty(), "no retained controllers");
+        let mut controllers: BTreeMap<_, _> = links
+            .into_iter()
+            .map(|link| (link.recorder_index, link))
+            .collect();
+        let mut characters = BTreeMap::new();
+        // Roster equality (F-663, unscoped; F-949, 3.0.32) is a join
+        // condition only. Never break ties by source order.
+        for group in players.roster() {
+            let ([controller], [character]) =
+                (group.controllers.as_slice(), group.characters.as_slice())
+            else {
+                anyhow::bail!(
+                    "expected one controller and one character for saved identity at recorder {}",
+                    group.first_index()
+                );
+            };
+            let index = controller.0;
+            let id = &controller.1.player_id;
+            ensure!(
+                !id.is_empty()
+                    && !id.contains(&0)
+                    && char::decode_utf16(id.iter().copied()).all(|unit| unit.is_ok()),
+                "invalid saved player ID at controller recorder {index}"
+            );
+            let link = controllers
+                .remove(&index)
+                .with_context(|| format!("missing links for controller recorder {index}"))?;
+            characters.insert(character.0, link);
+        }
+        // Fresh IDs follow assignment order, even though the checkpoint
+        // snapshot stores records in key order (F-1497).
+        let mut by_player = Vec::with_capacity(checkpoints.assignments().len());
+        for assignment in checkpoints.assignments() {
+            let index = assignment.recorder_index;
+            let link = characters
+                .remove(&index)
+                .with_context(|| format!("missing controller for character recorder {index}"))?;
+            by_player.push((assignment.key, link));
+        }
+        let assigned = Self { by_player };
+        ensure!(
+            checkpoints
+                .snapshot()
+                .records
+                .iter()
+                .all(|record| assigned.get(record.key, record.id).is_some()),
+            "controller checkpoint identity mismatch"
+        );
+        Ok(assigned)
+    }
+}
+
+/// Join a complete, unambiguous saved roster to restored handles (F-1535)
+/// and caller-assigned checkpoints from the exact same preserved section.
+/// This read-only view is valid only for the supplied snapshot and batch.
+pub fn prepare_assigned_controller_links(
+    snapshot: &WorldSnapshot,
+    catalog: &ContentCatalog,
+    roles: &[(&str, ControllerTargetRole)],
+    expected_payload_sha256: [u8; 32],
+    expected_lifecycle_id: &str,
+    checkpoints: &PreparedPlayerCheckpoints<'_>,
+) -> Result<AssignedControllerLinks> {
+    with_restored_controller_links(
+        snapshot,
+        catalog,
+        roles,
+        expected_payload_sha256,
+        expected_lifecycle_id,
+        |players, links| AssignedControllerLinks::bind(players, links, checkpoints),
+    )
+}
+
 /// Join saved assignments (F-1532) to the latest schema-7 restore (F-923).
 /// Check the declared mapping and the current incarnation for every target.
 /// This read-only lookup proves neither the origin of the restore commands
@@ -495,13 +599,35 @@ pub fn prepare_restored_controller_links(
     expected_payload_sha256: [u8; 32],
     expected_lifecycle_id: &str,
 ) -> Result<Vec<ControllerLinks<RestoredControllerTarget>>> {
+    with_restored_controller_links(
+        snapshot,
+        catalog,
+        roles,
+        expected_payload_sha256,
+        expected_lifecycle_id,
+        |_, links| Ok(links),
+    )
+}
+
+fn with_restored_controller_links<T>(
+    snapshot: &WorldSnapshot,
+    catalog: &ContentCatalog,
+    roles: &[(&str, ControllerTargetRole)],
+    expected_payload_sha256: [u8; 32],
+    expected_lifecycle_id: &str,
+    finish: impl FnOnce(
+        &PreparedPlayerRecords<'_>,
+        Vec<ControllerLinks<RestoredControllerTarget>>,
+    ) -> Result<T>,
+) -> Result<T> {
     let lifecycle = controller_lifecycle(snapshot, expected_lifecycle_id)?;
     let completed = lifecycle
         .completed
         .as_ref()
         .context("missing completed restore")?;
     let candidate = controller_source(snapshot, expected_payload_sha256)?;
-    map_respawn_targets(&candidate, lifecycle, catalog, roles, |target| {
+    let players = candidate.prepare_players()?;
+    let links = map_respawn_targets(&candidate, &players, lifecycle, catalog, roles, |target| {
         use RestoredControllerTarget::{Omitted, Owner, Unassigned};
         let (actor, binding, rank) = match target {
             RespawnTarget::Omitted => return Ok(Omitted),
@@ -533,7 +659,8 @@ pub fn prepare_restored_controller_links(
             recorder_index: actor.source_index(),
             owner: outcome.owner,
         })
-    })
+    })?;
+    finish(&players, links)
 }
 
 /// Stage the first schema-7 restore of the distinct actors assigned by the
@@ -561,7 +688,8 @@ pub fn prepare_controller_target_restore(
     validate_source_headers(candidate.payload())?;
     validate_controller_headers(&candidate)?;
     let mut commands = BTreeMap::new();
-    map_respawn_targets(&candidate, lifecycle, catalog, roles, |target| {
+    let players = candidate.prepare_players()?;
+    map_respawn_targets(&candidate, &players, lifecycle, catalog, roles, |target| {
         if let RespawnTarget::Actor {
             actor,
             binding,
@@ -766,6 +894,7 @@ enum RespawnTarget<'a> {
 
 fn map_respawn_targets<T>(
     candidate: &DecodedImportCandidate,
+    players: &PreparedPlayerRecords<'_>,
     lifecycle: &LifecycleSnapshot,
     catalog: &ContentCatalog,
     roles: &[(&str, ControllerTargetRole)],
@@ -802,7 +931,7 @@ fn map_respawn_targets<T>(
             .or_insert(Some(rank));
     }
 
-    controller_links(candidate, &candidate.prepare_players()?, |saved, role| {
+    controller_links(candidate, players, |saved, role| {
         let actor = match saved {
             SavedControllerTarget::Omitted => return map(RespawnTarget::Omitted),
             SavedControllerTarget::Unassigned => return map(RespawnTarget::Unassigned),

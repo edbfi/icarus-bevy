@@ -1276,6 +1276,19 @@ This checks identity within one snapshot. It cannot establish how the
 restore commands were produced, validate the rest of the import or grant
 gameplay ownership. It changes no world or publication state.
 
+To find a specific player's restored targets offline, call
+`prepare_assigned_controller_links` with the same inputs and a fresh
+`PreparedPlayerCheckpoints` batch. The encoded section digest must match
+even after reopening. Each saved player ID and slot must have exactly
+one retained controller and one retained character. The lookup folds
+ASCII case only (F-663, unscoped, and F-949 from 3.0.32). It refuses
+empty rosters, empty or malformed IDs, and missing or ambiguous pairs.
+
+Pass both the assigned `PlayerKey` and the fresh player ID to `get`.
+The links belong to that snapshot and checkpoint batch only. The caller
+must verify the account assignments and the world context separately.
+This lookup grants no control of a target and saves no player state.
+
 `PreparedPlayerRecords::prepare_character_vitals` takes a native player
 context and one baseline checkpoint per retained character in source
 order. It checks each original recorder index, baseline and growth row.

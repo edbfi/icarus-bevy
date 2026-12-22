@@ -3091,9 +3091,16 @@ fn candidate_check_conflicts_with_every_inspection_selector_and_stage_name() {
 }
 
 fn player_check_members(user_header: &[u8]) -> Vec<u8> {
-    let members = [3, 5].map(|slot| {
+    player_check_members_for(user_header, [(LINK_PLAYER, 3), (LINK_PLAYER, 5)])
+}
+
+fn player_check_members_for<const N: usize>(
+    user_header: &[u8],
+    roster: [(&str, i32); N],
+) -> Vec<u8> {
+    let members = roster.map(|(user, slot)| {
         struct_element(&[
-            tag("UserID", "StrProperty", user_header, &fstring(LINK_PLAYER)),
+            tag("UserID", "StrProperty", user_header, &fstring(user)),
             int_tag("ChrSlot", slot),
         ])
     });
@@ -3113,16 +3120,15 @@ fn player_check_id(slot: i32) -> Vec<u8> {
 }
 
 fn player_check_id_with_header(slot: i32, player_header: &[u8]) -> Vec<u8> {
+    player_check_id_for(LINK_PLAYER, slot, player_header)
+}
+
+fn player_check_id_for(user: &str, slot: i32, player_header: &[u8]) -> Vec<u8> {
     struct_tag(
         "PlayerCharacterID",
         "PlayerCharacterID",
         &struct_element(&[
-            tag(
-                "PlayerID",
-                "StrProperty",
-                player_header,
-                &fstring(LINK_PLAYER),
-            ),
+            tag("PlayerID", "StrProperty", player_header, &fstring(user)),
             int_tag("ChrSlot", slot),
         ]),
     )
