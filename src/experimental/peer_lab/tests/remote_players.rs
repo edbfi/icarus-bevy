@@ -256,6 +256,58 @@ fn accepted_moves_reach_the_other_player_and_a_lost_one_is_sent_again() {
 }
 
 #[test]
+fn a_nearly_full_ring_takes_turns_between_moving_players() {
+    let mut lab = shown_lab();
+    let mut now = Instant::now();
+    let mut players = [1, 2, 3].map(|connection| join(&mut lab, connection));
+    let [first, second, viewer] = &mut players;
+    finalise(&mut lab, &[&mut *first, &mut *second, &mut *viewer]);
+    settle(
+        &mut lab,
+        &mut [&mut *first, &mut *second, &mut *viewer],
+        now,
+    );
+    let mut served = Vec::new();
+    for step in 1..=4_u8 {
+        now += Duration::from_secs(1);
+        let at = [f32::from(step) * 10.0, 0.0, 300.0];
+        for player in [&mut *first, &mut *second] {
+            let field = authored_move(f32::from(step), at, Some(1));
+            move_at(
+                &mut lab,
+                &player.socket,
+                &mut player.client,
+                Some(field),
+                now,
+            );
+        }
+        // Unanswered packets leave room for one more update.
+        loop {
+            let entry = lab.peers.get_mut(&viewer.address).unwrap();
+            let sent = entry.peer.sequencer().notify().sent_records().len();
+            if (sent + 1) * 2 > entry.peer.config().sent_capacity {
+                break;
+            }
+            let filler = entry.peer.ack_packet().unwrap();
+            assert!(lab.send(&filler, viewer.address));
+        }
+        lab.replicate_remote_players(now);
+        let shown = &lab.peers[&viewer.address].remote_players;
+        served.extend(
+            [1, 2]
+                .into_iter()
+                .filter(|o| shown[o].movement_at == Some(now)),
+        );
+        deliver_bunches(&mut lab, &viewer.socket, &mut viewer.client, |_| true);
+    }
+    assert_eq!(served.len(), 4, "one update fits each time");
+    assert!(
+        served.windows(2).all(|pair| pair[0] != pair[1]),
+        "{served:?}"
+    );
+}
+
+#[test]
 fn a_leaving_player_is_closed_and_a_later_one_is_shown() {
     let mut lab = shown_lab();
     let now = Instant::now();

@@ -82,7 +82,7 @@ pub(super) struct RemotePlayer {
     movement: Option<RepMovement>,
     /// The packet of the newest movement update, until it is ACKed or lost.
     movement_packet: Option<u32>,
-    movement_at: Option<Instant>,
+    pub(super) movement_at: Option<Instant>,
 }
 
 impl RemotePlayer {
@@ -202,11 +202,11 @@ impl PeerLab {
     /// Where the player stands and faces: the last accepted move, else where
     /// their pawn opened.
     fn remote_pose(&self, entry: &PeerEntry) -> Option<([f32; 3], f32)> {
-        let opened = entry
+        let accepted = entry
             .pawn_moves
             .location
             .map(|(location, _)| location.map(|component| component as f32));
-        let location = opened
+        let location = accepted
             .or_else(|| entry.placement.map(|placement| placement.location))
             .or_else(|| {
                 self.player_controller_open
@@ -460,14 +460,26 @@ impl PeerLab {
     }
 
     /// Send `viewer` every other player's changed movement: unreliable, one
-    /// packet each, only once the pawn's open is ACKed.
+    /// packet each, only once the pawn's open is ACKed. Whoever was sent
+    /// longest ago goes first, so a full ring cannot freeze the same players.
     fn send_remote_movement(
         &mut self,
         viewer: SocketAddrV4,
         ready: &[(u32, SocketAddrV4)],
         now: Instant,
     ) {
-        for &(owner, owner_address) in ready {
+        let Some(entry) = self.peers.get(&viewer) else {
+            return;
+        };
+        let mut waiting: Vec<_> = ready
+            .iter()
+            .filter_map(|(owner, address)| {
+                let remote = entry.remote_players.get(owner)?;
+                Some((remote.movement_at, *owner, *address))
+            })
+            .collect();
+        waiting.sort_unstable();
+        for (_, owner, owner_address) in waiting {
             let Some(movement) = self
                 .peers
                 .get(&owner_address)

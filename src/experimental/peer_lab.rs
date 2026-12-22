@@ -6216,6 +6216,9 @@ impl PeerLab {
                     }
                     entry.ack_pending = false;
                     if !temperature_due.is_empty() {
+                        if let Some(values) = &mut entry.pawn_character_state {
+                            values.extend(temperature_due.values());
+                        }
                         entry
                             .queued_pawn_temperature
                             .as_mut()

@@ -294,7 +294,8 @@ impl DeliveredSummary {
     }
 }
 
-/// Disjoint reasons for drops on already open, nonclosing actor channels.
+/// Disjoint reasons for drops on already open, nonclosing actor channels; a
+/// queue refusal is also counted on a closing one, since it withholds the ACK.
 /// Unknown/closing channels remain ignored, reliable duplicates remain separate,
 /// and queued reliable bunches acquire a reason only when released or refused.
 /// These cover all actor channels, not just the controller, and say nothing
@@ -1021,7 +1022,14 @@ impl LabPeer {
             let index = bunch.header.channel_index;
             if self.closing_actors.contains(&index) || self.released_sequences.contains_key(&index)
             {
-                accepted &= self.pass_over_closed(bunch);
+                if !self.pass_over_closed(bunch) {
+                    summary.actor_bunches_dropped += 1;
+                    summary.actor_bunch_drop_reasons.reliable_queue_refusal = summary
+                        .actor_bunch_drop_reasons
+                        .reliable_queue_refusal
+                        .saturating_add(1);
+                    accepted = false;
+                }
                 continue;
             }
             let Some(channel) = self.actors.get_mut(&bunch.header.channel_index) else {
