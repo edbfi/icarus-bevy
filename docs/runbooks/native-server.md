@@ -1222,12 +1222,31 @@ unassigned (zero), or a borrowed actor recorder. Its `source_index()` and
 even when the actor cannot use a fixed placement. Keep these records private.
 This lookup grants no role, ownership or native placement.
 
-Both controller link functions require complete player readback and
+All three controller link functions require complete player readback and
 lossless typing of every retained recorder. A malformed actor GUID on
 any retained recorder rejects the whole batch. Each nonzero assignment
 must match a positive GUID on exactly one retained recorder, which must
 be an actor recorder. A direct state recorder can dispute a match but
 cannot serve as a target. Dropped records do not participate.
+
+Use `prepare_restored_controller_links` to look up respawn-only targets
+after a [schema-7 restore](authored-worlds.md#owner-lifecycle). Supply the
+snapshot, the format-2 owner catalog with its compiled native world, the
+class roles, the expected preserved payload SHA-256 and the expected
+lifecycle ID. Keep both pins independently of the snapshot being checked.
+The map must bind the same catalog and lifecycle map without an inert
+preparation contract. The lookup decodes the snapshot’s preserved prospect.
+It rejects targets that skip default resolution or require stitching.
+
+Each assigned actor needs an undisputed source identity and placement, a
+unique matching slot name and the declared role. The latest completed batch
+must have spawned or replaced that actor under the respawn-only policy.
+A previous binding alone cannot satisfy the lookup. The result gives the
+actor’s source ordinal and current domain ID and incarnation. Use those
+handles only with the checked snapshot. A failure withholds all links.
+This checks identity within one snapshot. It cannot establish how the
+restore commands were produced, validate the rest of the import or grant
+gameplay ownership. It changes no world or publication state.
 
 `PreparedPlayerRecords::prepare_character_vitals` takes a native player
 context and one baseline checkpoint per retained character in source

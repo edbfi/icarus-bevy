@@ -400,6 +400,13 @@ In priority order.
    respawn-only resolution and had a finite saved transform. None skipped
    default resolution or required stitching. The lookup establishes
    no gameplay role, ownership or native placement (F-1533).
+   After an authored schema-7 world reopened, two controllers resolved
+   the same spawn and one resolved a ship. Replacing the ship returned
+   its new incarnation. A restore that omitted the ship withheld all
+   controller links even though the earlier binding remained. The lookup
+   checked caller-declared roles and mappings. It did not establish
+   which source produced the restore commands or who owns the actors
+   (F-1535).
    On 40 authored saves with two retained characters sharing an identity,
    a test compared checkpoint preparation with native pawn restore for
    health, oxygen, water and food. Values matched on 23 saves under
