@@ -111,7 +111,7 @@ In priority order.
    The recipient consumed the saved item and received the rest of the
    stack. Each client saw its own updated count and weight. The latest
    save matched the inventory and transfer totals after each shutdown
-   (F-1572). Two stock clients still need to resume play with their
+   (F-1572, F-1574). Two stock clients still need to resume play with their
    inventories and a shared world change (CP-037).
    For the 3.1.0 offline entry case, the native publisher rebuilt the row catalog
    from a verified copy of build 27305548. In an isolated filesystem and
