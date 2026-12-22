@@ -2386,6 +2386,7 @@ fn current_release_returns_two_players_to_their_own_state_after_a_restart() {
         }
     }
 
+    let before = keys.map(|key| server.stored(key).unwrap());
     let stopped = server.shutdown();
     drop(players);
     assert_eq!(stopped.save_failures, 0);
@@ -2395,6 +2396,8 @@ fn current_release_returns_two_players_to_their_own_state_after_a_restart() {
     let health = saved.map(|player| player.checkpoint.vitals.health);
     assert_eq!(health, [FIRST_HEALTH, fresh.health]);
     for one in 0..2 {
+        assert_eq!(saved[one].player_id, before[one].player_id);
+        assert_eq!(saved[one].checkpoint.vitals, before[one].checkpoint.vitals);
         let place = saved[one].checkpoint.location_cm;
         assert_eq!(place, places[one].map(f64::from));
     }
@@ -2474,18 +2477,24 @@ fn current_release_returns_two_players_to_their_own_state_after_a_restart() {
     assert_eq!((relocated, relocation.corrections_sent), ((2, 0), 2));
     assert_eq!(server.sessions().remote_players.unwrap().errors, 0);
 
+    let before = keys.map(|key| server.stored(key).unwrap());
     let stopped = server.shutdown();
     assert_eq!(stopped.save_failures, 0);
-    // What counts is on disk.
     let store = SnapshotStore::open_existing(&data_dir).unwrap();
-    let mut stored = store.load().unwrap().unwrap().snapshot;
-    let mut stored = stored.native_players.take().unwrap();
+    let mut stored = store
+        .load_current()
+        .unwrap()
+        .snapshot
+        .native_players
+        .unwrap();
     let written = stopped.players.written_under().unwrap();
     stored.open(stopped.players.context(), written).unwrap();
     assert_eq!(stored.len(), 2);
     for one in 0..2 {
         let returned = stored.projection(keys[one]).unwrap();
+        assert_eq!(Some(returned), stopped.players.projection(keys[one]));
         assert_eq!(returned.player_id, saved[one].player_id);
+        assert_eq!(returned.checkpoint.vitals, before[one].checkpoint.vitals);
         assert_eq!(returned.checkpoint.vitals.health, health[one]);
         let place = returned.checkpoint.location_cm;
         assert_eq!(place, targets[one].map(f64::from));
