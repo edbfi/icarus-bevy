@@ -33,7 +33,9 @@ use bevy::{prelude::App, time::TimeUpdateStrategy};
 
 use super::super::lossy_join::frozen_release;
 use super::super::move_acks::{authored_move, move_bunch_payload, unreliable_bunch};
-use super::bag_projection_tests::{BagDelta, bag_deltas_in, endpoint, slot_properties};
+use super::bag_projection_tests::{
+    BagDelta, bag_deltas_in, endpoint, revisions, slot_endpoint, slot_properties,
+};
 use super::*;
 use crate::{
     config::{ConfigOptions, ServerConfig},
@@ -3094,10 +3096,7 @@ fn current_release_checkpoint_restores_after_restart_and_rejoin() {
 #[test]
 fn current_release_restores_both_sides_of_a_live_bag_transfer() {
     use crate::{
-        native_inventory::ItemTotalV1,
-        native_player_inventory::{
-            PlayerInventoryRevisionPairV1, PlayerInventoryTransferRequestV1, PlayerSlotEndpointV1,
-        },
+        native_inventory::ItemTotalV1, native_player_inventory::PlayerInventoryTransferRequestV1,
         native_player_runtime::apply_player_inventory_transfer,
     };
 
@@ -3150,14 +3149,10 @@ fn current_release_restores_both_sides_of_a_live_bag_transfer() {
                 .checkpoint_epoch
                 .unwrap()
         });
-        let revisions = |server: &Server, i: usize| PlayerInventoryRevisionPairV1 {
-            expected_player_revision: server.stored(keys[i]).unwrap().revision,
-            expected_bag_revision: server.registry().inventory_bag(ids[i]).unwrap().revision,
-        };
 
         // Empty the recipient's water slot. First send one unit, then on
         // rejoin consume it and send the remaining stack into the same slot.
-        let recipient = revisions(&server, 1);
+        let recipient = revisions(&server.app, ids[1]);
         let consume = PlayerInventoryRequestV1 {
             player_id: ids[1],
             expected_player_revision: recipient.expected_player_revision,
@@ -3174,14 +3169,10 @@ fn current_release_restores_both_sides_of_a_live_bag_transfer() {
         );
         let transfer = PlayerInventoryTransferRequestV1 {
             source: endpoint(&server.app, ids[0], "bag", 0),
-            destination: PlayerSlotEndpointV1 {
-                owner: server.registry().inventory_bag(ids[1]).unwrap().owner,
-                inventory: "bag".into(),
-                slot: 0,
-            },
+            destination: slot_endpoint(&server.app, ids[1], "bag", 0),
             amount: if returning { 2 } else { 1 },
-            source_cas: revisions(&server, 0),
-            destination_cas: revisions(&server, 1),
+            source_cas: revisions(&server.app, ids[0]),
+            destination_cas: revisions(&server.app, ids[1]),
         };
         apply_player_inventory_transfer(
             server.app.world_mut(),

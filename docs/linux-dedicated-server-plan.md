@@ -104,8 +104,10 @@ In priority order.
    one decoded the other's changed vitals (F-1564). After a save and restart,
    two scripted clients rejoined in reverse order. Each recovered its own ID
    and vitals and saw the other at its corrected position. The latest save
-   matched both player records (F-1569). In a separate rehearsal, two
-   scripted clients recovered their own bags after a server-side transfer.
+   matched both player records (F-1569). In a separate rehearsal, the
+   server transferred an item between two scripted players and saved
+   both bags. After restart the players rejoined in reverse order and
+   each recovered their own bag.
    The recipient consumed the saved item and received the rest of the
    stack. Each client saw its own updated count and weight. The latest
    save matched the inventory and transfer totals after each shutdown
