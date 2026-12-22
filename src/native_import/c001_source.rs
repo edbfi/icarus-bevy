@@ -119,8 +119,8 @@ fn validate_root_fields(root: &StagedRootValues, allow_members: bool) -> Semanti
         "root.prospect_info.lobby_name",
         Value,
     )?;
-    // Report the first unsupported non-neutral
-    // field in schema order using static identifiers independent of source values.
+    // Report the first non-neutral field in schema order without exposing
+    // source values.
     for (neutral, field) in [
         (
             info.claimed_account_id.is_empty(),

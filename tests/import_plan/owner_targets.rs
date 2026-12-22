@@ -194,9 +194,19 @@ fn assert_issue(report: &Value, recorder: Option<usize>, category: &str) {
     );
 }
 
-fn controller(mut fields: Vec<Vec<u8>>) -> Vec<u8> {
-    fields.push(int_tag("PlayerRecorderVersion", 1));
-    recorder_fields("/Script/Icarus.PlayerRecorderComponent", &fields)
+fn controller(fields: Vec<Vec<u8>>) -> Vec<u8> {
+    controller_with_headers(fields, &[0], &[0])
+}
+
+fn controller_with_headers(mut fields: Vec<Vec<u8>>, wrapper: &[u8], version: &[u8]) -> Vec<u8> {
+    fields.push(tag(
+        "PlayerRecorderVersion",
+        "IntProperty",
+        version,
+        &1i32.to_le_bytes(),
+    ));
+    let bytes = [struct_element(&fields), vec![0; 4]].concat();
+    recorder_with_class_header("/Script/Icarus.PlayerRecorderComponent", &bytes, wrapper)
 }
 
 fn controller_candidate(spawn_policy: u8, ship: i32, extra: Vec<u8>) -> DecodedImportCandidate {
@@ -476,19 +486,28 @@ fn controller_targets_restore_once_from_their_saved_poses() -> anyhow::Result<()
         .with_native_world_catalog(native.clone())?;
     let roles = [("NativeMarker", DropshipSpawn), ("NativeSign", Dropship)];
     let coordinates = AuthoredCoordinatesV1::RightHandedZUpMetersQuatXyzwWorldSpace;
-    let plain = &[0][..];
-    let extended = &[1; 17][..];
-    for (ship_rotation, member_header, ship_header, rejection) in [
-        (0.0, plain, plain, None),
-        (-1.0, extended, plain, Some("ProspectInfo.member.header")),
+    for (ship_rotation, extended, rejection) in [
+        (0.0, "", None),
+        (-1.0, "member", Some("ProspectInfo.member.header")),
+        (-1.0, "wrapper", Some("recorder.header, recorder Some(3)")),
         (
             -1.0,
-            plain,
-            extended,
+            "identity",
+            Some("controller recorder 3 identity field 0 header"),
+        ),
+        (
+            -1.0,
+            "version",
+            Some("controller recorder 3 version header"),
+        ),
+        (
+            -1.0,
+            "assignment",
             Some("controller recorder 3 assignment header"),
         ),
-        (-1.0, plain, plain, None),
+        (-1.0, "", None),
     ] {
+        let header = |field: &str| -> &[u8] { if field == extended { &[1; 17] } else { &[0] } };
         let spawn = identity(FIRST_PATH, FIRST_NAME, 701, 1);
         let ship = identity(SECOND_PATH, SECOND_NAME, 902, 1);
         let bytes = envelope_with_prospect_info(
@@ -500,20 +519,24 @@ fn controller_targets_restore_once_from_their_saved_poses() -> anyhow::Result<()
                 ]),
                 recorder_fields(NO_RECORDER, &first()),
                 inert_owner(spawn, 6.25, 1.0),
-                controller(vec![
-                    player_check_id(5),
-                    int_tag("AssignedDropshipSpawnUID", 701),
-                    tag(
-                        "AssignedDropshipUID",
-                        "IntProperty",
-                        ship_header,
-                        &902i32.to_le_bytes(),
-                    ),
-                    int_tag("AssignedGravestoneUID", 0),
-                ]),
+                controller_with_headers(
+                    vec![
+                        player_check_id_with_header(5, header("identity")),
+                        int_tag("AssignedDropshipSpawnUID", 701),
+                        tag(
+                            "AssignedDropshipUID",
+                            "IntProperty",
+                            header("assignment"),
+                            &902i32.to_le_bytes(),
+                        ),
+                        int_tag("AssignedGravestoneUID", 0),
+                    ],
+                    header("wrapper"),
+                    header("version"),
+                ),
                 inert_owner(ship, -3.5, ship_rotation),
             ],
-            &player_check_members(member_header),
+            &player_check_members(header("member")),
             None,
             Some(MAP),
         );

@@ -300,9 +300,13 @@ fn recorder_with_transform(class: &str, body: &Body, transform: Option<Vec<u8>>)
 }
 
 fn recorder_bytes(class: &str, bytes: &[u8]) -> Vec<u8> {
+    recorder_with_class_header(class, bytes, &[0])
+}
+
+fn recorder_with_class_header(class: &str, bytes: &[u8], header: &[u8]) -> Vec<u8> {
     let count = i32::try_from(bytes.len()).unwrap().to_le_bytes();
     [
-        tag("ComponentClassName", "StrProperty", &[0], &fstring(class)),
+        tag("ComponentClassName", "StrProperty", header, &fstring(class)),
         tag(
             "BinaryData",
             "ArrayProperty",
@@ -3105,11 +3109,20 @@ fn player_check_members(user_header: &[u8]) -> Vec<u8> {
 }
 
 fn player_check_id(slot: i32) -> Vec<u8> {
+    player_check_id_with_header(slot, &[0])
+}
+
+fn player_check_id_with_header(slot: i32, player_header: &[u8]) -> Vec<u8> {
     struct_tag(
         "PlayerCharacterID",
         "PlayerCharacterID",
         &struct_element(&[
-            tag("PlayerID", "StrProperty", &[0], &fstring(LINK_PLAYER)),
+            tag(
+                "PlayerID",
+                "StrProperty",
+                player_header,
+                &fstring(LINK_PLAYER),
+            ),
             int_tag("ChrSlot", slot),
         ]),
     )
