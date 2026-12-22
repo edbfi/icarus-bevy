@@ -256,6 +256,90 @@ fn accepted_moves_reach_the_other_player_and_a_lost_one_is_sent_again() {
 }
 
 #[test]
+fn changed_vitals_reach_the_other_player_even_when_the_update_is_lost() {
+    let mut lab = shown_lab();
+    let now = Instant::now();
+    let mut first = join(&mut lab, 1);
+    let mut second = join(&mut lab, 2);
+    finalise(&mut lab, &[&mut first, &mut second]);
+    settle(&mut lab, &mut [&mut first, &mut second], now);
+    assert_eq!(lab.stats.remote_players.vitals_sent, 0, "nothing changed");
+    let pawn = lab.peers[&second.address].remote_players[&1].channels()[0];
+    let layout = lab.pawn_open.as_ref().unwrap().0.content.clone();
+    let vitals = |bunches: &[Bunch]| -> Vec<BTreeMap<u32, RepValue>> {
+        bunches
+            .iter()
+            .filter(|bunch| Some(bunch.header.channel_index) == pawn && bunch.header.reliable)
+            .map(|bunch| {
+                let body = body(bunch);
+                let [block] = body.blocks.as_slice() else {
+                    panic!("one character state block");
+                };
+                assert!(matches!(
+                    &block.target,
+                    BlockTarget::SubObject {
+                        class: SubObjectClass::StablyNamed,
+                        ..
+                    }
+                ));
+                let layout = &layout.character_state_layout;
+                let values = parse_rep_properties(&block.payload, layout, &record_codec());
+                let entries = values.unwrap().entries.into_iter();
+                entries.map(|entry| (entry.handle, entry.value)).collect()
+            })
+            .collect()
+    };
+    let set = |lab: &mut PeerLab, values: [(u32, RepValue); 2]| {
+        let entry = lab.peers.get_mut(&first.address).unwrap();
+        entry
+            .pawn_character_state
+            .get_or_insert_default()
+            .extend(values);
+    };
+    use super::super::super::pawn_open::character_state_handle as state;
+    let died = [
+        (state::HEALTH, RepValue::Int(0)),
+        (state::CURRENT_ALIVE_STATE, RepValue::Enum(1)),
+    ];
+    set(&mut lab, died.clone());
+    let lost = pass(&mut lab, &mut second, now, false);
+    assert_eq!(vitals(&lost), [BTreeMap::from(died.clone())]);
+    // Later values wait for the lost update's repair instead of passing it.
+    let revived = [
+        (state::HEALTH, RepValue::Int(80)),
+        (state::CURRENT_ALIVE_STATE, RepValue::Enum(0)),
+    ];
+    set(&mut lab, revived.clone());
+    let entry = lab.peers.get_mut(&first.address).unwrap();
+    entry.pawn_moves.location = Some(([50.0, 0.0, 300.0], now));
+    lab.replicate_remote_players(now);
+    assert_eq!(lab.stats.remote_players.vitals_sent, 1);
+    // Movement does not wait for it.
+    assert_eq!(lab.stats.remote_players.movements_sent, 1);
+    let entry = lab.peers.get_mut(&second.address).unwrap();
+    let repair = entry.peer.ack_packet().unwrap();
+    assert!(lab.send(&repair, second.address));
+    let seen = settle(&mut lab, &mut [&mut second], now).remove(0);
+    assert_eq!(vitals(&seen), [died, revived].map(BTreeMap::from));
+    assert_eq!(lab.stats.remote_players.vitals_sent, 2);
+    assert_eq!(lab.stats.remote_players.errors, 0);
+    // The owner is told nothing about themselves on this path.
+    let own = deliver_bunches(&mut lab, &first.socket, &mut first.client, |_| true);
+    assert!(own.is_empty());
+
+    // A temperature sent to the owner reaches the other player the same way.
+    let patch = PawnTemperatureState {
+        external: Some(-7),
+        ..Default::default()
+    };
+    lab.refresh_pawn_temperature(1, patch).unwrap();
+    assert!(lab.update_pawn_properties(None, false).is_empty());
+    let seen = settle(&mut lab, &mut [&mut second], now).remove(0);
+    let external = (state::EXTERNAL_TEMPERATURE, RepValue::Int(-7));
+    assert_eq!(vitals(&seen), [BTreeMap::from([external])]);
+}
+
+#[test]
 fn a_nearly_full_ring_takes_turns_between_moving_players() {
     let mut lab = shown_lab();
     let mut now = Instant::now();

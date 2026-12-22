@@ -832,6 +832,9 @@ struct Observed {
     completions: Vec<u32>,
     /// Whole bunches of other players' actors, in delivery order.
     others: Vec<ActorBunch>,
+    /// Another player's character state as its updates changed it since their
+    /// pawn's open, by handle.
+    other_vitals: BTreeMap<u32, RepValue>,
     /// The record GUIDs the last received connected-player list names.
     listed: Vec<u32>,
     /// A control-channel close from the server.
@@ -1358,7 +1361,25 @@ impl StockClient {
                         .iter()
                         .all(|own| channel > *own)
                 {
-                    self.seen.others.push(bunch.clone());
+                    let codec = super::super::record_codec();
+                    let update = (bunch.reliable && !bunch.open && !bunch.close).then(|| {
+                        read_actor_bunch_body(&mut bunch.payload.reader(), false, &codec.actor)
+                            .unwrap()
+                    });
+                    let Some(update) = update else {
+                        self.seen.others.push(bunch.clone());
+                        return;
+                    };
+                    let [block] = update.blocks.as_slice() else {
+                        panic!("one character state block");
+                    };
+                    let layout = &lab.pawn_open.as_ref().unwrap().0.content;
+                    let layout = &layout.character_state_layout;
+                    let values = parse_rep_properties(&block.payload, layout, &codec).unwrap();
+                    let values = values.entries.into_iter();
+                    self.seen
+                        .other_vitals
+                        .extend(values.map(|entry| (entry.handle, entry.value)));
                 }
             }
         }
@@ -2162,6 +2183,25 @@ fn current_release_shows_two_players_to_each_other() {
         second.exchange(&mut server, &[]);
     }
     assert_eq!(first.seen.others.len(), 2, "the second player stood still");
+
+    // Hunger and thirst keep changing the first player's stored vitals; the
+    // second one's client is told the same numbers.
+    let key = PlayerKey::new(ACCOUNT, SLOT).unwrap();
+    let start = server.stored(key).unwrap().checkpoint.vitals;
+    let deadline = Instant::now() + limit;
+    loop {
+        assert!(Instant::now() < deadline, "the vitals never arrived");
+        first.exchange(&mut server, &[]);
+        second.exchange(&mut server, &[]);
+        let now = server.stored(key).unwrap().checkpoint.vitals;
+        let told = |handle| second.seen.other_vitals.get(&handle);
+        if now.food < start.food
+            && told(character_state_handle::FOOD) == Some(&RepValue::Int(now.food))
+            && told(character_state_handle::WATER) == Some(&RepValue::Int(now.water))
+        {
+            break;
+        }
+    }
 
     first.queue_close();
     first.exchange(&mut server, &[]);
