@@ -741,7 +741,7 @@ fn assigned_controller_links_require_unique_pairs_after_reopen() -> anyhow::Resu
         assert!(same_slot.dropship_spawn == Omitted);
         assert!(links.get(rows[1].key, 3).is_none());
         assert!(links.get(rows[0].key, 0).is_none());
-        assert!(links.get(rows[1].key, 1).is_none());
+        assert!(links.get(PlayerKey::new(20, 3)?, 1).is_none());
         assert!(links.get(PlayerKey::new(30, 5)?, 1).is_none());
         assert!(three.dropship == Omitted && five.gravestone == Unassigned);
         assert!(three.dropship_spawn == five.dropship_spawn);

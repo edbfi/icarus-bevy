@@ -506,14 +506,9 @@ impl AssignedControllerLinks {
     }
 
     fn bind(
-        players: &PreparedPlayerRecords<'_>,
-        links: Vec<ControllerLinks<RestoredControllerTarget>>,
+        RespawnLinks { players, links }: RespawnLinks<'_, RestoredControllerTarget>,
         checkpoints: &PreparedPlayerCheckpoints<'_>,
     ) -> Result<Self> {
-        ensure!(
-            players.source().encoded_sha256() == checkpoints.source().encoded_sha256(),
-            "controller checkpoint source mismatch"
-        );
         ensure!(!links.is_empty(), "no retained controllers");
         let mut controllers: BTreeMap<_, _> = links
             .into_iter()
@@ -534,9 +529,7 @@ impl AssignedControllerLinks {
             let index = controller.0;
             let id = &controller.1.player_id;
             ensure!(
-                !id.is_empty()
-                    && !id.contains(&0)
-                    && char::decode_utf16(id.iter().copied()).all(|unit| unit.is_ok()),
+                !id.is_empty() && char::decode_utf16(id.iter().copied()).all(|unit| unit.is_ok()),
                 "invalid saved player ID at controller recorder {index}"
             );
             let link = controllers
@@ -578,13 +571,21 @@ pub fn prepare_assigned_controller_links(
     expected_lifecycle_id: &str,
     checkpoints: &PreparedPlayerCheckpoints<'_>,
 ) -> Result<AssignedControllerLinks> {
+    let source = snapshot
+        .preserved_prospect
+        .as_ref()
+        .context("missing preserved prospect")?;
+    ensure!(
+        source.encoded_sha256() == checkpoints.source().encoded_sha256(),
+        "controller checkpoint source mismatch"
+    );
     with_restored_controller_links(
         snapshot,
         catalog,
         roles,
         expected_payload_sha256,
         expected_lifecycle_id,
-        |players, links| AssignedControllerLinks::bind(players, links, checkpoints),
+        |mapped| AssignedControllerLinks::bind(mapped, checkpoints),
     )
 }
 
@@ -605,7 +606,7 @@ pub fn prepare_restored_controller_links(
         roles,
         expected_payload_sha256,
         expected_lifecycle_id,
-        |_, links| Ok(links),
+        |mapped| Ok(mapped.links),
     )
 }
 
@@ -615,10 +616,7 @@ fn with_restored_controller_links<T>(
     roles: &[(&str, ControllerTargetRole)],
     expected_payload_sha256: [u8; 32],
     expected_lifecycle_id: &str,
-    finish: impl FnOnce(
-        &PreparedPlayerRecords<'_>,
-        Vec<ControllerLinks<RestoredControllerTarget>>,
-    ) -> Result<T>,
+    finish: impl FnOnce(RespawnLinks<'_, RestoredControllerTarget>) -> Result<T>,
 ) -> Result<T> {
     let lifecycle = controller_lifecycle(snapshot, expected_lifecycle_id)?;
     let completed = lifecycle
@@ -626,8 +624,7 @@ fn with_restored_controller_links<T>(
         .as_ref()
         .context("missing completed restore")?;
     let candidate = controller_source(snapshot, expected_payload_sha256)?;
-    let players = candidate.prepare_players()?;
-    let links = map_respawn_targets(&candidate, &players, lifecycle, catalog, roles, |target| {
+    let mapped = map_respawn_targets(&candidate, lifecycle, catalog, roles, |target| {
         use RestoredControllerTarget::{Omitted, Owner, Unassigned};
         let (actor, binding, rank) = match target {
             RespawnTarget::Omitted => return Ok(Omitted),
@@ -660,7 +657,7 @@ fn with_restored_controller_links<T>(
             owner: outcome.owner,
         })
     })?;
-    finish(&players, links)
+    finish(mapped)
 }
 
 /// Stage the first schema-7 restore of the distinct actors assigned by the
@@ -688,8 +685,7 @@ pub fn prepare_controller_target_restore(
     validate_source_headers(candidate.payload())?;
     validate_controller_headers(&candidate)?;
     let mut commands = BTreeMap::new();
-    let players = candidate.prepare_players()?;
-    map_respawn_targets(&candidate, &players, lifecycle, catalog, roles, |target| {
+    map_respawn_targets(&candidate, lifecycle, catalog, roles, |target| {
         if let RespawnTarget::Actor {
             actor,
             binding,
@@ -892,14 +888,18 @@ enum RespawnTarget<'a> {
     },
 }
 
-fn map_respawn_targets<T>(
-    candidate: &DecodedImportCandidate,
-    players: &PreparedPlayerRecords<'_>,
+struct RespawnLinks<'a, T> {
+    players: PreparedPlayerRecords<'a>,
+    links: Vec<ControllerLinks<T>>,
+}
+
+fn map_respawn_targets<'a, T>(
+    candidate: &'a DecodedImportCandidate,
     lifecycle: &LifecycleSnapshot,
     catalog: &ContentCatalog,
     roles: &[(&str, ControllerTargetRole)],
     mut map: impl FnMut(RespawnTarget<'_>) -> Result<T>,
-) -> Result<Vec<ControllerLinks<T>>> {
+) -> Result<RespawnLinks<'a, T>> {
     let native = catalog
         .native_world
         .as_deref()
@@ -931,7 +931,8 @@ fn map_respawn_targets<T>(
             .or_insert(Some(rank));
     }
 
-    controller_links(candidate, players, |saved, role| {
+    let players = candidate.prepare_players()?;
+    let links = controller_links(candidate, &players, |saved, role| {
         let actor = match saved {
             SavedControllerTarget::Omitted => return map(RespawnTarget::Omitted),
             SavedControllerTarget::Unassigned => return map(RespawnTarget::Unassigned),
@@ -954,7 +955,8 @@ fn map_respawn_targets<T>(
             binding,
             rank,
         })
-    })
+    })?;
+    Ok(RespawnLinks { players, links })
 }
 
 fn controller_links<'a, T>(
