@@ -2134,12 +2134,32 @@ fn current_release_shows_two_players_to_each_other() {
         "the first player's closes",
         |seen, _| seen.others.iter().filter(|bunch| bunch.close).count() == 2,
     );
+    // The server forgets them once the client's ACKs are in.
+    let viewer = second.address;
+    second.until(&mut server, limit, "the closes' ACKs", |_, server| {
+        let entry = &server.lab().peers[&viewer];
+        entry.remote_players.is_empty() && entry.connected_players_sent.len() == 1
+    });
     assert_eq!(closed(&second), 2);
-    let entry = &server.lab().peers[&second.address];
-    assert!(entry.remote_players.is_empty());
-    assert_eq!(entry.connected_players_sent.len(), 1);
+
+    // The first player returns on a new connection. Their actors take the
+    // channels just released, and `receive` fails on any bunch the client
+    // would drop as a duplicate.
+    let channels = |client: &StockClient| -> Vec<u32> {
+        let opened = client.seen.others.iter().filter(|bunch| bunch.open);
+        opened.map(|bunch| bunch.channel_index).collect()
+    };
+    let mut again = StockClient::connect(&mut server, &inputs, ACCOUNT, true);
+    let deadline = Instant::now() + limit;
+    while !(opens(&second) == 4 && opens(&again) == 2) {
+        assert!(Instant::now() < deadline, "log {:?}", again.seen.log);
+        again.exchange(&mut server, &[]);
+        second.exchange(&mut server, &[]);
+    }
+    let reused = channels(&second);
+    assert_eq!(reused[..2], reused[2..]);
     let counts = server.sessions().remote_players.unwrap();
-    assert_eq!((counts.pawns_opened, counts.errors), (2, 0));
+    assert_eq!((counts.pawns_opened, counts.errors), (4, 0));
     assert_eq!(server.shutdown().save_failures, 0);
 }
 

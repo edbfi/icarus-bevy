@@ -114,6 +114,11 @@ fn players_see_each_other_once_both_joins_are_over() {
     lab.replicate_remote_players(now);
     assert_eq!(lab.stats.remote_players, RemotePlayerCounts::default());
     finalise(&mut lab, &[&mut first, &mut second]);
+    // The pawn names the PlayerState, so it waits for that open's ACK.
+    lab.replicate_remote_players(now);
+    lab.replicate_remote_players(now);
+    assert_eq!(lab.stats.remote_players.player_states_opened, 2);
+    assert_eq!(lab.stats.remote_players.pawns_opened, 0);
     let [_, seen] = settle(&mut lab, &mut [&mut first, &mut second], now)
         .try_into()
         .unwrap();
@@ -269,20 +274,20 @@ fn a_leaving_player_is_closed_and_a_later_one_is_shown() {
     lab.remove_peer(first.address).unwrap();
     assert!(lab.guid_cache.keyed_count() < keyed);
 
-    // The close itself is lost once and repaired by the reliable layer.
+    // The pawn's close is lost once and repaired by the reliable layer; the
+    // PlayerState it names stays open until that is ACKed.
+    let closed = |bunches: &[Bunch]| -> Vec<u32> {
+        let closes = bunches.iter().filter(|bunch| bunch.header.close);
+        closes.map(|bunch| bunch.header.channel_index).collect()
+    };
     let lost = pass(&mut lab, &mut second, now, false);
+    assert_eq!(closed(&lost), open[..1]);
+    lab.replicate_remote_players(now);
     let entry = lab.peers.get_mut(&second.address).unwrap();
     let repair = entry.peer.ack_packet().unwrap();
     assert!(lab.send(&repair, second.address));
     let repaired = settle(&mut lab, &mut [&mut second], now).remove(0);
-    for bunches in [lost, repaired] {
-        let closed: Vec<u32> = bunches
-            .iter()
-            .filter(|bunch| bunch.header.close && bunch.header.reliable)
-            .map(|bunch| bunch.header.channel_index)
-            .collect();
-        assert_eq!(closed, open, "the pawn, then its PlayerState");
-    }
+    assert_eq!(closed(&repaired), open, "the pawn, then its PlayerState");
     assert_eq!(lab.stats.remote_players.channels_closed, 2);
     let entry = &lab.peers[&second.address];
     assert!(entry.remote_players.is_empty());

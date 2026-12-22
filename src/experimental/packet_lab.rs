@@ -519,6 +519,11 @@ pub struct LabPeer {
     control_close: Option<(u32, u32)>,
     /// Actor channels whose close bunch was sent; removed once acked.
     closing_actors: std::collections::BTreeSet<u32>,
+    /// The last incoming and outgoing reliable sequences of each released
+    /// actor channel. As in the engine, sequences belong to the connection's
+    /// channel index, not to one channel's life: the client drops a reopened
+    /// index that starts over as a duplicate. At most one entry per index.
+    released_sequences: BTreeMap<u32, (u32, u32)>,
     /// The lowest `first` for which [`Self::free_actor_channel`] found no free
     /// index since an actor channel was last removed (`u32::MAX`: none).
     /// Opening a channel can never free one, so the result stays `None` for
@@ -581,6 +586,7 @@ impl LabPeer {
             resend: VecDeque::new(),
             control_close: None,
             closing_actors: std::collections::BTreeSet::new(),
+            released_sequences: BTreeMap::new(),
             no_free_actor_channel_from: std::sync::atomic::AtomicU32::new(u32::MAX),
             header_inspection_pending: true,
             failed: false,
@@ -926,7 +932,10 @@ impl LabPeer {
                 for index in released {
                     summary.released_actor_channels.push(index);
                     self.closing_actors.remove(&index);
-                    self.actors.remove(&index);
+                    if let Some(channel) = self.actors.remove(&index) {
+                        let last = (channel.in_reliable(), channel.out_reliable());
+                        self.released_sequences.insert(index, last);
+                    }
                     self.actor_partials.remove(&index);
                     *self.no_free_actor_channel_from.get_mut() = u32::MAX;
                     self.resend.retain(
@@ -1840,7 +1849,10 @@ impl LabPeer {
             bunch.header.open && bunch.header.reliable && !bunch.header.partial,
             "an actor open is one whole, open, reliable bunch"
         );
-        let channel: ReliableChannel<Bunch> = self.sequencer.new_channel();
+        let channel: ReliableChannel<Bunch> = match self.released_sequences.get(&index) {
+            Some((incoming, outgoing)) => ReliableChannel::new(*incoming, *outgoing),
+            None => self.sequencer.new_channel(),
+        };
         let first = channel
             .out_reliable()
             .checked_add(1)

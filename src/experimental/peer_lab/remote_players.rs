@@ -88,6 +88,15 @@ impl RemotePlayer {
         [self.pawn, self.player_state]
     }
 
+    /// `channel`, if it was one of this player's, is closed and its index free
+    /// for another actor. Returns whether neither actor is left.
+    pub(super) fn released(&mut self, channel: u32) -> bool {
+        let had = self.channels().contains(&Some(channel));
+        self.pawn = self.pawn.filter(|open| *open != channel);
+        self.player_state = self.player_state.filter(|open| *open != channel);
+        had && self.channels() == [None, None]
+    }
+
     pub(super) fn acked(&mut self, packet: u32) {
         if self.movement_packet == Some(packet) {
             self.movement_packet = None;
@@ -229,66 +238,61 @@ impl PeerLab {
             {
                 self.open_next_remote_player(viewer, &ready);
             }
-            self.send_remote_movement(viewer, &ready, now);
+            if ready.iter().any(|(_, address)| *address == viewer) {
+                self.send_remote_movement(viewer, &ready, now);
+            }
         }
     }
 
+    /// Close each departed player's pawn and, once the client has ACKed that,
+    /// their PlayerState, which the pawn names. An entry stays until both are
+    /// ACKed ([`RemotePlayer::released`]).
     /// Returns whether no departed player is left open on `viewer`.
     fn close_departed_players(&mut self, viewer: SocketAddrV4, present: &BTreeSet<u32>) -> bool {
-        let Some(entry) = self.peers.get(&viewer) else {
-            return true;
+        let Some(entry) = self.peers.get_mut(&viewer) else {
+            return false;
         };
-        let departed: Vec<(u32, [Option<u32>; 2])> = entry
+        // An owner who left before anything was opened leaves nothing to close.
+        entry.remote_players.retain(|owner, remote| {
+            present.contains(owner) || remote.channels().iter().any(Option::is_some)
+        });
+        let departed: Vec<u32> = entry
             .remote_players
             .iter()
             .filter(|(owner, _)| !present.contains(owner))
-            .map(|(owner, remote)| (*owner, remote.channels()))
+            .filter_map(|(_, remote)| remote.channels().into_iter().flatten().next())
             .collect();
-        for (owner, channels) in departed {
-            // The pawn names the PlayerState, so it goes first.
-            for channel in channels.into_iter().flatten() {
-                let Some(entry) = self.peers.get_mut(&viewer) else {
-                    return true;
-                };
-                let closed = entry.peer.reliable_actor_close(channel, CLOSE_DESTROYED);
-                let datagram = match closed {
-                    Ok(datagram) => {
-                        entry.ack_pending = false;
-                        Some(datagram)
-                    }
-                    Err(error) if transport_capacity_can_drain(entry, &error, channel) => {
-                        return false;
-                    }
-                    Err(_) => None,
-                };
-                if let Some(remote) = entry.remote_players.get_mut(&owner) {
-                    remote.pawn = remote.pawn.filter(|open| *open != channel);
-                    remote.player_state = remote.player_state.filter(|open| *open != channel);
-                }
-                match datagram {
-                    Some(datagram) => {
-                        bump(&mut self.stats.remote_players.channels_closed);
-                        self.send(&datagram, viewer);
-                    }
-                    None => {
-                        bump(&mut self.stats.remote_players.errors);
-                        if entry.peer.is_failed() {
-                            self.remove_peer(viewer);
-                            bump(&mut self.stats.peers_failed);
-                            return true;
-                        }
-                    }
-                }
+        for channel in &departed {
+            let Some(entry) = self.peers.get_mut(&viewer) else {
+                return false;
+            };
+            if entry.peer.actor_channel_closing(*channel) {
+                continue;
             }
-            if let Some(entry) = self.peers.get_mut(&viewer) {
-                entry.remote_players.remove(&owner);
+            match entry.peer.reliable_actor_close(*channel, CLOSE_DESTROYED) {
+                Ok(datagram) => {
+                    entry.ack_pending = false;
+                    bump(&mut self.stats.remote_players.channels_closed);
+                    self.send(&datagram, viewer);
+                }
+                Err(error) if transport_capacity_can_drain(entry, &error, *channel) => {
+                    return false;
+                }
+                Err(_) => {
+                    // The client would keep a body nobody owns.
+                    bump(&mut self.stats.remote_players.errors);
+                    self.remove_peer(viewer);
+                    bump(&mut self.stats.peers_failed);
+                    return false;
+                }
             }
         }
-        true
+        departed.is_empty()
     }
 
-    /// Open the first ready player `viewer` does not have yet, PlayerState
-    /// before pawn. Pressure leaves the rest to a later poll.
+    /// Open the first ready player `viewer` does not have yet: their
+    /// PlayerState and, once the client has ACKed all of it, the pawn, which
+    /// names it. Pressure leaves the rest to a later poll.
     fn open_next_remote_player(&mut self, viewer: SocketAddrV4, ready: &[(u32, SocketAddrV4)]) {
         let Some(entry) = self.peers.get(&viewer) else {
             return;
@@ -303,14 +307,17 @@ impl PeerLab {
         let Some(&(owner, owner_address)) = next else {
             return;
         };
-        let state_open = entry
+        let state = entry
             .remote_players
             .get(&owner)
-            .is_some_and(|remote| remote.player_state.is_some());
-        if !state_open && !self.open_remote_actor(viewer, owner, owner_address, false) {
-            return;
+            .and_then(|remote| remote.player_state);
+        match state {
+            None => self.open_remote_actor(viewer, owner, owner_address, false),
+            Some(state) if entry.peer.actor_channel_settled(state) => {
+                self.open_remote_actor(viewer, owner, owner_address, true);
+            }
+            Some(_) => {}
         }
-        self.open_remote_actor(viewer, owner, owner_address, true);
     }
 
     /// Open `owner`'s pawn (`pawn`) or PlayerState on `viewer`'s connection.
@@ -321,9 +328,9 @@ impl PeerLab {
         owner: u32,
         owner_address: SocketAddrV4,
         pawn: bool,
-    ) -> bool {
+    ) {
         let Some(entry) = self.peers.get(&viewer).filter(|entry| has_room(entry)) else {
-            return false;
+            return;
         };
         let first = self
             .reserved_session_channels()
@@ -377,7 +384,7 @@ impl PeerLab {
             Ok::<_, anyhow::Error>((open, channel, movement))
         })();
         let Some(entry) = self.peers.get_mut(&viewer) else {
-            return false;
+            return;
         };
         let sent = composed.and_then(|(open, channel, movement)| {
             let parts: Vec<Payload> = open.exports.into_iter().collect();
@@ -390,7 +397,7 @@ impl PeerLab {
             Ok(sent) => sent,
             Err(error) => {
                 if channel.is_some_and(|c| transport_capacity_can_drain(entry, &error, c)) {
-                    return false;
+                    return;
                 }
                 bump(&mut self.stats.remote_players.errors);
                 entry.remote_players.entry(owner).or_default().failed = true;
@@ -398,7 +405,7 @@ impl PeerLab {
                     self.remove_peer(viewer);
                     bump(&mut self.stats.peers_failed);
                 }
-                return false;
+                return;
             }
         };
         commit_exports(&mut exports, &sent);
@@ -415,7 +422,6 @@ impl PeerLab {
         }
         self.guid_cache = cache;
         self.send_all(&sent, viewer);
-        true
     }
 
     fn remote_player_state(

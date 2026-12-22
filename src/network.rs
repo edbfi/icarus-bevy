@@ -3064,10 +3064,6 @@ fn prepare_session_inputs(
             );
             lab.enable_authoritative_movement()?;
         }
-        if network.remote_player_pawns {
-            lab.enable_remote_player_pawns()
-                .context("network.remote_player_pawns")?;
-        }
         // Operator spawn points (F-1139); none keeps SPAWN_LOCATION.
         lab.enable_spawn_points(&network.spawn)?;
         // Level visibility actors are gated and never enabled here:
@@ -3094,6 +3090,12 @@ fn prepare_session_inputs(
                     .context("compose the saved manager open plans")?;
             }
         }
+    }
+    // Outside the controller branch: without its opens this is refused, not
+    // silently ignored.
+    if network.remote_player_pawns {
+        lab.enable_remote_player_pawns()
+            .context("network.remote_player_pawns")?;
     }
     if let Some((values, flod)) = authored_world {
         lab.extend_game_state_values(values)?;

@@ -2042,7 +2042,7 @@ struct PawnMoves {
     /// [`PeerLab::enable_checkpoint_saved_locations`] may save this session's
     /// location. Set at the checkpoint's reservation; read by nothing else.
     saves_location: bool,
-    /// The facing of the newest decoded move, in degrees.
+    /// The facing that came with `location`, in degrees.
     yaw: Option<f32>,
 }
 
@@ -2781,7 +2781,7 @@ struct PeerEntry {
     checkpoint_enqueued_revision: Option<u64>,
     /// Last unwrapped reliable sequence of the latest admitted live checkpoint
     /// pawn update. Admission starts with an empty reliable queue. Clear on
-    /// channel release, since a reused index starts a fresh sequence space.
+    /// channel release: a reused index carries another actor.
     checkpoint_pawn_update_through: Option<NonZeroU32>,
     checkpoint_active: bool,
     /// This session's own connected-player record.
@@ -3050,7 +3050,6 @@ fn receive_pawn_moves(
         outcomes.push(true);
         let mode = packed.new.movement_mode();
         state.latest_timestamp = Some(packed.new.fields.timestamp);
-        state.yaw = Some(packed.new.fields.rotation.degrees()[1]);
         state.unacked = true;
         state.counts.moves = state.counts.moves.saturating_add(1);
         state.counts.mode = packed.new.mode;
@@ -3068,11 +3067,15 @@ fn receive_pawn_moves(
         let location = packed.new.fields.location_cm();
         if state.relocation.is_some() {
             located::relocating_move(state, stats, location, now);
+            if state.relocation.is_none() {
+                state.yaw = Some(packed.new.fields.rotation.degrees()[1]);
+            }
             continue;
         }
         match check_move_location(state.location.or(state.placement), location, now) {
             Ok(()) => {
                 state.location = Some((location, now));
+                state.yaw = Some(packed.new.fields.rotation.degrees()[1]);
                 state.counts.positions_accepted = state.counts.positions_accepted.saturating_add(1);
                 bump(&mut stats.pawn_move_positions_accepted);
             }
@@ -6559,6 +6562,10 @@ impl PeerLab {
                 .map(|modifier| (modifier.uid, modifier.remaining_tenths))
                 .collect();
             entry.restored_modifiers = restored.modifiers;
+            // Other players' opens carry what the owner's pawn now has.
+            if let Some(values) = &mut entry.pawn_character_state {
+                values.extend(restored.character_state);
+            }
             entry.restored_modifier_ticks.clear();
             Ok::<_, anyhow::Error>(Some((
                 datagrams,
@@ -9140,6 +9147,9 @@ impl PeerLab {
                         incarnation_released = entry.retiring_incarnations.len() != retiring;
                         for channel in &summary.released_actor_channels {
                             entry.closing_legacy_actors.remove(channel);
+                            entry
+                                .remote_players
+                                .retain(|_, remote| !remote.released(*channel));
                             if self
                                 .pawn_open
                                 .as_ref()
