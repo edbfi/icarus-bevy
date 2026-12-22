@@ -93,7 +93,11 @@ In priority order.
    REL-3.1.1 pins public server build 27435261 and identifies client build
    27435392 from public branch metadata (M-2416, M-2417, M-2418). Its tags,
    row widths and selected class identities match 27305548 (F-1544, F-1545).
-   Rebuild installed catalogs for this pin.
+   For this pin the native installer rebuilt the row catalog, and the hosted
+   Olympus preflight passed with the second reading as its only spawn point.
+   In an isolated loopback run an authored peer received its pawn there and
+   got the movement release after acknowledging its record. No server was
+   hosted and no stock client connected (F-1556).
    For the 3.1.0 offline entry case, the native publisher rebuilt the row catalog
    from a verified copy of build 27305548. In an isolated filesystem and
    network namespace without the package or checkout, the generator reproduced
