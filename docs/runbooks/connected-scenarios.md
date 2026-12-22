@@ -8,8 +8,8 @@ For the independent server, see the [protected native entry trial](protected-nat
 ## B: server here
 
 1. Install: a kept build, selected by its manifest record with
-   `--reference-input M-<digits>`. On 2026-12-13 use M-2063 for the pin
-   (27305548), M-1740 for 27051353 or M-1654 for 26860960.
+   `--reference-input M-<digits>`. On 2026-12-22 use M-2416 for the pin
+   (27435261), M-2063 for 27305548 or M-1740 for 27051353.
    Session and `scope.md` bind it and the
    launcher verifies the whole tree as the
    [offline intake](original-server-launcher.md#kept-build-intake) does, then
@@ -62,16 +62,18 @@ needed, obtain separate current authorization and follow the
 The owner confirmed loading Olympus and running on the ground on the official
 server. They pasted the readings into a report-issue box to take screenshots
 through GeForce NOW (F-1490). The owner reports using the game's built-in copy
-coordinates function while standing on safe ground (F-1542). The surface and
-clearance at each spot remain unverified (F-1402).
+coordinates function while standing on safe ground (F-1542). The trial itself
+did not record the surface or clearance (F-1402). The static checks below cover
+them within stated limits.
 
 For an authorized observation, record the control separately from any text
 box used to display the result. Keep the report private and leave it unsent.
 Confirm the map, prospect and pinned client build
-`27305688` (REL-3.1.0). Record the actual menu path, control label or key, and whether it
+`27435392` (REL-3.1.1). Record the actual menu path, control label or key, and whether it
 copies the location. The Escape-menu copy button documented in REF-038 was
-for build `15834284`. Its presence on the pin and the source of the two
-readings on build `27051540` remain unverified (F-1402, M-1999).
+for build `15834284`. The pinned server package still contains it. The button
+copies the character's actor location as X, Y and Z in centimetres (F-1546).
+Whether the pinned client ships the same button is unverified.
 
 For each spot, stand still and privately retain the exact copied text, or the
 displayed text and how it was obtained. Label it with the spot and time. Pair
@@ -86,16 +88,25 @@ gap. Stop and close as agreed at the cutoff or on a scope mismatch.
 To qualify the readings, cite evidence binding the control's coordinate source
 on the pinned build to the selected map. Record how its axis order and
 directions, units, origin and height reference map to native Unreal X/Y/Z in
-centimetres with Z up. Preserve the reference or conversion used, including
-what the reported height measures relative to the pawn and terrain. Establish
-the mapping with documentation for that coordinate source on the pin or with
+centimetres with Z up. Preserve the reference or conversion used, including what
+the reported height measures relative to the pawn and terrain. Establish the
+mapping with documentation for that coordinate source on the pin or with
 independently anchored measurements. Before converting either historical
 reading, show that it came from that source and that the surface and clearance
-evidence identifies the same standing spot in the saved Olympus world. These
-links and the coordinate frame remain unverified for the two reported readings
-(F-1402). World X, Y and Z in centimetres fits best against the drop ship's
-saved spawn location. The ship's other saved position favours a reversed Z
-(F-1543). Leave spawn selection pending until both spots qualify (U-038).
+evidence identifies the same standing spot in the saved Olympus world. For the
+two historical readings, the owner reports using the game's copy coordinates
+function on safe ground (F-1542). On REL-3.1.1 both lie 92 to 93 cm above the
+packaged landscape, which matches a standing character's actor location in world
+centimetres (F-1554). The server package's copy button agrees (F-1546). The
+packaged server objects there are unchanged since the owner's character stood at
+both spots on 3.0.39, apart from kelp and sea grass meshes. No tested bounding
+box reaches the second reading from the ground up. Two tall firs overhang the
+first (F-1553, F-1555). On that basis the clear-ground check passes for the
+server packages. Water, distance-LOD packages, procedural mesh collision,
+runtime objects and the client's own map, assets and copy button are not
+covered. The distances assume a zero level offset for every sublevel except the
+height map. Copy these limits into the trial case. Use the second reading
+unchanged, and repeat the checks after any pin move (U-038).
 
 ### Fresh prospect
 
