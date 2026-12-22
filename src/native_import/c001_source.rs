@@ -39,6 +39,17 @@ impl SourceOwner {
 }
 
 pub(crate) fn validate_root(root: &StagedRootValues) -> SemanticResult<()> {
+    validate_root_fields(root, false)
+}
+
+// Controller staging uses the active prospect's member list to decide
+// which player records survive (F-652, historical). The list remains in
+// the preserved section and grants no account or gameplay authority.
+pub(crate) fn validate_controller_root(root: &StagedRootValues) -> SemanticResult<()> {
+    validate_root_fields(root, true)
+}
+
+fn validate_root_fields(root: &StagedRootValues, allow_members: bool) -> SemanticResult<()> {
     use SemanticImportCategory::{Missing, Unsupported, Value};
     let p = root.source_presence();
     require(
@@ -108,8 +119,8 @@ pub(crate) fn validate_root(root: &StagedRootValues) -> SemanticResult<()> {
         "root.prospect_info.lobby_name",
         Value,
     )?;
-    // Only the two descriptive strings carry over. Report the first non-neutral
-    // field in schema order using static identifiers independent of source values.
+    // Report the first non-neutral field in schema order without exposing
+    // source values.
     for (neutral, field) in [
         (
             info.claimed_account_id.is_empty(),
@@ -133,7 +144,7 @@ pub(crate) fn validate_root(root: &StagedRootValues) -> SemanticResult<()> {
             "root.prospect_info.prospect_state",
         ),
         (
-            info.associated_members.is_empty(),
+            allow_members || info.associated_members.is_empty(),
             "root.prospect_info.associated_members",
         ),
         (info.cost == 0, "root.prospect_info.cost"),
@@ -235,6 +246,22 @@ pub(crate) fn validate_source_headers(payload: &[u8]) -> SemanticResult<()> {
                         error(None, "ProspectInfo.array", SemanticImportCategory::Header)
                     })?;
                     property(shared, None, "ProspectInfo.array.header")?;
+                    if exact(&p.name, "AssociatedMembers") {
+                        use crate::experimental::struct_array::read_tagged_struct_array_with_limit;
+                        let members = read_tagged_struct_array_with_limit(
+                            p.tag.payload,
+                            PROFILE,
+                            MAX_BOUNDED_COMPONENT_BYTES,
+                        )
+                        .map_err(|_| {
+                            error(None, "ProspectInfo.members", SemanticImportCategory::Header)
+                        })?;
+                        for member in members.elements() {
+                            for field in member.fields() {
+                                property(field.record, None, "ProspectInfo.member.header")?;
+                            }
+                        }
+                    }
                 }
             }
         } else if exact(&p.name, "StateRecorderBlobs") {

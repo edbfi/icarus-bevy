@@ -300,9 +300,13 @@ fn recorder_with_transform(class: &str, body: &Body, transform: Option<Vec<u8>>)
 }
 
 fn recorder_bytes(class: &str, bytes: &[u8]) -> Vec<u8> {
+    recorder_with_class_header(class, bytes, &[0])
+}
+
+fn recorder_with_class_header(class: &str, bytes: &[u8], header: &[u8]) -> Vec<u8> {
     let count = i32::try_from(bytes.len()).unwrap().to_le_bytes();
     [
-        tag("ComponentClassName", "StrProperty", &[0], &fstring(class)),
+        tag("ComponentClassName", "StrProperty", header, &fstring(class)),
         tag(
             "BinaryData",
             "ArrayProperty",
@@ -3086,14 +3090,14 @@ fn candidate_check_conflicts_with_every_inspection_selector_and_stage_name() {
     assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
 }
 
-fn player_check_save(last_health: Vec<u8>) -> Vec<u8> {
+fn player_check_members(user_header: &[u8]) -> Vec<u8> {
     let members = [3, 5].map(|slot| {
         struct_element(&[
-            tag("UserID", "StrProperty", &[0], &fstring(LINK_PLAYER)),
+            tag("UserID", "StrProperty", user_header, &fstring(LINK_PLAYER)),
             int_tag("ChrSlot", slot),
         ])
     });
-    let info = struct_element(&[
+    struct_element(&[
         tag(
             "ProspectID",
             "StrProperty",
@@ -3101,17 +3105,32 @@ fn player_check_save(last_health: Vec<u8>) -> Vec<u8> {
             &fstring("PrivateProspect"),
         ),
         struct_array("AssociatedMembers", "AssociatedMemberInfo", &members),
-    ]);
-    let player = |slot| {
-        struct_tag(
-            "PlayerCharacterID",
-            "PlayerCharacterID",
-            &struct_element(&[
-                tag("PlayerID", "StrProperty", &[0], &fstring(LINK_PLAYER)),
-                int_tag("ChrSlot", slot),
-            ]),
-        )
-    };
+    ])
+}
+
+fn player_check_id(slot: i32) -> Vec<u8> {
+    player_check_id_with_header(slot, &[0])
+}
+
+fn player_check_id_with_header(slot: i32, player_header: &[u8]) -> Vec<u8> {
+    struct_tag(
+        "PlayerCharacterID",
+        "PlayerCharacterID",
+        &struct_element(&[
+            tag(
+                "PlayerID",
+                "StrProperty",
+                player_header,
+                &fstring(LINK_PLAYER),
+            ),
+            int_tag("ChrSlot", slot),
+        ]),
+    )
+}
+
+fn player_check_save(last_health: Vec<u8>) -> Vec<u8> {
+    let info = player_check_members(&[0]);
+    let player = player_check_id;
     let controller = |slot| {
         let mut fields = vec![player(slot), int_tag("PlayerRecorderVersion", 1)];
         match slot {

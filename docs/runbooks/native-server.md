@@ -1229,12 +1229,33 @@ unassigned (zero), or a borrowed actor recorder. Its `source_index()` and
 even when the actor cannot use a fixed placement. Keep these records private.
 This lookup grants no role, ownership or native placement.
 
-All three controller link functions require complete player readback and
+Controller link lookup and target restoration require complete player readback and
 lossless typing of every retained recorder. A malformed actor GUID on
 any retained recorder rejects the whole batch. Each nonzero assignment
 must match a positive GUID on exactly one retained recorder, which must
 be an actor recorder. A direct state recorder can dispute a match but
 cannot serve as a target. Dropped records do not participate.
+
+For authored fixtures, `prepare_controller_target_restore` stages the
+first schema-7 batch from the preserved prospect. Supply the same pins,
+catalog and roles as for the lookup below. Confirm that the saved poses
+are already in the native coordinate frame with `AuthoredCoordinatesV1`.
+Use a version-2 root with a prospect ID, map and neutral metadata apart
+from the optional lobby name and member list. The active prospect's
+member list determines which controllers survive staging (F-652,
+historical). It remains in the preserved source. The actor-only adapters
+still reject a populated list. Restoration rejects extended headers on
+retained controller wrappers, identities, versions and assignments (F-1573).
+
+Each assigned target must be a respawn-only C001 spatial actor with an
+absent slot, a declared spawn component and a class without variables.
+The batch uses the saved poses and spawns a shared target once. It fails
+if there are no assignments or any target fails validation. After a
+successful restore, use the lookup below to recover the handles.
+
+The result is an in-memory candidate. It preserves the source and leaves
+unassigned actors untouched. It does not import the rest of the world,
+publish a save or establish gameplay ownership.
 
 Use `prepare_restored_controller_links` to look up respawn-only targets
 after a [schema-7 restore](authored-worlds.md#owner-lifecycle). Supply the
