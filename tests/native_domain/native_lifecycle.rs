@@ -986,6 +986,45 @@ fn detached_find_spawn_and_replace_obey_incarnations_and_retire_incumbents() {
 }
 
 #[test]
+fn attachment_retry_checks_component_creation_and_reuse() -> anyhow::Result<()> {
+    let mut snapshot = world_with(|definition| {
+        for slot in &mut definition.slots {
+            slot.initial_component = None;
+        }
+    });
+    let mut accepted = Vec::new();
+    for (sequence, placement, guid, wrong) in [
+        (1, "b", 20, Some(ComponentDisposition::Existing)),
+        (2, "b", 21, Some(ComponentDisposition::Created)),
+        (3, "a", 30, None), // Genuine later creation on a different slot.
+        (4, "a", 30, Some(ComponentDisposition::Created)),
+    ] {
+        let mut recorder = command(&snapshot, placement, guid, ResolvePolicy::FindOnly);
+        recorder.create_if_missing = true;
+        if sequence == 4 {
+            recorder.source = RecorderSource::Detached {
+                expected_prior_binding: Some(lifecycle(&snapshot).bindings[1].owner),
+            };
+        }
+        let request = batch(&snapshot, sequence, vec![recorder]);
+        snapshot = prepare_owner_restore(&snapshot, &request)?.into_snapshot();
+        assert!(prepare_owner_restore(&snapshot, &request)?.already_completed());
+        let Some(wrong) = wrong else { continue };
+        let mut changed = snapshot.clone();
+        let lifecycle = changed.native_lifecycle.as_mut().unwrap();
+        let outcome = &mut lifecycle.completed.as_mut().unwrap().outcomes[0];
+        assert_ne!(outcome.component_disposition, wrong);
+        outcome.component_disposition = wrong;
+        changed.validate()?;
+        if prepare_owner_restore(&changed, &request).is_ok() {
+            accepted.push(sequence);
+        }
+    }
+    assert!(accepted.is_empty(), "retry accepted {accepted:?}");
+    Ok(())
+}
+
+#[test]
 fn missing_components_require_creation_for_found_and_spawned_owners() {
     let world = world();
     for policy in [ResolvePolicy::FindOnly, ResolvePolicy::FindOrRespawn] {
