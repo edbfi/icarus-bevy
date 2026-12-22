@@ -998,9 +998,11 @@ fn attachment_retry_checks_component_creation_and_reuse() -> anyhow::Result<()> 
         (2, "b", 21, Some(ComponentDisposition::Created)),
         (3, "a", 30, None), // Genuine later creation on a different slot.
         (4, "a", 30, Some(ComponentDisposition::Created)),
+        // Creation is forbidden; the slot's earlier component is not implied.
+        (5, "b", 22, Some(ComponentDisposition::Created)),
     ] {
         let mut recorder = command(&snapshot, placement, guid, ResolvePolicy::FindOnly);
-        recorder.create_if_missing = true;
+        recorder.create_if_missing = sequence != 5;
         if sequence == 4 {
             recorder.source = RecorderSource::Detached {
                 expected_prior_binding: Some(lifecycle(&snapshot).bindings[1].owner),
