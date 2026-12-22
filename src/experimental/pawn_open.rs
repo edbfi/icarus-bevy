@@ -24,8 +24,9 @@ use super::archive::ByteOrder;
 use super::control_messages::ArchiveText;
 use super::packet::{BitWriter, Payload};
 use super::rep_layout::{
-    GameplayTag, NetworkName, PawnLayoutVersion, PropertyStream, RepArray, RepCommand, RepEntry,
-    RepLayoutCodec, RepLayoutLimits, RepValue, StatPairRepState, encode_rep_properties,
+    ByteRotator, GameplayTag, MovementLevel, MovementRotation, NetworkName, PawnLayoutVersion,
+    PropertyStream, RepArray, RepCommand, RepEntry, RepLayoutCodec, RepLayoutLimits, RepMovement,
+    RepValue, StatPairRepState, encode_rep_properties, quantize_vector,
 };
 use super::rep_rpc::{
     CustomDeltaHeader, FAST_ARRAY_COUNT_CAP, FastArrayDelta, FastArrayItem, FastArrayItemLayout,
@@ -41,6 +42,8 @@ use super::session_open::{
 pub mod handle {
     /// `AActor::RemoteRole`.
     pub const REMOTE_ROLE: u32 = 5;
+    /// `AActor::ReplicatedMovement`.
+    pub const REPLICATED_MOVEMENT: u32 = 6;
     /// `AActor::Owner`.
     pub const OWNER: u32 = 13;
     /// `AActor::Role`.
@@ -222,6 +225,8 @@ pub const PAWN_CHANNEL_INDEX: u32 = 3;
 /// as captured (F-797).
 const OWNER_REMOTE_ROLE: u8 = 2;
 const ROLE: u8 = 3;
+/// `ROLE_SimulatedProxy`: what every other player's connection gets.
+const OTHER_REMOTE_ROLE: u8 = 1;
 
 /// A pawn component: its name, class network checksum (F-776) and the
 /// `UActorComponent` bools its block carries at open.
@@ -422,6 +427,43 @@ pub struct PawnOpenState {
     /// The spawn location.
     pub location: [f32; 3],
     pub content: PawnContent,
+}
+
+/// One player's pawn as another player's connection opens it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RemotePawnState {
+    /// The pawn's key, the same one its owner's open used.
+    pub key: ActorKey,
+    /// The PlayerState's GUID, already open on this connection.
+    pub player_state: u32,
+    pub location: [f32; 3],
+    /// The body's yaw in degrees.
+    pub yaw: f32,
+    pub icarus_uid: Option<i32>,
+    pub gameplay_tags: Vec<u16>,
+    pub character_state: BTreeMap<u32, RepValue>,
+}
+
+/// Whose connection a pawn open is composed for (F-1557).
+enum PawnAudience {
+    Owner { controller: u32 },
+    Other { movement: RepMovement },
+}
+
+/// `ReplicatedMovement` of a player's body at `location` facing `yaw`, at the
+/// levels the pawn's layout is built with (hundredths, byte rotation). The
+/// velocity is zero: the server knows accepted locations only, and a stale
+/// nonzero velocity would let a client run the body on after its last update.
+pub fn remote_pawn_movement(location: [f32; 3], yaw: f32) -> Result<RepMovement> {
+    Ok(RepMovement {
+        flags: 0,
+        location: quantize_vector(location, MovementLevel::Hundredths.packing())?,
+        rotation: Some(MovementRotation::Bytes(ByteRotator::from_degrees(
+            0.0, yaw, 0.0,
+        )?)),
+        linear_velocity: quantize_vector([0.0; 3], MovementLevel::Whole.packing())?,
+        angular_velocity: None,
+    })
 }
 
 /// A custom-delta fast-array field with every item new (base key 0, no
@@ -688,6 +730,55 @@ pub fn compose_pawn_open_with_guids(
     channel_index: u32,
     order: ByteOrder,
 ) -> Result<(ComposedActorOpen, ComponentActorGuids)> {
+    let audience = PawnAudience::Owner {
+        controller: state.controller,
+    };
+    compose_pawn_open_for(cache, exports, plan, state, audience, channel_index, order)
+}
+
+/// Compose a player's pawn open for another player's connection: a simulated
+/// proxy with its movement (F-1557). Some of what its owner's open carries is
+/// left out. The Owner and Controller references name an actor that is never
+/// open here. The frozen-movement flag, stats and inventories have no audience
+/// condition in the original, but nothing here needs another player's yet.
+pub fn compose_remote_pawn_open(
+    cache: &mut NetGuidCache,
+    exports: &mut ConnectionExports,
+    plan: &PawnOpenPlan,
+    state: &RemotePawnState,
+    channel_index: u32,
+    order: ByteOrder,
+) -> Result<ComposedActorOpen> {
+    let audience = PawnAudience::Other {
+        movement: remote_pawn_movement(state.location, state.yaw)?,
+    };
+    let state = PawnOpenState {
+        key: state.key,
+        controller: 0,
+        player_state: state.player_state,
+        location: state.location,
+        content: PawnContent {
+            icarus_uid: state.icarus_uid,
+            gameplay_tags: state.gameplay_tags.clone(),
+            frozen_movement: false,
+            character_state: state.character_state.clone(),
+            stats: None,
+            inventories: Vec::new(),
+        },
+    };
+    compose_pawn_open_for(cache, exports, plan, &state, audience, channel_index, order)
+        .map(|(composed, _)| composed)
+}
+
+fn compose_pawn_open_for(
+    cache: &mut NetGuidCache,
+    exports: &mut ConnectionExports,
+    plan: &PawnOpenPlan,
+    state: &PawnOpenState,
+    audience: PawnAudience,
+    channel_index: u32,
+    order: ByteOrder,
+) -> Result<(ComposedActorOpen, ComponentActorGuids)> {
     for index in [
         plan.stat_container,
         plan.actor_state,
@@ -706,10 +797,31 @@ pub fn compose_pawn_open_with_guids(
             .all(|handle| (3..=character_state_handle::LAST).contains(handle)),
         "character state handles lie in 3..=32"
     );
-    let mut values = BTreeMap::from([
-        (handle::REMOTE_ROLE, RepValue::Byte(OWNER_REMOTE_ROLE)),
-        (handle::ROLE, RepValue::Byte(ROLE)),
+    let mut references = BTreeMap::from([
+        (handle::INSTIGATOR, Reference::Itself),
+        (handle::PLAYER_STATE, Reference::Guid(state.player_state)),
+        (
+            handle::STAT_CONTAINER,
+            Reference::Component(plan.stat_container),
+        ),
+        (handle::ACTOR_STATE, Reference::Component(plan.actor_state)),
+        (
+            handle::INVENTORY_COMPONENT,
+            Reference::Component(plan.inventory_component),
+        ),
     ]);
+    let mut values = BTreeMap::from([(handle::ROLE, RepValue::Byte(ROLE))]);
+    match audience {
+        PawnAudience::Owner { controller } => {
+            values.insert(handle::REMOTE_ROLE, RepValue::Byte(OWNER_REMOTE_ROLE));
+            references.insert(handle::OWNER, Reference::Guid(controller));
+            references.insert(handle::CONTROLLER, Reference::Guid(controller));
+        }
+        PawnAudience::Other { movement } => {
+            values.insert(handle::REMOTE_ROLE, RepValue::Byte(OTHER_REMOTE_ROLE));
+            values.insert(handle::REPLICATED_MOVEMENT, RepValue::Movement(movement));
+        }
+    }
     if let Some(uid) = content.icarus_uid {
         values.insert(handle::ICARUS_UID, RepValue::Int(uid));
     }
@@ -807,27 +919,28 @@ pub fn compose_pawn_open_with_guids(
         level: plan.level.clone(),
         location: Some(state.location),
         layout: plan.layout.clone(),
-        references: BTreeMap::from([
-            (handle::OWNER, Reference::Guid(state.controller)),
-            (handle::INSTIGATOR, Reference::Itself),
-            (handle::PLAYER_STATE, Reference::Guid(state.player_state)),
-            (handle::CONTROLLER, Reference::Guid(state.controller)),
-            (
-                handle::STAT_CONTAINER,
-                Reference::Component(plan.stat_container),
-            ),
-            (handle::ACTOR_STATE, Reference::Component(plan.actor_state)),
-            (
-                handle::INVENTORY_COMPONENT,
-                Reference::Component(plan.inventory_component),
-            ),
-        ]),
+        references,
         values,
         components,
         subobjects,
         engine_net_version: plan.engine_net_version,
     };
     compose_component_actor_open(cache, exports, &open, channel_index, order)
+}
+
+/// Frame a pawn property update carrying only `ReplicatedMovement` (handle 6)
+/// for another player's connection.
+pub fn compose_remote_pawn_movement_update(
+    plan: &PawnOpenPlan,
+    movement: RepMovement,
+    order: ByteOrder,
+) -> Result<Payload> {
+    compose_pawn_value_update(
+        plan,
+        handle::REPLICATED_MOVEMENT,
+        RepValue::Movement(movement),
+        order,
+    )
 }
 
 /// Frame a pawn property update carrying only `bServerFrozenMovement`
@@ -841,6 +954,22 @@ pub fn compose_pawn_frozen_movement_update(
     frozen: bool,
     order: ByteOrder,
 ) -> Result<Payload> {
+    compose_pawn_value_update(
+        plan,
+        plan.layout_version
+            .wire_handle(handle::SERVER_FROZEN_MOVEMENT)?,
+        RepValue::Bool(frozen),
+        order,
+    )
+}
+
+/// An actor bunch body without spawn holding one actor block with one value.
+fn compose_pawn_value_update(
+    plan: &PawnOpenPlan,
+    handle: u32,
+    value: RepValue,
+    order: ByteOrder,
+) -> Result<Payload> {
     use super::actor_channel::{
         ActorBunchBody, BlockTarget, ContentBlock, encode_actor_bunch_body,
     };
@@ -852,11 +981,9 @@ pub fn compose_pawn_frozen_movement_update(
     };
     let stream = PropertyStream {
         entries: vec![RepEntry {
-            handle: plan
-                .layout_version
-                .wire_handle(handle::SERVER_FROZEN_MOVEMENT)?,
+            handle,
             checksum: None,
-            value: RepValue::Bool(frozen),
+            value,
         }],
         terminator_checksum: None,
     };

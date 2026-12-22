@@ -3064,6 +3064,10 @@ fn prepare_session_inputs(
             );
             lab.enable_authoritative_movement()?;
         }
+        if network.remote_player_pawns {
+            lab.enable_remote_player_pawns()
+                .context("network.remote_player_pawns")?;
+        }
         // Operator spawn points (F-1139); none keeps SPAWN_LOCATION.
         lab.enable_spawn_points(&network.spawn)?;
         // Level visibility actors are gated and never enabled here:
