@@ -15,6 +15,8 @@
 //! service's client, and an accepted ticket is set at the asynchronous
 //! validation boundary, as `pending_auth_peer` does, since an authored
 //! ticket cannot pass signature validation. Loopback UDP only.
+//! The shared-object test also installs the session replication plugins
+//! explicitly. The command-line player configuration does not do that.
 //!
 //! [`StockClient`] speaks real datagrams through the repository's own codecs
 //! and readers. Its order is an assumption about a stock client, not a
@@ -352,6 +354,8 @@ struct Stopped {
 #[derive(Clone, Copy)]
 enum SnapshotMode {
     Durable,
+    /// Also project an authored foundation entity in this test app only.
+    SharedObject,
     InMemory,
 }
 
@@ -466,7 +470,8 @@ impl Server {
             .prepare_runtime(config.autosave_seconds)
             .unwrap();
         let initial_vitals = players.as_ref().map(|players| players.initial_vitals);
-        let existing_state = matches!(snapshot_mode, SnapshotMode::Durable)
+        let durable = !matches!(snapshot_mode, SnapshotMode::InMemory);
+        let existing_state = durable
             && match std::fs::read_dir(&config.data_dir) {
                 Ok(entries) => entries.map(|entry| entry.unwrap().file_name()).any(|name| {
                     name == "manifest.json" || name.to_string_lossy().starts_with("snapshot-")
@@ -508,7 +513,7 @@ impl Server {
             prepared.as_mut().unwrap().prepare_app(&mut app).unwrap();
             app
         });
-        let store = matches!(snapshot_mode, SnapshotMode::Durable).then(|| {
+        let store = durable.then(|| {
             if config.data_dir.join("server.lock").exists() {
                 SnapshotStore::open_existing(&config.data_dir)
             } else {
@@ -572,6 +577,24 @@ impl Server {
         else {
             unreachable!("IPv4 loopback")
         };
+        if matches!(snapshot_mode, SnapshotMode::SharedObject) {
+            use crate::{
+                replication::ReplicationPlugin,
+                session_replication::{SessionReplication, SessionReplicationPlugin},
+            };
+            // The player store supports foundation positions. This scripted
+            // projection uses no native catalog or authored_replication config.
+            let lab = app.world().resource::<PeerLab>();
+            let plan = lab.player_controller_open.as_ref().unwrap();
+            let session = SessionReplication::new(
+                plan.profile.level.clone(),
+                plan.engine_net_version,
+                lab.reserved_session_channels().into_iter().max().unwrap() + 1,
+                plan.spawn_location,
+            )?;
+            app.add_plugins((ReplicationPlugin::default(), SessionReplicationPlugin))
+                .insert_resource(session);
+        }
         app.finish();
         app.cleanup();
         let start_tick = snapshot.tick;
@@ -832,7 +855,7 @@ struct Observed {
     pawn_update_packets: Vec<u16>,
     responses: Vec<MoveResponse>,
     completions: Vec<u32>,
-    /// Whole bunches of other players' actors, in delivery order.
+    /// Whole bunches of other players' actors and the optional shared object.
     others: Vec<ActorBunch>,
     /// Another player's character state as its updates changed it since their
     /// pawn's open, by handle.
@@ -3090,6 +3113,31 @@ fn current_release_checkpoint_restores_after_restart_and_rejoin() {
     assert_eq!(players.projection(key), Some(replaced));
 }
 
+fn expected_bag(water: i32) -> (Vec<BTreeMap<u32, RepValue>>, i32) {
+    let mut slots = bag_literal(water);
+    if water == 0 {
+        slots[0] = slot_properties(&InventorySlot::empty(1, 0));
+    }
+    (slots, water * WATER_ITEM_WEIGHT + RATION_ITEM_WEIGHT)
+}
+
+fn consume_water(server: &mut Server, key: PlayerKey, epoch: u64, player_id: u64, amount: u32) {
+    let held = revisions(&server.app, player_id);
+    let consume = PlayerInventoryRequestV1 {
+        player_id,
+        expected_player_revision: held.expected_player_revision,
+        expected_bag_revision: held.expected_bag_revision,
+        action: PlayerInventoryActionV1::Consume {
+            source: endpoint(&server.app, player_id, "bag", 0),
+            amount,
+        },
+    };
+    assert_eq!(
+        apply_player_inventory_action(server.app.world_mut(), key, epoch, &consume).unwrap(),
+        InventoryActionOutcomeV1::Applied
+    );
+}
+
 /// Two accounts share a character slot. A server-side transfer changes
 /// both bags while the players see each other. Each should see its own
 /// contents again before its record on a reverse-order rejoin.
@@ -3108,13 +3156,6 @@ fn current_release_restores_both_sides_of_a_live_bag_transfer() {
     let data_dir = config.data_dir.clone();
     let accounts = [ACCOUNT, ACCOUNT + 1];
     let keys = accounts.map(|account| PlayerKey::new(account, SLOT).unwrap());
-    let bag = |water| {
-        let mut slots = bag_literal(water);
-        if water == 0 {
-            slots[0] = slot_properties(&InventorySlot::empty(1, 0));
-        }
-        (slots, water * WATER_ITEM_WEIGHT + RATION_ITEM_WEIGHT)
-    };
     let projection = |server: &Server, player: &StockClient, updates: &[Payload]| {
         let peer = &server.lab().peers[&player.address];
         projected_bag(server.lab(), peer.connection_id.unwrap(), updates)
@@ -3122,7 +3163,7 @@ fn current_release_restores_both_sides_of_a_live_bag_transfer() {
 
     let mut previous = None;
     let mut initial_ids = None;
-    let mut expected = [bag(3), bag(3)];
+    let mut expected = [expected_bag(3), expected_bag(3)];
     for order in [[0, 1], [1, 0]] {
         let returning = previous.is_some();
         let mut server = Server::start_config(config.clone(), None, SnapshotMode::Durable);
@@ -3152,20 +3193,12 @@ fn current_release_restores_both_sides_of_a_live_bag_transfer() {
 
         // Empty the recipient's water slot. First send one unit, then on
         // rejoin consume it and send the remaining stack into the same slot.
-        let recipient = revisions(&server.app, ids[1]);
-        let consume = PlayerInventoryRequestV1 {
-            player_id: ids[1],
-            expected_player_revision: recipient.expected_player_revision,
-            expected_bag_revision: recipient.expected_bag_revision,
-            action: PlayerInventoryActionV1::Consume {
-                source: endpoint(&server.app, ids[1], "bag", 0),
-                amount: if returning { 1 } else { 3 },
-            },
-        };
-        assert_eq!(
-            apply_player_inventory_action(server.app.world_mut(), keys[1], epochs[1], &consume)
-                .unwrap(),
-            InventoryActionOutcomeV1::Applied
+        consume_water(
+            &mut server,
+            keys[1],
+            epochs[1],
+            ids[1],
+            if returning { 1 } else { 3 },
         );
         let transfer = PlayerInventoryTransferRequestV1 {
             source: endpoint(&server.app, ids[0], "bag", 0),
@@ -3198,9 +3231,9 @@ fn current_release_restores_both_sides_of_a_live_bag_transfer() {
         );
 
         expected = if returning {
-            [bag(0), bag(2)]
+            [expected_bag(0), expected_bag(2)]
         } else {
-            [bag(2), bag(1)]
+            [expected_bag(2), expected_bag(1)]
         };
         let deadline = Instant::now() + Duration::from_secs(10);
         while !players.iter().enumerate().all(|(i, player)| {
@@ -3216,6 +3249,308 @@ fn current_release_restores_both_sides_of_a_live_bag_transfer() {
         let saved = store.load_current().unwrap().snapshot;
         previous = Some(inventory);
         assert_eq!(saved.player_inventory, previous);
+    }
+}
+
+const SHARED_ARCHETYPE: &str = "Default__WorkshopCart_C";
+
+/// Identify the cart from this client's received exports. Its update must
+/// arrive on the channel opened for that cart, independently on each peer.
+fn sees_shared_object(player: &StockClient, location: [f32; 3], opening: bool) -> bool {
+    use crate::experimental::{
+        rep_layout::{MovementLevel, RotationLevel, actor_rep_layout},
+        session_open::resting_movement,
+    };
+    let codec = &player.codec;
+    let others = &player.seen.others;
+    let Some(open) = others.iter().find(|bunch| {
+        if !bunch.open {
+            return false;
+        }
+        let spawn = read_spawn(&mut bunch.payload.reader(), &codec.actor).unwrap();
+        spawn.dynamic.is_some_and(|spawn| {
+            player
+                .tracker
+                .package_map()
+                .resolve_path(spawn.archetype.guid)
+                == Some(SHARED_ARCHETYPE)
+        })
+    }) else {
+        return false;
+    };
+    let bunch = if opening {
+        open
+    } else {
+        let Some(update) = others
+            .iter()
+            .rev()
+            .find(|bunch| bunch.channel_index == open.channel_index && !bunch.reliable)
+        else {
+            return false;
+        };
+        assert!(!update.open && !update.close);
+        update
+    };
+    let body = read_actor_bunch_body(&mut bunch.payload.reader(), opening, &codec.actor).unwrap();
+    if opening {
+        let spawn = body.spawn.unwrap().dynamic.unwrap();
+        assert_eq!(
+            spawn.location,
+            Some(quantize_spawn_vector(location).unwrap())
+        );
+    }
+    let [block] = body.blocks.as_slice() else {
+        panic!("one cart actor block");
+    };
+    assert_eq!(block.target, BlockTarget::Actor);
+    let layout = actor_rep_layout(
+        MovementLevel::Whole,
+        MovementLevel::Whole,
+        RotationLevel::Bytes,
+    );
+    let values = parse_rep_properties(&block.payload, &layout, codec).unwrap();
+    let movement = values
+        .entries
+        .iter()
+        .find(|entry| entry.handle == 6)
+        .unwrap();
+    assert_eq!(
+        movement.value,
+        RepValue::Movement(resting_movement(location).unwrap())
+    );
+    true
+}
+
+/// The two players take turns moving one cart. Only walking is client input.
+/// The server issues the interaction after the acting player's move is accepted.
+#[test]
+fn current_release_restores_a_shared_object_after_reverse_rejoin() {
+    use crate::{
+        experimental::session_open::PathSegment,
+        native_player_runtime::{MovableObject, SharedObjectMove, move_shared_object},
+        replication::NetActor,
+        session_replication::NetArchetype,
+        simulation::{DomainId, EntityRecord, Position, SNAPSHOT_SCHEMA_PLAYER_TRANSFERS},
+    };
+
+    let release = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
+    let inputs = Inputs::with_release(true, None, &release, &[]);
+    let mut config = Server::resolve_config(&inputs.config);
+    config.network.remote_player_pawns = true;
+    config.network.player_inventory_transfers = true;
+    config.network.authoritative_movement = true;
+    // The first player will walk after rejoining without a correction.
+    // Its live movement must not authorize interactions in that state.
+    config.network.checkpoint_location_correction = false;
+    let accounts = [ACCOUNT, ACCOUNT + 1];
+    let keys = accounts.map(|account| PlayerKey::new(account, SLOT).unwrap());
+    let object = DomainId(42);
+    let [x, y, z] = SPAWN;
+    let places = [
+        Position([x + 60., y, z]),
+        Position([x + 180., y, z]),
+        Position([x, y + WALK_STEP_CM + 200., z]),
+    ];
+    let mut prior = None;
+    let mut water = [3, 3];
+    for order in [[0, 1], [1, 0]] {
+        let actor = order[0];
+        let expected = places[actor];
+        let destination = places[actor + 1];
+        let mut server = Server::start_config(config.clone(), None, SnapshotMode::SharedObject);
+        assert_eq!(server.reopened, prior.is_some());
+        if let Some((players, bags)) = prior.take() {
+            assert_eq!(server.registry().snapshot(), players);
+            assert_eq!(server.registry().inventory_snapshot(), Some(bags));
+        } else {
+            server.app.world_mut().spawn((object, expected));
+        }
+
+        let mut players = join_both(&mut server, &inputs, accounts, order);
+        let ids = keys.map(|key| server.stored(key).unwrap().player_id);
+        assert_ne!(ids[0], ids[1]);
+        for (i, player) in players.iter().enumerate() {
+            let peer = &server.lab().peers[&player.address];
+            assert_eq!(peer.checkpoint_projection.unwrap().player_id, ids[i]);
+            let updates = player.seen.pawn_updates_before_record();
+            assert_eq!(
+                projected_bag(server.lab(), peer.connection_id.unwrap(), updates),
+                expected_bag(water[i])
+            );
+        }
+        let epochs = players.each_ref().map(|player| {
+            server.lab().peers[&player.address]
+                .checkpoint_epoch
+                .unwrap()
+        });
+        // Only the stable ID and position survive. Bind the transient
+        // components to the restored entity without assigning its position.
+        let world = server.app.world_mut();
+        let (entity, id) = world
+            .query::<(bevy::prelude::Entity, &DomainId)>()
+            .single(world)
+            .unwrap();
+        assert_eq!(*id, object);
+        world.entity_mut(entity).insert((
+            NetActor {
+                id: object,
+                params: Default::default(),
+            },
+            NetArchetype {
+                archetype: vec![
+                    PathSegment::new(SHARED_ARCHETYPE, 42, false),
+                    PathSegment::new("/Authored/WorkshopCart", 0, false),
+                ],
+                replicate_movement: true,
+            },
+        ));
+        let mut walk = SPAWN;
+        walk[actor] += WALK_STEP_CM;
+        let timestamp = 10.0;
+        players[actor].exchange(
+            &mut server,
+            &[authored_move(timestamp, walk, Some(MOVEMENT_MODE_WALKING))],
+        );
+        if server.reopened {
+            players[0].exchange(
+                &mut server,
+                &[authored_move(timestamp, SPAWN, Some(MOVEMENT_MODE_WALKING))],
+            );
+        }
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while players[actor].seen.acks().last() != Some(&timestamp)
+            || (server.reopened && players[0].seen.acks().last() != Some(&timestamp))
+            || !players
+                .iter()
+                .all(|player| sees_shared_object(player, expected.0, true))
+        {
+            assert!(
+                Instant::now() < deadline,
+                "waiting for the walk ACK and both cart opens"
+            );
+            for player in &mut players {
+                player.exchange(&mut server, &[]);
+            }
+        }
+        if server.reopened {
+            let moves = &server.lab().peers[&players[0].address].pawn_moves;
+            assert_eq!(moves.location.unwrap().0, SPAWN.map(f64::from));
+            assert!(!moves.saves_location);
+        }
+        let epoch = epochs[actor];
+        let request = SharedObjectMove {
+            player_id: ids[actor],
+            object,
+            expected,
+            destination,
+        };
+        let world = server.app.world_mut();
+        let before = capture(world).unwrap();
+        let key = keys[actor];
+        // A replicated position alone grants no permission to move it.
+        assert!(move_shared_object(world, key, epoch, &request).is_err());
+        assert_eq!(capture(world).unwrap(), before);
+        world.entity_mut(entity).insert(MovableObject);
+        assert!(move_shared_object(world, keys[1 - actor], epoch, &request).is_err());
+        assert_eq!(capture(world).unwrap(), before);
+        let wrong_player = SharedObjectMove {
+            player_id: ids[1 - actor],
+            ..request
+        };
+        assert!(move_shared_object(world, key, epoch, &wrong_player).is_err());
+        assert_eq!(capture(world).unwrap(), before);
+        // The other player has either never moved or walked after an
+        // unapplied restore. The cart and destination are both within
+        // reach of spawn, but neither session has a saveable location.
+        let other = 1 - actor;
+        let unlocated = SharedObjectMove {
+            destination: Position(SPAWN),
+            ..wrong_player
+        };
+        assert!(move_shared_object(world, keys[other], epochs[other], &unlocated).is_err());
+        assert_eq!(capture(world).unwrap(), before);
+        if !server.reopened {
+            for invalid in [
+                Position([x + 500., y, z]),
+                Position([x + 0.5, y, z]),
+                Position([x, y, f32::NAN]),
+                expected,
+            ] {
+                let refused = SharedObjectMove {
+                    destination: invalid,
+                    ..request
+                };
+                assert!(move_shared_object(world, key, epoch, &refused).is_err());
+                assert_eq!(capture(world).unwrap(), before);
+            }
+            let incomplete = world.spawn(DomainId(43)).id();
+            assert!(move_shared_object(world, key, epoch, &request).is_err());
+            assert_eq!(world.get::<Position>(entity), Some(&expected));
+            world.despawn(incomplete);
+            assert_eq!(capture(world).unwrap(), before);
+        }
+        move_shared_object(world, key, epoch, &request).unwrap();
+        let moved = capture(world).unwrap();
+        let stale = SharedObjectMove {
+            destination: Position(SPAWN),
+            ..request
+        };
+        assert!(move_shared_object(world, key, epoch, &stale).is_err());
+        assert_eq!(capture(world).unwrap(), moved);
+
+        // Distinguish the owners' bags in the same generation as the cart.
+        let amount = [1, 2][actor];
+        consume_water(&mut server, key, epoch, ids[actor], amount);
+        water[actor] -= amount as i32;
+        let bags = server.registry().inventory_snapshot().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !players.iter().enumerate().all(|(i, player)| {
+            let connection = server.lab().peers[&player.address].connection_id.unwrap();
+            sees_shared_object(player, destination.0, false)
+                && projected_bag(server.lab(), connection, &player.seen.pawn_updates)
+                    == expected_bag(water[i])
+        }) {
+            assert!(
+                Instant::now() < deadline,
+                "waiting for the cart and both bags"
+            );
+            for player in &mut players {
+                player.exchange(&mut server, &[]);
+            }
+        }
+        let stopped = server.shutdown();
+        assert_eq!(stopped.save_failures, 0);
+        assert_eq!(stopped.players.len(), 2);
+        assert_eq!(
+            stopped
+                .players
+                .projection(key)
+                .unwrap()
+                .checkpoint
+                .location_cm,
+            walk.map(f64::from)
+        );
+        let store = SnapshotStore::open_existing(&config.data_dir).unwrap();
+        let saved = store.load_current().unwrap().snapshot;
+        assert_eq!(saved.schema_version, SNAPSHOT_SCHEMA_PLAYER_TRANSFERS);
+        assert_eq!(
+            saved.entities,
+            [EntityRecord {
+                id: object,
+                position: destination
+            }]
+        );
+        let mut stored = saved.native_players.unwrap();
+        stored
+            .open(
+                stopped.players.context(),
+                stopped.players.written_under().unwrap(),
+            )
+            .unwrap();
+        assert_eq!(stored, stopped.players);
+        let inventory = saved.player_inventory.unwrap();
+        assert_eq!(inventory, bags);
+        prior = Some((stored, inventory));
     }
 }
 

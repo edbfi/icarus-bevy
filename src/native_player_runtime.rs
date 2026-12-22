@@ -7,9 +7,11 @@ use bevy::prelude::{Res, Resource, World};
 use std::collections::BTreeMap;
 
 mod leave;
+mod shared_object;
 pub use leave::{
     CheckpointWriter, DurableLeaveReceipt, LeaveFailure, LeavePhase, LeaveStatus, PlayerLeaveCounts,
 };
+pub use shared_object::{MovableObject, SharedObjectMove, move_shared_object};
 
 #[derive(Clone)]
 struct Attachment {
