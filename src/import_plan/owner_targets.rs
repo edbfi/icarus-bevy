@@ -1,4 +1,5 @@
-//! Verify fixed placements and restored controller targets against saved identities.
+//! Verify fixed placements and restored controller targets against saved
+//! identities, and prepare opt-in inert C001 owners in memory.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -536,8 +537,9 @@ pub fn prepare_restored_controller_links(
     );
     let classes = target_roles(native, roles)?;
     let claims = owner_claims(&candidate, bindings)?;
-    // Detached matching searches absent slots too. An explicit placement
-    // cannot disambiguate a repeated name (F-663).
+    // Detached restore searches absent slots too, so an explicit placement
+    // cannot disambiguate a repeated name. Names fold ASCII case (F-663,
+    // historical).
     let mut names = BTreeMap::new();
     for (rank, slot) in lifecycle.definition.slots.iter().enumerate() {
         names
@@ -642,11 +644,11 @@ fn controller_links<'a, T>(
                 saved.dropship_spawn_uid,
                 ControllerTargetRole::DropshipSpawn,
             )
-            .with_context(|| format!("controller {index} dropship_spawn"))?,
+            .with_context(|| format!("controller recorder {index} dropship_spawn"))?,
             dropship: resolve(saved.dropship_uid, ControllerTargetRole::Dropship)
-                .with_context(|| format!("controller {index} dropship"))?,
+                .with_context(|| format!("controller recorder {index} dropship"))?,
             gravestone: resolve(saved.gravestone_uid, ControllerTargetRole::Gravestone)
-                .with_context(|| format!("controller {index} gravestone"))?,
+                .with_context(|| format!("controller recorder {index} gravestone"))?,
         });
     }
     Ok(links)

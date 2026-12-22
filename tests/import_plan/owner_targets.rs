@@ -322,7 +322,7 @@ fn restored_controller_links_require_the_current_completion_after_reopen() -> an
     let ship = identity(SECOND_PATH, SECOND_NAME, 902, 1);
     let source = controller_candidate(1, 902, recorder_fields(ACTOR, &ship));
     let digest = source.preserved().payload_sha256();
-    let (initial, mut batch) = controller_restore(&native, &source, SECOND_NAME)?;
+    let (initial, mut batch) = controller_restore(&native, &source, SECOND_NAME, "Unused")?;
     let pin = batch.lifecycle_id.as_str();
     let lookup = |snapshot: &WorldSnapshot, catalog: &ContentCatalog| {
         prepare_restored_controller_links(snapshot, catalog, &roles, digest, pin)
@@ -330,7 +330,7 @@ fn restored_controller_links_require_the_current_completion_after_reopen() -> an
     assert!(lookup(&initial, &catalog).is_err());
     // The completed restore cannot override a different saved policy.
     let fixed = controller_candidate(0, 902, recorder_fields(ACTOR, &ship));
-    let (fixed_base, _) = controller_restore(&native, &fixed, SECOND_NAME)?;
+    let (fixed_base, _) = controller_restore(&native, &fixed, SECOND_NAME, "Unused")?;
     let fixed_world = prepare_owner_restore(&fixed_base, &batch)?;
     assert!(
         prepare_restored_controller_links(
@@ -354,7 +354,7 @@ fn restored_controller_links_require_the_current_completion_after_reopen() -> an
     unrelated.recorders[1].guid += 1;
     let mismatched = prepare_owner_restore(&initial, &unrelated)?;
     let error = lookup(mismatched.snapshot(), &catalog).err().unwrap();
-    assert_eq!(error.to_string(), "controller 3 dropship");
+    assert_eq!(error.to_string(), "controller recorder 3 dropship");
     assert_eq!(
         error.root_cause().to_string(),
         "controller target restore mismatch"
@@ -402,23 +402,26 @@ fn restored_controller_links_require_the_current_completion_after_reopen() -> an
     let renamed = ContentCatalog::parse(&mapping.replace(SECOND_NAME, "OtherOwner"))?
         .with_native_world_catalog(native.clone())?;
     assert!(lookup(&reopened, &renamed).is_err());
-    // The restore is valid under its own lifecycle pin. Only the slot name
-    // disagrees with the saved actor and its catalog binding.
-    let (other_base, other_batch) = controller_restore(&native, &source, "OtherOwner")?;
-    let other = prepare_owner_restore(&other_base, &other_batch)?;
-    let error = prepare_restored_controller_links(
-        other.snapshot(),
-        &catalog,
-        &roles,
-        digest,
-        &other_batch.lifecycle_id,
-    )
-    .err()
-    .unwrap();
-    assert_eq!(
-        error.root_cause().to_string(),
-        "missing or ambiguous controller target owner name"
-    );
+    // The restore is valid under its own lifecycle pin. The saved name is
+    // missing from every slot, or belongs to a slot other than the bound one.
+    let elsewhere = SECOND_NAME.to_ascii_uppercase();
+    for spare in ["Unused", elsewhere.as_str()] {
+        let (base, batch) = controller_restore(&native, &source, "OtherOwner", spare)?;
+        let other = prepare_owner_restore(&base, &batch)?;
+        let error = prepare_restored_controller_links(
+            other.snapshot(),
+            &catalog,
+            &roles,
+            digest,
+            &batch.lifecycle_id,
+        )
+        .err()
+        .unwrap();
+        assert_eq!(
+            error.root_cause().to_string(),
+            "missing or ambiguous controller target owner name"
+        );
+    }
 
     // A bound update keeps its incarnation even with the respawn-only policy.
     batch.sequence += 1;
@@ -460,6 +463,7 @@ fn controller_restore(
     native: &CompiledNativeCatalog,
     source: &DecodedImportCandidate,
     ship_name: &str,
+    spare_name: &str,
 ) -> anyhow::Result<(WorldSnapshot, RestoreBatch)> {
     let map = "NativeWorkshop";
     let mut base = prepare_authored_world(Arc::new(native.clone()), map)?.initial_snapshot();
@@ -470,7 +474,7 @@ fn controller_restore(
     let actors = [("zulu", FIRST_NAME, 701), ("alpha", ship_name, 902)];
     let slots = actors
         .into_iter()
-        .chain([("unobserved", "Unused", 0)])
+        .chain([("unobserved", spare_name, 0)])
         .map(|(placement, name, _)| SlotDeclaration {
             placement: placement.into(),
             owner_name: name.encode_utf16().collect(),
