@@ -559,6 +559,7 @@ pub fn prepare_controller_target_restore(
     let candidate = controller_source(snapshot, expected_payload_sha256)?;
     validate_controller_root(candidate.root_values())?;
     validate_source_headers(candidate.payload())?;
+    validate_controller_headers(&candidate)?;
     let mut commands = BTreeMap::new();
     map_respawn_targets(&candidate, lifecycle, catalog, roles, |target| {
         if let RespawnTarget::Actor {
@@ -602,6 +603,51 @@ pub fn prepare_controller_target_restore(
         recorders: commands.into_values().collect(),
     };
     prepare_owner_restore(snapshot, &batch)
+}
+
+// Only restoration interprets these fields as instructions to spawn actors.
+// Keep the read-only lookup compatible with losslessly preserved extensions.
+fn validate_controller_headers(candidate: &DecodedImportCandidate) -> Result<()> {
+    for controller in candidate.recorders().iter().filter(|record| {
+        record.decision().retained && is_name(record.class_units(), super::CONTROLLER_RECORDER)
+    }) {
+        let index = controller.source_index();
+        crate::native_import::c001_source::validate_wrapper(
+            candidate
+                .recorder_bytes(index)
+                .context("missing controller wrapper")?,
+            index,
+        )?;
+        let (component, _) = controller
+            .typing()
+            .lossless()
+            .with_context(|| format!("controller recorder {index} requires lossless typing"))?;
+        for field in &component.tree.properties {
+            let category = if super::ControllerAssignment::from_name(&field.name).is_some() {
+                "assignment"
+            } else if is_name(&field.name, "PlayerRecorderVersion") {
+                "version"
+            } else if is_name(&field.name, "PlayerCharacterID") {
+                let Value::TaggedStruct { tree, .. } = &field.value else {
+                    anyhow::bail!("controller recorder {index} identity structure");
+                };
+                for (ordinal, inner) in tree.properties.iter().enumerate() {
+                    ensure!(
+                        header_valid(&inner.header, inner.kind),
+                        "controller recorder {index} identity field {ordinal} header"
+                    );
+                }
+                "identity"
+            } else {
+                continue;
+            };
+            ensure!(
+                header_valid(&field.header, field.kind),
+                "controller recorder {index} {category} header"
+            );
+        }
+    }
+    Ok(())
 }
 
 fn target_command(
@@ -679,7 +725,7 @@ fn controller_lifecycle<'a>(
 ) -> Result<&'a LifecycleSnapshot> {
     ensure!(
         snapshot.schema_version == SNAPSHOT_SCHEMA_LIFECYCLE,
-        "restored controller links require schema 7"
+        "controller targets require schema 7"
     );
     snapshot.validate()?;
     let lifecycle = snapshot

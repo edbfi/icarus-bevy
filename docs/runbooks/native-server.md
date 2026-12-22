@@ -1240,9 +1240,13 @@ For authored fixtures, `prepare_controller_target_restore` stages the
 first schema-7 batch from the preserved prospect. Supply the same pins,
 catalog and roles as for the lookup below. Confirm that the saved poses
 are already in the native coordinate frame with `AuthoredCoordinatesV1`.
-The active prospect's member list determines which controllers survive
-staging (F-652, historical). It remains in the preserved source. The
-actor-only adapters still reject a populated list.
+Use a version-2 root with a prospect ID, map and neutral metadata apart
+from the optional lobby name and member list. The active prospect's
+member list determines which controllers survive staging (F-652,
+historical). It remains in the preserved source. The actor-only adapters
+still reject a populated list. Restoration rejects extended headers on
+retained controller wrappers, identities, versions and assignments.
+
 Each assigned target must be a respawn-only C001 spatial actor with an
 absent slot, a declared spawn component and a class without variables.
 The batch uses the saved poses and spawns a shared target once. It fails

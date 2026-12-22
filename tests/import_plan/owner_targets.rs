@@ -476,7 +476,19 @@ fn controller_targets_restore_once_from_their_saved_poses() -> anyhow::Result<()
         .with_native_world_catalog(native.clone())?;
     let roles = [("NativeMarker", DropshipSpawn), ("NativeSign", Dropship)];
     let coordinates = AuthoredCoordinatesV1::RightHandedZUpMetersQuatXyzwWorldSpace;
-    for (ship_rotation, extended) in [(0.0, false), (-1.0, true), (-1.0, false)] {
+    let plain = &[0][..];
+    let extended = &[1; 17][..];
+    for (ship_rotation, member_header, ship_header, rejection) in [
+        (0.0, plain, plain, None),
+        (-1.0, extended, plain, Some("ProspectInfo.member.header")),
+        (
+            -1.0,
+            plain,
+            extended,
+            Some("controller recorder 3 assignment header"),
+        ),
+        (-1.0, plain, plain, None),
+    ] {
         let spawn = identity(FIRST_PATH, FIRST_NAME, 701, 1);
         let ship = identity(SECOND_PATH, SECOND_NAME, 902, 1);
         let bytes = envelope_with_prospect_info(
@@ -491,12 +503,17 @@ fn controller_targets_restore_once_from_their_saved_poses() -> anyhow::Result<()
                 controller(vec![
                     player_check_id(5),
                     int_tag("AssignedDropshipSpawnUID", 701),
-                    int_tag("AssignedDropshipUID", 902),
+                    tag(
+                        "AssignedDropshipUID",
+                        "IntProperty",
+                        ship_header,
+                        &902i32.to_le_bytes(),
+                    ),
                     int_tag("AssignedGravestoneUID", 0),
                 ]),
                 inert_owner(ship, -3.5, ship_rotation),
             ],
-            &player_check_members(if extended { &[1; 17] } else { &[0] }),
+            &player_check_members(member_header),
             None,
             Some(MAP),
         );
@@ -506,16 +523,9 @@ fn controller_targets_restore_once_from_their_saved_poses() -> anyhow::Result<()
         let pin = batch.lifecycle_id.as_str();
         let result =
             prepare_controller_target_restore(&initial, &catalog, &roles, digest, pin, coordinates);
-        if extended {
-            let error = result
-                .err()
-                .expect("accepted a member field with a property GUID");
-            assert!(
-                error
-                    .root_cause()
-                    .to_string()
-                    .contains("ProspectInfo.member.header")
-            );
+        if let Some(reason) = rejection {
+            let error = result.err().expect("accepted a property GUID");
+            assert!(format!("{error:#}").contains(reason), "{error:#}");
             continue;
         }
         if ship_rotation == 0.0 {
