@@ -2,7 +2,8 @@ use std::{process::Output, sync::Arc};
 
 use icarus_bevy::import_plan::{
     ControllerTarget, ControllerTargetRole, SavedControllerTarget, prepare_controller_links,
-    prepare_restored_controller_links, prepare_saved_controller_links,
+    prepare_controller_target_restore, prepare_restored_controller_links,
+    prepare_saved_controller_links,
 };
 use icarus_bevy::native_lifecycle::{
     CompiledNativeLifecycle, LifecycleDefinition, OwnerHandle, Presence, RecorderKind,
@@ -456,6 +457,157 @@ fn restored_controller_links_require_the_current_completion_after_reopen() -> an
         error.root_cause().to_string(),
         "controller target absent from latest restore"
     );
+    Ok(())
+}
+
+#[test]
+fn controller_targets_restore_once_from_their_saved_poses() -> anyhow::Result<()> {
+    use ControllerTargetRole::{Dropship, DropshipSpawn};
+    use icarus_bevy::import_plan::RestoredControllerTarget::{Omitted, Owner, Unassigned};
+    use icarus_bevy::native_import::AuthoredCoordinatesV1;
+
+    let native = CompiledNativeCatalog::parse(NATIVE)?;
+    let catalog = ContentCatalog::parse(&content(native.identity()))?
+        .with_native_world_catalog(native.clone())?;
+    let roles = [("NativeMarker", DropshipSpawn), ("NativeSign", Dropship)];
+    let coordinates = AuthoredCoordinatesV1::RightHandedZUpMetersQuatXyzwWorldSpace;
+    for ship_rotation in [0.0, -1.0] {
+        let spawn = identity(FIRST_PATH, FIRST_NAME, 701, 1);
+        let ship = identity(SECOND_PATH, SECOND_NAME, 902, 1);
+        let bytes = envelope_with_prospect_info(
+            2,
+            &[
+                controller(vec![
+                    player_check_id(3),
+                    int_tag("AssignedDropshipSpawnUID", 701),
+                ]),
+                recorder_fields(NO_RECORDER, &first()),
+                inert_owner(spawn, 6.25, 1.0),
+                controller(vec![
+                    player_check_id(5),
+                    int_tag("AssignedDropshipSpawnUID", 701),
+                    int_tag("AssignedDropshipUID", 902),
+                    int_tag("AssignedGravestoneUID", 0),
+                ]),
+                inert_owner(ship, -3.5, ship_rotation),
+            ],
+            &player_check_members(),
+            None,
+            Some(MAP),
+        );
+        let source = DecodedImportCandidate::decode(bytes.as_slice())?;
+        let digest = source.preserved().payload_sha256();
+        let (initial, batch) = controller_restore(&native, &source, SECOND_NAME, "Unused")?;
+        let pin = batch.lifecycle_id.as_str();
+        let result =
+            prepare_controller_target_restore(&initial, &catalog, &roles, digest, pin, coordinates);
+        if ship_rotation == 0.0 {
+            // The final target's zero quaternion must withhold even the valid shared spawn.
+            let Err(error) = result else {
+                panic!("accepted invalid ship pose")
+            };
+            let message = format!("{error:#}");
+            assert!(
+                message.contains("controller recorder 3 dropship"),
+                "{message}"
+            );
+            assert!(message.contains("target recorder 4"));
+            assert!(message.contains("ActorTransform"));
+            let lifecycle = initial.native_lifecycle.as_ref().unwrap();
+            assert!(lifecycle.completed.is_none());
+            continue;
+        }
+
+        let prepared = result?;
+        assert_eq!(prepared.completion().outcomes.len(), 2);
+        let directory = TempDir::new()?;
+        SnapshotStore::open(directory.path())?.save_new(prepared.snapshot())?;
+        let reopened = SnapshotStore::open_existing(directory.path())?
+            .load_current()?
+            .snapshot;
+        let preserved = reopened.preserved_prospect.as_ref().unwrap();
+        assert!(preserved.verified_payload()? == source.payload());
+        assert!(
+            prepare_controller_target_restore(
+                &reopened,
+                &catalog,
+                &roles,
+                digest,
+                pin,
+                coordinates
+            )
+            .is_err()
+        );
+        let links = prepare_restored_controller_links(&reopened, &catalog, &roles, digest, pin)?;
+        assert_eq!(links.len(), 2);
+        assert!(links[0].dropship_spawn == links[1].dropship_spawn);
+        assert!(matches!(links[0].dropship, Omitted));
+        assert!(matches!(links[1].gravestone, Unassigned));
+        let actors = &reopened.native_world.as_ref().unwrap().actors;
+        for (link, index, placement, x, w) in [
+            (links[0].dropship_spawn, 2, "zulu", 6.25, 1.0),
+            (links[1].dropship, 4, "alpha", -3.5, -1.0),
+        ] {
+            let Owner {
+                recorder_index,
+                owner,
+            } = link
+            else {
+                panic!("missing restored owner")
+            };
+            assert_eq!(recorder_index, index);
+            let actor = actors.iter().find(|actor| actor.id == owner.id).unwrap();
+            assert_eq!(actor.placement, placement);
+            assert_eq!(actor.transform.translation, [x, 0.0, 0.0]);
+            assert_eq!(actor.transform.rotation, [0.0, 0.0, 0.0, w]);
+            assert_eq!(actor.transform.scale, [1.0; 3]);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn controller_restore_rejects_empty_assignments_and_unmapped_variables() -> anyhow::Result<()> {
+    use icarus_bevy::native_import::AuthoredCoordinatesV1;
+
+    let with_variable = NATIVE.replacen(
+        "variables = []",
+        r#"variables = [{ key = "charge", default = { type = "i32", value = 1 } }]"#,
+        1,
+    );
+    let native = CompiledNativeCatalog::parse(&with_variable)?;
+    let catalog = ContentCatalog::parse(&content(native.identity()))?
+        .with_native_world_catalog(native.clone())?;
+    for (assignment, reason) in [
+        (0, "no assigned controller targets"),
+        (701, "target recorder 1 requires a class without variables"),
+    ] {
+        let spawn = identity(FIRST_PATH, FIRST_NAME, 701, 1);
+        let bytes = envelope_with_prospect_info(
+            2,
+            &[
+                controller(vec![
+                    player_check_id(3),
+                    int_tag("AssignedDropshipSpawnUID", assignment),
+                ]),
+                inert_owner(spawn, 6.25, 1.0),
+            ],
+            &player_check_members(),
+            None,
+            Some(MAP),
+        );
+        let source = DecodedImportCandidate::decode(bytes.as_slice())?;
+        let (initial, batch) = controller_restore(&native, &source, SECOND_NAME, "Unused")?;
+        let result = prepare_controller_target_restore(
+            &initial,
+            &catalog,
+            &[("NativeMarker", ControllerTargetRole::DropshipSpawn)],
+            source.preserved().payload_sha256(),
+            &batch.lifecycle_id,
+            AuthoredCoordinatesV1::RightHandedZUpMetersQuatXyzwWorldSpace,
+        );
+        assert_eq!(result.err().unwrap().root_cause().to_string(), reason);
+    }
     Ok(())
 }
 

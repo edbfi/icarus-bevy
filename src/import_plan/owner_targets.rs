@@ -25,7 +25,12 @@ use crate::{
         SemanticImportCategory, SemanticImportError, c001_source::header_valid,
         is_inert_c001_class, prepare_c001_inert_import,
     },
-    native_lifecycle::{OwnerHandle, ResolvePolicy, RestoreDisposition},
+    native_lifecycle::{
+        LifecycleSnapshot, OwnerHandle, PreparedRestore, Presence, RecorderKind, RecorderSource,
+        ResolvePolicy, RestoreBatch, RestoreDisposition, RestoreRecorder, SpawnComponent,
+        prepare_owner_restore, validate_native_bounds, validate_relationship_capacities,
+        validate_snapshot_bounds,
+    },
     native_world::{
         CompiledNativeCatalog, MAX_NATIVE_PLACEMENTS, placement_domain_id, validate_key,
     },
@@ -491,23 +496,214 @@ pub fn prepare_restored_controller_links(
     expected_payload_sha256: [u8; 32],
     expected_lifecycle_id: &str,
 ) -> Result<Vec<ControllerLinks<RestoredControllerTarget>>> {
-    ensure!(
-        snapshot.schema_version == SNAPSHOT_SCHEMA_LIFECYCLE,
-        "restored controller links require schema 7"
-    );
-    snapshot.validate()?;
-    let lifecycle = snapshot
-        .native_lifecycle
-        .as_ref()
-        .context("missing lifecycle")?;
-    ensure!(
-        lifecycle.lifecycle_id == expected_lifecycle_id,
-        "lifecycle identity mismatch"
-    );
+    let (candidate, lifecycle) =
+        controller_source(snapshot, expected_payload_sha256, expected_lifecycle_id)?;
     let completed = lifecycle
         .completed
         .as_ref()
         .context("missing completed restore")?;
+    map_respawn_targets(&candidate, lifecycle, catalog, roles, |target| {
+        use RestoredControllerTarget::{Omitted, Owner, Unassigned};
+        let (actor, binding, rank) = match target {
+            RespawnTarget::Omitted => return Ok(Omitted),
+            RespawnTarget::Unassigned => return Ok(Unassigned),
+            RespawnTarget::Actor {
+                actor,
+                binding,
+                rank,
+            } => (actor, binding, rank),
+        };
+        // Snapshot validation checks the sorted outcomes against the live
+        // slots, including the component GUID and current owner incarnation.
+        let id = placement_domain_id(rank);
+        let index = completed
+            .outcomes
+            .binary_search_by_key(&id, |o| o.target)
+            .map_err(|_| anyhow::anyhow!("controller target absent from latest restore"))?;
+        let outcome = &completed.outcomes[index];
+        ensure!(
+            outcome.guid == binding.guid
+                && outcome.policy == ResolvePolicy::RespawnOnly
+                && matches!(
+                    outcome.disposition,
+                    RestoreDisposition::Spawned | RestoreDisposition::Replaced
+                ),
+            "controller target restore mismatch"
+        );
+        Ok(Owner {
+            recorder_index: actor.source_index(),
+            owner: outcome.owner,
+        })
+    })
+}
+
+/// Stage the first schema-7 restore of the distinct actors assigned by the
+/// saved controllers. Only authored C001 poses already in the native frame
+/// qualify. As with the lookup (F-1535), roles come from the caller. This
+/// does not prepare unrelated records or authorize world publication.
+pub fn prepare_controller_target_restore(
+    snapshot: &WorldSnapshot,
+    catalog: &ContentCatalog,
+    roles: &[(&str, ControllerTargetRole)],
+    expected_payload_sha256: [u8; 32],
+    expected_lifecycle_id: &str,
+    coordinates: AuthoredCoordinatesV1,
+) -> Result<PreparedRestore> {
+    use crate::native_import::c001_source::{validate_controller_root, validate_source_headers};
+
+    let AuthoredCoordinatesV1::RightHandedZUpMetersQuatXyzwWorldSpace = coordinates;
+    let (candidate, lifecycle) =
+        controller_source(snapshot, expected_payload_sha256, expected_lifecycle_id)?;
+    ensure!(
+        lifecycle.restore_sequence == 0 && lifecycle.completed.is_none(),
+        "controller targets require an initial restore"
+    );
+    validate_controller_root(candidate.root_values())?;
+    validate_source_headers(candidate.payload())?;
+    let mut commands = BTreeMap::new();
+    map_respawn_targets(&candidate, lifecycle, catalog, roles, |target| {
+        if let RespawnTarget::Actor {
+            actor,
+            binding,
+            rank,
+        } = target
+        {
+            // A spawn can serve multiple controllers. Every assignment still
+            // checks its role and placement before sharing the command.
+            let index = actor.source_index();
+            if let std::collections::btree_map::Entry::Vacant(slot) = commands.entry(index) {
+                ensure!(
+                    catalog
+                        .native_world
+                        .as_deref()
+                        .and_then(|native| native.class(&binding.native_class))
+                        .is_some_and(|class| class.variables.is_empty()),
+                    "target recorder {index} requires a class without variables"
+                );
+                let command = target_command(
+                    &candidate,
+                    actor,
+                    binding,
+                    lifecycle
+                        .definition
+                        .slots
+                        .get(rank)
+                        .context("missing target slot")?,
+                )
+                .with_context(|| format!("target recorder {index}"))?;
+                slot.insert(command);
+            }
+        }
+        Ok(())
+    })?;
+    ensure!(!commands.is_empty(), "no assigned controller targets");
+    let batch = RestoreBatch {
+        lifecycle_id: lifecycle.lifecycle_id.clone(),
+        sequence: 1,
+        recorders: commands.into_values().collect(),
+    };
+    prepare_owner_restore(snapshot, &batch)
+}
+
+fn target_command(
+    candidate: &DecodedImportCandidate,
+    actor: &DecodedRecorder,
+    binding: &Binding,
+    slot: &crate::native_lifecycle::SlotDeclaration,
+) -> Result<RestoreRecorder> {
+    use crate::native_import::c001_source::{
+        C001SourceProfile, canonical_source_string, source_owner, validate_wrapper,
+    };
+    let index = actor.source_index();
+    ensure!(
+        slot.initial_presence == Presence::Absent
+            && slot.recorder_kind == RecorderKind::SpatialStateV1
+            && slot.spawn_component == SpawnComponent::DeclaredKind,
+        "controller target requires an absent spatial slot with a declared component"
+    );
+    ensure!(
+        is_inert_c001_class(actor.class_units())
+            && candidate
+                .recorder_class_encoding(index)
+                .is_some_and(|bytes| canonical_source_string(bytes, actor.class_units()))
+            && !actor.decision().reset_rocket_spawn
+            && !actor.decision().physics_dynamic_tree,
+        "unsupported controller target class or restore decision"
+    );
+    ensure!(
+        actor
+            .typing()
+            .lossless()
+            .is_some_and(|(_, summary)| summary.uninterpreted == 0),
+        "unsupported controller target fields"
+    );
+    validate_wrapper(
+        candidate
+            .recorder_bytes(index)
+            .context("missing target wrapper")?,
+        index,
+    )?;
+    let source = source_owner(
+        candidate
+            .recorder_binary_data(index)
+            .context("missing target component")?,
+        index,
+        C001SourceProfile::AuthoredOwnersV1,
+    )?;
+    ensure!(
+        source.effective_policy() == OwnerResolvePolicy::RespawnOnly
+            && source.guid == binding.guid
+            && source.object_name == binding.object_name
+            && source.actor_class == binding.class,
+        "controller target source mismatch"
+    );
+    Ok(RestoreRecorder {
+        guid: source.guid,
+        kind: RecorderKind::SpatialStateV1,
+        target_placement: binding.placement.clone(),
+        owner_name: source.object_name,
+        policy: ResolvePolicy::RespawnOnly,
+        source: RecorderSource::Detached {
+            expected_prior_binding: None,
+        },
+        create_if_missing: false,
+        expected_presence: Presence::Absent,
+        expected_incarnation: 0,
+        transform: source.transform,
+        variables: vec![],
+    })
+}
+
+fn controller_source<'a>(
+    snapshot: &'a WorldSnapshot,
+    expected_payload_sha256: [u8; 32],
+    expected_lifecycle_id: &str,
+) -> Result<(DecodedImportCandidate, &'a LifecycleSnapshot)> {
+    ensure!(
+        snapshot.schema_version == SNAPSHOT_SCHEMA_LIFECYCLE,
+        "restored controller links require schema 7"
+    );
+    // Bound caller-owned allocations before snapshot validation and staging.
+    if let Some(native) = &snapshot.native_world {
+        validate_native_bounds(native)?;
+    }
+    if let Some(relationships) = &snapshot.native_relationships {
+        validate_relationship_capacities(relationships)?;
+    }
+    let lifecycle = snapshot
+        .native_lifecycle
+        .as_ref()
+        .context("missing lifecycle")?;
+    validate_snapshot_bounds(lifecycle)?;
+    ensure!(
+        snapshot.entities.capacity() <= MAX_NATIVE_PLACEMENTS,
+        "controller restore legacy entity capacity limit"
+    );
+    snapshot.validate()?;
+    ensure!(
+        lifecycle.lifecycle_id == expected_lifecycle_id,
+        "lifecycle identity mismatch"
+    );
     let source = snapshot
         .preserved_prospect
         .as_ref()
@@ -516,7 +712,29 @@ pub fn prepare_restored_controller_links(
         source.payload_sha256() == expected_payload_sha256,
         "prospect identity mismatch"
     );
-    let candidate = DecodedImportCandidate::from_preserved(Arc::clone(source))?;
+    Ok((
+        DecodedImportCandidate::from_preserved(Arc::clone(source))?,
+        lifecycle,
+    ))
+}
+
+enum RespawnTarget<'a> {
+    Omitted,
+    Unassigned,
+    Actor {
+        actor: &'a DecodedRecorder,
+        binding: &'a Binding,
+        rank: usize,
+    },
+}
+
+fn map_respawn_targets<T>(
+    candidate: &DecodedImportCandidate,
+    lifecycle: &LifecycleSnapshot,
+    catalog: &ContentCatalog,
+    roles: &[(&str, ControllerTargetRole)],
+    mut map: impl FnMut(RespawnTarget<'_>) -> Result<T>,
+) -> Result<Vec<ControllerLinks<T>>> {
     let native = catalog
         .native_world
         .as_deref()
@@ -536,7 +754,7 @@ pub fn prepare_restored_controller_links(
         "incompatible controller target mapping"
     );
     let classes = target_roles(native, roles)?;
-    let claims = owner_claims(&candidate, bindings)?;
+    let claims = owner_claims(candidate, bindings)?;
     // Detached restore searches absent slots too, so an explicit placement
     // cannot disambiguate a repeated name. Names fold ASCII case (F-663,
     // historical).
@@ -548,14 +766,12 @@ pub fn prepare_restored_controller_links(
             .or_insert(Some(rank));
     }
 
-    controller_links(&candidate, &candidate.prepare_players()?, |saved, role| {
-        use RestoredControllerTarget::{Omitted, Owner, Unassigned};
+    controller_links(candidate, &candidate.prepare_players()?, |saved, role| {
         let actor = match saved {
-            SavedControllerTarget::Omitted => return Ok(Omitted),
-            SavedControllerTarget::Unassigned => return Ok(Unassigned),
+            SavedControllerTarget::Omitted => return map(RespawnTarget::Omitted),
+            SavedControllerTarget::Unassigned => return map(RespawnTarget::Unassigned),
             SavedControllerTarget::Actor(actor) => actor,
         };
-        let recorder_index = actor.source_index();
         let binding = claims.respawn_binding(actor)?;
         ensure!(
             classes.get(binding.native_class.as_str()) == Some(&role),
@@ -568,26 +784,10 @@ pub fn prepare_restored_controller_links(
             names.get(&super::fold_case(&binding.object_name)) == Some(&Some(rank)),
             "missing or ambiguous controller target owner name"
         );
-        // Snapshot validation checks the sorted outcomes against the live
-        // slots, including the component GUID and current owner incarnation.
-        let id = placement_domain_id(rank);
-        let index = completed
-            .outcomes
-            .binary_search_by_key(&id, |o| o.target)
-            .map_err(|_| anyhow::anyhow!("controller target absent from latest restore"))?;
-        let outcome = &completed.outcomes[index];
-        ensure!(
-            outcome.guid == binding.guid
-                && outcome.policy == ResolvePolicy::RespawnOnly
-                && matches!(
-                    outcome.disposition,
-                    RestoreDisposition::Spawned | RestoreDisposition::Replaced
-                ),
-            "controller target restore mismatch"
-        );
-        Ok(Owner {
-            recorder_index,
-            owner: outcome.owner,
+        map(RespawnTarget::Actor {
+            actor,
+            binding,
+            rank,
         })
     })
 }
@@ -595,7 +795,7 @@ pub fn prepare_restored_controller_links(
 fn controller_links<'a, T>(
     candidate: &'a DecodedImportCandidate,
     players: &PreparedPlayerRecords<'_>,
-    bind: impl Fn(SavedControllerTarget<'a>, ControllerTargetRole) -> Result<T>,
+    mut bind: impl FnMut(SavedControllerTarget<'a>, ControllerTargetRole) -> Result<T>,
 ) -> Result<Vec<ControllerLinks<T>>> {
     // Generic planning allows repeated observations of one owner. For a
     // controller link require a unique source ordinal, including direct
@@ -619,7 +819,7 @@ fn controller_links<'a, T>(
                 .or_insert(Some(recorder));
         }
     }
-    let resolve = |uid, role| {
+    let mut resolve = |uid, role| {
         // Historical C025 stitching skips zero (F-648, F-650). Keep omission
         // distinct and refuse any nonzero value without a verified target.
         let Some(uid) = uid else {

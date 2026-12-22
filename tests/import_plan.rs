@@ -3086,14 +3086,14 @@ fn candidate_check_conflicts_with_every_inspection_selector_and_stage_name() {
     assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
 }
 
-fn player_check_save(last_health: Vec<u8>) -> Vec<u8> {
+fn player_check_members() -> Vec<u8> {
     let members = [3, 5].map(|slot| {
         struct_element(&[
             tag("UserID", "StrProperty", &[0], &fstring(LINK_PLAYER)),
             int_tag("ChrSlot", slot),
         ])
     });
-    let info = struct_element(&[
+    struct_element(&[
         tag(
             "ProspectID",
             "StrProperty",
@@ -3101,17 +3101,23 @@ fn player_check_save(last_health: Vec<u8>) -> Vec<u8> {
             &fstring("PrivateProspect"),
         ),
         struct_array("AssociatedMembers", "AssociatedMemberInfo", &members),
-    ]);
-    let player = |slot| {
-        struct_tag(
-            "PlayerCharacterID",
-            "PlayerCharacterID",
-            &struct_element(&[
-                tag("PlayerID", "StrProperty", &[0], &fstring(LINK_PLAYER)),
-                int_tag("ChrSlot", slot),
-            ]),
-        )
-    };
+    ])
+}
+
+fn player_check_id(slot: i32) -> Vec<u8> {
+    struct_tag(
+        "PlayerCharacterID",
+        "PlayerCharacterID",
+        &struct_element(&[
+            tag("PlayerID", "StrProperty", &[0], &fstring(LINK_PLAYER)),
+            int_tag("ChrSlot", slot),
+        ]),
+    )
+}
+
+fn player_check_save(last_health: Vec<u8>) -> Vec<u8> {
+    let info = player_check_members();
+    let player = player_check_id;
     let controller = |slot| {
         let mut fields = vec![player(slot), int_tag("PlayerRecorderVersion", 1)];
         match slot {
