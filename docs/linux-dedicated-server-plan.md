@@ -111,8 +111,15 @@ In priority order.
    The recipient consumed the saved item and received the rest of the
    stack. Each client saw its own updated count and weight. The latest
    save matched the inventory and transfer totals after each shutdown
-   (F-1572, F-1574). Two stock clients still need to resume play with their
-   inventories and a shared world change (CP-037).
+   (F-1572, F-1574).
+   In a separate rehearsal both scripted clients saw the server move an
+   authored cart for the first player. After restart and reverse rejoin,
+   both saw the saved cart and each recovered their own bag. The second
+   player then moved the cart through the server and consumed water.
+   The latest save matched the cart, players and inventories after both
+   shutdowns (F-1577). The test installed the replication plugins itself.
+   The server still needs to accept the interaction from stock clients
+   and let both players resume play in a shared region (CP-037).
    For the 3.1.0 offline entry case, the native publisher rebuilt the row catalog
    from a verified copy of build 27305548. In an isolated filesystem and
    network namespace without the package or checkout, the generator reproduced
