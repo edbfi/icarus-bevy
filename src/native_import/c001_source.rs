@@ -246,6 +246,22 @@ pub(crate) fn validate_source_headers(payload: &[u8]) -> SemanticResult<()> {
                         error(None, "ProspectInfo.array", SemanticImportCategory::Header)
                     })?;
                     property(shared, None, "ProspectInfo.array.header")?;
+                    if exact(&p.name, "AssociatedMembers") {
+                        use crate::experimental::struct_array::read_tagged_struct_array_with_limit;
+                        let members = read_tagged_struct_array_with_limit(
+                            p.tag.payload,
+                            PROFILE,
+                            MAX_BOUNDED_COMPONENT_BYTES,
+                        )
+                        .map_err(|_| {
+                            error(None, "ProspectInfo.members", SemanticImportCategory::Header)
+                        })?;
+                        for member in members.elements() {
+                            for field in member.fields() {
+                                property(field.record, None, "ProspectInfo.member.header")?;
+                            }
+                        }
+                    }
                 }
             }
         } else if exact(&p.name, "StateRecorderBlobs") {

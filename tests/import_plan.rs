@@ -3086,10 +3086,10 @@ fn candidate_check_conflicts_with_every_inspection_selector_and_stage_name() {
     assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
 }
 
-fn player_check_members() -> Vec<u8> {
+fn player_check_members(user_header: &[u8]) -> Vec<u8> {
     let members = [3, 5].map(|slot| {
         struct_element(&[
-            tag("UserID", "StrProperty", &[0], &fstring(LINK_PLAYER)),
+            tag("UserID", "StrProperty", user_header, &fstring(LINK_PLAYER)),
             int_tag("ChrSlot", slot),
         ])
     });
@@ -3116,7 +3116,7 @@ fn player_check_id(slot: i32) -> Vec<u8> {
 }
 
 fn player_check_save(last_health: Vec<u8>) -> Vec<u8> {
-    let info = player_check_members();
+    let info = player_check_members(&[0]);
     let player = player_check_id;
     let controller = |slot| {
         let mut fields = vec![player(slot), int_tag("PlayerRecorderVersion", 1)];

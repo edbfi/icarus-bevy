@@ -28,8 +28,7 @@ use crate::{
     native_lifecycle::{
         LifecycleSnapshot, OwnerHandle, PreparedRestore, Presence, RecorderKind, RecorderSource,
         ResolvePolicy, RestoreBatch, RestoreDisposition, RestoreRecorder, SpawnComponent,
-        prepare_owner_restore, validate_native_bounds, validate_relationship_capacities,
-        validate_snapshot_bounds,
+        prepare_owner_restore,
     },
     native_world::{
         CompiledNativeCatalog, MAX_NATIVE_PLACEMENTS, placement_domain_id, validate_key,
@@ -496,12 +495,12 @@ pub fn prepare_restored_controller_links(
     expected_payload_sha256: [u8; 32],
     expected_lifecycle_id: &str,
 ) -> Result<Vec<ControllerLinks<RestoredControllerTarget>>> {
-    let (candidate, lifecycle) =
-        controller_source(snapshot, expected_payload_sha256, expected_lifecycle_id)?;
+    let lifecycle = controller_lifecycle(snapshot, expected_lifecycle_id)?;
     let completed = lifecycle
         .completed
         .as_ref()
         .context("missing completed restore")?;
+    let candidate = controller_source(snapshot, expected_payload_sha256)?;
     map_respawn_targets(&candidate, lifecycle, catalog, roles, |target| {
         use RestoredControllerTarget::{Omitted, Owner, Unassigned};
         let (actor, binding, rank) = match target {
@@ -552,12 +551,12 @@ pub fn prepare_controller_target_restore(
     use crate::native_import::c001_source::{validate_controller_root, validate_source_headers};
 
     let AuthoredCoordinatesV1::RightHandedZUpMetersQuatXyzwWorldSpace = coordinates;
-    let (candidate, lifecycle) =
-        controller_source(snapshot, expected_payload_sha256, expected_lifecycle_id)?;
+    let lifecycle = controller_lifecycle(snapshot, expected_lifecycle_id)?;
     ensure!(
         lifecycle.restore_sequence == 0 && lifecycle.completed.is_none(),
         "controller targets require an initial restore"
     );
+    let candidate = controller_source(snapshot, expected_payload_sha256)?;
     validate_controller_root(candidate.root_values())?;
     validate_source_headers(candidate.payload())?;
     let mut commands = BTreeMap::new();
@@ -674,36 +673,30 @@ fn target_command(
     })
 }
 
-fn controller_source<'a>(
+fn controller_lifecycle<'a>(
     snapshot: &'a WorldSnapshot,
-    expected_payload_sha256: [u8; 32],
     expected_lifecycle_id: &str,
-) -> Result<(DecodedImportCandidate, &'a LifecycleSnapshot)> {
+) -> Result<&'a LifecycleSnapshot> {
     ensure!(
         snapshot.schema_version == SNAPSHOT_SCHEMA_LIFECYCLE,
         "restored controller links require schema 7"
     );
-    // Bound caller-owned allocations before snapshot validation and staging.
-    if let Some(native) = &snapshot.native_world {
-        validate_native_bounds(native)?;
-    }
-    if let Some(relationships) = &snapshot.native_relationships {
-        validate_relationship_capacities(relationships)?;
-    }
+    snapshot.validate()?;
     let lifecycle = snapshot
         .native_lifecycle
         .as_ref()
         .context("missing lifecycle")?;
-    validate_snapshot_bounds(lifecycle)?;
-    ensure!(
-        snapshot.entities.capacity() <= MAX_NATIVE_PLACEMENTS,
-        "controller restore legacy entity capacity limit"
-    );
-    snapshot.validate()?;
     ensure!(
         lifecycle.lifecycle_id == expected_lifecycle_id,
         "lifecycle identity mismatch"
     );
+    Ok(lifecycle)
+}
+
+fn controller_source(
+    snapshot: &WorldSnapshot,
+    expected_payload_sha256: [u8; 32],
+) -> Result<DecodedImportCandidate> {
     let source = snapshot
         .preserved_prospect
         .as_ref()
@@ -712,10 +705,7 @@ fn controller_source<'a>(
         source.payload_sha256() == expected_payload_sha256,
         "prospect identity mismatch"
     );
-    Ok((
-        DecodedImportCandidate::from_preserved(Arc::clone(source))?,
-        lifecycle,
-    ))
+    DecodedImportCandidate::from_preserved(Arc::clone(source))
 }
 
 enum RespawnTarget<'a> {

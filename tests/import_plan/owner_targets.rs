@@ -363,10 +363,15 @@ fn restored_controller_links_require_the_current_completion_after_reopen() -> an
     let restored = prepare_owner_restore(&initial, &batch)?;
     let directory = TempDir::new()?;
     SnapshotStore::open(directory.path())?.save_new(restored.snapshot())?;
-    let reopened = SnapshotStore::open_existing(directory.path())?
+    let mut reopened = SnapshotStore::open_existing(directory.path())?
         .load_current()?
         .snapshot;
+    // A read-only lookup can reuse an empty vector with a large allocation.
+    reopened
+        .entities
+        .reserve(icarus_bevy::native_world::MAX_NATIVE_PLACEMENTS + 1);
     let links = lookup(&reopened, &catalog)?;
+    reopened.entities = Vec::new();
     let [a, b] = links.as_slice() else {
         panic!("expected both restored controllers")
     };
@@ -471,7 +476,7 @@ fn controller_targets_restore_once_from_their_saved_poses() -> anyhow::Result<()
         .with_native_world_catalog(native.clone())?;
     let roles = [("NativeMarker", DropshipSpawn), ("NativeSign", Dropship)];
     let coordinates = AuthoredCoordinatesV1::RightHandedZUpMetersQuatXyzwWorldSpace;
-    for ship_rotation in [0.0, -1.0] {
+    for (ship_rotation, extended) in [(0.0, false), (-1.0, true), (-1.0, false)] {
         let spawn = identity(FIRST_PATH, FIRST_NAME, 701, 1);
         let ship = identity(SECOND_PATH, SECOND_NAME, 902, 1);
         let bytes = envelope_with_prospect_info(
@@ -491,7 +496,7 @@ fn controller_targets_restore_once_from_their_saved_poses() -> anyhow::Result<()
                 ]),
                 inert_owner(ship, -3.5, ship_rotation),
             ],
-            &player_check_members(),
+            &player_check_members(if extended { &[1; 17] } else { &[0] }),
             None,
             Some(MAP),
         );
@@ -501,6 +506,18 @@ fn controller_targets_restore_once_from_their_saved_poses() -> anyhow::Result<()
         let pin = batch.lifecycle_id.as_str();
         let result =
             prepare_controller_target_restore(&initial, &catalog, &roles, digest, pin, coordinates);
+        if extended {
+            let error = result
+                .err()
+                .expect("accepted a member field with a property GUID");
+            assert!(
+                error
+                    .root_cause()
+                    .to_string()
+                    .contains("ProspectInfo.member.header")
+            );
+            continue;
+        }
         if ship_rotation == 0.0 {
             // The final target's zero quaternion must withhold even the valid shared spawn.
             let Err(error) = result else {
@@ -513,8 +530,6 @@ fn controller_targets_restore_once_from_their_saved_poses() -> anyhow::Result<()
             );
             assert!(message.contains("target recorder 4"));
             assert!(message.contains("ActorTransform"));
-            let lifecycle = initial.native_lifecycle.as_ref().unwrap();
-            assert!(lifecycle.completed.is_none());
             continue;
         }
 
@@ -592,7 +607,7 @@ fn controller_restore_rejects_empty_assignments_and_unmapped_variables() -> anyh
                 ]),
                 inert_owner(spawn, 6.25, 1.0),
             ],
-            &player_check_members(),
+            &player_check_members(&[0]),
             None,
             Some(MAP),
         );
