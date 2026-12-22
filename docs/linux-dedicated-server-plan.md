@@ -94,7 +94,8 @@ In priority order.
    27435392 from public branch metadata (M-2416, M-2417, M-2418). Its tags,
    row widths and selected class identities match 27305548 (F-1544, F-1545).
    For this pin the native installer rebuilt the row catalog, and the hosted
-   Olympus preflight passed with the second reading as its only spawn point.
+   Olympus preflight passed with the second Olympus reading (F-1402) as its
+   only spawn point.
    In an isolated loopback run an authored peer received its pawn there and
    got the movement release after acknowledging its record. No server was
    hosted and no stock client connected (F-1556).
