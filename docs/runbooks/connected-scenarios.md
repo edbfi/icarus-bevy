@@ -93,9 +93,10 @@ what the reported height measures relative to the pawn and terrain. Establish
 the mapping with documentation for that coordinate source on the pin or with
 independently anchored measurements. Before converting either historical
 reading, show that it came from that source and that the surface and clearance
-evidence identifies the same standing spot in the saved Olympus world. These
-links and the coordinate frame remain unverified for the two reported readings
-(F-1402). Leave spawn selection pending until both spots qualify (U-038).
+evidence identifies the same standing spot in the saved Olympus world. The
+two historical readings match world X, Y and Z in centimetres on 3.0.39
+(F-1539). Their height reference, surface and clearance, and the ground on the
+pinned build remain unverified (F-1402). Leave spawn selection pending until both spots qualify (U-038).
 
 ### Fresh prospect
 
