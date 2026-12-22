@@ -832,6 +832,9 @@ struct Observed {
     completions: Vec<u32>,
     /// Whole bunches of other players' actors, in delivery order.
     others: Vec<ActorBunch>,
+    /// Another player's character state as its updates changed it since their
+    /// pawn's open, by handle.
+    other_vitals: BTreeMap<u32, RepValue>,
     /// The record GUIDs the last received connected-player list names.
     listed: Vec<u32>,
     /// A control-channel close from the server.
@@ -1358,7 +1361,37 @@ impl StockClient {
                         .iter()
                         .all(|own| channel > *own)
                 {
-                    self.seen.others.push(bunch.clone());
+                    if !bunch.reliable || bunch.open || bunch.close {
+                        self.seen.others.push(bunch.clone());
+                        return;
+                    }
+                    // The update must name the component that pawn's own open
+                    // on this channel referenced.
+                    let plan = &lab.pawn_open.as_ref().unwrap().0;
+                    let mut opens = self.seen.others.iter().rev();
+                    let open = opens
+                        .find(|other| other.open && other.channel_index == channel)
+                        .expect("an update follows its pawn's open");
+                    let body =
+                        read_actor_bunch_body(&mut open.payload.reader(), true, &self.codec.actor)
+                            .unwrap();
+                    let handle = plan.layout_version.wire_handle(pawn_handle::ACTOR_STATE);
+                    let handle = handle.unwrap();
+                    let opened =
+                        parse_rep_properties(&body.blocks[0].payload, &plan.layout, &self.codec);
+                    let guid =
+                        opened
+                            .unwrap()
+                            .entries
+                            .iter()
+                            .find_map(|entry| match &entry.value {
+                                RepValue::Object(state) if entry.handle == handle => {
+                                    Some(state.guid)
+                                }
+                                _ => None,
+                            });
+                    let values = vitals_update(lab, &bunch.payload, guid.unwrap());
+                    self.seen.other_vitals.extend(values);
                 }
             }
         }
@@ -2162,6 +2195,25 @@ fn current_release_shows_two_players_to_each_other() {
         second.exchange(&mut server, &[]);
     }
     assert_eq!(first.seen.others.len(), 2, "the second player stood still");
+
+    // Hunger and thirst keep changing the first player's stored vitals; the
+    // second one's client is told the same numbers.
+    let key = PlayerKey::new(ACCOUNT, SLOT).unwrap();
+    let start = server.stored(key).unwrap().checkpoint.vitals;
+    let deadline = Instant::now() + limit;
+    loop {
+        assert!(Instant::now() < deadline, "the vitals never arrived");
+        first.exchange(&mut server, &[]);
+        second.exchange(&mut server, &[]);
+        let now = server.stored(key).unwrap().checkpoint.vitals;
+        let told = |handle| second.seen.other_vitals.get(&handle);
+        if now.food < start.food
+            && told(character_state_handle::FOOD) == Some(&RepValue::Int(now.food))
+            && told(character_state_handle::WATER) == Some(&RepValue::Int(now.water))
+        {
+            break;
+        }
+    }
 
     first.queue_close();
     first.exchange(&mut server, &[]);
