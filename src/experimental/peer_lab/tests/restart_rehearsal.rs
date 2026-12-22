@@ -1,8 +1,8 @@
 //! Production-path restart rehearsal: the default-off player options together
 //! (`checkpoint_pawn_before_identity`, `pawn_move_acks`,
 //! `checkpoint_saved_locations`, `checkpoint_location_correction`,
-//! `authored_controller_leave`, consumption and, in one scenario,
-//! `player_inventory_projection`), driven as `icarus-server run` drives
+//! `authored_controller_leave`, consumption and optional inventory
+//! projection and transfers), driven as `icarus-server run` drives
 //! them: an authored configuration file, `ConfigOptions::resolve`,
 //! the checkpoint preparation shared with the CLI, the Bevy app with its installed
 //! systems, the run loop's save passes against the durable store, `run`'s
@@ -2141,13 +2141,7 @@ fn current_release_shows_two_players_to_each_other() {
             values[&pawn_handle::PLAYER_STATE],
             RepValue::Object(NetGuidRef::plain(shown.seen.player_state.unwrap()))
         );
-        assert!(blocks.iter().all(|block| !matches!(
-            &block.target,
-            BlockTarget::SubObject {
-                class: SubObjectClass::Class(_),
-                ..
-            }
-        )));
+        assert_no_private_subobjects(&blocks);
     }
 
     let mut location = SPAWN;
@@ -2222,6 +2216,17 @@ fn current_release_shows_two_players_to_each_other() {
     let counts = server.sessions().remote_players.unwrap();
     assert_eq!((counts.pawns_opened, counts.errors), (4, 0));
     assert_eq!(server.shutdown().save_failures, 0);
+}
+
+/// A remote pawn opens without the owner's dynamic subobjects, including bags.
+fn assert_no_private_subobjects(blocks: &[ContentBlock]) {
+    assert!(blocks.iter().all(|block| !matches!(
+        &block.target,
+        BlockTarget::SubObject {
+            class: SubObjectClass::Class(_),
+            ..
+        }
+    )));
 }
 
 /// The character state component a pawn open references, and its values there.
@@ -3081,6 +3086,146 @@ fn current_release_checkpoint_restores_after_restart_and_rejoin() {
     players.open(stopped.players.context(), release).unwrap();
     assert_eq!(players.len(), 1);
     assert_eq!(players.projection(key), Some(replaced));
+}
+
+/// Two accounts share a character slot. A server-side transfer changes
+/// both bags while the players see each other. Each should see its own
+/// contents again before its record on a reverse-order rejoin.
+#[test]
+fn current_release_restores_both_sides_of_a_live_bag_transfer() {
+    use crate::{
+        native_inventory::ItemTotalV1,
+        native_player_inventory::{
+            PlayerInventoryRevisionPairV1, PlayerInventoryTransferRequestV1, PlayerSlotEndpointV1,
+        },
+        native_player_runtime::apply_player_inventory_transfer,
+    };
+
+    let release = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
+    let inputs = Inputs::with_release(true, None, &release, &[]);
+    let mut config = Server::resolve_config(&inputs.config);
+    config.network.remote_player_pawns = true;
+    config.network.player_inventory_transfers = true;
+    let data_dir = config.data_dir.clone();
+    let accounts = [ACCOUNT, ACCOUNT + 1];
+    let keys = accounts.map(|account| PlayerKey::new(account, SLOT).unwrap());
+    let bag = |water| {
+        let mut slots = bag_literal(water);
+        if water == 0 {
+            slots[0] = slot_properties(&InventorySlot::empty(1, 0));
+        }
+        (slots, water * WATER_ITEM_WEIGHT + RATION_ITEM_WEIGHT)
+    };
+    let projection = |server: &Server, player: &StockClient, updates: &[Payload]| {
+        let peer = &server.lab().peers[&player.address];
+        projected_bag(server.lab(), peer.connection_id.unwrap(), updates)
+    };
+
+    let mut previous = None;
+    let mut initial_ids = None;
+    let mut expected = [bag(3), bag(3)];
+    for order in [[0, 1], [1, 0]] {
+        let returning = previous.is_some();
+        let mut server = Server::start_config(config.clone(), None, SnapshotMode::Durable);
+        assert_eq!(server.reopened, returning);
+        if returning {
+            assert_eq!(server.registry().inventory_snapshot(), previous);
+        }
+        let mut players = join_both(&mut server, &inputs, accounts, order);
+        let ids = keys.map(|key| server.stored(key).unwrap().player_id);
+        assert_eq!(ids, *initial_ids.get_or_insert(ids));
+        for (i, player) in players.iter().enumerate() {
+            let peer = &server.lab().peers[&player.address];
+            assert_eq!(peer.checkpoint_projection.unwrap().player_id, ids[i]);
+            let initial = player.seen.pawn_updates_before_record();
+            assert_eq!(projection(&server, player, initial), expected[i]);
+            let other = pawn_open_of(player, &players[1 - i]);
+            let body =
+                read_actor_bunch_body(&mut other.payload.reader(), true, &player.codec.actor)
+                    .unwrap();
+            assert_no_private_subobjects(&body.blocks);
+        }
+        let epochs = players.each_ref().map(|player| {
+            server.lab().peers[&player.address]
+                .checkpoint_epoch
+                .unwrap()
+        });
+        let revisions = |server: &Server, i: usize| PlayerInventoryRevisionPairV1 {
+            expected_player_revision: server.stored(keys[i]).unwrap().revision,
+            expected_bag_revision: server.registry().inventory_bag(ids[i]).unwrap().revision,
+        };
+
+        // Empty the recipient's water slot. First send one unit, then on
+        // rejoin consume it and send the remaining stack into the same slot.
+        let recipient = revisions(&server, 1);
+        let consume = PlayerInventoryRequestV1 {
+            player_id: ids[1],
+            expected_player_revision: recipient.expected_player_revision,
+            expected_bag_revision: recipient.expected_bag_revision,
+            action: PlayerInventoryActionV1::Consume {
+                source: endpoint(&server.app, ids[1], "bag", 0),
+                amount: if returning { 1 } else { 3 },
+            },
+        };
+        assert_eq!(
+            apply_player_inventory_action(server.app.world_mut(), keys[1], epochs[1], &consume)
+                .unwrap(),
+            InventoryActionOutcomeV1::Applied
+        );
+        let transfer = PlayerInventoryTransferRequestV1 {
+            source: endpoint(&server.app, ids[0], "bag", 0),
+            destination: PlayerSlotEndpointV1 {
+                owner: server.registry().inventory_bag(ids[1]).unwrap().owner,
+                inventory: "bag".into(),
+                slot: 0,
+            },
+            amount: if returning { 2 } else { 1 },
+            source_cas: revisions(&server, 0),
+            destination_cas: revisions(&server, 1),
+        };
+        apply_player_inventory_transfer(
+            server.app.world_mut(),
+            keys[0],
+            epochs[0],
+            keys[1],
+            epochs[1],
+            &transfer,
+        )
+        .unwrap();
+        let inventory = server.registry().inventory_snapshot().unwrap();
+        let section = inventory.as_v2().unwrap();
+        let [sender, recipient] = ids.map(|id| section.bag(id).unwrap());
+        let water = |count| ItemTotalV1 {
+            item: "water".into(),
+            count,
+        };
+        assert_eq!(sender.sent, [water(if returning { 3 } else { 1 })]);
+        assert_eq!(recipient.received, sender.sent);
+        assert_eq!(recipient.consumed, [water(if returning { 4 } else { 3 })]);
+        assert!(
+            sender.received.is_empty() && sender.consumed.is_empty() && recipient.sent.is_empty()
+        );
+
+        expected = if returning {
+            [bag(0), bag(2)]
+        } else {
+            [bag(2), bag(1)]
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !players.iter().enumerate().all(|(i, player)| {
+            projection(&server, player, &player.seen.pawn_updates) == expected[i]
+        }) {
+            assert!(Instant::now() < deadline, "waiting for both changed bags");
+            for player in &mut players {
+                player.exchange(&mut server, &[]);
+            }
+        }
+        assert_eq!(server.shutdown().save_failures, 0);
+        let store = SnapshotStore::open_existing(&data_dir).unwrap();
+        let saved = store.load_current().unwrap().snapshot;
+        previous = Some(inventory);
+        assert_eq!(saved.player_inventory, previous);
+    }
 }
 
 #[test]
