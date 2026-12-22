@@ -615,6 +615,215 @@ fn controller_targets_restore_once_from_their_saved_poses() -> anyhow::Result<()
 }
 
 #[test]
+fn assigned_controller_links_require_unique_pairs_after_reopen() -> anyhow::Result<()> {
+    use ControllerTargetRole::{Dropship, DropshipSpawn};
+    use icarus_bevy::import_candidate::{PlayerAssignment, PreparedPlayerRecords};
+    use icarus_bevy::import_plan::RestoredControllerTarget::{Omitted, Owner, Unassigned};
+    use icarus_bevy::import_plan::prepare_assigned_controller_links;
+    use icarus_bevy::native_import::AuthoredCoordinatesV1;
+    use icarus_bevy::native_players::PlayerKey;
+
+    let native = CompiledNativeCatalog::parse(NATIVE)?;
+    let catalog = ContentCatalog::parse(&content(native.identity()))?
+        .with_native_world_catalog(native.clone())?;
+    let roles = [("NativeMarker", DropshipSpawn), ("NativeSign", Dropship)];
+    let (context, baseline) = character_checkpoint();
+    let release = row_profile().pin;
+    let other = "SecondPlayer";
+    let members = player_check_members_for(&[0], [(LINK_PLAYER, 3), (LINK_PLAYER, 5), (other, 3)]);
+    let character = |user, slot, guid| {
+        recorder_fields(
+            CHARACTER,
+            &[
+                player_check_id_for(user, slot, &[0]),
+                int_tag("PlayerStateRecorderVersion", 1),
+                int_tag("IcarusActorGUID", guid),
+            ],
+        )
+    };
+    let shared = || {
+        controller(vec![
+            player_check_id(3),
+            int_tag("AssignedDropshipSpawnUID", 701),
+        ])
+    };
+    // The first two characters reverse both controller order and native key order.
+    let assignments =
+        [(5, 20, 5), (6, 10, 3), (7, 30, 3)].map(|(recorder_index, account, slot)| {
+            PlayerAssignment {
+                recorder_index,
+                key: PlayerKey::new(account, slot).unwrap(),
+                baseline,
+            }
+        });
+    let three = |guid| character(LINK_PLAYER, 3, guid);
+    let same_slot = controller(vec![player_check_id_for(
+        &other.to_ascii_uppercase(),
+        3,
+        &[0],
+    )]);
+    for (tail, count, valid) in [
+        (vec![], 1, false),
+        (vec![three(802), shared()], 2, false),
+        (vec![three(802), three(803)], 3, false),
+        // Even equal counts can leave two indistinguishable pairs.
+        (vec![three(802), three(803), shared()], 3, false),
+        (vec![character(other, 3, 802)], 2, false),
+        (
+            vec![three(802), character(other, 3, 803), same_slot],
+            3,
+            true,
+        ),
+    ] {
+        let mut records = vec![
+            shared(),
+            recorder_fields(NO_RECORDER, &[]),
+            inert_owner(identity(FIRST_PATH, FIRST_NAME, 701, 1), 6.25, 1.0),
+            controller(vec![
+                player_check_id(5),
+                int_tag("AssignedDropshipSpawnUID", 701),
+                int_tag("AssignedDropshipUID", 902),
+                int_tag("AssignedGravestoneUID", 0),
+            ]),
+            inert_owner(identity(SECOND_PATH, SECOND_NAME, 902, 1), -3.5, 1.0),
+            character(LINK_PLAYER, 5, 801),
+        ];
+        records.extend(tail);
+        let bytes = envelope_with_prospect_info(2, &records, &members, None, Some(MAP));
+        let source = DecodedImportCandidate::decode(bytes.as_slice())?;
+        let digest = source.preserved().payload_sha256();
+        let (initial, batch) = controller_restore(&native, &source, SECOND_NAME, "Unused")?;
+        let pin = batch.lifecycle_id.as_str();
+        let section = initial.preserved_prospect.as_deref().unwrap();
+        let players = PreparedPlayerRecords::from_preserved(section)?;
+        let rows = &assignments[..count];
+        let checkpoints = players.prepare_player_checkpoints(
+            section.encoded_sha256(),
+            &context,
+            &release,
+            rows,
+        )?;
+        let restored = prepare_controller_target_restore(
+            &initial,
+            &catalog,
+            &roles,
+            digest,
+            pin,
+            AuthoredCoordinatesV1::RightHandedZUpMetersQuatXyzwWorldSpace,
+        )?;
+        let directory = TempDir::new()?;
+        SnapshotStore::open(directory.path())?.save_new(restored.snapshot())?;
+        let reopened = SnapshotStore::open_existing(directory.path())?
+            .load_current()?
+            .snapshot;
+        let lookup = |checkpoints| {
+            prepare_assigned_controller_links(&reopened, &catalog, &roles, digest, pin, checkpoints)
+        };
+        if !valid {
+            let error = lookup(&checkpoints)
+                .err()
+                .expect("ambiguous or missing pair");
+            assert!(error.to_string().contains("saved identity at recorder 0"));
+            continue;
+        }
+        let links = lookup(&checkpoints)?;
+        let five_links = links.get(rows[0].key, 1).unwrap();
+        let three_links = links.get(rows[1].key, 2).unwrap();
+        let same_slot_links = links.get(rows[2].key, 3).unwrap();
+        assert_eq!(
+            (
+                five_links.recorder_index,
+                three_links.recorder_index,
+                same_slot_links.recorder_index
+            ),
+            (3, 0, 8)
+        );
+        assert!(same_slot_links.dropship_spawn == Omitted);
+        assert!(links.get(rows[1].key, 3).is_none());
+        assert!(links.get(rows[0].key, 0).is_none());
+        assert!(links.get(PlayerKey::new(20, 3)?, 1).is_none());
+        assert!(links.get(PlayerKey::new(30, 5)?, 1).is_none());
+        assert!(three_links.dropship == Omitted && five_links.gravestone == Unassigned);
+        assert!(three_links.dropship_spawn == five_links.dropship_spawn);
+        let target = |recorder_index, id| Owner {
+            recorder_index,
+            owner: OwnerHandle {
+                id: DomainId(id),
+                incarnation: 1,
+            },
+        };
+        assert!(five_links.dropship_spawn == target(2, 3));
+        assert!(five_links.dropship == target(4, 1));
+
+        // The envelope decoder retains opaque components for the same payload.
+        let opaque = source.preserved().encoded_sha256();
+        assert_eq!(section.payload_sha256(), digest);
+        assert_ne!(section.encoded_sha256(), opaque);
+        let other_players = source.prepare_players()?;
+        let mismatched =
+            other_players.prepare_player_checkpoints(opaque, &context, &release, rows)?;
+        let error = lookup(&mismatched)
+            .err()
+            .expect("different preserved section");
+        assert_eq!(error.to_string(), "controller checkpoint source mismatch");
+    }
+    Ok(())
+}
+
+#[test]
+fn assigned_controller_links_reject_missing_or_invalid_identities() -> anyhow::Result<()> {
+    use icarus_bevy::import_candidate::{PlayerAssignment, PreparedPlayerRecords};
+    use icarus_bevy::import_plan::prepare_assigned_controller_links;
+    use icarus_bevy::native_players::PlayerKey;
+
+    let native = CompiledNativeCatalog::parse(NATIVE)?;
+    let catalog = ContentCatalog::parse(&content(native.identity()))?
+        .with_native_world_catalog(native.clone())?;
+    let (context, baseline) = character_checkpoint();
+    let assignment = [PlayerAssignment {
+        recorder_index: 1,
+        key: PlayerKey::new(20, 3)?,
+        baseline,
+    }];
+    // Both halves of a pair agree even for an empty or unpaired UTF-16 ID.
+    let pair = |id: &[u16]| vec![roster_record(true, id, 3), roster_record(false, id, 3)];
+    let invalid = "invalid saved player ID at controller recorder 0";
+    for (records, rows, reason) in [
+        (
+            vec![recorder_fields(NO_RECORDER, &[])],
+            &assignment[..0],
+            "no retained controllers",
+        ),
+        (pair(&[]), &assignment[..], invalid),
+        (pair(&[0xd800]), &assignment[..], invalid),
+    ] {
+        let bytes = envelope_with_prospect_info(2, &records, &end(), None, Some(MAP));
+        let source = DecodedImportCandidate::decode(bytes.as_slice())?;
+        let (initial, batch) = controller_restore(&native, &source, SECOND_NAME, "Unused")?;
+        // Complete the actor restore independently so an empty roster reaches the lookup.
+        let restored = prepare_owner_restore(&initial, &batch)?;
+        let section = initial.preserved_prospect.as_deref().unwrap();
+        let players = PreparedPlayerRecords::from_preserved(section)?;
+        let checkpoints = players.prepare_player_checkpoints(
+            section.encoded_sha256(),
+            &context,
+            &row_profile().pin,
+            rows,
+        )?;
+        let result = prepare_assigned_controller_links(
+            restored.snapshot(),
+            &catalog,
+            &[],
+            section.payload_sha256(),
+            &batch.lifecycle_id,
+            &checkpoints,
+        );
+        assert_eq!(result.err().expect("invalid roster").to_string(), reason);
+    }
+    Ok(())
+}
+
+#[test]
 fn controller_restore_rejects_empty_assignments_and_unmapped_variables() -> anyhow::Result<()> {
     use icarus_bevy::native_import::AuthoredCoordinatesV1;
 

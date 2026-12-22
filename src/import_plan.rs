@@ -68,9 +68,10 @@ pub use inventory_replay::{
     with_assigned_inventories, with_saved_containers, with_saved_inventories,
 };
 pub use owner_targets::{
-    C001PreparationPlan, ControllerLinks, ControllerTarget, ControllerTargetRole, NativeOwnerLink,
-    NativeOwnerTarget, NativeOwnerTargetPlan, PreparedControllerLinks, RestoredControllerTarget,
-    SavedControllerTarget, prepare_controller_links, prepare_controller_target_restore,
+    AssignedControllerLinks, C001PreparationPlan, ControllerLinks, ControllerTarget,
+    ControllerTargetRole, NativeOwnerLink, NativeOwnerTarget, NativeOwnerTargetPlan,
+    PreparedControllerLinks, RestoredControllerTarget, SavedControllerTarget,
+    prepare_assigned_controller_links, prepare_controller_links, prepare_controller_target_restore,
     prepare_restored_controller_links, prepare_saved_controller_links,
 };
 use recorder_rows::{RecorderRowScope, RecorderRowTable, RecorderRowTablesFile, RecorderRows};
