@@ -1245,7 +1245,7 @@ from the optional lobby name and member list. The active prospect's
 member list determines which controllers survive staging (F-652,
 historical). It remains in the preserved source. The actor-only adapters
 still reject a populated list. Restoration rejects extended headers on
-retained controller wrappers, identities, versions and assignments.
+retained controller wrappers, identities, versions and assignments (F-1573).
 
 Each assigned target must be a respawn-only C001 spatial actor with an
 absent slot, a declared spawn component and a class without variables.
