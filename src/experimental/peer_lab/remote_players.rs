@@ -230,7 +230,7 @@ impl PeerLab {
     }
 
     /// One pass per poll: close players who left, open at most one more player
-    /// per connection, then send the movement that is due.
+    /// per connection, then send the vitals and movement that are due.
     pub(super) fn replicate_remote_players(&mut self, now: Instant) {
         if !self.remote_player_pawns {
             return;
@@ -567,10 +567,13 @@ impl PeerLab {
             {
                 return;
             }
-            // Also after a permanent error: the same values cannot succeed.
+            // The time also paces retries after an error; only values that were
+            // queued count as sent.
             if let Some(remote) = entry.remote_players.get_mut(&owner) {
-                remote.character_state.extend(changed);
                 remote.vitals_at = Some(now);
+                if sent.is_ok() {
+                    remote.character_state.extend(changed);
+                }
             }
             match sent {
                 Ok(sent) => {

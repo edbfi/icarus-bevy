@@ -1361,25 +1361,37 @@ impl StockClient {
                         .iter()
                         .all(|own| channel > *own)
                 {
-                    let codec = super::super::record_codec();
-                    let update = (bunch.reliable && !bunch.open && !bunch.close).then(|| {
-                        read_actor_bunch_body(&mut bunch.payload.reader(), false, &codec.actor)
-                            .unwrap()
-                    });
-                    let Some(update) = update else {
+                    if !bunch.reliable || bunch.open || bunch.close {
                         self.seen.others.push(bunch.clone());
                         return;
-                    };
-                    let [block] = update.blocks.as_slice() else {
-                        panic!("one character state block");
-                    };
-                    let layout = &lab.pawn_open.as_ref().unwrap().0.content;
-                    let layout = &layout.character_state_layout;
-                    let values = parse_rep_properties(&block.payload, layout, &codec).unwrap();
-                    let values = values.entries.into_iter();
-                    self.seen
-                        .other_vitals
-                        .extend(values.map(|entry| (entry.handle, entry.value)));
+                    }
+                    // The update must name the component that pawn's own open
+                    // on this channel referenced.
+                    let plan = &lab.pawn_open.as_ref().unwrap().0;
+                    let mut opens = self.seen.others.iter().rev();
+                    let open = opens
+                        .find(|other| other.open && other.channel_index == channel)
+                        .expect("an update follows its pawn's open");
+                    let body =
+                        read_actor_bunch_body(&mut open.payload.reader(), true, &self.codec.actor)
+                            .unwrap();
+                    let handle = plan.layout_version.wire_handle(pawn_handle::ACTOR_STATE);
+                    let handle = handle.unwrap();
+                    let opened =
+                        parse_rep_properties(&body.blocks[0].payload, &plan.layout, &self.codec);
+                    let guid =
+                        opened
+                            .unwrap()
+                            .entries
+                            .iter()
+                            .find_map(|entry| match &entry.value {
+                                RepValue::Object(state) if entry.handle == handle => {
+                                    Some(state.guid)
+                                }
+                                _ => None,
+                            });
+                    let values = vitals_update(lab, &bunch.payload, guid.unwrap());
+                    self.seen.other_vitals.extend(values);
                 }
             }
         }

@@ -63,8 +63,8 @@ session_timeout_seconds = 30
 # checkpoint_location_correction = false
 
 # OPTIONAL with pawn_move_acks: show joined players to each other. Each one's
-# character opens on the others' connections, follows accepted moves and closes
-# when they leave. Other players' inventories are never sent. Unqualified with
+# character opens on the others' connections, follows accepted moves and changed
+# vitals and closes when they leave. Other players' inventories are never sent. Unqualified with
 # stock clients.
 # remote_player_pawns = false
 

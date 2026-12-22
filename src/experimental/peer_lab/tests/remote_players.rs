@@ -310,6 +310,7 @@ fn changed_vitals_reach_the_other_player_even_when_the_update_is_lost() {
     ];
     set(&mut lab, revived.clone());
     let entry = lab.peers.get_mut(&first.address).unwrap();
+    let now = now + REMOTE_VITALS_INTERVAL;
     entry.pawn_moves.location = Some(([50.0, 0.0, 300.0], now));
     lab.replicate_remote_players(now);
     assert_eq!(lab.stats.remote_players.vitals_sent, 1);
@@ -392,7 +393,7 @@ fn a_nearly_full_ring_takes_turns_between_players_and_kinds_of_update() {
         deliver_bunches(&mut lab, &viewer.socket, &mut viewer.client, |_| true);
     }
     assert_eq!(served.len(), 8, "one update fits each time");
-    // Within any four updates everyone's movement and vitals went out once.
+    // In each round of four updates everyone's movement and vitals went out once.
     for round in served.chunks(4) {
         assert_eq!(BTreeSet::from_iter(round).len(), 4, "{served:?}");
     }
