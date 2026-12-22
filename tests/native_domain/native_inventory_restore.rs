@@ -297,3 +297,29 @@ fn near_budget_empty_slot_request_roundtrips_and_over_budget_quota_resets() {
     let good_json = serde_json::to_string(&template).unwrap();
     assert!(InventoryRestoreBatchV1::parse(&good_json).is_ok());
 }
+
+/// Stored state only needs a revision no lower than its restore count, so any
+/// earlier inventory edit can hide that a completed restore did not raise it.
+#[test]
+fn a_completed_inventory_restore_requires_a_later_inventory_revision() {
+    let mut edited = authored::imported();
+    edited.native_inventories.as_mut().unwrap().revision += 1;
+    let request = authored::replacement(&edited);
+    let mut completed = prepare_inventory_owner_restore(&edited, &request)
+        .unwrap()
+        .into_snapshot();
+    assert!(
+        prepare_inventory_owner_restore(&completed, &request)
+            .unwrap()
+            .already_completed()
+    );
+    completed.native_inventories.as_mut().unwrap().revision = request.expected_inventory_revision;
+    completed.validate().unwrap();
+    let error = prepare_inventory_owner_restore(&completed, &request)
+        .err()
+        .unwrap();
+    assert_eq!(
+        error.to_string(),
+        "completed inventory restore has no later inventory revision"
+    );
+}
