@@ -408,10 +408,12 @@ class Configuration(unittest.TestCase):
 
     def test_required_features_must_be_off_on_the_pinned_release(self) -> None:
         flags: dict[str, object] = {"mcp": False, "bank_config_api": False, "file_upload_api": False, "document_import_api": False,
-                                    "knowledge_banks": False, "observations": False, "llm_trace": False, "worker": True}
-        self.assertEqual(feature_problems({"api_version": "1.3.1", "features": flags}), [])
+                                    "knowledge_banks": False, "sessions": False, "observations": False, "llm_trace": False, "worker": True}
+        self.assertEqual(feature_problems({"api_version": "1.3.3", "features": flags}), [])
         self.assertEqual(len(feature_problems({"api_version": "1.2.3", "features": flags | {"mcp": True, "knowledge_banks": True}})), 3)
-        self.assertEqual(len(feature_problems({})), 8)
+        self.assertEqual(feature_problems({"api_version": "1.3.3", "features": flags | {"sessions": True}}),
+                         ["feature sessions is True, not False"])
+        self.assertEqual(len(feature_problems({})), 9)
 
 
 class Floor(Scratch):

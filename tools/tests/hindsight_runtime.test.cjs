@@ -40,7 +40,7 @@ test('the supported wheel lock pins one SHA-256 per unique distribution', () => 
     assert.match(wheel, /(?:none-any|x86_64)\.whl$/);
     distributions.set(distribution, version);
   }
-  assert.equal(distributions.get('hindsight-api-slim'), '1.3.1');
+  assert.equal(distributions.get('hindsight-api-slim'), '1.3.3');
   assert.ok(distributions.has('onnxruntime'));
   assert.equal(distributions.get('pg0-embedded'), '0.18.1');
 });

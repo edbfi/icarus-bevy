@@ -3,7 +3,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 
-# The published REA 7.0.0 archive is 49.4 MB, 202.4 MB unpacked and 11,130 entries.
-DO_NOT_TRACK=1 SKILLS_DOWNLOAD_MAX_BYTES=51000000 \
-    SKILLS_EXTRACT_MAX_BYTES=210000000 SKILLS_EXTRACT_MAX_FILES=11500 \
-    exec bunx --bun skills@1.10.1 install --frozen-lockfile -a codex claude-code
+# The published REA 7.2.0 archive is 51.1 MB, 209.9 MB unpacked and 11,551 entries.
+DO_NOT_TRACK=1 SKILLS_DOWNLOAD_MAX_BYTES=53000000 \
+    SKILLS_EXTRACT_MAX_BYTES=220000000 SKILLS_EXTRACT_MAX_FILES=12000 \
+    exec bunx --bun skills@1.12.1 install --frozen-lockfile -a codex claude-code
