@@ -32,8 +32,8 @@ use super::super::{
     profile_exchange,
     rep_layout::{RepMovement, RepValue},
     session_open::{
-        ComposedActorOpen, PlayerStateOpenState, compose_remote_player_state_open,
-        replicated_unique_net_id,
+        ComposedActorOpen, ConnectionExports, PlayerStateOpenState,
+        compose_remote_player_state_open, replicated_unique_net_id,
     },
 };
 use super::{
@@ -59,7 +59,8 @@ pub struct RemotePlayerCounts {
     pub player_states_opened: u64,
     pub pawns_opened: u64,
     pub movements_sent: u64,
-    /// Movement updates whose packet the client reported lost.
+    /// Newest movement updates reported lost, which are sent again. An update
+    /// already followed by a newer one is not counted.
     pub movements_lost: u64,
     pub channels_closed: u64,
     /// Opens given up on, and updates or closes that could not be framed.
@@ -71,6 +72,8 @@ pub struct RemotePlayerCounts {
 pub(super) struct RemotePlayer {
     player_state: Option<u32>,
     pawn: Option<u32>,
+    /// The pawn's component GUIDs, tracked as exports until it is closed.
+    pub(super) components: Vec<u32>,
     /// An open can never be sent; nothing more is opened for this player.
     failed: bool,
     /// The client has ACKed both opens, so a record may name them.
@@ -90,8 +93,11 @@ impl RemotePlayer {
 
     /// `channel`, if it was one of this player's, is closed and its index free
     /// for another actor. Returns whether neither actor is left.
-    pub(super) fn released(&mut self, channel: u32) -> bool {
+    pub(super) fn released(&mut self, channel: u32, exports: &mut ConnectionExports) -> bool {
         let had = self.channels().contains(&Some(channel));
+        if self.pawn == Some(channel) {
+            exports.forget(&std::mem::take(&mut self.components));
+        }
         self.pawn = self.pawn.filter(|open| *open != channel);
         self.player_state = self.player_state.filter(|open| *open != channel);
         had && self.channels() == [None, None]
@@ -299,6 +305,7 @@ impl PeerLab {
         };
         let next = ready.iter().find(|(owner, address)| {
             *address != viewer
+                && self.peers.contains_key(address)
                 && entry
                     .remote_players
                     .get(owner)
@@ -350,21 +357,30 @@ impl PeerLab {
             let (_, player_state) = source
                 .controller_open_guids
                 .context("no committed controller open")?;
-            let mut movement = None;
+            let mut shown = None;
             let open: ComposedActorOpen = if pawn {
                 let (plan, _, content) = self.pawn_open.as_ref().context("no pawn plan")?;
                 let (location, yaw) = self.remote_pose(source).context("no pawn location")?;
-                movement = Some(remote_pawn_movement(location, yaw)?);
+                let movement = remote_pawn_movement(location, yaw)?;
                 let state = RemotePawnState {
                     key: pawn_key(owner),
                     player_state,
                     location,
-                    yaw,
+                    movement: movement.clone(),
                     icarus_uid: source.pawn_uid,
                     gameplay_tags: content.gameplay_tags.clone(),
                     character_state: source.pawn_character_state.clone().unwrap_or_default(),
                 };
-                compose_remote_pawn_open(&mut cache, &mut exports, plan, &state, channel, order)?
+                let (open, components) = compose_remote_pawn_open(
+                    &mut cache,
+                    &mut exports,
+                    plan,
+                    &state,
+                    channel,
+                    order,
+                )?;
+                shown = Some((movement, components));
+                open
             } else {
                 let plan = self
                     .player_state_open
@@ -381,19 +397,19 @@ impl PeerLab {
                     order,
                 )?
             };
-            Ok::<_, anyhow::Error>((open, channel, movement))
+            Ok::<_, anyhow::Error>((open, channel, shown))
         })();
         let Some(entry) = self.peers.get_mut(&viewer) else {
             return;
         };
-        let sent = composed.and_then(|(open, channel, movement)| {
+        let sent = composed.and_then(|(open, channel, shown)| {
             let parts: Vec<Payload> = open.exports.into_iter().collect();
             let sent: ActorOpenSent = entry
                 .peer
                 .reliable_actor_open_datagrams(&open.bunch, &parts)?;
-            Ok((sent, channel, movement))
+            Ok((sent, channel, shown))
         });
-        let (sent, channel, movement) = match sent {
+        let (sent, channel, shown) = match sent {
             Ok(sent) => sent,
             Err(error) => {
                 if channel.is_some_and(|c| transport_capacity_can_drain(entry, &error, c)) {
@@ -412,9 +428,10 @@ impl PeerLab {
         entry.exports = exports;
         entry.ack_pending = false;
         let remote = entry.remote_players.entry(owner).or_default();
-        if pawn {
+        if let Some((movement, components)) = shown {
             remote.pawn = Some(channel);
-            remote.movement = movement;
+            remote.movement = Some(movement);
+            remote.components = components;
             bump(&mut self.stats.remote_players.pawns_opened);
         } else {
             remote.player_state = Some(channel);

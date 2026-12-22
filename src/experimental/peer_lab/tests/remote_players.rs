@@ -104,7 +104,7 @@ fn players_see_each_other_once_both_joins_are_over() {
     let now = Instant::now();
     let mut first = join(&mut lab, 1);
     let mut second = join(&mut lab, 2);
-    // An authored published profile: 44 values, the first the name.
+    // An authored published profile, only its first value: the name.
     let name = RepValue::Str(ArchiveText::text("AUTHORED-CHARACTER").unwrap());
     lab.peers
         .get_mut(&first.address)
@@ -271,6 +271,13 @@ fn a_leaving_player_is_closed_and_a_later_one_is_shown() {
     let gone = lab.peers[&first.address].connected_player.as_ref().unwrap();
     let gone = gone.index;
     let keyed = lab.guid_cache.keyed_count();
+    let components = lab.peers[&second.address].remote_players[&1]
+        .components
+        .clone();
+    let viewer = second.address;
+    let tracked = |lab: &PeerLab| lab.peers[&viewer].exports.tracked_count();
+    let exported = tracked(&lab);
+    assert!(!components.is_empty());
     lab.remove_peer(first.address).unwrap();
     assert!(lab.guid_cache.keyed_count() < keyed);
 
@@ -291,6 +298,7 @@ fn a_leaving_player_is_closed_and_a_later_one_is_shown() {
     assert_eq!(lab.stats.remote_players.channels_closed, 2);
     let entry = &lab.peers[&second.address];
     assert!(entry.remote_players.is_empty());
+    assert_eq!(tracked(&lab), exported - components.len());
     assert!(!entry.connected_players_sent.contains(&gone));
     assert!(open.iter().all(|c| !entry.peer.has_actor_channel(*c)));
 

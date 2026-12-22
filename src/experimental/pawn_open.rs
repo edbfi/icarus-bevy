@@ -437,8 +437,8 @@ pub struct RemotePawnState {
     /// The PlayerState's GUID, already open on this connection.
     pub player_state: u32,
     pub location: [f32; 3],
-    /// The body's yaw in degrees.
-    pub yaw: f32,
+    /// Its `ReplicatedMovement` ([`remote_pawn_movement`]).
+    pub movement: RepMovement,
     pub icarus_uid: Option<i32>,
     pub gameplay_tags: Vec<u16>,
     pub character_state: BTreeMap<u32, RepValue>,
@@ -741,6 +741,7 @@ pub fn compose_pawn_open_with_guids(
 /// left out. The Owner and Controller references name an actor that is never
 /// open here. The frozen-movement flag, stats and inventories have no audience
 /// condition in the original, but nothing here needs another player's yet.
+/// Also returns the pawn's component GUIDs, exported by this open.
 pub fn compose_remote_pawn_open(
     cache: &mut NetGuidCache,
     exports: &mut ConnectionExports,
@@ -748,9 +749,9 @@ pub fn compose_remote_pawn_open(
     state: &RemotePawnState,
     channel_index: u32,
     order: ByteOrder,
-) -> Result<ComposedActorOpen> {
+) -> Result<(ComposedActorOpen, Vec<u32>)> {
     let audience = PawnAudience::Other {
-        movement: remote_pawn_movement(state.location, state.yaw)?,
+        movement: state.movement.clone(),
     };
     let state = PawnOpenState {
         key: state.key,
@@ -767,7 +768,7 @@ pub fn compose_remote_pawn_open(
         },
     };
     compose_pawn_open_for(cache, exports, plan, &state, audience, channel_index, order)
-        .map(|(composed, _)| composed)
+        .map(|(composed, guids)| (composed, guids.components.into_iter().flatten().collect()))
 }
 
 fn compose_pawn_open_for(

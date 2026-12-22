@@ -261,7 +261,8 @@ Bevy entities keyed by checkpoint epoch. The entities are session state and
 are excluded from snapshot capture. It is an authored movement bridge only and
 does not establish stock-client compatibility.
 `remote_players` (with `remote_player_pawns`): `player_states_opened`,
-`pawns_opened`, `movements_{sent,lost}`, `channels_closed`, `errors`. None shows
+`pawns_opened`, `movements_{sent,lost}` (lost: newest updates only),
+`channels_closed`, `errors`. None shows
 that a client drew another player.
 `network.begin_timeout_seconds` (F-1209) closes joined sessions awaiting
 Begin, frees slots and counts `closed_awaiting_begin`. Unset or 0 disables it.

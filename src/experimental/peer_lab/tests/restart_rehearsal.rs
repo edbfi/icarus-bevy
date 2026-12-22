@@ -832,6 +832,8 @@ struct Observed {
     completions: Vec<u32>,
     /// Whole bunches of other players' actors, in delivery order.
     others: Vec<ActorBunch>,
+    /// How many connected-player records the last received list names.
+    listed: usize,
     /// A control-channel close from the server.
     closed_by_server: bool,
     /// A Failure or Upgrade reply, as debug text.
@@ -1305,6 +1307,26 @@ impl StockClient {
     }
 
     fn on_actor(&mut self, lab: &PeerLab, bunch: &ActorBunch, packet: u16) {
+        if lab.has_remote_player_pawns()
+            && bunch.channel_index == super::super::game_state_channel(lab)
+            && bunch.reliable
+            && !bunch.open
+        {
+            let codec = super::super::record_codec();
+            let body =
+                read_actor_bunch_body(&mut bunch.payload.reader(), false, &codec.actor).unwrap();
+            for block in &body.blocks {
+                if matches!(
+                    &block.target,
+                    BlockTarget::SubObject {
+                        class: SubObjectClass::StablyNamed,
+                        ..
+                    }
+                ) {
+                    self.seen.listed = super::super::listed_records(lab, block).len();
+                }
+            }
+        }
         match bunch.channel_index {
             PLAYER_CONTROLLER_CHANNEL_INDEX => {
                 self.on_controller(bunch, lab.player_controller_open.as_ref().unwrap())
@@ -2037,15 +2059,10 @@ fn current_release_shows_two_players_to_each_other() {
     let deadline = Instant::now() + limit;
     let opens = |client: &StockClient| client.seen.others.iter().filter(|b| b.open).count();
     // Each one's record follows once the client has ACKed both opens.
-    let listed = |server: &Server, client: &StockClient| {
-        server.lab().peers[&client.address]
-            .connected_players_sent
-            .len()
-    };
     while !(second.seen.released
         && [&first, &second]
             .iter()
-            .all(|client| opens(client) == 2 && listed(&server, client) == 2))
+            .all(|client| opens(client) == 2 && client.seen.listed == 2))
     {
         assert!(Instant::now() < deadline, "log {:?}", second.seen.log);
         first.exchange(&mut server, &[]);
@@ -2083,6 +2100,12 @@ fn current_release_shows_two_players_to_each_other() {
         let plan = &lab.pawn_open.as_ref().unwrap().0;
         let (guid, values, blocks) = open(pawn, &plan.layout);
         assert_eq!(guid, shown.seen.pawn);
+        assert_eq!(values[&pawn_handle::REMOTE_ROLE], RepValue::Byte(1));
+        assert!(
+            [pawn_handle::OWNER, pawn_handle::CONTROLLER]
+                .iter()
+                .all(|handle| !values.contains_key(handle))
+        );
         assert_eq!(
             values[&pawn_handle::PLAYER_STATE],
             RepValue::Object(NetGuidRef::plain(shown.seen.player_state.unwrap()))
@@ -2138,9 +2161,9 @@ fn current_release_shows_two_players_to_each_other() {
     let viewer = second.address;
     second.until(&mut server, limit, "the closes' ACKs", |_, server| {
         let entry = &server.lab().peers[&viewer];
-        entry.remote_players.is_empty() && entry.connected_players_sent.len() == 1
+        entry.remote_players.is_empty()
     });
-    assert_eq!(closed(&second), 2);
+    assert_eq!((closed(&second), second.seen.listed), (2, 1));
 
     // The first player returns on a new connection. Their actors take the
     // channels just released, and `receive` fails on any bunch the client

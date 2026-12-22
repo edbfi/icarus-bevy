@@ -520,9 +520,9 @@ pub struct LabPeer {
     /// Actor channels whose close bunch was sent; removed once acked.
     closing_actors: std::collections::BTreeSet<u32>,
     /// The last incoming and outgoing reliable sequences of each released
-    /// actor channel, until its index is reopened. As in the engine, sequences belong to the connection's
-    /// channel index, not to one channel's life: the client drops a reopened
-    /// index that starts over as a duplicate. At most one entry per index.
+    /// actor channel, until its index is reopened. Sequences belong to the
+    /// connection's channel index, not to one channel's life (F-1558): the
+    /// client drops a reopened index that starts over as a duplicate (N-101).
     released_sequences: BTreeMap<u32, (u32, u32)>,
     /// The lowest `first` for which [`Self::free_actor_channel`] found no free
     /// index since an actor channel was last removed (`u32::MAX`: none).
@@ -1099,7 +1099,10 @@ impl LabPeer {
     /// Count a reliable bunch for a closing or released actor channel in its
     /// index's sequence without delivering it: its packet is ACKed, so the
     /// client will not send that sequence again and the index's next channel
-    /// must expect the one after. Returns whether the packet may be ACKed.
+    /// must expect the one after (N-102). A bunch ahead of a missing one is
+    /// forgotten at release: the original's sender fills an index from its
+    /// first unACKed sequence when it reopens (F-1560). Returns whether the
+    /// packet may be ACKed.
     fn pass_over_closed(&mut self, bunch: Bunch) -> bool {
         let index = bunch.header.channel_index;
         let Some(raw) = bunch.header.reliable_sequence_raw else {
@@ -1430,7 +1433,9 @@ impl LabPeer {
             .with_context(|| format!("actor channel {index} is not open"))?;
         ensure!(
             channel.out_bunches().len() < MAX_PENDING_RELIABLE,
-            "{MAX_PENDING_RELIABLE} outgoing reliable bunches are unacknowledged"
+            SendCapacityError::ReliableBunchQueue {
+                capacity: MAX_PENDING_RELIABLE,
+            }
         );
         let sequence = channel
             .out_reliable()

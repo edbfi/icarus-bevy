@@ -213,6 +213,14 @@ impl ConnectionExports {
     pub fn received_nak(&mut self, packet_id: u32) {
         self.status.retain(|_, status| *status != Some(packet_id));
     }
+
+    /// Stop tracking GUIDs of an actor that is closed for good here: dynamic
+    /// GUIDs are never reused, so nothing names them again.
+    pub(crate) fn forget(&mut self, guids: &[u32]) {
+        for guid in guids {
+            self.status.remove(guid);
+        }
+    }
 }
 
 /// GUIDs assigned while composing a PlayerController open.

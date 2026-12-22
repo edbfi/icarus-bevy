@@ -187,9 +187,10 @@ native snapshot capture, and unqualified with a stock client.
 Optional `remote_player_pawns` defaults off and requires `pawn_move_acks`. Each
 finalised player's PlayerState and pawn open on the other finalised players'
 connections, follow accepted locations at most every 50 ms and close when they
-leave (F-1557). Connected-player records then list everyone. Not sent to others:
-inventories, stats, the user profile, later vitals, velocity, movement mode and
-moves made on a movement base. Unqualified with a stock client.
+leave (F-1557). With `connected_player_records` the player list then names
+everyone. Not sent to others: inventories, stats, the user profile, later
+vitals, velocity, movement mode and moves made on a movement base. Unqualified
+with a stock client.
 Optional `pause_when_empty` defaults off and requires `enabled`: while no
 session is joined no simulation tick completes, a join resumes in the same
 update, and `run` refuses `--max-ticks` (so `--compressed`) with it; stop such a

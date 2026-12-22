@@ -9147,9 +9147,10 @@ impl PeerLab {
                         incarnation_released = entry.retiring_incarnations.len() != retiring;
                         for channel in &summary.released_actor_channels {
                             entry.closing_legacy_actors.remove(channel);
+                            let exports = &mut entry.exports;
                             entry
                                 .remote_players
-                                .retain(|_, remote| !remote.released(*channel));
+                                .retain(|_, remote| !remote.released(*channel, exports));
                             if self
                                 .pawn_open
                                 .as_ref()
@@ -9266,9 +9267,6 @@ impl PeerLab {
                                 None => {}
                             }
                         }
-                        // Losing any part loses the logical update. Only fields
-                        // it still owns become due; unrelated newer flags or
-                        // movement cannot supersede its repair identity.
                         for remote in entry.remote_players.values_mut() {
                             for packet_id in &summary.acked {
                                 remote.acked(*packet_id);
@@ -9279,6 +9277,9 @@ impl PeerLab {
                                 }
                             }
                         }
+                        // Losing any part loses the logical update. Only fields
+                        // it still owns become due; unrelated newer flags or
+                        // movement cannot supersede its repair identity.
                         for packet_id in &summary.naked {
                             let Some(packet) = entry.actor_property_packets.remove(packet_id)
                             else {
