@@ -60,7 +60,7 @@ use crate::{
         packet_lab::client_cookie_seeds,
         pawn_open::{
             InventorySlot, PAWN_CHANNEL_INDEX, SlotItem, character_state_handle,
-            handle as pawn_handle,
+            handle as pawn_handle, remote_pawn_movement,
         },
         probe_initialise::{
             ActorBunch, ActorChannelTracker, authored_character_profile, authored_user_profile,
@@ -68,7 +68,9 @@ use crate::{
             friends_list_updated_field, initialise_codec, loadout_response_payload,
         },
         release::{ControllerLeavePlan, ReleaseProfile},
-        rep_layout::{RepLayoutCodec, RepValue, parse_rep_properties, read_rep_properties},
+        rep_layout::{
+            RepCommand, RepLayoutCodec, RepValue, parse_rep_properties, read_rep_properties,
+        },
         rep_rpc::{
             self, BACKEND_PROXY_FIELD_INDEX_BOUND, BESTIARY_MANAGER_FIELD_INDEX_BOUND,
             BP_ICARUS_PLAYER_CHARACTER_SURVIVAL_FIELD_INDEX_BOUND as PAWN_FIELD_BOUND,
@@ -828,6 +830,10 @@ struct Observed {
     pawn_update_packets: Vec<u16>,
     responses: Vec<MoveResponse>,
     completions: Vec<u32>,
+    /// Whole bunches of other players' actors, in delivery order.
+    others: Vec<ActorBunch>,
+    /// The record GUIDs the last received connected-player list names.
+    listed: Vec<u32>,
     /// A control-channel close from the server.
     closed_by_server: bool,
     /// A Failure or Upgrade reply, as debug text.
@@ -1301,6 +1307,26 @@ impl StockClient {
     }
 
     fn on_actor(&mut self, lab: &PeerLab, bunch: &ActorBunch, packet: u16) {
+        if lab.has_remote_player_pawns()
+            && bunch.channel_index == super::super::game_state_channel(lab)
+            && bunch.reliable
+            && !bunch.open
+        {
+            let codec = super::super::record_codec();
+            let body =
+                read_actor_bunch_body(&mut bunch.payload.reader(), false, &codec.actor).unwrap();
+            for block in &body.blocks {
+                if matches!(
+                    &block.target,
+                    BlockTarget::SubObject {
+                        class: SubObjectClass::StablyNamed,
+                        ..
+                    }
+                ) {
+                    self.seen.listed = super::super::listed_records(lab, block);
+                }
+            }
+        }
         match bunch.channel_index {
             PLAYER_CONTROLLER_CHANNEL_INDEX => {
                 self.on_controller(bunch, lab.player_controller_open.as_ref().unwrap())
@@ -1326,6 +1352,13 @@ impl StockClient {
                     *key == ManagerSlot::PlayerHistory.key() && *index == channel
                 }) {
                     self.on_history(bunch, plan);
+                } else if lab.has_remote_player_pawns()
+                    && lab
+                        .reserved_session_channels()
+                        .iter()
+                        .all(|own| channel > *own)
+                {
+                    self.seen.others.push(bunch.clone());
                 }
             }
         }
@@ -2007,6 +2040,167 @@ fn wait_lab(server: &mut Server, limit: Duration, what: &str, done: impl Fn(&Pee
 }
 
 // ------------------------------------------------------------------ scenarios
+
+/// Two players on the current release's production start: each one gets the
+/// other's PlayerState and pawn, follows their walk, and loses both actors
+/// when they close. The client resolves every GUID from what it received.
+#[test]
+fn current_release_shows_two_players_to_each_other() {
+    let release = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
+    let inputs = Inputs::with_release(false, None, &release, &[]);
+    let mut config = Server::resolve_config(&inputs.config);
+    config.network.remote_player_pawns = true;
+    let limit = Duration::from_secs(10);
+    let mut server = Server::start_config(config, None, SnapshotMode::Durable);
+    let mut first = enter(&mut server, &inputs, limit);
+    assert!(first.seen.others.is_empty(), "nobody else is here");
+
+    let mut second = StockClient::connect(&mut server, &inputs, ACCOUNT + 1, true);
+    let deadline = Instant::now() + limit;
+    let opens = |client: &StockClient| client.seen.others.iter().filter(|b| b.open).count();
+    // Each one's record follows once the client has ACKed both opens.
+    while !(second.seen.released
+        && [&first, &second]
+            .iter()
+            .all(|client| opens(client) == 2 && client.seen.listed.len() == 2))
+    {
+        assert!(Instant::now() < deadline, "log {:?}", second.seen.log);
+        first.exchange(&mut server, &[]);
+        second.exchange(&mut server, &[]);
+    }
+    assert_entry_order(&second.seen);
+
+    // Both lists name the first player's record, then the second's.
+    let records = {
+        let lab = server.lab();
+        let key = lab.game_state_open.as_ref().unwrap().state.key;
+        let mut cache = lab.guid_cache.clone();
+        [&first, &second].map(|client| {
+            let record = lab.peers[&client.address].connected_player.as_ref();
+            cache.subobject_guid(key, record.unwrap().index).unwrap()
+        })
+    };
+    assert_ne!(records[0], records[1]);
+    for client in [&first, &second] {
+        assert_eq!(client.seen.listed, records);
+    }
+
+    for (viewer, shown) in [(&first, &second), (&second, &first)] {
+        let lab = server.lab();
+        let [state, pawn] = viewer.seen.others.as_slice() else {
+            panic!("two opens and nothing else before anyone moves");
+        };
+        let open = |bunch: &ActorBunch, layout: &[RepCommand]| {
+            assert!(bunch.open && bunch.reliable);
+            let body =
+                read_actor_bunch_body(&mut bunch.payload.reader(), true, &viewer.codec.actor)
+                    .unwrap();
+            let values = parse_rep_properties(&body.blocks[0].payload, layout, &viewer.codec)
+                .unwrap()
+                .entries
+                .into_iter()
+                .map(|entry| (entry.handle, entry.value))
+                .collect::<BTreeMap<_, _>>();
+            // The archetype resolves from the paths this client was sent.
+            let spawn = body.spawn.unwrap();
+            let archetype = spawn.dynamic.unwrap().archetype.guid;
+            let paths = viewer.tracker.package_map();
+            assert!(paths.resolve_full_path(archetype).is_some());
+            (Some(spawn.actor.guid), values, body.blocks)
+        };
+        let (guid, values, _) = open(state, &lab.player_state_open.as_ref().unwrap().layout);
+        assert_eq!(guid, shown.seen.player_state);
+        // The character profile and its identity came with the open.
+        assert!((33..=78).all(|handle| values.contains_key(&handle)));
+        let plan = &lab.pawn_open.as_ref().unwrap().0;
+        let (guid, values, blocks) = open(pawn, &plan.layout);
+        assert_eq!(guid, shown.seen.pawn);
+        assert_eq!(values[&pawn_handle::REMOTE_ROLE], RepValue::Byte(1));
+        assert!(
+            [pawn_handle::OWNER, pawn_handle::CONTROLLER]
+                .iter()
+                .all(|handle| !values.contains_key(handle))
+        );
+        assert_eq!(
+            values[&pawn_handle::PLAYER_STATE],
+            RepValue::Object(NetGuidRef::plain(shown.seen.player_state.unwrap()))
+        );
+        assert!(blocks.iter().all(|block| !matches!(
+            &block.target,
+            BlockTarget::SubObject {
+                class: SubObjectClass::Class(_),
+                ..
+            }
+        )));
+    }
+
+    let mut location = SPAWN;
+    for step in 1..=10_u8 {
+        location[0] += WALK_STEP_CM;
+        let timestamp = 10.0 + f32::from(step) * MOVE_SECONDS;
+        let walk = authored_move(timestamp, location, Some(MOVEMENT_MODE_WALKING));
+        first.exchange(&mut server, &[walk]);
+        second.exchange(&mut server, &[]);
+    }
+    let layout = server.lab().pawn_open.as_ref().unwrap().0.layout.clone();
+    let expected = RepValue::Movement(remote_pawn_movement(location, 90.0).unwrap());
+    let arrived = |client: &StockClient| {
+        client.seen.others.iter().skip(2).any(|bunch| {
+            assert!(!bunch.reliable && !bunch.open && !bunch.close);
+            let codec = &client.codec;
+            let body = read_actor_bunch_body(&mut bunch.payload.reader(), false, &codec.actor);
+            let values = parse_rep_properties(&body.unwrap().blocks[0].payload, &layout, codec);
+            let entries = values.unwrap().entries;
+            assert_eq!(entries.len(), 1);
+            entries[0].handle == pawn_handle::REPLICATED_MOVEMENT && entries[0].value == expected
+        })
+    };
+    let deadline = Instant::now() + limit;
+    while !arrived(&second) {
+        assert!(Instant::now() < deadline, "the walk never arrived");
+        first.exchange(&mut server, &[]);
+        second.exchange(&mut server, &[]);
+    }
+    assert_eq!(first.seen.others.len(), 2, "the second player stood still");
+
+    first.queue_close();
+    first.exchange(&mut server, &[]);
+    let closed = |client: &StockClient| client.seen.others.iter().filter(|b| b.close).count();
+    second.until(
+        &mut server,
+        limit,
+        "the first player's closes",
+        |seen, _| seen.others.iter().filter(|bunch| bunch.close).count() == 2,
+    );
+    // The server forgets them once the client's ACKs are in.
+    let viewer = second.address;
+    second.until(&mut server, limit, "the closes' ACKs", |_, server| {
+        let entry = &server.lab().peers[&viewer];
+        entry.remote_players.is_empty()
+    });
+    assert_eq!(closed(&second), 2);
+    assert_eq!(second.seen.listed, records[1..], "only the second player");
+
+    // The first player returns on a new connection. Their actors take the
+    // channels just released, and `receive` fails on any bunch the client
+    // would drop as a duplicate.
+    let channels = |client: &StockClient| -> Vec<u32> {
+        let opened = client.seen.others.iter().filter(|bunch| bunch.open);
+        opened.map(|bunch| bunch.channel_index).collect()
+    };
+    let mut again = StockClient::connect(&mut server, &inputs, ACCOUNT, true);
+    let deadline = Instant::now() + limit;
+    while !(opens(&second) == 4 && opens(&again) == 2) {
+        assert!(Instant::now() < deadline, "log {:?}", again.seen.log);
+        again.exchange(&mut server, &[]);
+        second.exchange(&mut server, &[]);
+    }
+    let reused = channels(&second);
+    assert_eq!(reused[..2], reused[2..]);
+    let counts = server.sessions().remote_players.unwrap();
+    assert_eq!((counts.pawns_opened, counts.errors), (4, 0));
+    assert_eq!(server.shutdown().save_failures, 0);
+}
 
 /// Compare hosted entry up to the authored control close, which carries both
 /// the first own-record ACK and the first NAK of the decoded checkpoint update.

@@ -82,7 +82,7 @@ fn join_and_receive(
 
 /// The open body on `channel` as the client reassembles it: the first
 /// non-export bunch, with its following partial parts up to the final one.
-fn open_body(bunches: &[Bunch], channel: u32) -> Payload {
+pub(super) fn open_body(bunches: &[Bunch], channel: u32) -> Payload {
     let mut parts = bunches.iter().filter(|bunch| {
         bunch.header.channel_index == channel
             && bunch.header.reliable

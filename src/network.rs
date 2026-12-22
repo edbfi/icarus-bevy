@@ -3091,6 +3091,12 @@ fn prepare_session_inputs(
             }
         }
     }
+    // Outside the controller branch: without its opens this is refused, not
+    // silently ignored.
+    if network.remote_player_pawns {
+        lab.enable_remote_player_pawns()
+            .context("network.remote_player_pawns")?;
+    }
     if let Some((values, flod)) = authored_world {
         lab.extend_game_state_values(values)?;
         lab.add_manager_open(ManagerSlot::Flod, flod)?;

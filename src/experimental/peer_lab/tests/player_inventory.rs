@@ -99,6 +99,8 @@ fn post_pawn_peer(config: PacketLabConfig) -> PeerEntry {
         connection_id: None,
         player_controller_channel: None,
         player_state_channel: None,
+        player_state_is_host: false,
+        remote_players: BTreeMap::new(),
         initial_opens: None,
         initial_open_outcomes: InitialOpenOutcomes::default(),
         player_history_channel: None,

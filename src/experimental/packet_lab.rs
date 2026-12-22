@@ -294,7 +294,8 @@ impl DeliveredSummary {
     }
 }
 
-/// Disjoint reasons for drops on already open, nonclosing actor channels.
+/// Disjoint reasons for drops on already open, nonclosing actor channels; a
+/// queue refusal is also counted on a closing one, since it withholds the ACK.
 /// Unknown/closing channels remain ignored, reliable duplicates remain separate,
 /// and queued reliable bunches acquire a reason only when released or refused.
 /// These cover all actor channels, not just the controller, and say nothing
@@ -519,6 +520,11 @@ pub struct LabPeer {
     control_close: Option<(u32, u32)>,
     /// Actor channels whose close bunch was sent; removed once acked.
     closing_actors: std::collections::BTreeSet<u32>,
+    /// The last incoming and outgoing reliable sequences of each released
+    /// actor channel, until its index is reopened. Sequences belong to the
+    /// connection's channel index, not to one channel's life (F-1558): the
+    /// client drops a reopened index that starts over as a duplicate (N-101).
+    released_sequences: BTreeMap<u32, (u32, u32)>,
     /// The lowest `first` for which [`Self::free_actor_channel`] found no free
     /// index since an actor channel was last removed (`u32::MAX`: none).
     /// Opening a channel can never free one, so the result stays `None` for
@@ -581,6 +587,7 @@ impl LabPeer {
             resend: VecDeque::new(),
             control_close: None,
             closing_actors: std::collections::BTreeSet::new(),
+            released_sequences: BTreeMap::new(),
             no_free_actor_channel_from: std::sync::atomic::AtomicU32::new(u32::MAX),
             header_inspection_pending: true,
             failed: false,
@@ -926,7 +933,10 @@ impl LabPeer {
                 for index in released {
                     summary.released_actor_channels.push(index);
                     self.closing_actors.remove(&index);
-                    self.actors.remove(&index);
+                    if let Some(channel) = self.actors.remove(&index) {
+                        let last = (channel.in_reliable(), channel.out_reliable());
+                        self.released_sequences.insert(index, last);
+                    }
                     self.actor_partials.remove(&index);
                     *self.no_free_actor_channel_from.get_mut() = u32::MAX;
                     self.resend.retain(
@@ -1006,8 +1016,20 @@ impl LabPeer {
         let mut unreliable = Vec::new();
         let mut accepted = true;
         for bunch in bunches {
-            if self.is_control(&bunch) || self.closing_actors.contains(&bunch.header.channel_index)
+            if self.is_control(&bunch) {
+                continue;
+            }
+            let index = bunch.header.channel_index;
+            if self.closing_actors.contains(&index) || self.released_sequences.contains_key(&index)
             {
+                if !self.pass_over_closed(bunch) {
+                    summary.actor_bunches_dropped += 1;
+                    summary.actor_bunch_drop_reasons.reliable_queue_refusal = summary
+                        .actor_bunch_drop_reasons
+                        .reliable_queue_refusal
+                        .saturating_add(1);
+                    accepted = false;
+                }
                 continue;
             }
             let Some(channel) = self.actors.get_mut(&bunch.header.channel_index) else {
@@ -1080,6 +1102,32 @@ impl LabPeer {
         }
         summary.actor_queued_reliable = self.actors.values().map(ReliableChannel::queued_len).sum();
         (delivered, unreliable, accepted)
+    }
+
+    /// Count a reliable bunch for a closing or released actor channel in its
+    /// index's sequence without delivering it: its packet is ACKed, so the
+    /// client will not send that sequence again and the index's next channel
+    /// must expect the one after (N-102). A bunch ahead of a missing one is
+    /// forgotten at release: the original server, as sender, fills an index
+    /// from its first unACKed sequence when it reopens (F-1560), and the
+    /// client is assumed to do the same. Returns whether the packet may be
+    /// ACKed.
+    fn pass_over_closed(&mut self, bunch: Bunch) -> bool {
+        let index = bunch.header.channel_index;
+        let Some(raw) = bunch.header.reliable_sequence_raw else {
+            return true;
+        };
+        if let Some(channel) = self.actors.get_mut(&index) {
+            return channel.receive_reliable(raw, bunch).is_ok();
+        }
+        // Released: the queue is gone, so only the next sequence counts.
+        if let Some((incoming, _)) = self.released_sequences.get_mut(&index)
+            && super::sequencing::reconstruct_reliable_sequence(raw, *incoming)
+                .is_ok_and(|sequence| sequence == i64::from(*incoming) + 1)
+        {
+            *incoming += 1;
+        }
+        true
     }
 
     /// Construct only supported reliable actor bodies. Capture sees the wire
@@ -1394,7 +1442,9 @@ impl LabPeer {
             .with_context(|| format!("actor channel {index} is not open"))?;
         ensure!(
             channel.out_bunches().len() < MAX_PENDING_RELIABLE,
-            "{MAX_PENDING_RELIABLE} outgoing reliable bunches are unacknowledged"
+            SendCapacityError::ReliableBunchQueue {
+                capacity: MAX_PENDING_RELIABLE,
+            }
         );
         let sequence = channel
             .out_reliable()
@@ -1840,7 +1890,10 @@ impl LabPeer {
             bunch.header.open && bunch.header.reliable && !bunch.header.partial,
             "an actor open is one whole, open, reliable bunch"
         );
-        let channel: ReliableChannel<Bunch> = self.sequencer.new_channel();
+        let channel: ReliableChannel<Bunch> = match self.released_sequences.get(&index) {
+            Some(&(incoming, outgoing)) => ReliableChannel::new(incoming, outgoing),
+            None => self.sequencer.new_channel(),
+        };
         let first = channel
             .out_reliable()
             .checked_add(1)
@@ -2171,6 +2224,7 @@ impl LabPeer {
             );
         }
         self.actors.insert(index, channel);
+        self.released_sequences.remove(&index);
         self.actor_partials.remove(&index);
         Ok(())
     }
@@ -2240,6 +2294,7 @@ mod actor_partial_budget_tests {
         cookie[..2].copy_from_slice(&1021_u16.to_le_bytes());
         let (incoming, outgoing) = client_cookie_seeds(&cookie);
         let mut client = PacketSequencer::new(incoming, outgoing, 16).unwrap();
+        let outgoing_seed = client.initial_reliable().1;
         let mut peer = LabPeer::from_cookie(&cookie, config).unwrap();
         let receive = |client: &mut PacketSequencer, datagram: &[u8], ack| {
             let packet = read_packet(datagram, &config.outgoing()).unwrap();
@@ -2247,13 +2302,13 @@ mod actor_partial_budget_tests {
             client.ack_seq(received.sequence, ack).unwrap();
             packet.bunches
         };
-        let reply = |client: &mut PacketSequencer, peer: &mut LabPeer| {
+        let send = |client: &mut PacketSequencer, peer: &mut LabPeer, bunches: Vec<Bunch>| {
             let datagram = write_packet(
                 &Packet {
                     magic: 0,
                     header: client.header().unwrap(),
                     info: None,
-                    bunches: vec![],
+                    bunches,
                 },
                 &config.packet,
             )
@@ -2261,6 +2316,7 @@ mod actor_partial_budget_tests {
             client.commit().unwrap();
             peer.receive(&datagram).unwrap()
         };
+        let reply = |client: &mut PacketSequencer, peer: &mut LabPeer| send(client, peer, vec![]);
 
         let channel = 3;
         let mut open = part(channel, false, false, 1);
@@ -2273,7 +2329,7 @@ mod actor_partial_budget_tests {
         reply(&mut client, &mut peer);
         assert!(peer.actor_channel_settled(channel));
         let sent = peer
-            .reliable_actor_update_datagrams(channel, open.payload.clone(), &[open.payload])
+            .reliable_actor_update_datagrams(channel, open.payload.clone(), &[open.payload.clone()])
             .unwrap();
         let [export, body] = sent.datagrams.as_slice() else {
             panic!("one export and one body datagram");
@@ -2305,15 +2361,35 @@ mod actor_partial_budget_tests {
         reply(&mut client, &mut peer);
         assert!(peer.actor_channel_closing(channel));
         assert!(!peer.actor_reliable_pending_through(channel, through));
+        // The client's own reliable bunches still in flight count in the
+        // index's sequence, before the close is ACKed and beside its ACK.
+        let from_client = |sent: u32| {
+            let mut bunch = part(channel, false, false, 1);
+            bunch.header.partial = false;
+            bunch.header.channel_name = Some(Name::Hardcoded(ACTOR_CHANNEL_NAME_INDEX));
+            bunch.header.reliable_sequence_raw = Some(wire_reliable_sequence(outgoing_seed + sent));
+            bunch
+        };
+        let late = send(&mut client, &mut peer, vec![from_client(1)]);
+        assert!(late.actor_bunches.is_empty());
         let close_repair = peer.ack_packet().unwrap();
         receive(&mut client, &close_repair, true);
-        assert_eq!(
-            reply(&mut client, &mut peer)
-                .summary()
-                .released_actor_channels,
-            [channel]
-        );
+        let released = send(&mut client, &mut peer, vec![from_client(2)]);
+        assert_eq!(released.summary().released_actor_channels, [channel]);
+        assert!(released.actor_bunches.is_empty());
         assert!(!peer.actor_reliable_pending_through(channel, through));
+
+        // The next actor on the index continues both sequences.
+        let last = peer.released_sequences[&channel].1;
+        let reopened = peer.reliable_actor_open(&open, &[]).unwrap();
+        assert_eq!(
+            receive(&mut client, &reopened, true)[0]
+                .header
+                .reliable_sequence_raw,
+            Some(wire_reliable_sequence(last + 1))
+        );
+        let live = send(&mut client, &mut peer, vec![from_client(3)]);
+        assert_eq!(live.actor_bunches.len(), 1);
     }
 
     fn reason_total(reasons: &ActorBunchDropReasons) -> u64 {

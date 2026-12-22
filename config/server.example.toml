@@ -62,6 +62,12 @@ session_timeout_seconds = 30
 # Both: run --private-leave-proof refuses them. Unqualified with stock clients.
 # checkpoint_location_correction = false
 
+# OPTIONAL with pawn_move_acks: show joined players to each other. Each one's
+# character opens on the others' connections, follows accepted moves and closes
+# when they leave. Other players' inventories are never sent. Unqualified with
+# stock clients.
+# remote_player_pawns = false
+
 # OPTIONAL authored server-owned checkpoints, schema-14 stores only.
 # Set release_profile, authored_gameplay and authored_world. Choose the row
 # identities with installed_row_catalog = true or an explicit data_pak path.

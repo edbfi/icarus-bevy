@@ -242,6 +242,13 @@ pub struct NetworkConfig {
     /// into the native world snapshot. Unqualified with a stock client.
     #[serde(default, skip_serializing_if = "is_false")]
     pub authoritative_movement: bool,
+    /// EXPERIMENTAL, default false; requires `pawn_move_acks`. Each joined
+    /// player's PlayerState and pawn are opened on every other joined player's
+    /// connection, follow the owner's accepted locations and close when the
+    /// owner leaves (F-1557). Other players' inventories are never sent.
+    /// Unqualified with a stock client.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub remote_player_pawns: bool,
     /// RESERVED, must stay `false`: level visibility actors (dispatching a
     /// client's field-82 level visibility reports, F-1052, and opening each
     /// newly visible level's actors) are a visibility effect that
@@ -299,6 +306,7 @@ impl Default for NetworkConfig {
             server_frozen_movement_release_delay_ms: 0,
             pawn_move_acks: false,
             authoritative_movement: false,
+            remote_player_pawns: false,
             level_visibility_actors: false,
             spawn: crate::spawn_placement::SpawnConfig::default(),
         }
@@ -385,6 +393,10 @@ impl NetworkConfig {
         ensure!(
             !self.authoritative_movement || self.pawn_move_acks,
             "network.authoritative_movement requires network.pawn_move_acks"
+        );
+        ensure!(
+            !self.remote_player_pawns || self.pawn_move_acks,
+            "network.remote_player_pawns requires network.pawn_move_acks"
         );
         if let Some(damage) = self.player_depletion_damage {
             damage.validate()?;
@@ -1120,5 +1132,23 @@ mod authoritative_movement_config_tests {
         let written = toml::to_string(&network).unwrap();
         assert!(written.contains("authoritative_movement = true"));
         assert_eq!(toml::from_str::<NetworkConfig>(&written).unwrap(), network);
+    }
+
+    #[test]
+    fn remote_player_pawns_are_default_off_and_require_move_decoding() {
+        let mut network = NetworkConfig::default();
+        assert!(!network.remote_player_pawns);
+        assert!(
+            !toml::to_string(&network)
+                .unwrap()
+                .contains("remote_player_pawns")
+        );
+        network.remote_player_pawns = true;
+        assert_eq!(
+            network.validate().unwrap_err().to_string(),
+            "network.remote_player_pawns requires network.pawn_move_acks"
+        );
+        network.pawn_move_acks = true;
+        assert!(network.validate().is_ok());
     }
 }
