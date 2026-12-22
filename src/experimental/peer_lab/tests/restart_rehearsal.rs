@@ -3470,8 +3470,9 @@ fn current_release_restores_a_shared_object_after_reverse_rejoin() {
         assert!(move_shared_object(world, keys[other], epochs[other], &unlocated).is_err());
         assert_eq!(capture(world).unwrap(), before);
         if !server.reopened {
+            let far = Position([x + 500., y, z]);
             for invalid in [
-                Position([x + 500., y, z]),
+                far,
                 Position([x + 0.5, y, z]),
                 Position([x, y, f32::NAN]),
                 expected,
@@ -3483,9 +3484,21 @@ fn current_release_restores_a_shared_object_after_reverse_rejoin() {
                 assert!(move_shared_object(world, key, epoch, &refused).is_err());
                 assert_eq!(capture(world).unwrap(), before);
             }
-            let incomplete = world.spawn(DomainId(43)).id();
+            let distant = DomainId(43);
+            let incomplete = world.spawn(distant).id();
             assert!(move_shared_object(world, key, epoch, &request).is_err());
             assert_eq!(world.get::<Position>(entity), Some(&expected));
+            // Completing this object restores capture, but an in-range
+            // destination cannot pull an object from outside reach.
+            world.entity_mut(incomplete).insert((MovableObject, far));
+            let pull = SharedObjectMove {
+                object: distant,
+                expected: far,
+                ..request
+            };
+            let complete = capture(world).unwrap();
+            assert!(move_shared_object(world, key, epoch, &pull).is_err());
+            assert_eq!(capture(world).unwrap(), complete);
             world.despawn(incomplete);
             assert_eq!(capture(world).unwrap(), before);
         }

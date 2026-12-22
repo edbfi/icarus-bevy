@@ -142,8 +142,10 @@ lookup requires a completed join, positive health and a location eligible
 for checkpoint capture (historical rules in F-1128 and F-1206). A returning
 player whose pawn opened away from its saved location needs a successful
 correction first. With correction disabled or failed, the player can walk
-but cannot move shared objects for that session. These authored limits do
-not establish collision or stock movement behavior.
+but cannot move shared objects for that session. The last accepted location
+has no age limit within the session. A skipped or rejected move leaves it
+unchanged. These authored limits do not establish collision or stock
+movement behavior.
 
 A different current position or a failed snapshot preflight refuses the
 move. The position check cannot detect an intervening move away and back.
