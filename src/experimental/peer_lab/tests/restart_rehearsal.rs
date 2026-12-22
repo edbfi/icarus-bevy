@@ -59,7 +59,7 @@ use crate::{
         },
         packet_lab::client_cookie_seeds,
         pawn_open::{
-            InventorySlot, PAWN_CHANNEL_INDEX, SlotItem, character_state_handle,
+            InventorySlot, PAWN_CHANNEL_INDEX, PawnOpenPlan, SlotItem, character_state_handle,
             handle as pawn_handle, remote_pawn_movement,
         },
         probe_initialise::{
@@ -1372,25 +1372,8 @@ impl StockClient {
                     let open = opens
                         .find(|other| other.open && other.channel_index == channel)
                         .expect("an update follows its pawn's open");
-                    let body =
-                        read_actor_bunch_body(&mut open.payload.reader(), true, &self.codec.actor)
-                            .unwrap();
-                    let handle = plan.layout_version.wire_handle(pawn_handle::ACTOR_STATE);
-                    let handle = handle.unwrap();
-                    let opened =
-                        parse_rep_properties(&body.blocks[0].payload, &plan.layout, &self.codec);
-                    let guid =
-                        opened
-                            .unwrap()
-                            .entries
-                            .iter()
-                            .find_map(|entry| match &entry.value {
-                                RepValue::Object(state) if entry.handle == handle => {
-                                    Some(state.guid)
-                                }
-                                _ => None,
-                            });
-                    let values = vitals_update(lab, &bunch.payload, guid.unwrap());
+                    let (guid, _) = opened_character_state(plan, &self.codec, open);
+                    let values = vitals_update(lab, &bunch.payload, guid);
                     self.seen.other_vitals.extend(values);
                 }
             }
@@ -2175,21 +2158,8 @@ fn current_release_shows_two_players_to_each_other() {
         first.exchange(&mut server, &[walk]);
         second.exchange(&mut server, &[]);
     }
-    let layout = server.lab().pawn_open.as_ref().unwrap().0.layout.clone();
-    let expected = RepValue::Movement(remote_pawn_movement(location, 90.0).unwrap());
-    let arrived = |client: &StockClient| {
-        client.seen.others.iter().skip(2).any(|bunch| {
-            assert!(!bunch.reliable && !bunch.open && !bunch.close);
-            let codec = &client.codec;
-            let body = read_actor_bunch_body(&mut bunch.payload.reader(), false, &codec.actor);
-            let values = parse_rep_properties(&body.unwrap().blocks[0].payload, &layout, codec);
-            let entries = values.unwrap().entries;
-            assert_eq!(entries.len(), 1);
-            entries[0].handle == pawn_handle::REPLICATED_MOVEMENT && entries[0].value == expected
-        })
-    };
     let deadline = Instant::now() + limit;
-    while !arrived(&second) {
+    while !other_stands_at(server.lab(), &second, &first, location) {
         assert!(Instant::now() < deadline, "the walk never arrived");
         first.exchange(&mut server, &[]);
         second.exchange(&mut server, &[]);
@@ -2252,6 +2222,283 @@ fn current_release_shows_two_players_to_each_other() {
     let counts = server.sessions().remote_players.unwrap();
     assert_eq!((counts.pawns_opened, counts.errors), (4, 0));
     assert_eq!(server.shutdown().save_failures, 0);
+}
+
+/// The character state component a pawn open references, and its values there.
+fn opened_character_state(
+    plan: &PawnOpenPlan,
+    codec: &RepLayoutCodec,
+    open: &ActorBunch,
+) -> (u32, BTreeMap<u32, RepValue>) {
+    let body = read_actor_bunch_body(&mut open.payload.reader(), true, &codec.actor).unwrap();
+    let actor = parse_rep_properties(&body.blocks[0].payload, &plan.layout, codec).unwrap();
+    let handle = plan.layout_version.wire_handle(pawn_handle::ACTOR_STATE);
+    let handle = handle.unwrap();
+    let guid = actor.entries.iter().find_map(|entry| match &entry.value {
+        RepValue::Object(state) if entry.handle == handle => Some(state.guid),
+        _ => None,
+    });
+    let guid = guid.expect("the open pawn references its CharacterState");
+    let mut blocks = body.blocks.iter();
+    let state = blocks
+        .find(|block| is_character_state(block, guid))
+        .unwrap();
+    let layout = &plan.content.character_state_layout;
+    let values = parse_rep_properties(&state.payload, layout, codec).unwrap();
+    let values = values.entries.into_iter();
+    (guid, values.map(|e| (e.handle, e.value)).collect())
+}
+
+/// Join `accounts[order[0]]` completely, then the other, and exchange until
+/// each one's client has the other's actors and a list of two. The players
+/// are returned in account order.
+fn join_both(
+    server: &mut Server,
+    inputs: &Inputs,
+    accounts: [u64; 2],
+    order: [usize; 2],
+) -> [StockClient; 2] {
+    let limit = Duration::from_secs(10);
+    let mut early = StockClient::connect(server, inputs, accounts[order[0]], true);
+    early.until(server, limit, "the first release", |seen, _| seen.released);
+    let late = StockClient::connect(server, inputs, accounts[order[1]], true);
+    let mut players = [early, late];
+    let met = |client: &StockClient| {
+        let opens = client.seen.others.iter().filter(|bunch| bunch.open);
+        client.seen.released && opens.count() == 2 && client.seen.listed.len() == 2
+    };
+    let deadline = Instant::now() + limit;
+    while !players.iter().all(met) {
+        for player in &mut players {
+            let seen = &player.seen;
+            assert!(
+                Instant::now() < deadline && seen.refused.is_none() && !seen.closed_by_server,
+                "log {:?}",
+                seen.log
+            );
+            player.exchange(server, &[]);
+        }
+    }
+    let connections = players
+        .each_ref()
+        .map(|player| server.lab().peers[&player.address].connection_id);
+    assert!(connections[0] < connections[1], "joined in the given order");
+    if order == [1, 0] {
+        players.swap(0, 1);
+    }
+    players
+}
+
+/// The bunch that opened `shown`'s pawn on `viewer`'s connection.
+fn pawn_open_of<'a>(viewer: &'a StockClient, shown: &StockClient) -> &'a ActorBunch {
+    let mut opens = viewer.seen.others.iter().rev().filter(|bunch| bunch.open);
+    let pawn = shown.seen.pawn.unwrap();
+    opens
+        .find(|bunch| {
+            let spawn = read_spawn(&mut bunch.payload.reader(), &viewer.codec.actor);
+            spawn.unwrap().actor.guid == pawn
+        })
+        .expect("the other player's pawn")
+}
+
+/// `shown`'s character state as `viewer`'s client has it now: what the pawn
+/// opened with, then every update since.
+fn other_state(
+    lab: &PeerLab,
+    viewer: &StockClient,
+    shown: &StockClient,
+) -> BTreeMap<u32, RepValue> {
+    let plan = &lab.pawn_open.as_ref().unwrap().0;
+    let open = pawn_open_of(viewer, shown);
+    let (_, mut values) = opened_character_state(plan, &viewer.codec, open);
+    values.extend(viewer.seen.other_vitals.clone());
+    values
+}
+
+/// Whether the last movement `viewer`'s client was sent for `shown` is at
+/// `location`.
+fn other_stands_at(
+    lab: &PeerLab,
+    viewer: &StockClient,
+    shown: &StockClient,
+    location: [f32; 3],
+) -> bool {
+    let channel = pawn_open_of(viewer, shown).channel_index;
+    let mut moves = viewer.seen.others.iter().rev();
+    let Some(bunch) = moves.find(|bunch| bunch.channel_index == channel && !bunch.reliable) else {
+        return false;
+    };
+    assert!(!bunch.open && !bunch.close);
+    let layout = &lab.pawn_open.as_ref().unwrap().0.layout;
+    let codec = &viewer.codec;
+    let body = read_actor_bunch_body(&mut bunch.payload.reader(), false, &codec.actor);
+    let values = parse_rep_properties(&body.unwrap().blocks[0].payload, layout, codec);
+    let entries = values.unwrap().entries;
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].handle, pawn_handle::REPLICATED_MOVEMENT);
+    entries[0].value == RepValue::Movement(remote_pawn_movement(location, 90.0).unwrap())
+}
+
+/// Two players with different health join, walk apart and get hungry. The
+/// server stops and starts from its store. Both rejoin in the other order to
+/// their own identity, place and vitals, and each is shown the other's.
+#[test]
+fn current_release_returns_two_players_to_their_own_state_after_a_restart() {
+    let release = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
+    let inputs = Inputs::with_release(false, None, &release, &[]);
+    let mut config = Server::resolve_config(&inputs.config);
+    config.network.remote_player_pawns = true;
+    let limit = Duration::from_secs(10);
+    let accounts = [ACCOUNT, ACCOUNT + 1];
+    let keys = accounts.map(|account| PlayerKey::new(account, SLOT).unwrap());
+    let vitals = |server: &Server, player: usize| {
+        let stored = server.stored(keys[player]).unwrap();
+        stored.checkpoint.vitals
+    };
+
+    // Hunger runs alike for both, so the first one's health tells them apart.
+    const FIRST_HEALTH: i32 = 37;
+    let data_dir = config.data_dir.clone();
+    let durable = SnapshotMode::Durable;
+    let mut server = Server::start_config(config.clone(), Some(FIRST_HEALTH), durable);
+    let fresh = server.initial_vitals.unwrap();
+    let mut players = join_both(&mut server, &inputs, accounts, [0, 1]);
+    let mut places = [SPAWN; 2];
+    let mut timestamp = 10.0;
+    for _ in 0..10 {
+        timestamp += MOVE_SECONDS;
+        for (axis, player) in players.iter_mut().enumerate() {
+            places[axis][axis] += WALK_STEP_CM;
+            let walk = authored_move(timestamp, places[axis], Some(MOVEMENT_MODE_WALKING));
+            player.exchange(&mut server, &[walk]);
+        }
+    }
+    let deadline = Instant::now() + limit;
+    while !(0..2).all(|one| {
+        let now = vitals(&server, one);
+        players[one].seen.acks().last() == Some(&timestamp)
+            && now.food < fresh.food
+            && now.water < fresh.water
+    }) {
+        assert!(Instant::now() < deadline, "no accepted walk and hunger");
+        for player in &mut players {
+            player.exchange(&mut server, &[]);
+        }
+    }
+
+    let before = keys.map(|key| server.stored(key).unwrap());
+    let stopped = server.shutdown();
+    drop(players);
+    assert_eq!(stopped.save_failures, 0);
+    assert_eq!(stopped.players.len(), 2);
+    let saved = keys.map(|key| stopped.players.projection(key).unwrap());
+    assert_ne!(saved[0].player_id, saved[1].player_id);
+    let health = saved.map(|player| player.checkpoint.vitals.health);
+    assert_eq!(health, [FIRST_HEALTH, fresh.health]);
+    for one in 0..2 {
+        assert_eq!(saved[one].player_id, before[one].player_id);
+        assert_eq!(saved[one].checkpoint.vitals, before[one].checkpoint.vitals);
+        let place = saved[one].checkpoint.location_cm;
+        assert_eq!(place, places[one].map(f64::from));
+    }
+
+    let mut server = Server::start_config(config, None, durable);
+    assert!(server.reopened);
+    for one in 0..2 {
+        assert_eq!(server.stored(keys[one]), Some(saved[one]));
+    }
+    let mut players = join_both(&mut server, &inputs, accounts, [1, 0]);
+    for one in 0..2 {
+        let (seen, lab) = (&players[one].seen, server.lab());
+        let session = lab.peers[&players[one].address].checkpoint_projection;
+        assert_eq!(session.unwrap().player_id, saved[one].player_id);
+        // Their own client got the saved vitals before it was listed.
+        let update = seen.pawn_updates_before_record().first().unwrap();
+        assert_eq!(
+            vitals_update(lab, update, seen.pawn_character_state.unwrap()),
+            with_alive(saved[one].checkpoint.vitals)
+        );
+    }
+    // The other one's client gets the same player's health, and their hunger
+    // as it goes on from what was saved. Each viewer catches up on its own.
+    let mut caught_up = [false; 2];
+    let deadline = Instant::now() + limit;
+    while caught_up != [true; 2] {
+        assert!(
+            Instant::now() < deadline,
+            "vitals stay behind {caught_up:?}"
+        );
+        for viewer in 0..2 {
+            let shown = 1 - viewer;
+            players[viewer].exchange(&mut server, &[]);
+            let told = other_state(server.lab(), &players[viewer], &players[shown]);
+            let told = |handle| match told[&handle] {
+                RepValue::Int(value) => value,
+                _ => panic!("an integer"),
+            };
+            let (now, before) = (vitals(&server, shown), saved[shown].checkpoint.vitals);
+            assert_eq!(told(character_state_handle::HEALTH), health[shown]);
+            let hunger = [
+                told(character_state_handle::FOOD),
+                told(character_state_handle::WATER),
+            ];
+            assert!(hunger[0] <= before.food && hunger[1] <= before.water);
+            caught_up[viewer] |= now.food < before.food && hunger == [now.food, now.water];
+        }
+    }
+
+    // The first move brings each one the correction to their own saved place;
+    // once their client is there, the other is shown it.
+    let targets = places.map(|[x, y, z]| [x, y, z + CLEARANCE_CM]);
+    for (one, player) in players.iter_mut().enumerate() {
+        let walk = authored_move(50.0, SPAWN, Some(MOVEMENT_MODE_WALKING));
+        player.exchange(&mut server, &[walk]);
+        let corrected = |seen: &Observed, _: &Server| !seen.responses.is_empty();
+        player.until(&mut server, limit, "the correction", corrected);
+        let [MoveResponse::Correction(correction)] = player.seen.responses.as_slice() else {
+            panic!("the first move is corrected once");
+        };
+        assert_eq!(correction.location, targets[one]);
+        let there = authored_move(50.2, targets[one], Some(MOVEMENT_MODE_FALLING));
+        player.exchange(&mut server, &[there]);
+    }
+    let deadline = Instant::now() + limit;
+    while !(0..2).all(|one| {
+        let (viewer, shown) = (&players[1 - one], &players[one]);
+        other_stands_at(server.lab(), viewer, shown, targets[one])
+    }) {
+        assert!(Instant::now() < deadline, "a returned player is not shown");
+        for player in &mut players {
+            player.exchange(&mut server, &[]);
+        }
+    }
+    let relocation = server.sessions().checkpoint_relocation.unwrap();
+    let relocated = (relocation.applied, relocation.failed);
+    assert_eq!((relocated, relocation.corrections_sent), ((2, 0), 2));
+    assert_eq!(server.sessions().remote_players.unwrap().errors, 0);
+
+    let before = keys.map(|key| server.stored(key).unwrap());
+    let stopped = server.shutdown();
+    assert_eq!(stopped.save_failures, 0);
+    let store = SnapshotStore::open_existing(&data_dir).unwrap();
+    let mut stored = store
+        .load_current()
+        .unwrap()
+        .snapshot
+        .native_players
+        .unwrap();
+    let written = stopped.players.written_under().unwrap();
+    stored.open(stopped.players.context(), written).unwrap();
+    assert_eq!(stored.len(), 2);
+    for one in 0..2 {
+        let returned = stored.projection(keys[one]).unwrap();
+        assert_eq!(Some(returned), stopped.players.projection(keys[one]));
+        assert_eq!(returned.player_id, saved[one].player_id);
+        assert_eq!(returned.checkpoint.vitals, before[one].checkpoint.vitals);
+        assert_eq!(returned.checkpoint.vitals.health, health[one]);
+        let place = returned.checkpoint.location_cm;
+        assert_eq!(place, targets[one].map(f64::from));
+    }
 }
 
 /// Compare hosted entry up to the authored control close, which carries both
