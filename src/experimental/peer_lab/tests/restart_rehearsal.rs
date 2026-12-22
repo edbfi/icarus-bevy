@@ -832,8 +832,8 @@ struct Observed {
     completions: Vec<u32>,
     /// Whole bunches of other players' actors, in delivery order.
     others: Vec<ActorBunch>,
-    /// How many connected-player records the last received list names.
-    listed: usize,
+    /// The record GUIDs the last received connected-player list names.
+    listed: Vec<u32>,
     /// A control-channel close from the server.
     closed_by_server: bool,
     /// A Failure or Upgrade reply, as debug text.
@@ -1323,7 +1323,7 @@ impl StockClient {
                         ..
                     }
                 ) {
-                    self.seen.listed = super::super::listed_records(lab, block).len();
+                    self.seen.listed = super::super::listed_records(lab, block);
                 }
             }
         }
@@ -2062,13 +2062,28 @@ fn current_release_shows_two_players_to_each_other() {
     while !(second.seen.released
         && [&first, &second]
             .iter()
-            .all(|client| opens(client) == 2 && client.seen.listed == 2))
+            .all(|client| opens(client) == 2 && client.seen.listed.len() == 2))
     {
         assert!(Instant::now() < deadline, "log {:?}", second.seen.log);
         first.exchange(&mut server, &[]);
         second.exchange(&mut server, &[]);
     }
     assert_entry_order(&second.seen);
+
+    // Both lists name the first player's record, then the second's.
+    let records = {
+        let lab = server.lab();
+        let key = lab.game_state_open.as_ref().unwrap().state.key;
+        let mut cache = lab.guid_cache.clone();
+        [&first, &second].map(|client| {
+            let record = lab.peers[&client.address].connected_player.as_ref();
+            cache.subobject_guid(key, record.unwrap().index).unwrap()
+        })
+    };
+    assert_ne!(records[0], records[1]);
+    for client in [&first, &second] {
+        assert_eq!(client.seen.listed, records);
+    }
 
     for (viewer, shown) in [(&first, &second), (&second, &first)] {
         let lab = server.lab();
@@ -2163,7 +2178,8 @@ fn current_release_shows_two_players_to_each_other() {
         let entry = &server.lab().peers[&viewer];
         entry.remote_players.is_empty()
     });
-    assert_eq!((closed(&second), second.seen.listed), (2, 1));
+    assert_eq!(closed(&second), 2);
+    assert_eq!(second.seen.listed, records[1..], "only the second player");
 
     // The first player returns on a new connection. Their actors take the
     // channels just released, and `receive` fails on any bunch the client

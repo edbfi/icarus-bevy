@@ -1100,9 +1100,10 @@ impl LabPeer {
     /// index's sequence without delivering it: its packet is ACKed, so the
     /// client will not send that sequence again and the index's next channel
     /// must expect the one after (N-102). A bunch ahead of a missing one is
-    /// forgotten at release: the original's sender fills an index from its
-    /// first unACKed sequence when it reopens (F-1560). Returns whether the
-    /// packet may be ACKed.
+    /// forgotten at release: the original server, as sender, fills an index
+    /// from its first unACKed sequence when it reopens (F-1560), and the
+    /// client is assumed to do the same. Returns whether the packet may be
+    /// ACKed.
     fn pass_over_closed(&mut self, bunch: Bunch) -> bool {
         let index = bunch.header.channel_index;
         let Some(raw) = bunch.header.reliable_sequence_raw else {

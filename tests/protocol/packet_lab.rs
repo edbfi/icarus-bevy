@@ -2292,14 +2292,18 @@ fn live_actor_partial_close_ack_and_channel_reuse_cannot_retain_old_prefix() {
     );
     let reopened = peer.reliable_actor_open(&open, &[]).unwrap();
     accept_header(&mut client, &reopened);
-    // Reopening resets incoming reliable progress to the connection seed.
-    // An orphan final at that next position must not revive the old prefix.
-    let (packet, _) = client.send(vec![incoming_part(2, first, false, true)]);
+    // The reopened index continues its reliable sequence (F-1558): both parts
+    // sent to the old channel are counted, so they are duplicates here.
+    let (packet, _) = client.send(vec![incoming_part(2, first + 1, false, true)]);
+    let received = peer.receive(&packet).unwrap();
+    assert_eq!(received.summary().actor_duplicate_reliable, 1);
+    // An orphan final at the next position must not revive the old prefix.
+    let (packet, _) = client.send(vec![incoming_part(2, first + 2, false, true)]);
     let received = peer.receive(&packet).unwrap();
     assert_eq!(received.summary().actor_partial_rejected, 1);
     assert!(received.actor_bunches().is_empty());
-    let initial = incoming_part(2, first + 1, true, false);
-    let final_part = incoming_part(2, first + 2, false, true);
+    let initial = incoming_part(2, first + 3, true, false);
+    let final_part = incoming_part(2, first + 4, false, true);
     let (packet, _) = client.send(vec![initial.clone(), final_part.clone()]);
     let received = peer.receive(&packet).unwrap();
     assert_eq!(received.summary().actor_partial_completed, 1);
