@@ -1,0 +1,449 @@
+//! Public foundation objects on an authored player store. The snapshot owns
+//! positions. The pinned declaration owns the wire identities and permissions.
+use anyhow::{Context, Result, ensure};
+use bevy::prelude::{App, Entity, Resource, World};
+use sha2::{Digest, Sha256};
+
+use super::{BoundNetwork, NetworkConfig, PreparedPlayers};
+use crate::{
+    config::SharedObjectConfig,
+    experimental::{
+        packet_lab::PACKET_HANDLER_BITS,
+        peer_lab::MOVE_WORLD_BOUND_CM,
+        sequencing::max_single_bunch_size_bits,
+        session_open::{PathSegment, map_level_chain},
+    },
+    native_player_runtime::MovableObject,
+    native_replication::{self, path_part},
+    replication::{NetActor, NetParameters, NetSchedule, ReplicationPlugin},
+    session_replication::{NetArchetype, SessionReplication, SessionReplicationPlugin},
+    simulation::{DomainId, EntityRecord, PlayerEpoch, Position, capture},
+};
+
+pub(crate) fn validate(network: &NetworkConfig) -> Result<()> {
+    let objects = &network.shared_objects;
+    if objects.is_empty() {
+        return Ok(());
+    }
+    ensure!(
+        network.player_persistence.is_some(),
+        "network.shared_objects requires player persistence"
+    );
+    ensure!(
+        objects.len() <= 32,
+        "network.shared_objects exceeds 32 objects"
+    );
+    let mut previous = 0;
+    let mut identities = std::collections::BTreeMap::new();
+    for (index, object) in objects.iter().enumerate() {
+        ensure!(
+            object.id > previous,
+            "network.shared_objects[{index}].id must be positive and strictly increasing"
+        );
+        previous = object.id;
+        ensure!(
+            object
+                .position_cm
+                .iter()
+                .all(|&v| f64::from(v).abs() <= MOVE_WORLD_BOUND_CM),
+            "network.shared_objects[{index}].position_cm outside world"
+        );
+        ensure!(
+            object.archetype.len() <= native_replication::MAX_STRING_BYTES
+                && path_part(&object.archetype),
+            "network.shared_objects[{index}].archetype invalid"
+        );
+        ensure!(
+            object.package.len() <= native_replication::MAX_STRING_BYTES
+                && object.package.starts_with('/')
+                && object.package.split('/').skip(1).all(path_part),
+            "network.shared_objects[{index}].package invalid"
+        );
+        ensure!(
+            object.checksum != 0
+                && identities
+                    .insert((&object.package, &object.archetype), object.checksum)
+                    .is_none_or(|value| value == object.checksum),
+            "network.shared_objects[{index}].checksum invalid or inconsistent"
+        );
+    }
+    Ok(())
+}
+
+pub(crate) fn world_digest(network: &NetworkConfig) -> Result<[u8; 32]> {
+    // Preserve the exact input bytes of every pre-existing player store.
+    let bytes = if network.shared_objects.is_empty() {
+        serde_json::to_vec(&network.authored_world)?
+    } else {
+        serde_json::to_vec(&(&network.authored_world, &network.shared_objects))?
+    };
+    Ok(Sha256::digest(bytes).into())
+}
+
+pub(super) fn validate_context(
+    players: Option<&PreparedPlayers>,
+    network: &NetworkConfig,
+) -> Result<()> {
+    validate(network)?;
+    let players = players.context("shared objects require prepared players")?;
+    ensure!(
+        players.context.authored_world_digest() == world_digest(network)?,
+        "shared object world differs from prepared players"
+    );
+    Ok(())
+}
+
+pub(super) fn record(object: &SharedObjectConfig) -> EntityRecord {
+    EntityRecord {
+        id: DomainId(object.id),
+        position: Position(object.position_cm.map(|v| v as f32)),
+    }
+}
+
+fn archetype(object: &SharedObjectConfig) -> NetArchetype {
+    NetArchetype {
+        archetype: vec![
+            PathSegment::new(&object.archetype, object.checksum, false),
+            PathSegment::new(&object.package, 0, false),
+        ],
+        replicate_movement: true,
+    }
+}
+
+/// The transport splits actor data but sends the export in one piece.
+/// Check offline too, before a fresh store pins an unusable declaration.
+pub(super) fn validate_exports(
+    objects: &[SharedObjectConfig],
+    session: &SessionReplication,
+    packet_bytes: u32,
+) -> Result<()> {
+    let budget = max_single_bunch_size_bits(packet_bytes, PACKET_HANDLER_BITS)?;
+    for (index, object) in objects.iter().enumerate() {
+        let seed = record(object);
+        let path = archetype(object);
+        let bits = native_replication::validate_open(
+            seed.id,
+            seed.position.0,
+            None,
+            &path,
+            None,
+            session,
+        )?;
+        // A live packed u32 GUID can need five bytes instead of one.
+        let growth = (path.archetype.len() + session.level.len()) * 4 * 8;
+        ensure!(
+            bits + growth <= budget,
+            "network.shared_objects[{index}] shared object export exceeds packet budget"
+        );
+    }
+    Ok(())
+}
+
+pub(super) fn validate_session(bound: &mut BoundNetwork, network: &NetworkConfig) -> Result<()> {
+    let session = bound
+        .authored_session
+        .as_mut()
+        .context("missing shared object session")?;
+    let lab = &bound.lab;
+    let release = bound
+        .release
+        .as_ref()
+        .context("missing shared object release")?;
+    let admission = lab
+        .config()
+        .admission
+        .as_ref()
+        .context("missing shared object admission")?;
+    ensure!(
+        network.enabled
+            && bound.declaration.is_none()
+            && lab.config().local_network_version == Some(release.network_checksum)
+            && session.level == map_level_chain(super::session_map_url(network, admission))?,
+        "shared object session binding changed"
+    );
+    session.first_channel = lab
+        .reserved_session_channels()
+        .into_iter()
+        .max()
+        .and_then(|last| last.checked_add(1))
+        .context("missing shared object channel range")?;
+    ensure!(
+        session
+            .first_channel
+            .checked_add(bound.shared_objects.len() as u32)
+            .is_some_and(|end| end <= lab.config().packet.packet.limits.max_channels),
+        "insufficient shared object channels"
+    );
+    let paths: Vec<_> = bound.shared_objects.iter().map(archetype).collect();
+    lab.validate_static_paths(
+        paths.iter().map(|path| path.archetype.as_slice()),
+        bound.saved_managers.iter().map(|(_, plan)| plan),
+    )?;
+    Ok(())
+}
+
+pub(crate) fn validate_position(
+    i: usize,
+    object: &SharedObjectConfig,
+    position: Position,
+) -> Result<()> {
+    ensure!(
+        position
+            .0
+            .iter()
+            .all(|&value| f64::from(value).abs() <= MOVE_WORLD_BOUND_CM && value.fract() == 0.)
+            && (object.movable || position == record(object).position),
+        "network.shared_objects[{i}] invalid saved position"
+    );
+    Ok(())
+}
+
+/// Check every declared object before publishing any transient components.
+/// Other foundation records remain private.
+pub(super) fn resolve(
+    world: &mut World,
+    objects: &[SharedObjectConfig],
+) -> Result<Vec<(Entity, Position)>> {
+    let mut matches = vec![None; objects.len()];
+    for entity in world.iter_entities() {
+        let Some(id) = entity.get::<DomainId>() else {
+            continue;
+        };
+        let Ok(i) = objects.binary_search_by_key(&id.0, |item| item.id) else {
+            continue;
+        };
+        let position = *entity
+            .get::<Position>()
+            .context("missing shared object position")?;
+        ensure!(
+            !entity.contains::<PlayerEpoch>() && matches[i].is_none(),
+            "network.shared_objects[{i}] duplicate or player-owned"
+        );
+        validate_position(i, &objects[i], position)?;
+        matches[i] = Some((entity.id(), position));
+    }
+    let mut active = world.query::<&DomainId>();
+    matches
+        .into_iter()
+        .enumerate()
+        .map(|(i, entry)| {
+            entry
+                .filter(|(entity, _)| active.get(world, *entity).is_ok())
+                .with_context(|| format!("network.shared_objects[{i}] missing or disabled"))
+        })
+        .collect()
+}
+
+pub(super) struct Bindings {
+    session: SessionReplication,
+    objects: Vec<(Entity, DomainId, NetArchetype, bool)>,
+}
+
+pub(super) fn prepare(
+    app: &mut App,
+    bound: &BoundNetwork,
+    network: &NetworkConfig,
+) -> Result<Bindings> {
+    ensure!(
+        !app.is_plugin_added::<ReplicationPlugin>()
+            && !app.is_plugin_added::<SessionReplicationPlugin>(),
+        "shared object replication plugins conflict"
+    );
+    let world = app.world_mut();
+    native_replication::ensure_uninstalled(world)?;
+    let snapshot = capture(world)?;
+    let players = snapshot
+        .native_players
+        .as_ref()
+        .context("shared objects require a player store")?;
+    ensure!(
+        bound.player_context.as_ref() == Some(players.context())
+            && players.context().authored_world_digest() == world_digest(network)?,
+        "shared object world binding changed"
+    );
+    let session = bound
+        .authored_session
+        .as_ref()
+        .context("missing shared object session")?;
+    let resolved = resolve(world, &bound.shared_objects)?;
+    let mut objects = Vec::new();
+    for (config, (entity, position)) in bound.shared_objects.iter().zip(resolved) {
+        let id = DomainId(config.id);
+        let path = archetype(config);
+        ensure!(
+            !world.entity(entity).contains::<MovableObject>()
+                && !world.entity(entity).contains::<NetSchedule>(),
+            "shared object components conflict"
+        );
+        native_replication::validate_open(id, position.0, None, &path, None, session)?;
+        objects.push((entity, id, path, config.movable));
+    }
+    Ok(Bindings {
+        session: session.clone(),
+        objects,
+    })
+}
+
+#[derive(Resource)]
+struct ActiveObjects(Vec<Entity>);
+
+impl Bindings {
+    pub(super) fn install(self, app: &mut App) {
+        let mut active = Vec::new();
+        for (entity, id, path, movable) in self.objects {
+            // These bounded, public objects are shared by all viewers. The
+            // session bridge's viewer does not yet follow a moving pawn.
+            let params = NetParameters {
+                net_cull_distance_squared: (4. * MOVE_WORLD_BOUND_CM as f32).powi(2),
+                ..Default::default()
+            };
+            let mut object = app.world_mut().entity_mut(entity);
+            object.insert((NetActor { id, params }, path));
+            if movable {
+                object.insert(MovableObject);
+            }
+            active.push(entity);
+        }
+        app.add_plugins((ReplicationPlugin::default(), SessionReplicationPlugin))
+            .insert_resource(self.session)
+            .insert_resource(ActiveObjects(active));
+    }
+}
+
+pub(super) fn teardown(world: &mut World) {
+    if let Some(active) = world.remove_resource::<ActiveObjects>() {
+        world.remove_resource::<SessionReplication>();
+        for entity in active.0 {
+            if let Ok(mut object) = world.get_entity_mut(entity) {
+                object.remove::<(NetActor, NetSchedule, NetArchetype, MovableObject)>();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::ecs::entity_disabling::Disabled;
+
+    fn network() -> NetworkConfig {
+        toml::from_str(
+            r#"
+            [player_persistence]
+            prospect_id = "workshop"
+            map_url = "/Authored/Workshop"
+            prospect_row = "Workshop"
+            difficulty = 1
+            [[shared_objects]]
+            id = 21
+            position_cm = [0, 40, 100]
+            archetype = "Default__Bench"
+            package = "/Authored/Bench"
+            checksum = 17
+        "#,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn object_declaration_pins_permissions_without_changing_existing_inputs() {
+        let mut network = network();
+        validate(&network).unwrap();
+        assert!(!network.shared_objects[0].movable);
+        let digest = world_digest(&network).unwrap();
+        network.shared_objects[0].movable = true;
+        assert_ne!(world_digest(&network).unwrap(), digest);
+        let written = toml::to_string(&network).unwrap();
+        assert_eq!(
+            toml::from_str::<NetworkConfig>(&written)
+                .unwrap()
+                .shared_objects,
+            network.shared_objects
+        );
+        network.shared_objects.clear();
+        let old: [u8; 32] =
+            Sha256::digest(serde_json::to_vec(&network.authored_world).unwrap()).into();
+        assert_eq!(world_digest(&network).unwrap(), old);
+        assert!(
+            !toml::to_string(&network)
+                .unwrap()
+                .contains("shared_objects")
+        );
+    }
+
+    #[test]
+    fn reject_ambiguous_or_out_of_bounds_object_declarations() {
+        let mut network = network();
+        let bench = network.shared_objects[0].clone();
+        for invalid in [
+            SharedObjectConfig {
+                id: 0,
+                ..bench.clone()
+            },
+            SharedObjectConfig {
+                checksum: 0,
+                ..bench.clone()
+            },
+            SharedObjectConfig {
+                package: "/Other/../Bench".into(),
+                ..bench.clone()
+            },
+            SharedObjectConfig {
+                position_cm: [0, i32::MIN, 0],
+                ..bench.clone()
+            },
+        ] {
+            network.shared_objects = vec![invalid];
+            assert!(validate(&network).is_err());
+        }
+        network.shared_objects = vec![bench.clone(), bench.clone()];
+        assert!(validate(&network).is_err());
+        network.shared_objects[1].id += 1;
+        validate(&network).unwrap();
+        network.shared_objects[1].checksum += 1;
+        assert!(validate(&network).is_err());
+        network.shared_objects = (1..=33)
+            .map(|id| SharedObjectConfig {
+                id,
+                ..bench.clone()
+            })
+            .collect();
+        assert!(validate(&network).is_err());
+        network.shared_objects.pop();
+        validate(&network).unwrap();
+        network.player_persistence = None;
+        assert!(validate(&network).is_err());
+    }
+
+    #[test]
+    fn shared_positions_must_be_unique_live_foundation_records() {
+        let mut objects = network().shared_objects;
+        let mut world = World::new();
+        let seed = record(&objects[0]);
+        let entity = world.spawn((seed.id, seed.position)).id();
+        assert_eq!(
+            resolve(&mut world, &objects).unwrap(),
+            [(entity, seed.position)]
+        );
+        world.entity_mut(entity).insert(Disabled);
+        assert!(resolve(&mut world, &objects).is_err());
+        world
+            .entity_mut(entity)
+            .remove::<Disabled>()
+            .insert(PlayerEpoch(1));
+        assert!(resolve(&mut world, &objects).is_err());
+        world.entity_mut(entity).remove::<PlayerEpoch>();
+        let duplicate = world.spawn((seed.id, seed.position, Disabled)).id();
+        assert!(resolve(&mut world, &objects).is_err());
+        world.despawn(duplicate);
+        let moved = Position([0., 44., 100.]);
+        world.entity_mut(entity).insert(moved);
+        assert!(resolve(&mut world, &objects).is_err());
+        objects[0].movable = true;
+        assert_eq!(resolve(&mut world, &objects).unwrap(), [(entity, moved)]);
+        for x in [0.25, f32::NAN, MOVE_WORLD_BOUND_CM as f32 + 1.] {
+            world.entity_mut(entity).insert(Position([x, 44., 100.]));
+            assert!(resolve(&mut world, &objects).is_err());
+        }
+    }
+}

@@ -2,7 +2,7 @@
 //! (`checkpoint_pawn_before_identity`, `pawn_move_acks`,
 //! `checkpoint_saved_locations`, `checkpoint_location_correction`,
 //! `authored_controller_leave`, consumption and optional inventory
-//! projection and transfers), driven as `icarus-server run` drives
+//! projection, transfers and shared objects), driven as `icarus-server run` drives
 //! them: an authored configuration file, `ConfigOptions::resolve`,
 //! the checkpoint preparation shared with the CLI, the Bevy app with its installed
 //! systems, the run loop's save passes against the durable store, `run`'s
@@ -15,8 +15,6 @@
 //! service's client, and an accepted ticket is set at the asynchronous
 //! validation boundary, as `pending_auth_peer` does, since an authored
 //! ticket cannot pass signature validation. Loopback UDP only.
-//! The shared-object test also installs the session replication plugins
-//! explicitly. The command-line player configuration does not do that.
 //!
 //! [`StockClient`] speaks real datagrams through the repository's own codecs
 //! and readers. Its order is an assumption about a stock client, not a
@@ -354,8 +352,6 @@ struct Stopped {
 #[derive(Clone, Copy)]
 enum SnapshotMode {
     Durable,
-    /// Also project an authored foundation entity in this test app only.
-    SharedObject,
     InMemory,
 }
 
@@ -479,7 +475,8 @@ impl Server {
                 Err(error) if error.kind() == ErrorKind::NotFound => false,
                 Err(error) => panic!("inspect native state directory: {error}"),
             };
-        let mut initial = network::fresh_player_snapshot(players.as_ref());
+        let mut initial =
+            network::fresh_configured_snapshot(players.as_ref(), &config.network).unwrap();
         if let Some(health) = checkpoint_health {
             assert!(!existing_state);
             // Seed the authored fixture before building the live registry.
@@ -577,24 +574,6 @@ impl Server {
         else {
             unreachable!("IPv4 loopback")
         };
-        if matches!(snapshot_mode, SnapshotMode::SharedObject) {
-            use crate::{
-                replication::ReplicationPlugin,
-                session_replication::{SessionReplication, SessionReplicationPlugin},
-            };
-            // The player store supports foundation positions. This scripted
-            // projection uses no native catalog or authored_replication config.
-            let lab = app.world().resource::<PeerLab>();
-            let plan = lab.player_controller_open.as_ref().unwrap();
-            let session = SessionReplication::new(
-                plan.profile.level.clone(),
-                plan.engine_net_version,
-                lab.reserved_session_channels().into_iter().max().unwrap() + 1,
-                plan.spawn_location,
-            )?;
-            app.add_plugins((ReplicationPlugin::default(), SessionReplicationPlugin))
-                .insert_resource(session);
-        }
         app.finish();
         app.cleanup();
         let start_tick = snapshot.tick;
@@ -2293,9 +2272,10 @@ fn join_both(
     early.until(server, limit, "the first release", |seen, _| seen.released);
     let late = StockClient::connect(server, inputs, accounts[order[1]], true);
     let mut players = [early, late];
+    let expected_opens = 2 + server.config.network.shared_objects.len();
     let met = |client: &StockClient| {
         let opens = client.seen.others.iter().filter(|bunch| bunch.open);
-        client.seen.released && opens.count() == 2 && client.seen.listed.len() == 2
+        client.seen.released && opens.count() == expected_opens && client.seen.listed.len() == 2
     };
     let deadline = Instant::now() + limit;
     while !players.iter().all(met) {
@@ -2308,6 +2288,20 @@ fn join_both(
             );
             player.exchange(server, &[]);
         }
+    }
+    // Both remote actors must be present even if an object opens first.
+    for (viewer, shown) in [(&players[0], &players[1]), (&players[1], &players[0])] {
+        let opens = viewer.seen.others.iter().filter(|bunch| bunch.open);
+        let guids = opens.map(|open| {
+            read_spawn(&mut open.payload.reader(), &viewer.codec.actor)
+                .unwrap()
+                .actor
+                .guid
+        });
+        let guids: BTreeSet<_> = guids.collect();
+        assert_eq!(guids.len(), expected_opens);
+        assert!(guids.contains(&shown.seen.player_state.unwrap()));
+        assert!(guids.contains(&shown.seen.pawn.unwrap()));
     }
     let connections = players
         .each_ref()
@@ -3252,11 +3246,17 @@ fn current_release_restores_both_sides_of_a_live_bag_transfer() {
     }
 }
 
-const SHARED_ARCHETYPE: &str = "Default__WorkshopCart_C";
+const CART_ARCHETYPE: &str = "Default__WorkshopCart_C";
+const BENCH_ARCHETYPE: &str = "Default__WorkshopBench_C";
 
-/// Identify the cart from this client's received exports. Its update must
-/// arrive on the channel opened for that cart, independently on each peer.
-fn sees_shared_object(player: &StockClient, location: [f32; 3], opening: bool) -> bool {
+/// Identify each object from this client's received exports. An update must
+/// arrive on the channel opened for that object, independently on each peer.
+fn sees_shared_object(
+    player: &StockClient,
+    archetype: &str,
+    location: [f32; 3],
+    opening: bool,
+) -> bool {
     use crate::experimental::{
         rep_layout::{MovementLevel, RotationLevel, actor_rep_layout},
         session_open::resting_movement,
@@ -3273,7 +3273,7 @@ fn sees_shared_object(player: &StockClient, location: [f32; 3], opening: bool) -
                 .tracker
                 .package_map()
                 .resolve_path(spawn.archetype.guid)
-                == Some(SHARED_ARCHETYPE)
+                == Some(archetype)
         })
     }) else {
         return false;
@@ -3300,7 +3300,7 @@ fn sees_shared_object(player: &StockClient, location: [f32; 3], opening: bool) -
         );
     }
     let [block] = body.blocks.as_slice() else {
-        panic!("one cart actor block");
+        panic!("one shared actor block");
     };
     assert_eq!(block.target, BlockTarget::Actor);
     let layout = actor_rep_layout(
@@ -3396,15 +3396,36 @@ fn current_release_requires_placement_and_an_active_player_to_move_objects() {
     }
 }
 
+/// A fixed bench must not gain movement permission across a restart.
+fn check_shared_object_permission_pin(
+    config: &ServerConfig,
+    saved: &crate::simulation::WorldSnapshot,
+) {
+    use crate::native_players::StoreRefusal;
+
+    let mut changed = config.network.clone();
+    changed.shared_objects[1].movable = true;
+    let (_, changed_players) = network::prepare_run_in_data_dir(
+        &changed,
+        network::peer_lab_config(&changed),
+        config.tick_hz,
+        &config.data_dir,
+    )
+    .unwrap();
+    let refusal = network::validate_player_snapshot(saved, changed_players.as_ref()).unwrap_err();
+    assert_eq!(
+        refusal.downcast_ref::<StoreRefusal>(),
+        Some(&StoreRefusal::Inputs(vec!["network.authored_world"]))
+    );
+}
+
 /// The two players take turns moving one cart. Only walking is client input.
 /// The server issues the interaction after the acting player's move is accepted.
 #[test]
 fn current_release_restores_a_shared_object_after_reverse_rejoin() {
     use crate::{
-        experimental::session_open::PathSegment,
+        config::SharedObjectConfig,
         native_player_runtime::{MovableObject, SharedObjectMove, move_shared_object},
-        replication::NetActor,
-        session_replication::NetArchetype,
         simulation::{DomainId, EntityRecord, Position, SNAPSHOT_SCHEMA_PLAYER_TRANSFERS},
     };
 
@@ -3420,31 +3441,57 @@ fn current_release_restores_a_shared_object_after_reverse_rejoin() {
     let accounts = [ACCOUNT, ACCOUNT + 1];
     let keys = accounts.map(|account| PlayerKey::new(account, SLOT).unwrap());
     let object = DomainId(42);
+    let bench = DomainId(44);
     let [x, y, z] = SPAWN;
+    let bench_position = Position([x, y + 60., z]);
     let places = [
         Position([x + 60., y, z]),
         Position([x + 180., y, z]),
         Position([x, y + WALK_STEP_CM + 200., z]),
     ];
+    config.network.shared_objects = vec![
+        SharedObjectConfig {
+            id: object.0,
+            position_cm: [1060, -2000, 300],
+            archetype: CART_ARCHETYPE.into(),
+            package: "/Authored/WorkshopCart".into(),
+            checksum: 42,
+            movable: true,
+        },
+        SharedObjectConfig {
+            id: bench.0,
+            position_cm: [1000, -1940, 300],
+            archetype: BENCH_ARCHETYPE.into(),
+            package: "/Authored/WorkshopBench".into(),
+            checksum: 44,
+            movable: false,
+        },
+    ];
+    config.validate().unwrap();
     let mut prior = None;
     let mut water = [3, 3];
     for order in [[0, 1], [1, 0]] {
         let actor = order[0];
         let expected = places[actor];
         let destination = places[actor + 1];
-        let mut server = Server::start_config(config.clone(), None, SnapshotMode::SharedObject);
+        let mut server = Server::start_config(config.clone(), None, SnapshotMode::Durable);
         assert_eq!(server.reopened, prior.is_some());
         if let Some((players, bags)) = prior.take() {
             assert_eq!(server.registry().snapshot(), players);
             assert_eq!(server.registry().inventory_snapshot(), Some(bags));
-        } else {
-            server.app.world_mut().spawn((object, expected));
         }
 
         let mut players = join_both(&mut server, &inputs, accounts, order);
         let ids = keys.map(|key| server.stored(key).unwrap().player_id);
         assert_ne!(ids[0], ids[1]);
         for (i, player) in players.iter().enumerate() {
+            assert!(sees_shared_object(player, CART_ARCHETYPE, expected.0, true));
+            assert!(sees_shared_object(
+                player,
+                BENCH_ARCHETYPE,
+                bench_position.0,
+                true
+            ));
             let peer = &server.lab().peers[&player.address];
             assert_eq!(peer.checkpoint_projection.unwrap().player_id, ids[i]);
             let updates = player.seen.pawn_updates_before_record();
@@ -3458,27 +3505,6 @@ fn current_release_restores_a_shared_object_after_reverse_rejoin() {
                 .checkpoint_epoch
                 .unwrap()
         });
-        // Only the stable ID and position survive. Bind the transient
-        // components to the restored entity without assigning its position.
-        let world = server.app.world_mut();
-        let (entity, id) = world
-            .query::<(bevy::prelude::Entity, &DomainId)>()
-            .single(world)
-            .unwrap();
-        assert_eq!(*id, object);
-        world.entity_mut(entity).insert((
-            NetActor {
-                id: object,
-                params: Default::default(),
-            },
-            NetArchetype {
-                archetype: vec![
-                    PathSegment::new(SHARED_ARCHETYPE, 42, false),
-                    PathSegment::new("/Authored/WorkshopCart", 0, false),
-                ],
-                replicate_movement: true,
-            },
-        ));
         let mut walk = SPAWN;
         walk[actor] += WALK_STEP_CM;
         let timestamp = 10.0;
@@ -3495,14 +3521,8 @@ fn current_release_restores_a_shared_object_after_reverse_rejoin() {
         let deadline = Instant::now() + Duration::from_secs(10);
         while players[actor].seen.acks().last() != Some(&timestamp)
             || (server.reopened && players[0].seen.acks().last() != Some(&timestamp))
-            || !players
-                .iter()
-                .all(|player| sees_shared_object(player, expected.0, true))
         {
-            assert!(
-                Instant::now() < deadline,
-                "waiting for the walk ACK and both cart opens"
-            );
+            assert!(Instant::now() < deadline, "waiting for the walk ACK");
             for player in &mut players {
                 player.exchange(&mut server, &[]);
             }
@@ -3522,10 +3542,14 @@ fn current_release_restores_a_shared_object_after_reverse_rejoin() {
         let world = server.app.world_mut();
         let before = capture(world).unwrap();
         let key = keys[actor];
-        // A replicated position alone grants no permission to move it.
-        assert!(move_shared_object(world, key, epoch, &request).is_err());
+        // The bench also replicated and is in reach, but only the cart is movable.
+        let move_bench = SharedObjectMove {
+            object: bench,
+            expected: bench_position,
+            ..request
+        };
+        assert!(move_shared_object(world, key, epoch, &move_bench).is_err());
         assert_eq!(capture(world).unwrap(), before);
-        world.entity_mut(entity).insert(MovableObject);
         assert!(move_shared_object(world, keys[1 - actor], epoch, &request).is_err());
         assert_eq!(capture(world).unwrap(), before);
         let wrong_player = SharedObjectMove {
@@ -3560,6 +3584,11 @@ fn current_release_restores_a_shared_object_after_reverse_rejoin() {
                 assert_eq!(capture(world).unwrap(), before);
             }
             let distant = DomainId(43);
+            let entity = world
+                .iter_entities()
+                .find(|entity| entity.get::<DomainId>() == Some(&object))
+                .unwrap()
+                .id();
             let incomplete = world.spawn(distant).id();
             assert!(move_shared_object(world, key, epoch, &request).is_err());
             assert_eq!(world.get::<Position>(entity), Some(&expected));
@@ -3594,7 +3623,7 @@ fn current_release_restores_a_shared_object_after_reverse_rejoin() {
         let deadline = Instant::now() + Duration::from_secs(10);
         while !players.iter().enumerate().all(|(i, player)| {
             let connection = server.lab().peers[&player.address].connection_id.unwrap();
-            sees_shared_object(player, destination.0, false)
+            sees_shared_object(player, CART_ARCHETYPE, destination.0, false)
                 && projected_bag(server.lab(), connection, &player.seen.pawn_updates)
                     == expected_bag(water[i])
         }) {
@@ -3623,11 +3652,20 @@ fn current_release_restores_a_shared_object_after_reverse_rejoin() {
         assert_eq!(saved.schema_version, SNAPSHOT_SCHEMA_PLAYER_TRANSFERS);
         assert_eq!(
             saved.entities,
-            [EntityRecord {
-                id: object,
-                position: destination
-            }]
+            [
+                EntityRecord {
+                    id: object,
+                    position: destination,
+                },
+                EntityRecord {
+                    id: bench,
+                    position: bench_position,
+                },
+            ]
         );
+        if actor == 0 {
+            check_shared_object_permission_pin(&config, &saved);
+        }
         let mut stored = saved.native_players.unwrap();
         stored
             .open(

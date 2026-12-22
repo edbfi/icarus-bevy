@@ -83,6 +83,13 @@ pub fn move_shared_object(
     // Capture rejects incomplete entities and duplicate IDs. Check that the
     // generation with the new position still fits before changing live state.
     let mut generation = capture(world)?;
+    let record = generation
+        .entities
+        .iter_mut()
+        .find(|record| record.id == request.object)
+        .context("missing shared object in snapshot")?;
+    record.position = request.destination;
+    crate::simulation::validate_shared_positions(world, &generation)?;
     type Movable = (With<MovableObject>, Without<PlayerEpoch>);
     let mut objects = world.query_filtered::<(&DomainId, &mut Position), Movable>();
     let (_, mut position) = objects
@@ -93,12 +100,6 @@ pub fn move_shared_object(
         *position == request.expected,
         "shared object position changed"
     );
-    let record = generation
-        .entities
-        .iter_mut()
-        .find(|record| record.id == request.object)
-        .context("missing shared object in snapshot")?;
-    record.position = request.destination;
     SnapshotStore::preflight(&generation)?;
     *position = request.destination;
     Ok(())

@@ -11116,7 +11116,7 @@ impl PeerLab {
     /// Session channels the lab configures (controller, pawn, GameState,
     /// PlayerState, managers, quests): a level actor never takes one, even
     /// before its own open commits.
-    fn reserved_session_channels(&self) -> Vec<u32> {
+    pub(crate) fn reserved_session_channels(&self) -> Vec<u32> {
         [
             self.player_controller_open
                 .as_ref()

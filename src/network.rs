@@ -53,8 +53,8 @@
 //! visibility actors (dispatching the client's field-82 level visibility
 //! reports and opening each newly visible level's world-settings actors) are
 //! gated: `[network] level_visibility_actors = true` is refused, and only
-//! the bounded join probe enables them through the lab. Nothing else
-//! replicates.
+//! the bounded join probe enables them through the lab. Independently authored
+//! checkpoint objects use the session bridge without visibility reports.
 //!
 //! Ordering: the lab polls at most `PACKETS_PER_UPDATE` datagrams once per
 //! app update in `RunFixedMainLoopSystems::BeforeFixedMainLoop`, so network
@@ -63,6 +63,8 @@
 //! every session the original's shutdown notice (Failure "Host closed the
 //! connection.", then the control channel close; F-782), removes them all and
 //! drops the socket ([`teardown`]); both are idempotent.
+pub(crate) mod shared_objects;
+
 use std::{
     collections::BTreeMap,
     net::{SocketAddr, SocketAddrV4},
@@ -1766,6 +1768,8 @@ pub struct BoundNetwork {
     /// Kept private so an authored declaration cannot replace session identity.
     authored_session: Option<crate::session_replication::SessionReplication>,
     declaration: Option<crate::native_replication::AuthoredReplication>,
+    shared_objects: Vec<crate::config::SharedObjectConfig>,
+    player_context: Option<crate::native_players::PlayerContext>,
 }
 
 /// Load and validate the configured release profile (bounded regular-file
@@ -2019,7 +2023,6 @@ pub struct PreparedSession {
     network: NetworkConfig,
     bound: BoundNetwork,
     pub(crate) installed_catalog: Option<InstalledCatalogKind>,
-    player_context: Option<crate::native_players::PlayerContext>,
     player_context_prepared: bool,
     clock_prepared: bool,
 }
@@ -2052,7 +2055,7 @@ impl PreparedSession {
             !app.world().contains_resource::<PeerLab>() && !app.is_plugin_added::<PeerLabPlugin>(),
             "network lab or plugin already installed"
         );
-        if let Some(context) = &self.player_context {
+        if let Some(context) = &self.bound.player_context {
             crate::native_player_runtime::install(
                 app.world_mut(),
                 context,
@@ -2060,7 +2063,7 @@ impl PreparedSession {
             )?;
         }
         prepare_installation(app, &mut self.bound, &self.network)?;
-        self.player_context_prepared = self.player_context.is_some();
+        self.player_context_prepared = self.bound.player_context.is_some();
         self.clock_prepared = self.bound.lab.authored_clock_plan().is_some();
         Ok(())
     }
@@ -2117,7 +2120,7 @@ impl PreparedSession {
             "authored clock must be prepared against the restored player world before binding"
         );
         ensure!(
-            self.player_context.is_none() || self.player_context_prepared,
+            self.bound.player_context.is_none() || self.player_context_prepared,
             "player context must be prepared against the player schema before authenticated binding"
         );
         ensure!(
@@ -2223,6 +2226,25 @@ pub struct PreparedPlayers {
     pub release: crate::experimental::release::ReleasePin,
 }
 
+/// Seed the foundation records only for a new store. A load must use the
+/// stored positions, even at tick zero.
+pub fn fresh_configured_snapshot(
+    players: Option<&PreparedPlayers>,
+    network: &NetworkConfig,
+) -> Result<crate::simulation::WorldSnapshot> {
+    let mut snapshot = fresh_player_snapshot(players);
+    if !network.shared_objects.is_empty() {
+        shared_objects::validate_context(players, network)?;
+        snapshot.entities = network
+            .shared_objects
+            .iter()
+            .map(shared_objects::record)
+            .collect();
+        crate::persistence::SnapshotStore::preflight(&snapshot)?;
+    }
+    Ok(snapshot)
+}
+
 pub fn fresh_player_snapshot(
     players: Option<&PreparedPlayers>,
 ) -> crate::simulation::WorldSnapshot {
@@ -2326,6 +2348,10 @@ pub fn install_player_registry(
     players: Option<&PreparedPlayers>,
     network: &NetworkConfig,
 ) -> Result<()> {
+    if !network.shared_objects.is_empty() {
+        shared_objects::validate_context(players, network)?;
+        shared_objects::resolve(world, &network.shared_objects)?;
+    }
     if let Some(players) = players {
         let registry = world
             .get_resource::<crate::native_player_runtime::PlayerRegistry>()
@@ -2699,6 +2725,22 @@ fn prepare_run_with_catalog(
         .player_persistence
         .as_ref()
         .context("player context missing")?;
+    if !network.shared_objects.is_empty() {
+        let plan = profile
+            .player_controller_open_plan(&declaration.map_url, SPAWN_LOCATION)?
+            .context("shared objects require a controller open")?;
+        let session = crate::session_replication::SessionReplication::new(
+            plan.profile.level,
+            plan.engine_net_version,
+            MANAGER_FIRST_CHANNEL,
+            plan.spawn_location,
+        )?;
+        shared_objects::validate_exports(
+            &network.shared_objects,
+            &session,
+            config.packet.packet.limits.max_packet_bytes,
+        )?;
+    }
     // Stored checkpoints name their growth row; its installed index may move
     // between game releases. Authored JSON may omit the growth catalog.
     let growth_rows = tables.rows(CHARACTER_GROWTH_TABLE)?.to_vec();
@@ -2792,7 +2834,7 @@ fn prepare_run_with_catalog(
         if let Some(plan) = controller_leave {
             session.bound.lab.enable_authored_controller_leave(plan)?;
         }
-        session.player_context = Some(players.context.clone());
+        session.bound.player_context = Some(players.context.clone());
         Some(session)
     } else {
         None
@@ -2871,7 +2913,7 @@ fn player_inputs(
     Ok(crate::native_players::PlayerInputs {
         authored_gameplay: digest(gameplay),
         spawn: digest(&serde_json::to_vec(&network.spawn)?),
-        authored_world: digest(&serde_json::to_vec(&network.authored_world)?),
+        authored_world: shared_objects::world_digest(network)?,
         declaration: crate::native_player_runtime::player_inventory_declaration_digest(
             declaration,
             network.player_consumption,
@@ -2943,19 +2985,20 @@ fn prepare_session_inputs(
             world.plan(profile, session_map_url(network, admission))
         })
         .transpose()?;
-    let authored_session = if network.authored_replication.is_some() {
-        let plan = plan
-            .as_ref()
-            .context("authored native replication requires a release session plan")?;
-        Some(crate::session_replication::SessionReplication::new(
-            plan.profile.level.clone(),
-            plan.engine_net_version,
-            MANAGER_FIRST_CHANNEL,
-            plan.spawn_location,
-        )?)
-    } else {
-        None
-    };
+    let authored_session =
+        if network.authored_replication.is_some() || !network.shared_objects.is_empty() {
+            let plan = plan
+                .as_ref()
+                .context("authored native replication requires a release session plan")?;
+            Some(crate::session_replication::SessionReplication::new(
+                plan.profile.level.clone(),
+                plan.engine_net_version,
+                MANAGER_FIRST_CHANNEL,
+                plan.spawn_location,
+            )?)
+        } else {
+            None
+        };
     let startup_pawn = if !network.controller_startup.is_empty() {
         let profile = profile
             .as_ref()
@@ -3137,11 +3180,12 @@ fn prepare_session_inputs(
     let mut prepared = PreparedSession {
         network: network.clone(),
         installed_catalog: None,
-        player_context: None,
         player_context_prepared: false,
         clock_prepared: false,
         bound: BoundNetwork {
             declaration,
+            player_context: None,
+            shared_objects: network.shared_objects.clone(),
             lab,
             release: profile.map(|profile| profile.pin),
             tables,
@@ -3171,7 +3215,13 @@ pub fn install_configured(
         !app.world().contains_resource::<PeerLab>() && !app.is_plugin_added::<PeerLabPlugin>(),
         "network lab or plugin already installed"
     );
-    prepare_installation(app, &mut bound, network)?;
+    if let Some(objects) = prepare_installation(app, &mut bound, network)? {
+        bound
+            .lab
+            .local_addr()
+            .context("shared object listener missing")?;
+        objects.install(app);
+    }
     install(app, bound.lab)
 }
 
@@ -3179,7 +3229,7 @@ fn prepare_installation(
     app: &mut App,
     bound: &mut BoundNetwork,
     network: &NetworkConfig,
-) -> Result<()> {
+) -> Result<Option<shared_objects::Bindings>> {
     validate_static_installation(bound, network)?;
     reconcile_authored_clock(app.world_mut())?;
     if let Some(plan) = bound.lab.authored_clock_plan() {
@@ -3200,6 +3250,9 @@ fn prepare_installation(
             .tick;
         bound.lab.sample_authored_time_of_day(tick);
     }
+    if !bound.shared_objects.is_empty() {
+        return shared_objects::prepare(app, bound, network).map(Some);
+    }
     if let Some(declaration) = bound.declaration.take() {
         let session = bound
             .authored_session
@@ -3213,10 +3266,17 @@ fn prepare_installation(
         )?;
         crate::native_replication::install(app, plan)?;
     }
-    Ok(())
+    Ok(None)
 }
 
 fn validate_static_installation(bound: &mut BoundNetwork, network: &NetworkConfig) -> Result<()> {
+    ensure!(
+        bound.shared_objects == network.shared_objects,
+        "shared object declaration changed"
+    );
+    if !bound.shared_objects.is_empty() {
+        return shared_objects::validate_session(bound, network);
+    }
     let saved_managers = bound.saved_managers.iter().map(|(_, plan)| plan);
     if bound.declaration.is_some() {
         ensure!(
@@ -3374,6 +3434,7 @@ pub fn teardown(world: &mut World) -> Option<SessionCounts> {
         }
     }
     crate::native_replication::teardown(world);
+    shared_objects::teardown(world);
     crate::session_replication::clear_viewers(world);
     world
         .get_resource::<ClosedSessions>()

@@ -675,6 +675,7 @@ pub(crate) struct PlayerInventoryBinding {
 #[derive(Resource, Clone)]
 pub struct SnapshotMode {
     native: bool,
+    shared_objects: Arc<[crate::config::SharedObjectConfig]>,
     players: Option<crate::native_players::PlayerContext>,
     player_inventory: Option<PlayerInventoryBinding>,
     player_inventory_activation: Option<Arc<()>>,
@@ -928,6 +929,17 @@ pub enum SimulationSet {
 pub fn build_app(config: &ServerConfig, snapshot: &WorldSnapshot) -> Result<App> {
     config.validate()?;
     snapshot.validate()?;
+    if !config.network.shared_objects.is_empty() {
+        let players = snapshot
+            .native_players
+            .as_ref()
+            .context("shared objects require a player store")?;
+        ensure!(
+            players.context().authored_world_digest()
+                == crate::network::shared_objects::world_digest(&config.network)?,
+            "shared object declaration differs from the player store"
+        );
+    }
     let imported = snapshot
         .native_import
         .as_ref()
@@ -940,6 +952,7 @@ pub fn build_app(config: &ServerConfig, snapshot: &WorldSnapshot) -> Result<App>
         })
         .insert_resource(SnapshotMode {
             native: snapshot.native_world.is_some(),
+            shared_objects: config.network.shared_objects.clone().into(),
             players: snapshot
                 .native_players
                 .as_ref()
@@ -1400,5 +1413,26 @@ pub fn capture(world: &mut World) -> Result<WorldSnapshot> {
         }
         return Err(IncompleteDomainEntity { id: first.0 }.into());
     }
+    validate_shared_positions(world, &snapshot)?;
     Ok(snapshot)
+}
+
+/// Keep the same capture contract during a move, autosave and final save,
+/// including after network teardown has removed the replication components.
+pub(crate) fn validate_shared_positions(world: &World, snapshot: &WorldSnapshot) -> Result<()> {
+    let mode = world
+        .get_resource::<SnapshotMode>()
+        .context("missing snapshot mode")?;
+    for (index, object) in mode.shared_objects.iter().enumerate() {
+        let at = snapshot
+            .entities
+            .binary_search_by_key(&object.id, |entity| entity.id.0)
+            .map_err(|_| anyhow::anyhow!("network.shared_objects[{index}] missing from capture"))?;
+        crate::network::shared_objects::validate_position(
+            index,
+            object,
+            snapshot.entities[at].position,
+        )?;
+    }
+    Ok(())
 }

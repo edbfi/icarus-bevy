@@ -133,7 +133,7 @@ pub struct PlayerInputs {
     pub authored_gameplay: [u8; 32],
     /// `network.spawn`.
     pub spawn: [u8; 32],
-    /// `network.authored_world`.
+    /// `network.authored_world` and any `network.shared_objects` declaration.
     pub authored_world: [u8; 32],
     /// `network.player_persistence`.
     pub declaration: [u8; 32],
@@ -177,6 +177,10 @@ pub struct PlayerContext {
     growth_rows: Arc<[String]>,
 }
 impl PlayerContext {
+    pub(crate) fn authored_world_digest(&self) -> [u8; 32] {
+        self.inputs.authored_world
+    }
+
     pub(crate) fn declaration_digest(&self) -> [u8; 32] {
         self.inputs.declaration
     }

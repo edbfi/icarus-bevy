@@ -916,6 +916,99 @@ fn offline_reopen_and_network_teardown_retain_committed_vital_checkpoint() {
     );
 }
 
+fn run_checkpoint_cli(path: &std::path::Path) -> (std::process::ExitStatus, Vec<String>) {
+    // Drop kills and waits on failure.
+    let mut server = RunningServer::spawn(
+        Command::new(env!("CARGO_BIN_EXE_icarus-server"))
+            .arg("run")
+            .arg("--config")
+            .arg(path)
+            .args(["--compressed", "--max-ticks", "3"]),
+    );
+    let status = server.wait_exit();
+    server.drain();
+    (status, server.seen.clone())
+}
+
+#[test]
+fn offline_cli_seeds_shared_objects_only_on_a_fresh_store() {
+    use icarus_bevy::{
+        config::SharedObjectConfig,
+        simulation::{DomainId, EntityRecord, Position},
+    };
+
+    let (directory, mut network) = inputs();
+    network.shared_objects.push(SharedObjectConfig {
+        id: 11,
+        position_cm: [20, 50, 80],
+        archetype: "Default__Cart".into(),
+        package: "/Authored/Cart".into(),
+        checksum: 27,
+        movable: true,
+    });
+    let config = ServerConfig {
+        data_dir: directory.path().join("state"),
+        network,
+        ..Default::default()
+    };
+    let path = directory.path().join("server.toml");
+    // Both names fit the individual limits, but their export cannot be split.
+    let mut oversized = config.clone();
+    oversized.network.shared_objects[0].archetype = "A".repeat(600);
+    oversized.network.shared_objects[0].package = format!("/{}", "B".repeat(600));
+    fs::write(&path, toml::to_string(&oversized).unwrap()).unwrap();
+    let (status, logs) = run_checkpoint_cli(&path);
+    assert!(!status.success(), "{logs:?}");
+    assert!(
+        logs.iter()
+            .any(|line| line.contains("shared object export")),
+        "{logs:?}"
+    );
+    assert!(!config.data_dir.exists());
+    fs::write(&path, toml::to_string(&config).unwrap()).unwrap();
+    let (status, logs) = run_checkpoint_cli(&path);
+    assert!(status.success(), "{logs:?}");
+    let moved = Position([90., 40., 80.]);
+    {
+        let mut store = SnapshotStore::open_existing(&config.data_dir).unwrap();
+        let mut saved = store.load_current().unwrap().snapshot;
+        assert_eq!(
+            saved.entities,
+            [EntityRecord {
+                id: DomainId(11),
+                position: Position([20., 50., 80.])
+            }]
+        );
+        saved.entities[0].position = moved;
+        store.save(&saved).unwrap();
+    }
+    let (status, logs) = run_checkpoint_cli(&path);
+    assert!(status.success(), "{logs:?}");
+    {
+        let mut store = SnapshotStore::open_existing(&config.data_dir).unwrap();
+        let mut saved = store.load_current().unwrap().snapshot;
+        assert_eq!(saved.tick, 6);
+        assert_eq!(saved.entities[0].position, moved);
+        saved.entities.clear();
+        store.save(&saved).unwrap();
+    }
+    let manifest = config.data_dir.join("manifest.json");
+    let before = fs::read(&manifest).unwrap();
+    let (status, logs) = run_checkpoint_cli(&path);
+    assert!(!status.success());
+    assert!(
+        logs.iter()
+            .any(|line| line.contains("network.shared_objects[0]")),
+        "{logs:?}"
+    );
+    assert!(
+        !logs
+            .iter()
+            .any(|line| line.contains("\"event\":\"started\""))
+    );
+    assert_eq!(fs::read(&manifest).unwrap(), before);
+}
+
 #[test]
 fn actual_offline_runner_creates_reopens_and_refuses_unconfigured_player_store() {
     let (directory, network_config) = inputs();
@@ -927,19 +1020,7 @@ fn actual_offline_runner_creates_reopens_and_refuses_unconfigured_player_store()
         ..Default::default()
     };
     fs::write(&config_path, toml::to_string_pretty(&config).unwrap()).unwrap();
-    // Reuse the suite's bounded subprocess owner; Drop kills/waits on failure.
-    let run = || {
-        let mut server = RunningServer::spawn(
-            Command::new(env!("CARGO_BIN_EXE_icarus-server"))
-                .arg("run")
-                .arg("--config")
-                .arg(&config_path)
-                .args(["--compressed", "--max-ticks", "3"]),
-        );
-        let status = server.wait_exit();
-        server.drain();
-        (status, server.seen.clone())
-    };
+    let run = || run_checkpoint_cli(&config_path);
     let (status, records) = run();
     assert!(status.success(), "{records:?}");
     let started = records
