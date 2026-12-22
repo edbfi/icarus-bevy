@@ -62,6 +62,15 @@ fn network_config() -> NetworkConfig {
     }
 }
 
+/// [`network_config`] with joined players shown to each other.
+fn shown_config() -> NetworkConfig {
+    NetworkConfig {
+        pawn_move_acks: true,
+        remote_player_pawns: true,
+        ..network_config()
+    }
+}
+
 /// Turn level visibility actors on through the lab API, as the bounded
 /// join probe does, using the qualified 3.0.35 decoder fixture rather than
 /// the moving release pin. Production configuration refuses the switch.
@@ -132,6 +141,11 @@ struct PeerRetained {
     visible_levels: usize,
     level_actors: usize,
     level_actor_queue: usize,
+    /// Other players open here, actor channels held and released channel
+    /// indices whose sequences are kept.
+    remote_players: usize,
+    actor_channels: usize,
+    released_channels: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -143,7 +157,11 @@ struct Snapshot {
 }
 
 fn peer_retained(entry: &PeerEntry) -> PeerRetained {
+    let (actor_channels, released_channels) = entry.peer.actor_channels_retained();
     PeerRetained {
+        remote_players: entry.remote_players.len(),
+        actor_channels,
+        released_channels,
         exports: entry.exports.tracked_count(),
         record_receipts: entry.connected_player_receipts.len(),
         records_sent: entry.connected_players_sent.len(),
@@ -187,6 +205,9 @@ fn snapshot(lab: &PeerLab) -> Snapshot {
         live.visible_levels += one.visible_levels;
         live.level_actors += one.level_actors;
         live.level_actor_queue += one.level_actor_queue;
+        live.remote_players += one.remote_players;
+        live.actor_channels += one.actor_channels;
+        live.released_channels += one.released_channels;
     }
     Snapshot {
         retained: Retained {
@@ -263,6 +284,11 @@ struct Progress {
     record_settled: bool,
     /// Level actor opens a positive ACK settled on this connection.
     level_opens_settled: usize,
+    /// Other players open on this connection, and how many it has ACKed.
+    others: usize,
+    others_settled: usize,
+    /// Nothing of another player is open, listed or on its way here.
+    alone: bool,
 }
 
 enum Request {
@@ -312,7 +338,9 @@ fn serve<H: Host, T: Send + 'static>(
         let value = client(link);
         let _ = done.send(value);
     });
-    let deadline = Instant::now() + Duration::from_secs(1_800);
+    // A client thread that panics strands the others at their barrier. This
+    // ends the test, and prints that panic, well inside CI's own limit.
+    let deadline = Instant::now() + Duration::from_secs(600);
     let mut gone: Vec<(SocketAddrV4, mpsc::Sender<()>)> = Vec::new();
     let mut snapshots: Vec<(usize, mpsc::Sender<Snapshot>)> = Vec::new();
     loop {
@@ -323,7 +351,7 @@ fn serve<H: Host, T: Send + 'static>(
                     let progress = host.lab().peers.get(&address).map(|entry| Progress {
                         completed: entry.profiles.completed,
                         finalised: entry.profiles.finalised,
-                        record_settled: entry.connected_player_creations_settled > 0,
+                        record_settled: entry.own_record_acked,
                         level_opens_settled: entry
                             .level_actors
                             .values()
@@ -332,6 +360,19 @@ fn serve<H: Host, T: Send + 'static>(
                                 matches!(slot, LevelActorSlot::Opened { settled: true, .. })
                             })
                             .count(),
+                        others: entry.remote_players.len(),
+                        others_settled: entry
+                            .remote_players
+                            .values()
+                            .filter(|remote| remote.settled)
+                            .count(),
+                        alone: entry.remote_players.is_empty()
+                            && !entry.connected_players_pending
+                            && entry.connected_players_sent.len() == 1
+                            && entry.connected_player_receipts.is_empty()
+                            && host.lab().game_state_open.as_ref().is_none_or(|session| {
+                                entry.peer.actor_channel_settled(session.channel_index)
+                            }),
                     });
                     let _ = reply.send(progress);
                 }
@@ -650,11 +691,15 @@ const WARMUP: u64 = 2;
 
 /// Cycles per run; `ICARUS_CHURN_CYCLES` overrides it for measurements.
 fn cycles() -> u64 {
+    cycles_or(1_000)
+}
+
+fn cycles_or(default: u64) -> u64 {
     std::env::var("ICARUS_CHURN_CYCLES")
         .ok()
         .and_then(|value| value.parse().ok())
         .filter(|cycles| *cycles >= WARMUP)
-        .unwrap_or(1_000)
+        .unwrap_or(default)
 }
 
 fn release() -> (u32, u32) {
@@ -674,8 +719,13 @@ impl Run {
     fn report(&self) {
         for (sessions, snapshot) in &self.checkpoints {
             eprintln!(
-                "churn {} k={sessions}: {:?} {:?} live={:?} wall={:?}",
-                self.label, snapshot.retained, snapshot.counters, snapshot.live, self.wall
+                "churn {} k={sessions}: {:?} {:?} live={:?} {:?} wall={:?}",
+                self.label,
+                snapshot.retained,
+                snapshot.counters,
+                snapshot.live,
+                snapshot.stats.remote_players,
+                self.wall
             );
         }
     }
@@ -763,9 +813,12 @@ fn sequential<H: Host>(host: &mut H, ending: Ending, cycles: u64) -> Run {
 
 /// `workers` concurrent clients, each running `rounds` clean full-path
 /// sessions; snapshots after warm-up rounds and at checkpoint rounds, when
-/// every worker has closed its session.
+/// every worker has closed its session. When players are shown to each other,
+/// one more finalised client stays joined throughout: the snapshots are taken
+/// once nothing of the others is left on its connection.
 fn concurrent<H: Host>(host: &mut H, workers: usize, rounds: u64) -> Run {
     let server = host.lab().local_addr().expect("server address");
+    let shown = host.lab().has_remote_player_pawns();
     let (version, engine) = release();
     let points: Vec<u64> = [WARMUP, 13, rounds]
         .into_iter()
@@ -775,17 +828,51 @@ fn concurrent<H: Host>(host: &mut H, workers: usize, rounds: u64) -> Run {
     let checkpoints = serve(host, move |link| {
         let barrier = Arc::new(Barrier::new(workers));
         let snapshots = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (watch, watched) = mpsc::channel::<mpsc::Sender<Snapshot>>();
+        let watch = shown.then_some(watch);
         thread::scope(|scope| {
+            if shown {
+                let link = link.clone();
+                let socket = server_socket(server);
+                let mut observer = join(&socket, version, engine, Ending::Clean);
+                observer.pump(&link, |_, progress| {
+                    progress.is_some_and(|p| p.finalised && p.record_settled)
+                });
+                scope.spawn(move || {
+                    loop {
+                        observer.service();
+                        match watched.try_recv() {
+                            Ok(reply) => {
+                                observer.pump(&link, |_, p| p.is_some_and(|p| p.alone));
+                                reply.send(link.snapshot(1)).expect("a waiting worker");
+                            }
+                            Err(mpsc::TryRecvError::Empty) => {}
+                            Err(mpsc::TryRecvError::Disconnected) => break,
+                        }
+                    }
+                    let address = observer.address;
+                    observer.client.close().expect("close");
+                    link.gone(address);
+                });
+            }
             for _ in 0..workers {
                 let (link, barrier, snapshots, points) =
                     (link.clone(), barrier.clone(), snapshots.clone(), &points);
+                let watch = watch.clone();
                 scope.spawn(move || {
                     for round in 1..=rounds {
                         let socket = server_socket(server);
                         session(&link, &socket, version, engine, Ending::Clean, &mut []);
                         if points.contains(&round) {
                             if barrier.wait().is_leader() {
-                                let snapshot = link.snapshot(0);
+                                let snapshot = match &watch {
+                                    None => link.snapshot(0),
+                                    Some(watch) => {
+                                        let (reply, answer) = mpsc::channel();
+                                        watch.send(reply).expect("observer alive");
+                                        answer.recv_timeout(STEP * 6).expect("observer alone")
+                                    }
+                                };
                                 snapshots
                                     .lock()
                                     .expect("snapshots")
@@ -796,6 +883,8 @@ fn concurrent<H: Host>(host: &mut H, workers: usize, rounds: u64) -> Run {
                     }
                 });
             }
+            // The observer leaves once the last worker has dropped its handle.
+            drop(watch);
         });
         Arc::try_unwrap(snapshots)
             .expect("workers joined")
@@ -803,15 +892,18 @@ fn concurrent<H: Host>(host: &mut H, workers: usize, rounds: u64) -> Run {
             .expect("snapshots")
     });
     Run {
-        label: format!("Concurrent{workers}"),
+        label: format!("Concurrent{workers}{}", if shown { "Shown" } else { "" }),
         checkpoints,
         wall: started.elapsed(),
     }
 }
 
 /// One finalised observer stays connected and answers every requery while
-/// `cycles` clean sessions come and go beside it.
+/// `cycles` clean sessions come and go beside it. When players are shown to
+/// each other, each session ends only once both have the other's actors, and
+/// the next begins once the observer's are closed.
 fn observed<H: Host>(host: &mut H, cycles: u64) -> Run {
+    let shown = host.lab().has_remote_player_pawns();
     let server = host.lab().local_addr().expect("server address");
     let (version, engine) = release();
     let points = checkpoints(cycles);
@@ -824,21 +916,36 @@ fn observed<H: Host>(host: &mut H, cycles: u64) -> Run {
         });
         let mut observers = [observer];
         let mut snapshots = Vec::new();
+        let watch = |observer: &mut Session, others: usize| {
+            observer.pump(&link, |_, progress| {
+                progress.is_some_and(|p| (p.others, p.others_settled) == (others, others))
+            });
+        };
         for cycle in 1..=cycles {
             let socket = server_socket(server);
-            session(
-                &link,
-                &socket,
-                version,
-                engine,
-                Ending::Clean,
-                &mut observers,
-            );
+            if shown {
+                let mut visitor = join(&socket, version, engine, Ending::Clean);
+                visitor.pump_with(&link, &mut observers, |_, progress| {
+                    progress.is_some_and(|p| p.record_settled && p.others_settled == 1)
+                });
+                watch(&mut observers[0], 1);
+                let address = visitor.address;
+                visitor.client.close().expect("close");
+                link.gone(address);
+                watch(&mut observers[0], 0);
+            } else {
+                session(
+                    &link,
+                    &socket,
+                    version,
+                    engine,
+                    Ending::Clean,
+                    &mut observers,
+                );
+            }
             if points.contains(&cycle) {
                 // Let the observer ACK what the departure sent it.
-                for _ in 0..4 {
-                    observers[0].service();
-                }
+                observers[0].pump(&link, |_, p| p.is_some_and(|p| p.alone));
                 snapshots.push((cycle, link.snapshot(1)));
             }
         }
@@ -849,7 +956,7 @@ fn observed<H: Host>(host: &mut H, cycles: u64) -> Run {
         snapshots
     });
     Run {
-        label: "Observed".to_owned(),
+        label: format!("Observed{}", if shown { "Shown" } else { "" }),
         checkpoints,
         wall: started.elapsed(),
     }
@@ -857,6 +964,13 @@ fn observed<H: Host>(host: &mut H, cycles: u64) -> Run {
 
 fn lab() -> PeerLab {
     network::bind(&network_config())
+        .expect("bind")
+        .expect("enabled")
+        .lab
+}
+
+fn shown_lab() -> PeerLab {
+    network::bind(&shown_config())
         .expect("bind")
         .expect("enabled")
         .lab
@@ -964,28 +1078,72 @@ fn reported_levels_churn_retains_no_session_state() {
 
 #[test]
 fn eight_concurrent_peers_churn_retains_no_session_state() {
-    let workers = 8;
+    concurrent_peers_retain_nothing(&mut lab(), 8);
+}
+
+/// Seven players come and go beside one who stays, so finalised players open
+/// on each other's connections and may leave before those opens finish.
+#[test]
+fn eight_shown_peers_churn_retains_no_session_state() {
+    let mut lab = shown_lab();
+    let workers = 7;
+    let run = concurrent_peers_retain_nothing(&mut lab, workers);
+    let baseline = run.baseline().live.clone();
+    for (sessions, snapshot) in &run.checkpoints {
+        // How many indices were ever in use depends on the overlap.
+        assert!(snapshot.live.released_channels <= 2 * workers);
+        let live = PeerRetained {
+            sent_records: baseline.sent_records,
+            released_channels: baseline.released_channels,
+            ..snapshot.live.clone()
+        };
+        assert_eq!(live, baseline, "observer after {sessions} sessions");
+    }
+    let counts = lab.stats.remote_players;
+    assert!(counts.pawns_opened > 0 && counts.channels_closed > 0);
+    assert_eq!(counts.errors, 0);
+}
+
+fn concurrent_peers_retain_nothing(lab: &mut PeerLab, workers: usize) -> Run {
     // A small override still needs a warm-up round to compare against.
     let rounds = cycles().div_ceil(workers as u64).max(WARMUP);
-    let mut lab = lab();
-    let run = concurrent(&mut lab, workers, rounds);
+    let sessions = rounds * workers as u64;
+    let shown = lab.has_remote_player_pawns();
+    let run = concurrent(lab, workers, rounds);
     run.assert_retained();
-    assert_eq!(
-        run.last().stats.connected_player_record_creations_acked,
-        rounds * workers as u64
-    );
-    assert_eq!(
-        run.last().stats.controller_possession_updates_acked,
-        rounds * workers as u64
-    );
-    assert_eq!(run.last().stats.peers_rejected, 0);
+    let stats = &run.last().stats;
+    let joined = sessions + u64::from(shown);
+    assert_eq!(stats.players_finalised, joined);
+    assert_eq!(stats.controller_possession_updates_acked, joined);
+    assert_eq!(stats.peers_rejected, 0);
+    // Shown players also ACK each other's records.
+    let records = stats.connected_player_record_creations_acked;
+    assert!(records == joined || shown && records > joined, "{records}");
+    run
 }
 
 #[test]
 fn a_live_observer_retains_nothing_per_departed_session() {
-    let cycles = cycles();
-    let mut lab = lab();
-    let run = observed(&mut lab, cycles);
+    observer_retains_nothing(&mut lab(), cycles());
+}
+
+/// Each visitor's character opens and closes on the observer's connection. A
+/// leak shows within ten visits, so the default is a fifth of the others';
+/// `ICARUS_CHURN_CYCLES` overrides it as well.
+#[test]
+fn a_live_observer_retains_nothing_per_shown_player() {
+    let cycles = cycles_or(200);
+    let mut lab = shown_lab();
+    observer_retains_nothing(&mut lab, cycles);
+    let counts = lab.stats.remote_players;
+    assert_eq!(counts.pawns_opened, 2 * cycles);
+    assert_eq!(counts.player_states_opened, 2 * cycles);
+    assert_eq!(counts.channels_closed, 2 * cycles);
+    assert_eq!(counts.errors, 0);
+}
+
+fn observer_retains_nothing(lab: &mut PeerLab, cycles: u64) {
+    let run = observed(lab, cycles);
     run.assert_retained();
     let baseline = run.baseline().live.clone();
     for (sessions, snapshot) in &run.checkpoints {

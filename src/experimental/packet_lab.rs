@@ -1814,6 +1814,12 @@ impl LabPeer {
         })
     }
 
+    /// Actor channels held, and released indices whose sequences are kept.
+    #[cfg(test)]
+    pub(crate) fn actor_channels_retained(&self) -> (usize, usize) {
+        (self.actors.len(), self.released_sequences.len())
+    }
+
     /// Whether actor channel `index` has sent its close and awaits its ack.
     pub fn actor_channel_closing(&self, index: u32) -> bool {
         self.closing_actors.contains(&index)
