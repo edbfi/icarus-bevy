@@ -1,0 +1,2 @@
+{"created":"2026-12-22T06:50:15Z","format":"icarus-memory-journal","revisions":1,"version":1}
+{"prev":[],"record":{"class":"local-private","date":"2026-12-22","id":"M-2449","kind":"receipt","label":"Vitals and two-player tests at the commit","path":"work/remote-player-vitals-20261222/v2.log","sha256":"a0d7e6795627499ecb681423eefedce6a61bec6900c472b2b7ff06434f1715cb","size":11853,"status":"active","type":"evidence"},"rev":"8cfcaba65209ada48756b9acc77ad33d812544f18f55d08a29014e62641fd30a","sha256":"f35613dd0b1e4999908ba6cddb04ea391cf9c5e7bed7f47596e431080f1b514f"}
