@@ -6,7 +6,7 @@ checkout's work/hindsight-runtime/; every linked checkout shares it, never
 install per worktree:
 
 1. a Python 3.14 environment with hindsight-api-slim[local-onnx,embedded-db]
-   1.3.1, from SHA-256-pinned PyPI wheels;
+   1.3.3, from SHA-256-pinned PyPI wheels;
 2. the pinned public CPU ONNX snapshots (embedding and reranker models);
 3. PostgreSQL 18.7.0 with pgvector 0.8.7 in pg0-install/. The build is bundled
    inside the pg0 binary of the hash-pinned pg0-embedded wheel, so nothing more

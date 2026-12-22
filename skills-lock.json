@@ -9,20 +9,20 @@
       "commit": "08b82606d91cf86fd21f44e8e184146bcc49dcac"
     },
     "hindsight-docs": {
-      "commit": "931ace5ed911be6e988ed388f115823eb25109f6",
-      "computedHash": "881ab61b5a0047a10df1dbbafede20eccfc549eaf68a11a2e8ad660ba718ea37",
+      "commit": "b4d4232574d8c9065118b011e4aab92bb3ea6131",
+      "computedHash": "78c2de7f1b4200179eed72e86ebeafa9bdcbefa016fed8056fabd237d8eb28e9",
       "installMode": "copy",
-      "ref": "v1.3.1",
+      "ref": "v1.3.3",
       "skillPath": "skills/hindsight-docs/SKILL.md",
       "source": "hindsightai/hindsight",
       "sourceType": "github"
     },
     "reverse-engineer-anything": {
-      "computedHash": "41abf59988463c085f534ecea11e9b42fbe611a094ecb541d59152a50db3b29e",
+      "computedHash": "96ede6ccda72b317ca0d2e93d9a331b63a3e6ba9bdb7a7b15b9d51d29a358c4a",
       "skillPath": "skills/reverse-engineer-anything/SKILL.md",
-      "source": "https://registry.npmjs.org/rea-agents/-/rea-agents-7.0.0.tgz",
+      "source": "https://registry.npmjs.org/rea-agents/-/rea-agents-7.2.0.tgz",
       "sourceType": "download",
-      "sourceUrl": "https://registry.npmjs.org/rea-agents/-/rea-agents-7.0.0.tgz"
+      "sourceUrl": "https://registry.npmjs.org/rea-agents/-/rea-agents-7.2.0.tgz"
     }
   }
 }

@@ -114,8 +114,9 @@ SETTINGS: dict[str, str] = {
     "HINDSIGHT_API_ENABLE_FILE_UPLOAD_API": "false",
     "HINDSIGHT_API_ENABLE_DOCUMENT_IMPORT_API": "false",
     "HINDSIGHT_API_ENABLE_BANK_CONFIG_API": "false",
-    # 1.3 enables separate knowledge-bank storage and ingestion routes by default.
+    # Keep ingestion through the journal. Both features default to enabled.
     "HINDSIGHT_API_ENABLE_KB": "false",
+    "HINDSIGHT_API_ENABLE_SESSIONS": "false",
     # Preserve temporal recall's date parsing across the change to a model-based default.
     "HINDSIGHT_API_QUERY_ANALYZER": "dateparser",
     "HINDSIGHT_API_MCP_ENABLED": "false",
@@ -144,13 +145,13 @@ SETTINGS: dict[str, str] = {
 # GET /version feature flags and GET .../banks/icarus/config values the instance must report.
 EXPECTED_FEATURES: dict[str, bool] = {
     "mcp": False, "bank_config_api": False, "file_upload_api": False, "document_import_api": False,
-    "knowledge_banks": False, "observations": False, "llm_trace": False,
+    "knowledge_banks": False, "sessions": False, "observations": False, "llm_trace": False,
 }
 EXPECTED_BANK_CONFIG: dict[str, str | int | bool] = {
     "retain_extraction_mode": "chunks", "retain_chunk_size": 1800,
     "enable_observations": False, "enable_auto_consolidation": False,
 }
-API_VERSION = "1.3.1"
+API_VERSION = "1.3.3"
 DATABASE_QUERY = "listen_addresses=127.0.0.1&fsync=on&synchronous_commit=on"
 _KEY = re.compile(r"[0-9a-f]{64}")
 _DATABASE_URL = re.compile(r"pg0://hindsight:([0-9a-f]{64})@hindsight:([0-9]{4,5})\?" + re.escape(DATABASE_QUERY))

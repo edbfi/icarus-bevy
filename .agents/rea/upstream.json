@@ -1,12 +1,12 @@
 {
   "repository": "https://github.com/morluto/rea",
-  "release": "rea-agents-7.0.0",
-  "revision": "fc6867c5145d81031fe7637a56b75e4b720f20c9",
+  "release": "rea-agents-7.2.0",
+  "revision": "b945c9c83362fc49e12082378d09f77b2a386544",
   "package": "rea-agents",
-  "version": "7.0.0",
+  "version": "7.2.0",
   "scope": "project",
   "skill_path": ".agents/skills/reverse-engineer-anything",
   "skill_source": "Published npm package skills/reverse-engineer-anything, including generated release metadata; references match the release tag.",
   "license": "MIT",
-  "integrity": "sha512-aIQx6EVG94lYF0B6CR9LZY0Su+rfhekljIgEdCrAvB/YwIeL9heJYgDDXvKn/2XIbuggNLAs512JmWmAodGMng=="
+  "integrity": "sha512-cI5q3PhNHIhvpKtY3tqkIDcdfo79S2gcM3xtzzkkz1YYqEyfk7uvu20niLCqvMqyS4Eel03cEfxzg3xj8Ku4pg=="
 }

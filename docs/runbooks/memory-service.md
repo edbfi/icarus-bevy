@@ -1,6 +1,6 @@
 # Memory service
 
-Project knowledge lives in one loopback Hindsight 1.3.1 instance, reached only
+Project knowledge lives in one loopback Hindsight 1.3.3 instance, reached only
 through `python3 -m tools.memory` (`memory` below) or its `memory` MCP server
 ([rules](../../.agents/rules/memory.md)). The bank is a deterministic function of
 the committed journal `memory/journal/`; this runbook keeps the instance
