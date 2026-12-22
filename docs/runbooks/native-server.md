@@ -755,6 +755,17 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   Keep the view private and check the receipt for unresolved associations
   and item owners.
 
+  To check restored controller targets alongside the final bags, call
+  `view.controller_links(snapshot, catalog, roles, payload_sha256, lifecycle_id)`
+  inside the callback. Supply the restored schema-7 world and the same
+  independent pins and mapping as for `prepare_assigned_controller_links`.
+  The lookup uses the checkpoint's verified assignments. The two stores
+  must preserve the same encoded section. The restored world must match
+  the inventory contract's native catalog and map. Use the player's key and ID
+  to look up their targets even if they received someone else's stack.
+  A lookup failure returns no links. Propagate it before using the combined
+  result. Neither store is changed and the lookup grants no account rights.
+
   The checkpoint format is independent of the replay file format.
   Checkpoint format 1 holds the initial placement. Format 2 adds an ordered final
   frame of up to 256 moves within the same 16 MiB limit. Its receipt
