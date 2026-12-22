@@ -145,8 +145,10 @@ Use whole centimetres within ±1,048,576 on each axis. The class name and
 each part of the absolute package path accept ASCII letters, digits and
 underscores. Supply a nonzero class checksum. Keep names short. The
 initial export, including the map path and space for full-width network
-IDs, must fit in one packet. Even offline startup checks this before
-creating the store (N-109, F-1583). The server sends these
+IDs, must fit in one packet (N-109, F-1583). Use a package separate
+from the map. Even offline startup checks the packet size and static
+path identities against the map and release before creating the store.
+The server sends these
 objects to all joined peers, so keep private state out of the declaration.
 It does not wait for a level visibility report.
 
@@ -158,7 +160,8 @@ object reopens at its saved position. Without the list, the existing
 world digest stays unchanged. Native catalog replication and preserved
 prospects remain incompatible with player stores.
 
-Rust hosts use `network::fresh_configured_snapshot` for fresh state and
+Rust hosts must use the same object list for preparation, app creation
+and installation. Use `network::fresh_configured_snapshot` for fresh state and
 `open_player_snapshot` on load. Install the player registry and call
 `PreparedSession::prepare_app` before binding. `network::install_configured`
 attaches the session components by domain ID. Only objects declared

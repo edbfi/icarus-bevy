@@ -930,28 +930,63 @@ fn run_checkpoint_cli(path: &std::path::Path) -> (std::process::ExitStatus, Vec<
     (status, server.seen.clone())
 }
 
-#[test]
-fn offline_cli_seeds_shared_objects_only_on_a_fresh_store() {
-    use icarus_bevy::{
-        config::SharedObjectConfig,
-        simulation::{DomainId, EntityRecord, Position},
-    };
-
+fn shared_object_inputs() -> (tempfile::TempDir, ServerConfig) {
     let (directory, mut network) = inputs();
-    network.shared_objects.push(SharedObjectConfig {
-        id: 11,
-        position_cm: [20, 50, 80],
-        archetype: "Default__Cart".into(),
-        package: "/Authored/Cart".into(),
-        checksum: 27,
-        movable: true,
-    });
+    network
+        .shared_objects
+        .push(icarus_bevy::config::SharedObjectConfig {
+            id: 11,
+            position_cm: [20, 50, 80],
+            archetype: "Default__Cart".into(),
+            package: "/Authored/Cart".into(),
+            checksum: 27,
+            movable: true,
+        });
     let config = ServerConfig {
         data_dir: directory.path().join("state"),
         network,
         ..Default::default()
     };
+    (directory, config)
+}
+
+#[test]
+fn shared_objects_bind_preparation_and_capture_to_the_same_declaration() {
+    let (_directory, config) = shared_object_inputs();
+    let network = &config.network;
+    let (session, prepared) =
+        network::prepare_run(network, network::peer_lab_config(network)).unwrap();
+    assert!(session.is_none());
+    let players = prepared.as_ref();
+    let mut cleared = config.clone();
+    cleared.network.shared_objects.clear();
+    assert!(network::fresh_configured_snapshot(players, &cleared.network).is_err());
+    let mut fresh = network::fresh_configured_snapshot(players, network).unwrap();
+    let mut unconfigured = build_app(&ServerConfig::default(), &fresh).unwrap();
+    assert!(network::install_player_registry(unconfigured.world_mut(), players, network).is_err());
+    assert!(build_app(&cleared, &fresh).is_err());
+    fresh.entities.clear();
+    assert!(build_app(&config, &fresh).is_err());
+}
+
+#[test]
+fn offline_cli_seeds_shared_objects_only_on_a_fresh_store() {
+    use icarus_bevy::simulation::{DomainId, EntityRecord, Position};
+
+    let (directory, config) = shared_object_inputs();
     let path = directory.path().join("server.toml");
+    // The map and object package would share a GUID with different loading flags.
+    let mut collision = config.clone();
+    collision.network.shared_objects[0].package = "/Authored/Maps/Workshop".into();
+    fs::write(&path, toml::to_string(&collision).unwrap()).unwrap();
+    let (status, logs) = run_checkpoint_cli(&path);
+    assert!(!status.success(), "{logs:?}");
+    assert!(
+        logs.iter()
+            .any(|line| line.contains("static path identity conflict")),
+        "{logs:?}"
+    );
+    assert!(!config.data_dir.exists());
     // Both names fit the individual limits, but their export cannot be split.
     let mut oversized = config.clone();
     oversized.network.shared_objects[0].archetype = "A".repeat(600);

@@ -2055,6 +2055,9 @@ impl PreparedSession {
             !app.world().contains_resource::<PeerLab>() && !app.is_plugin_added::<PeerLabPlugin>(),
             "network lab or plugin already installed"
         );
+        // Check shared objects before changing the registry's live limit.
+        // Player stores cannot install a native world declaration.
+        prepare_installation(app, &mut self.bound, &self.network)?;
         if let Some(context) = &self.bound.player_context {
             crate::native_player_runtime::install(
                 app.world_mut(),
@@ -2062,7 +2065,6 @@ impl PreparedSession {
                 self.network.max_players as usize,
             )?;
         }
-        prepare_installation(app, &mut self.bound, &self.network)?;
         self.player_context_prepared = self.bound.player_context.is_some();
         self.clock_prepared = self.bound.lab.authored_clock_plan().is_some();
         Ok(())
@@ -2150,10 +2152,18 @@ fn bind_session(
 }
 
 fn session_map_url<'a>(network: &'a NetworkConfig, admission: &'a PeerLabAdmission) -> &'a str {
+    // Offline player-store preflight has no hosting declaration.
     network
         .hosting
         .as_ref()
-        .map_or(admission.map_url, |hosting| hosting.map_url.as_str())
+        .map(|hosting| hosting.map_url.as_str())
+        .or_else(|| {
+            network
+                .player_persistence
+                .as_ref()
+                .map(|players| players.map_url.as_str())
+        })
+        .unwrap_or(admission.map_url)
 }
 
 pub fn prepare_session(
@@ -2232,9 +2242,14 @@ pub fn fresh_configured_snapshot(
     players: Option<&PreparedPlayers>,
     network: &NetworkConfig,
 ) -> Result<crate::simulation::WorldSnapshot> {
+    if players.is_some()
+        || network.player_persistence.is_some()
+        || !network.shared_objects.is_empty()
+    {
+        shared_objects::validate_context(players, network)?;
+    }
     let mut snapshot = fresh_player_snapshot(players);
     if !network.shared_objects.is_empty() {
-        shared_objects::validate_context(players, network)?;
         snapshot.entities = network
             .shared_objects
             .iter()
@@ -2348,8 +2363,11 @@ pub fn install_player_registry(
     players: Option<&PreparedPlayers>,
     network: &NetworkConfig,
 ) -> Result<()> {
-    if !network.shared_objects.is_empty() {
+    crate::simulation::check_shared_declaration(world, &network.shared_objects)?;
+    if network.player_persistence.is_some() || !network.shared_objects.is_empty() {
         shared_objects::validate_context(players, network)?;
+    }
+    if !network.shared_objects.is_empty() {
         shared_objects::resolve(world, &network.shared_objects)?;
     }
     if let Some(players) = players {
@@ -2725,22 +2743,6 @@ fn prepare_run_with_catalog(
         .player_persistence
         .as_ref()
         .context("player context missing")?;
-    if !network.shared_objects.is_empty() {
-        let plan = profile
-            .player_controller_open_plan(&declaration.map_url, SPAWN_LOCATION)?
-            .context("shared objects require a controller open")?;
-        let session = crate::session_replication::SessionReplication::new(
-            plan.profile.level,
-            plan.engine_net_version,
-            MANAGER_FIRST_CHANNEL,
-            plan.spawn_location,
-        )?;
-        shared_objects::validate_exports(
-            &network.shared_objects,
-            &session,
-            config.packet.packet.limits.max_packet_bytes,
-        )?;
-    }
     // Stored checkpoints name their growth row; its installed index may move
     // between game releases. Authored JSON may omit the growth catalog.
     let growth_rows = tables.rows(CHARACTER_GROWTH_TABLE)?.to_vec();
@@ -2790,7 +2792,7 @@ fn prepare_run_with_catalog(
         inventory,
         release: profile.pin.clone(),
     };
-    let session = if network.enabled {
+    let session = if network.enabled || !network.shared_objects.is_empty() {
         // Checkpoint sessions rejoin from the native registry. They skip
         // legacy returning-pawn restore when finalising the player.
         let mut session = prepare_session_inputs(
@@ -2801,6 +2803,11 @@ fn prepare_run_with_catalog(
             PawnRestore::OpeningOnly,
         )?
         .context("player session missing")?;
+        // Offline stores must pass the same static path and packet checks
+        // before pinning objects. No listener is acquired during preparation.
+        if !network.enabled {
+            return Ok((None, Some(players)));
+        }
         session.installed_catalog = installed_catalog;
         session
             .bound
@@ -3231,6 +3238,7 @@ fn prepare_installation(
     network: &NetworkConfig,
 ) -> Result<Option<shared_objects::Bindings>> {
     validate_static_installation(bound, network)?;
+    crate::simulation::check_shared_declaration(app.world(), &bound.shared_objects)?;
     reconcile_authored_clock(app.world_mut())?;
     if let Some(plan) = bound.lab.authored_clock_plan() {
         let runtime = app
@@ -3251,6 +3259,10 @@ fn prepare_installation(
         bound.lab.sample_authored_time_of_day(tick);
     }
     if !bound.shared_objects.is_empty() {
+        ensure!(
+            network.enabled,
+            "shared object installation requires networking"
+        );
         return shared_objects::prepare(app, bound, network).map(Some);
     }
     if let Some(declaration) = bound.declaration.take() {

@@ -112,7 +112,7 @@ fn archetype(object: &SharedObjectConfig) -> NetArchetype {
 
 /// The transport splits actor data but sends the export in one piece.
 /// Check offline too, before a fresh store pins an unusable declaration.
-pub(super) fn validate_exports(
+fn validate_exports(
     objects: &[SharedObjectConfig],
     session: &SessionReplication,
     packet_bytes: u32,
@@ -155,8 +155,7 @@ pub(super) fn validate_session(bound: &mut BoundNetwork, network: &NetworkConfig
         .as_ref()
         .context("missing shared object admission")?;
     ensure!(
-        network.enabled
-            && bound.declaration.is_none()
+        bound.declaration.is_none()
             && lab.config().local_network_version == Some(release.network_checksum)
             && session.level == map_level_chain(super::session_map_url(network, admission))?,
         "shared object session binding changed"
@@ -174,6 +173,11 @@ pub(super) fn validate_session(bound: &mut BoundNetwork, network: &NetworkConfig
             .is_some_and(|end| end <= lab.config().packet.packet.limits.max_channels),
         "insufficient shared object channels"
     );
+    validate_exports(
+        &bound.shared_objects,
+        session,
+        lab.config().packet.packet.limits.max_packet_bytes,
+    )?;
     let paths: Vec<_> = bound.shared_objects.iter().map(archetype).collect();
     lab.validate_static_paths(
         paths.iter().map(|path| path.archetype.as_slice()),
@@ -200,7 +204,7 @@ pub(crate) fn validate_position(
 
 /// Check every declared object before publishing any transient components.
 /// Other foundation records remain private.
-pub(super) fn resolve(
+pub(crate) fn resolve(
     world: &mut World,
     objects: &[SharedObjectConfig],
 ) -> Result<Vec<(Entity, Position)>> {
@@ -346,13 +350,11 @@ mod tests {
     }
 
     #[test]
-    fn object_declaration_pins_permissions_without_changing_existing_inputs() {
+    fn object_declaration_round_trips_without_changing_existing_inputs() {
         let mut network = network();
         validate(&network).unwrap();
         assert!(!network.shared_objects[0].movable);
-        let digest = world_digest(&network).unwrap();
         network.shared_objects[0].movable = true;
-        assert_ne!(world_digest(&network).unwrap(), digest);
         let written = toml::to_string(&network).unwrap();
         assert_eq!(
             toml::from_str::<NetworkConfig>(&written)

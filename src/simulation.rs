@@ -686,6 +686,20 @@ pub struct SnapshotMode {
     imported: Option<Arc<C001InertImportMetadataV1>>,
 }
 
+pub(crate) fn check_shared_declaration(
+    world: &World,
+    objects: &[crate::config::SharedObjectConfig],
+) -> Result<()> {
+    let declared = world
+        .get_resource::<SnapshotMode>()
+        .map_or(&[][..], |mode| mode.shared_objects.as_ref());
+    ensure!(
+        objects == declared,
+        "shared objects differ from capture configuration"
+    );
+    Ok(())
+}
+
 pub(crate) fn lifecycle_activation(world: &World) -> Result<Option<&NativeLifecycleContext>> {
     Ok(world
         .get_resource::<SnapshotMode>()
@@ -929,7 +943,9 @@ pub enum SimulationSet {
 pub fn build_app(config: &ServerConfig, snapshot: &WorldSnapshot) -> Result<App> {
     config.validate()?;
     snapshot.validate()?;
-    if !config.network.shared_objects.is_empty() {
+    if config.network.player_persistence.is_some() && snapshot.native_players.is_some()
+        || !config.network.shared_objects.is_empty()
+    {
         let players = snapshot
             .native_players
             .as_ref()
@@ -1057,6 +1073,9 @@ pub fn build_app(config: &ServerConfig, snapshot: &WorldSnapshot) -> Result<App>
     }
     for entity in &snapshot.entities {
         app.world_mut().spawn((entity.id, entity.position));
+    }
+    if !config.network.shared_objects.is_empty() {
+        crate::network::shared_objects::resolve(app.world_mut(), &config.network.shared_objects)?;
     }
     if matches!(
         snapshot.schema_version,
