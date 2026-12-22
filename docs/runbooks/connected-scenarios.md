@@ -62,8 +62,9 @@ needed, obtain separate current authorization and follow the
 The owner confirmed loading Olympus and running on the ground on the official
 server. They pasted the readings into a report-issue box to take screenshots
 through GeForce NOW (F-1490). The owner reports using the game's built-in copy
-coordinates function while standing on safe ground (F-1542). The surface and
-clearance at each spot remain unverified (F-1402).
+coordinates function while standing on safe ground (F-1542). The trial itself
+did not record the surface or clearance (F-1402). The static checks below cover
+them within stated limits.
 
 For an authorized observation, record the control separately from any text
 box used to display the result. Keep the report private and leave it unsent.
@@ -87,21 +88,23 @@ gap. Stop and close as agreed at the cutoff or on a scope mismatch.
 To qualify the readings, cite evidence binding the control's coordinate source
 on the pinned build to the selected map. Record how its axis order and
 directions, units, origin and height reference map to native Unreal X/Y/Z in
-centimetres with Z up. Preserve the reference or conversion used, including
-what the reported height measures relative to the pawn and terrain. Establish
-the mapping with documentation for that coordinate source on the pin or with
+centimetres with Z up. Preserve the reference or conversion used, including what
+the reported height measures relative to the pawn and terrain. Establish the
+mapping with documentation for that coordinate source on the pin or with
 independently anchored measurements. Before converting either historical
 reading, show that it came from that source and that the surface and clearance
-evidence identifies the same standing spot in the saved Olympus world. For
-the two historical readings, the owner reports using this button on safe ground
-(F-1542). On REL-3.1.1 both lie 92 to 93 cm above the packaged landscape, which
-matches a standing character's actor location in world centimetres (F-1550). The
-button's code agrees (F-1546). The landscape under them is unchanged since
-3.0.39, and no parsed object pivot less than 10 m below a reading lies within
-14 m of it (F-1549). Object extents, runtime objects and the client's copy of the
-button are not covered. Both spots qualify for spawn selection within those
-limits. Use the first reading unchanged, and repeat the ground check after any
-pin move (U-038).
+evidence identifies the same standing spot in the saved Olympus world. For the
+two historical readings, the owner reports using the game's copy coordinates
+function on safe ground (F-1542). On REL-3.1.1 both lie 92 to 93 cm above the
+packaged landscape, which matches a standing character's actor location in world
+centimetres (F-1552). The server package's copy button agrees (F-1546). The
+landscape and compared objects there are unchanged since the owner's character
+stood at both spots on 3.0.39. The nearest object pivots found are 3.7 and 2.6 m
+away (F-1551). Collision extents, water, 18 unparsed foliage components, the
+top-level map, distance-LOD packages, runtime objects and the client's copy of
+the button are not covered. Both spots qualify for spawn selection within those
+limits. Copy them into the trial case. Use the first reading unchanged, and
+repeat the ground check after any pin move (U-038).
 
 ### Fresh prospect
 

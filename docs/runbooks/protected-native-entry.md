@@ -40,7 +40,7 @@ well as the connected window for hosting and joining.
   For the two Olympus readings, follow the
   [placement evidence procedure](connected-scenarios.md#olympus-placement-observations).
   Static checks on REL-3.1.1 give both spots a verified frame and natural ground
-  (F-1550, F-1549). Their limits are listed there.
+  (F-1552, F-1551). Copy the limits listed there into the case.
   Bind the map and prospect, the verified coordinate source and frame
   (axis order, directions, units, origin and height reference), and the
   surface and clearance evidence for both spots before selecting one. Retain
