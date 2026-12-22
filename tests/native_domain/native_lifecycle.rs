@@ -1021,6 +1021,22 @@ fn attachment_retry_checks_component_creation_and_reuse() -> anyhow::Result<()> 
         }
     }
     assert!(accepted.is_empty(), "retry accepted {accepted:?}");
+    // Slot "b" has no component of its own and this request names no earlier
+    // binding, so whether it had one is unknown. Reuse is still a valid retry,
+    // but a request that forbids creation cannot have created it.
+    let reuse = command(&snapshot, "b", 22, ResolvePolicy::FindOnly);
+    let request = batch(&snapshot, 5, vec![reuse]);
+    let mut completed = prepare_owner_restore(&snapshot, &request)?.into_snapshot();
+    assert!(prepare_owner_restore(&completed, &request)?.already_completed());
+    let lifecycle = completed.native_lifecycle.as_mut().unwrap();
+    let outcome = &mut lifecycle.completed.as_mut().unwrap().outcomes[0];
+    assert_eq!(
+        outcome.component_disposition,
+        ComponentDisposition::Existing
+    );
+    outcome.component_disposition = ComponentDisposition::Created;
+    completed.validate()?;
+    assert!(prepare_owner_restore(&completed, &request).is_err());
     Ok(())
 }
 
