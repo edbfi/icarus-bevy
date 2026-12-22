@@ -930,6 +930,11 @@ In priority order.
    active peer and published manifest intact. The next periodic save committed
    after the fault cleared, and the new generation reopened. A pending leave
    retained its original deadline through the refusal (F-1410, N-049).
+   After an authored schema-7 world reopened, an owner restore retry
+   accepted two changes to the in-memory completion with the original
+   request digest. One removed a spawn outcome and the other changed
+   its policy. The retry now rejects both. Reversing the original command
+   order still returns the unchanged world (N-098, F-1536).
    In an authored schema 14 test, the writer committed a fractional
    player position that the private leave verifier rejected. Correcting
    the retained generation read exposed the same mismatch in the sealed

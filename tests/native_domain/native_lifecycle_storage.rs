@@ -539,6 +539,43 @@ fn completed_replacement_and_spawn_survive_worker_save_and_reload_retry_is_idemp
 }
 
 #[test]
+fn exact_retry_requires_all_reopened_outcomes_to_match_the_request() -> anyhow::Result<()> {
+    let initial = fixture(10, false, false);
+    let mut batch = replacement_batch(&initial);
+    let completed = prepare_owner_restore(&initial, &batch)?;
+    let directory = tempfile::tempdir()?;
+    SnapshotStore::open(directory.path())?.save_new(completed.snapshot())?;
+    let reopened = SnapshotStore::open_existing(directory.path())?
+        .load_current()?
+        .snapshot;
+    batch.recorders.reverse();
+    let retry = prepare_owner_restore(&reopened, &batch)?;
+    assert!(retry.already_completed());
+    assert_eq!(retry.snapshot(), completed.snapshot());
+
+    // Both changes are legal in isolation and leave the request digest intact.
+    let mut accepted = Vec::new();
+    for incomplete in [true, false] {
+        let mut changed = reopened.clone();
+        let lifecycle = changed.native_lifecycle.as_mut().unwrap();
+        let outcomes = &mut lifecycle.completed.as_mut().unwrap().outcomes;
+        let fault = if incomplete {
+            outcomes.truncate(1);
+            "missing spawn"
+        } else {
+            outcomes[1].policy = ResolvePolicy::FindOrRespawn;
+            "wrong spawn policy"
+        };
+        changed.validate()?;
+        if prepare_owner_restore(&changed, &batch).is_ok() {
+            accepted.push(fault);
+        }
+    }
+    assert!(accepted.is_empty(), "retry accepted {accepted:?}");
+    Ok(())
+}
+
+#[test]
 fn every_future_discriminator_is_terminal_beside_corruption_and_missing_sidecars() {
     for path in [
         "/schema_version",
