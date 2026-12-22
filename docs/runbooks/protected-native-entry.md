@@ -39,7 +39,8 @@ well as the connected window for hosting and joining.
   the placement provenance privately in the case (F-1139, F-1140, U-079).
   For the two Olympus readings, follow the
   [placement evidence procedure](connected-scenarios.md#olympus-placement-observations).
-  Static checks carry the 3.0.39 observations to this release (F-1546, F-1547).
+  Static checks on REL-3.1.1 give both spots a verified frame and natural ground
+  (F-1550, F-1549). Their limits are listed there.
   Bind the map and prospect, the verified coordinate source and frame
   (axis order, directions, units, origin and height reference), and the
   surface and clearance evidence for both spots before selecting one. Retain

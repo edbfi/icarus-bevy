@@ -93,14 +93,15 @@ the mapping with documentation for that coordinate source on the pin or with
 independently anchored measurements. Before converting either historical
 reading, show that it came from that source and that the surface and clearance
 evidence identifies the same standing spot in the saved Olympus world. For
-the two historical readings, the button's code gives the frame (F-1546). It
-agrees with the best fit against the drop ship's saved spawn location (F-1543).
-The owner reports safe ground at both spots (F-1542). The packaged map tile
-under them has the same landscape and foliage positions on the pin. Its nearest
-parsed object at ground height is 14.5 m from the first reading (F-1547). Object
-extents and runtime objects are not covered. Record the first reading, unchanged,
-as the candidate spawn in the trial case and watch for a fall or obstruction at
-entry (U-038).
+the two historical readings, the owner reports using this button on safe ground
+(F-1542). On REL-3.1.1 both lie 92 to 93 cm above the packaged landscape, which
+matches a standing character's actor location in world centimetres (F-1550). The
+button's code agrees (F-1546). The landscape under them is unchanged since
+3.0.39, and no parsed object pivot less than 10 m below a reading lies within
+14 m of it (F-1549). Object extents, runtime objects and the client's copy of the
+button are not covered. Both spots qualify for spawn selection within those
+limits. Use the first reading unchanged, and repeat the ground check after any
+pin move (U-038).
 
 ### Fresh prospect
 

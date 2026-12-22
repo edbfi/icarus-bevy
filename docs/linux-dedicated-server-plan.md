@@ -211,13 +211,13 @@ In priority order.
    using the game's copy coordinates function while standing on safe ground
    near a stream (F-1542). Compared with the spawn location saved for their
    drop ship, the readings fit world X, Y and Z in centimetres best. That
-   comparison alone is only a candidate (F-1543). The copy button's code in the
-   public server package settles the frame. It copies the character's actor
-   location without an offset or axis change (F-1546). The map tile under both
-   spots keeps its landscape and foliage positions from 3.0.39 through 3.1.1,
-   with no parsed object at ground height within 14 m of either (F-1547).
-   Object extents, runtime objects and the client's own copy of the button
-   remain unchecked. A bounded offline search for
+   comparison alone is only a candidate (F-1543). In the public server package
+   the copy button copies the character's actor location without an offset or
+   axis change (F-1546). On 3.1.1 both readings lie 92 to 93 cm above the
+   packaged landscape, the height of a standing character (F-1550). The landscape
+   under them has not changed since 3.0.39. No parsed object pivot less than
+   10 m below a reading lies within 14 m of it (F-1549). Object extents, runtime
+   objects and the client's own copy of the button remain unchecked. A bounded offline search for
    client build 27051540 found only a build 25793767 manifest in the
    local installations searched (U-038, M-2000). Native stock-client
    entry remains open (U-038).
@@ -966,7 +966,7 @@ In priority order.
    [inventory recovery](runbooks/authored-survival.md#recover-an-uncertain-inventory-edit)).
    Physical power loss remains open (U-035).
 7. REL-3.1.1 static profile F-1544 and F-1545. Previous profiles F-1419 to
-   F-1422 (3.1.0) and F-1328 to F-1332 (3.0.39). Qualify matched native entry before testing leave or rejoin. Offline authored captures yield two scoped walking positions (F-1365, F-1366), including after reuse of a closed pawn channel (F-1367). A scoped launcher check received one local game-port challenge on an authored active map and sent no request after another map had loaded (F-1371). Across twelve matched authored replays, the launcher withheld eight stale invitations and preserved both valid readiness signals after the map-lifetime check was added (F-1372). Use the first 3.0.39 reading as the candidate native spawn. Its frame (F-1546), the owner's account of the ground (F-1542) and the unchanged map tile (F-1547) support it on 3.1.1. The trial itself must confirm the ground. Matched native entry requires fresh connected-run authorization (F-1402, U-038). Prior 3.0.36 entry F-1185, failed leave F-1186; placement and properties/poses U-038/U-025. Visibility remains gated; the probe-switch run is not scheduled. [Gates](gates.md).
+   F-1422 (3.1.0) and F-1328 to F-1332 (3.0.39). Qualify matched native entry before testing leave or rejoin. Offline authored captures yield two scoped walking positions (F-1365, F-1366), including after reuse of a closed pawn channel (F-1367). A scoped launcher check received one local game-port challenge on an authored active map and sent no request after another map had loaded (F-1371). Across twelve matched authored replays, the launcher withheld eight stale invitations and preserved both valid readiness signals after the map-lifetime check was added (F-1372). Both 3.0.39 readings now have a verified coordinate frame and natural ground on 3.1.1 (F-1546, F-1550, F-1549), consistent with the owner's account (F-1542). Use the first as the native spawn for the matched trial. Record the remaining limits in its case. Matched native entry requires fresh connected-run authorization (F-1402, U-038). Prior 3.0.36 entry F-1185, failed leave F-1186; placement and properties/poses U-038/U-025. Visibility remains gated; the probe-switch run is not scheduled. [Gates](gates.md).
 
 ## Validation and release gates
 
