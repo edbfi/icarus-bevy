@@ -61,11 +61,9 @@ needed, obtain separate current authorization and follow the
 [connected-run gates](../gates.md#before-any-original-server-or-client-run).
 The owner confirmed loading Olympus and running on the ground on the official
 server. They pasted the readings into a report-issue box to take screenshots
-through GeForce NOW (F-1490). The control that generated the readings and
-clearance at the two spots remain unknown (F-1402).
-
-Ask the owner to describe each spot and any control they remember using.
-Keep their recollection private and separate from new observations.
+through GeForce NOW (F-1490). The owner reports using the game's built-in copy
+coordinates function while standing on safe ground (F-1542). The surface and
+clearance at each spot remain unverified (F-1402).
 
 For an authorized observation, record the control separately from any text
 box used to display the result. Keep the report private and leave it unsent.
@@ -95,7 +93,9 @@ independently anchored measurements. Before converting either historical
 reading, show that it came from that source and that the surface and clearance
 evidence identifies the same standing spot in the saved Olympus world. These
 links and the coordinate frame remain unverified for the two reported readings
-(F-1402). Leave spawn selection pending until both spots qualify (U-038).
+(F-1402). World X, Y and Z in centimetres fits best against the drop ship's
+saved spawn location. The ship's other saved position favours a reversed Z
+(F-1543). Leave spawn selection pending until both spots qualify (U-038).
 
 ### Fresh prospect
 
