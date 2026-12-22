@@ -1,0 +1,2 @@
+{"created":"2026-12-22T04:02:46Z","format":"icarus-memory-journal","revisions":1,"version":1}
+{"prev":[],"record":{"class":"local-private","date":"2026-12-22","id":"M-2442","kind":"receipt","label":"Two-player tests without the sequence fix","path":"work/remote-players-loopback-20261222/neg.log","sha256":"ed211539fce963951badad28331ea09d44b54ecc665d1e697d35e792b44220e7","size":12215,"status":"active","type":"evidence"},"rev":"baca83e334ae12c59779b5cde0057907afdac977ed774646acdfe4b31e091f84","sha256":"050e39f85549bcc633417067499ce6f513931620514467053e15e0080fcc48a0"}

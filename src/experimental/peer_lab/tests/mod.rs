@@ -9694,6 +9694,7 @@ mod player_checkpoints;
 mod player_inventory;
 mod private_join_budget;
 mod record_ack_gating;
+mod remote_players;
 mod spawn_placement;
 mod authored_clock_integration {
     //! Authored tick-derived wire time; no original daylight or client claim.

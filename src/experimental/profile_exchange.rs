@@ -43,6 +43,9 @@ pub(crate) struct ProfileExchange {
     pub character_name: Option<ArchiveText>,
     /// The character profile's `XP` (F-990).
     pub character_xp: Option<i32>,
+    /// The character profile as published to its owner, kept only while other
+    /// players are shown it.
+    pub character_values: Vec<RepValue>,
     pub initialisation_requested: bool,
     pub has_loadout: bool,
     pub has_bestiary: bool,
