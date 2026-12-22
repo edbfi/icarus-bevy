@@ -99,9 +99,9 @@ In priority order.
    In an isolated loopback run an authored peer received its pawn there and
    got the movement release after acknowledging its record. No server was
    hosted and no stock client connected (F-1556).
-   On loopback, two authored clients see each other's character, movement and
-   departure with `remote_player_pawns` (F-1559; default off). Next, send later
-   vitals to other players. Stock-client rendering is untested.
+   On loopback, two authored clients decoded each other's actor opens,
+   movement and closes with `remote_player_pawns` (F-1559; default off). Next,
+   send later vitals to other players. Stock-client rendering is untested.
    For the 3.1.0 offline entry case, the native publisher rebuilt the row catalog
    from a verified copy of build 27305548. In an isolated filesystem and
    network namespace without the package or checkout, the generator reproduced
