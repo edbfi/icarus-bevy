@@ -107,7 +107,7 @@ In priority order.
    matched both player records (F-1569). In a separate rehearsal, two
    scripted clients recovered their own bags after a server-side transfer.
    The recipient consumed the saved item and received the rest of the
-   stack. Both clients saw the changed counts and weights. The latest
+   stack. Each client saw its own updated count and weight. The latest
    save matched the inventory and transfer totals after each shutdown
    (F-1572). Two stock clients still need to resume play with their
    inventories and a shared world change (CP-037).
