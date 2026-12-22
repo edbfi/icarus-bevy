@@ -417,8 +417,9 @@ In priority order.
    In an authored schema-7 fixture, the first restore now reads the
    assigned actors’ poses from the preserved prospect. After reopening,
    two controllers shared one spawn and the second also resolved a ship.
-   An invalid final pose or an extended member field header withheld the
-   batch (F-1570). The fixture uses caller-declared roles and native
+   An invalid final pose or an extended header on a member field or
+   controller assignment withheld the batch (F-1570, F-1571, N-107).
+   The fixture uses caller-declared roles and native
    coordinates. Mapping official saves and verifying ownership and
    continued play with stock clients remain open (CP-038).
    On 40 authored saves with two retained characters sharing an identity,
