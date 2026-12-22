@@ -180,7 +180,7 @@ tiktoken==0.14.0 --hash=sha256:e3442bbb2f0c588cec876061e37ae67b455b9df9978b003c8
 tokenizers==0.23.3 --hash=sha256:376851d22bcf9d650a5c3090bb83e6cf9e895fbf0595369fa4cd43c1f69b5f87  # tokenizers-0.23.3-cp310-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
 toktok-rs==0.5.0 --hash=sha256:2f62ddd0669d94ae04c5e40e8baf21209cd46fb639098e624f2e3e9543b66d40  # toktok_rs-0.5.0-cp311-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl
 tqdm==4.70.1 --hash=sha256:c293e525e6fef9c20e8728fd4612df02a0aa31bb5fe91ecd93e123b1b7bffa73  # tqdm-4.70.1-py3-none-any.whl
-transformers==5.23.0 --hash=sha256:018e82fd07490ad5bb58414f65e31576033dc7f36bed10c574843f69b90991bf  # transformers-5.23.0-py3-none-any.whl
+transformers==5.25.0 --hash=sha256:8ca7a96cc329e5a053c9e770711e73d7bd9d77240ff62049fca6d253965cda52 --hash=sha256:9120226c6bf170d69abc3029036799bb5d48e552f7127646a529a5c9309812e2  # transformers-5.23.0-py3-none-any.whl
 truststore==0.10.5 --hash=sha256:9aaaedaefaf06d8b206278cf8b5012bc897f485a874503501e12d776df78951c  # truststore-0.10.5-py3-none-any.whl
 typer==0.29.2 --hash=sha256:f30731f8ca758368b836b3714872e58e395cef8fcaff918c853b1969ed5274e7  # typer-0.29.2-py3-none-any.whl
 types-requests==2.33.0.20261030 --hash=sha256:06cfc2e92399bf46eda78a65cd0e2203d29ebbeede78b4ab0a5922f749ce1492  # types_requests-2.33.0.20261030-py3-none-any.whl
