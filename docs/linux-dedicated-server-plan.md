@@ -435,8 +435,9 @@ In priority order.
    After an item transfer, an offline test reopened the inventory
    checkpoint and restored world separately. Both players still shared
    a spawn. Only the sender kept the ship assignment, and the recipient
-   held the transferred stack. A checkpoint for another map in the same
-   catalog returned no links (F-1580).
+   held the transferred stack. The lookup returned no links for a
+   different map in the same catalog or for the same map name in a
+   different catalog (F-1580, F-1582).
    Mapping official saves, verifying ownership and continuing play with
    stock clients remain open (CP-038).
    On 40 authored saves with two retained characters sharing an identity,
