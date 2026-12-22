@@ -213,7 +213,8 @@ In priority order.
    using the game's copy coordinates function while standing on safe ground
    near a stream (F-1542). Compared with the spawn location saved for their
    drop ship, the readings fit world X, Y and Z in centimetres best. The
-   comparison did not test an origin offset (F-1543). A bounded offline search for
+   ship's other saved position favours a reversed Z, and no origin offset was
+   tested, so the fit is only a candidate (F-1543). A bounded offline search for
    client build 27051540 found only a build 25793767 manifest in the
    local installations searched (U-038, M-2000). Native stock-client
    entry remains open (U-038).
