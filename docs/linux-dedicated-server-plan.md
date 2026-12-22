@@ -101,9 +101,11 @@ In priority order.
    hosted and no stock client connected (F-1556).
    On loopback, two authored clients decoded each other's actor opens,
    movement and closes with `remote_player_pawns` (F-1561; default off), and
-   one decoded the other's changed vitals (F-1564). After a save and restart
-   both returned to their own identity, place and vitals (F-1567). Inventory and
-   world changes with two players, and stock-client rendering, are untested.
+   one decoded the other's changed vitals (F-1564). After a save and restart,
+   two scripted clients rejoined in reverse order. Each recovered its own ID
+   and vitals and saw the other at its corrected position. The latest save
+   matched both player records (F-1569). Two stock clients still need to
+   resume play with their inventories and a shared world change (CP-037).
    For the 3.1.0 offline entry case, the native publisher rebuilt the row catalog
    from a verified copy of build 27305548. In an isolated filesystem and
    network namespace without the package or checkout, the generator reproduced
