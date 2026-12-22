@@ -104,8 +104,15 @@ In priority order.
    one decoded the other's changed vitals (F-1564). After a save and restart,
    two scripted clients rejoined in reverse order. Each recovered its own ID
    and vitals and saw the other at its corrected position. The latest save
-   matched both player records (F-1569). Two stock clients still need to
-   resume play with their inventories and a shared world change (CP-037).
+   matched both player records (F-1569). In a separate rehearsal, the
+   server transferred an item between two scripted players and saved
+   both bags. After restart the players rejoined in reverse order and
+   each recovered their own bag.
+   The recipient consumed the saved item and received the rest of the
+   stack. Each client saw its own updated count and weight. The latest
+   save matched the inventory and transfer totals after each shutdown
+   (F-1572, F-1574). Two stock clients still need to resume play with their
+   inventories and a shared world change (CP-037).
    For the 3.1.0 offline entry case, the native publisher rebuilt the row catalog
    from a verified copy of build 27305548. In an isolated filesystem and
    network namespace without the package or checkout, the generator reproduced
