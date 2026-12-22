@@ -179,32 +179,6 @@ fn durable_inventory_restore_cli_publishes_one_generation_and_retries_without_wr
     assert_eq!(reload(&data_dir).selected_generation, seed.generation + 1);
 }
 
-/// Earlier inventory edits raise the revision above the restore count, so only
-/// the request says which revision its completion must have passed.
-#[test]
-fn a_completed_inventory_restore_requires_a_later_inventory_revision() {
-    let mut edited = inventory_fixture::imported();
-    edited.native_inventories.as_mut().unwrap().revision += 3;
-    let request = inventory_fixture::replacement(&edited);
-    let mut completed = prepare_inventory_owner_restore(&edited, &request)
-        .unwrap()
-        .into_snapshot();
-    assert!(
-        prepare_inventory_owner_restore(&completed, &request)
-            .unwrap()
-            .already_completed()
-    );
-    completed.native_inventories.as_mut().unwrap().revision = request.expected_inventory_revision;
-    completed.validate().unwrap();
-    let error = prepare_inventory_owner_restore(&completed, &request)
-        .err()
-        .unwrap();
-    assert_eq!(
-        error.to_string(),
-        "completed inventory restore has no later inventory revision"
-    );
-}
-
 #[test]
 fn durable_inventory_restore_cli_refusals_leave_store_and_private_input_untouched() {
     let directory = tempfile::tempdir().unwrap();

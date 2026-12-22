@@ -998,9 +998,11 @@ fn attachment_retry_checks_component_creation_and_reuse() -> anyhow::Result<()> 
         (2, "b", 21, Some(ComponentDisposition::Created)),
         (3, "a", 30, None), // Genuine later creation on a different slot.
         (4, "a", 30, Some(ComponentDisposition::Created)),
+        // Creation is forbidden; the slot's earlier component is not implied.
+        (5, "b", 22, Some(ComponentDisposition::Created)),
     ] {
         let mut recorder = command(&snapshot, placement, guid, ResolvePolicy::FindOnly);
-        recorder.create_if_missing = true;
+        recorder.create_if_missing = sequence != 5;
         if sequence == 4 {
             recorder.source = RecorderSource::Detached {
                 expected_prior_binding: Some(lifecycle(&snapshot).bindings[1].owner),
@@ -1021,22 +1023,6 @@ fn attachment_retry_checks_component_creation_and_reuse() -> anyhow::Result<()> 
         }
     }
     assert!(accepted.is_empty(), "retry accepted {accepted:?}");
-    // Slot "b" has no component of its own and this request names no earlier
-    // binding, so whether it had one is unknown. Reuse is still a valid retry,
-    // but a request that forbids creation cannot have created it.
-    let reuse = command(&snapshot, "b", 22, ResolvePolicy::FindOnly);
-    let request = batch(&snapshot, 5, vec![reuse]);
-    let mut completed = prepare_owner_restore(&snapshot, &request)?.into_snapshot();
-    assert!(prepare_owner_restore(&completed, &request)?.already_completed());
-    let lifecycle = completed.native_lifecycle.as_mut().unwrap();
-    let outcome = &mut lifecycle.completed.as_mut().unwrap().outcomes[0];
-    assert_eq!(
-        outcome.component_disposition,
-        ComponentDisposition::Existing
-    );
-    outcome.component_disposition = ComponentDisposition::Created;
-    completed.validate()?;
-    assert!(prepare_owner_restore(&completed, &request).is_err());
     Ok(())
 }
 
