@@ -216,8 +216,8 @@ In priority order.
    axis change (F-1546). On 3.1.1 both readings lie 92 to 93 cm above the
    packaged landscape, the height of a standing character (F-1554). The packaged
    objects there are unchanged since 3.0.39 apart from kelp and sea grass meshes.
-   No object's bounding box reaches the second reading at body height. Two tall
-   firs overhang the first (F-1553). Water, runtime objects and the client's own
+   No tested bounding box reaches the second reading from the ground up. Two tall
+   firs overhang the first (F-1553, F-1555). Water, runtime objects and the client's own
    map, assets and copy button remain unchecked. A bounded offline search for
    client build 27051540 found only a build 25793767 manifest in the
    local installations searched (U-038, M-2000). Native stock-client
@@ -972,7 +972,7 @@ In priority order.
    [inventory recovery](runbooks/authored-survival.md#recover-an-uncertain-inventory-edit)).
    Physical power loss remains open (U-035).
 7. REL-3.1.1 static profile F-1544 and F-1545. Previous profiles F-1419 to
-   F-1422 (3.1.0) and F-1328 to F-1332 (3.0.39). Qualify matched native entry before testing leave or rejoin. Offline authored captures yield two scoped walking positions (F-1365, F-1366), including after reuse of a closed pawn channel (F-1367). A scoped launcher check received one local game-port challenge on an authored active map and sent no request after another map had loaded (F-1371). Across twelve matched authored replays, the launcher withheld eight stale invitations and preserved both valid readiness signals after the map-lifetime check was added (F-1372). Both 3.0.39 readings now have a verified coordinate frame and natural ground on 3.1.1 (F-1546, F-1554), consistent with the owner's account (F-1542). A character stood at both spots on 3.0.39 and the packaged server objects there are unchanged (F-1553). Use the second as the native spawn for the matched trial, because no object's bounding box reaches it. Record the limits of F-1546, F-1553 and F-1554 in its case. Matched native entry requires fresh connected-run authorization (F-1402, U-038). Prior 3.0.36 entry F-1185, failed leave F-1186; placement and properties/poses U-038/U-025. Visibility remains gated; the probe-switch run is not scheduled. [Gates](gates.md).
+   F-1422 (3.1.0) and F-1328 to F-1332 (3.0.39). Qualify matched native entry before testing leave or rejoin. Offline authored captures yield two scoped walking positions (F-1365, F-1366), including after reuse of a closed pawn channel (F-1367). A scoped launcher check received one local game-port challenge on an authored active map and sent no request after another map had loaded (F-1371). Across twelve matched authored replays, the launcher withheld eight stale invitations and preserved both valid readiness signals after the map-lifetime check was added (F-1372). Both 3.0.39 readings now have a verified coordinate frame and natural ground on 3.1.1 (F-1546, F-1554), consistent with the owner's account (F-1542). A character stood at both spots on 3.0.39 and the packaged server objects there are unchanged (F-1553). Use the second as the native spawn for the matched trial, because no tested bounding box reaches it. Record the limits of F-1546, F-1554 and F-1555 in its case. Matched native entry requires fresh connected-run authorization (F-1402, U-038). Prior 3.0.36 entry F-1185, failed leave F-1186; placement and properties/poses U-038/U-025. Visibility remains gated; the probe-switch run is not scheduled. [Gates](gates.md).
 
 ## Validation and release gates
 

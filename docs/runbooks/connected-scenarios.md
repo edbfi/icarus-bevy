@@ -99,13 +99,13 @@ function on safe ground (F-1542). On REL-3.1.1 both lie 92 to 93 cm above the
 packaged landscape, which matches a standing character's actor location in world
 centimetres (F-1554). The server package's copy button agrees (F-1546). The
 packaged server objects there are unchanged since the owner's character stood at
-both spots on 3.0.39, apart from kelp and sea grass meshes. No object's bounding
-box reaches the second reading at body height. Two tall firs overhang the first
-(F-1553). On that basis the clear-ground check passes for the server packages.
-Water, distance-LOD packages, procedural mesh collision, runtime objects and the
-client's own map, assets and copy button are not covered. Copy these limits into
-the trial case. Use the second reading unchanged, and repeat the checks after
-any pin move (U-038).
+both spots on 3.0.39, apart from kelp and sea grass meshes. No tested bounding
+box reaches the second reading from the ground up. Two tall firs overhang the
+first (F-1553, F-1555). On that basis the clear-ground check passes for the
+server packages. Water, distance-LOD packages, procedural mesh collision,
+runtime objects and the client's own map, assets and copy button are not
+covered. Copy these limits into the trial case. Use the second reading
+unchanged, and repeat the checks after any pin move (U-038).
 
 ### Fresh prospect
 

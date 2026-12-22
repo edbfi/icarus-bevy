@@ -42,7 +42,7 @@ well as the connected window for hosting and joining.
   On REL-3.1.1 static checks verify the frame and natural ground of both spots.
   Clear ground is accepted for both, because a character stood there on 3.0.39
   and the packaged server objects are unchanged. Use the second, which no
-  object's bounding box reaches (F-1546, F-1553, F-1554). Copy the limits of
+  tested bounding box reaches (F-1546, F-1553 to F-1555). Copy the limits of
   those findings into the case.
   Bind the map and prospect, the verified coordinate source and frame
   (axis order, directions, units, origin and height reference), and the
