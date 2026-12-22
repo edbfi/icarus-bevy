@@ -341,6 +341,26 @@ fn changed_vitals_reach_the_other_player_even_when_the_update_is_lost() {
     let seen = settle(&mut lab, &mut [&mut second], now).remove(0);
     let external = (state::EXTERNAL_TEMPERATURE, RepValue::Int(-7));
     assert_eq!(vitals(&seen), [BTreeMap::from([external])]);
+
+    // A value that cannot be composed refuses the whole update. The change
+    // beside it is not lost, and the retry keeps the interval.
+    let unknown = state::LAST + 1;
+    let hungry = (state::FOOD, RepValue::Int(5));
+    set(&mut lab, [hungry.clone(), (unknown, RepValue::Int(0))]);
+    let now = now + REMOTE_VITALS_INTERVAL;
+    for _ in 0..3 {
+        assert!(vitals(&settle(&mut lab, &mut [&mut second], now)[0]).is_empty());
+        assert_eq!(lab.stats.remote_players.errors, 1);
+    }
+    let owner = lab.peers.get_mut(&first.address).unwrap();
+    owner
+        .pawn_character_state
+        .as_mut()
+        .unwrap()
+        .remove(&unknown);
+    let now = now + REMOTE_VITALS_INTERVAL;
+    let seen = settle(&mut lab, &mut [&mut second], now).remove(0);
+    assert_eq!(vitals(&seen), [BTreeMap::from([hungry])]);
 }
 
 #[test]

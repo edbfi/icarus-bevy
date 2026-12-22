@@ -1,19 +1,21 @@
-//! EXPERIMENTAL, default off (`network.remote_player_pawns`): each finalised
-//! player's PlayerState and pawn opened on every other finalised player's
-//! connection, moved with the owner's accepted locations (F-1128) and closed
-//! when the owner leaves.
+//! EXPERIMENTAL, default off (`network.remote_player_pawns`): each
+//! finalised player's PlayerState and pawn opened on every other finalised
+//! player's connection, moved with the owner's accepted locations (F-1128)
+//! and closed when the owner leaves.
 //!
 //! The opens carry what F-1557 finds has no owner-only audience: the
-//! PlayerState identity with the owner's published character, the pawn's tags,
-//! UID and character state, and `ReplicatedMovement`. Character state that
-//! changes later follows once the owner's own update carried it. Left out on purpose are
-//! the PlayerController references (never open on another connection), the user
-//! profile, stats, the frozen-movement flag and all inventory contents.
+//! PlayerState identity with the owner's published character, the pawn's
+//! tags, UID and character state, and `ReplicatedMovement`. Character state
+//! that changes later follows once the owner's own update carried it. Left
+//! out on purpose are the PlayerController references (never open on
+//! another connection), the user profile, stats, the frozen-movement flag
+//! and all inventory contents.
 //!
-//! Limits: movement carries no velocity, movement mode, crouch or movement base, and a move on a base is
-//! not relayed because it is never accepted as a world location. Every player
-//! sees every other one, whatever the distance. Loopback tests show the bytes
-//! and their order only, not that a stock client renders them.
+//! Limits: movement carries no velocity, movement mode, crouch or movement
+//! base, and a move on a base is not relayed because it is never accepted
+//! as a world location. Every player sees every other one, whatever the
+//! distance. Loopback tests show the bytes and their order only, not that a
+//! stock client renders them.
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddrV4;
 use std::time::{Duration, Instant};
@@ -85,10 +87,11 @@ pub(super) struct RemotePlayer {
     failed: bool,
     /// The client has ACKed both opens, so a record may name them.
     pub(super) settled: bool,
-    /// The character state sent so far, by handle, its component's GUID and
-    /// when it was last updated.
+    /// The character state sent so far, by handle.
     character_state: BTreeMap<u32, RepValue>,
+    /// The GUID of the pawn's character-state component, from its open.
     character_state_guid: Option<u32>,
+    /// When a character state update was last sent or refused.
     pub(super) vitals_at: Option<Instant>,
     /// The movement the client was last sent and has not reported lost.
     movement: Option<RepMovement>,
