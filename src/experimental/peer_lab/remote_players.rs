@@ -46,6 +46,10 @@ use super::{
 /// one other player. A lost update is repaired by the next one.
 pub const REMOTE_MOVEMENT_INTERVAL: Duration = Duration::from_millis(50);
 
+/// Authored: the shortest time between two character state updates of one
+/// player to one other player, so that changes in between go out as one.
+pub const REMOTE_VITALS_INTERVAL: Duration = Duration::from_millis(250);
+
 /// `EChannelCloseReason::Destroyed`: the owner left.
 const CLOSE_DESTROYED: u32 = 0;
 
@@ -81,8 +85,11 @@ pub(super) struct RemotePlayer {
     failed: bool,
     /// The client has ACKed both opens, so a record may name them.
     pub(super) settled: bool,
-    /// The character state sent so far, by handle.
+    /// The character state sent so far, by handle, its component's GUID and
+    /// when it was last updated.
     character_state: BTreeMap<u32, RepValue>,
+    character_state_guid: Option<u32>,
+    pub(super) vitals_at: Option<Instant>,
     /// The movement the client was last sent and has not reported lost.
     movement: Option<RepMovement>,
     /// The packet of the newest movement update, until it is ACKed or lost.
@@ -250,8 +257,19 @@ impl PeerLab {
                 self.open_next_remote_player(viewer, &ready);
             }
             if ready.iter().any(|(_, address)| *address == viewer) {
-                self.send_remote_vitals(viewer, &ready);
-                self.send_remote_movement(viewer, &ready, now);
+                // With little room only the first pass sends, so the kind
+                // sent less recently goes first.
+                let latest = |at: fn(&RemotePlayer) -> Option<Instant>| {
+                    let remotes = self.peers.get(&viewer).map(|entry| &entry.remote_players);
+                    remotes.and_then(|remotes| remotes.values().filter_map(at).max())
+                };
+                if latest(|remote| remote.vitals_at) <= latest(|remote| remote.movement_at) {
+                    self.send_remote_vitals(viewer, &ready, now);
+                    self.send_remote_movement(viewer, &ready, now);
+                } else {
+                    self.send_remote_movement(viewer, &ready, now);
+                    self.send_remote_vitals(viewer, &ready, now);
+                }
             }
         }
     }
@@ -378,7 +396,7 @@ impl PeerLab {
                     gameplay_tags: content.gameplay_tags.clone(),
                     character_state: character_state.clone(),
                 };
-                let (open, components) = compose_remote_pawn_open(
+                let (open, guids) = compose_remote_pawn_open(
                     &mut cache,
                     &mut exports,
                     plan,
@@ -386,7 +404,8 @@ impl PeerLab {
                     channel,
                     order,
                 )?;
-                shown = Some((movement, components, character_state));
+                let component = guids.components.get(plan.actor_state).copied().flatten();
+                shown = Some((movement, guids, component, character_state));
                 open
             } else {
                 let plan = self
@@ -435,11 +454,12 @@ impl PeerLab {
         entry.exports = exports;
         entry.ack_pending = false;
         let remote = entry.remote_players.entry(owner).or_default();
-        if let Some((movement, components, character_state)) = shown {
+        if let Some((movement, guids, component, character_state)) = shown {
             remote.pawn = Some(channel);
             remote.movement = Some(movement);
-            remote.components = components;
+            remote.components = guids.components.into_iter().flatten().collect();
             remote.character_state = character_state;
+            remote.character_state_guid = component;
             bump(&mut self.stats.remote_players.pawns_opened);
         } else {
             remote.player_state = Some(channel);
@@ -467,16 +487,48 @@ impl PeerLab {
         })
     }
 
+    /// The players `viewer` may be told about, whoever `at` names as served
+    /// longest ago first, so a full ring cannot keep skipping the same ones.
+    fn waiting_players(
+        &self,
+        viewer: SocketAddrV4,
+        ready: &[(u32, SocketAddrV4)],
+        at: fn(&RemotePlayer) -> Option<Instant>,
+    ) -> Vec<(u32, SocketAddrV4)> {
+        let Some(entry) = self.peers.get(&viewer) else {
+            return Vec::new();
+        };
+        let mut waiting: Vec<_> = ready
+            .iter()
+            .filter_map(|(owner, address)| {
+                Some((at(entry.remote_players.get(owner)?), *owner, *address))
+            })
+            .collect();
+        waiting.sort_unstable();
+        let players = waiting.into_iter();
+        players
+            .map(|(_, owner, address)| (owner, address))
+            .collect()
+    }
+
     /// Send `viewer` what changed in every other player's character state since
     /// it was last sent. The update is reliable, and the next one waits until
     /// the pawn's channel is ACKed, so each carries the values of its moment.
-    fn send_remote_vitals(&mut self, viewer: SocketAddrV4, ready: &[(u32, SocketAddrV4)]) {
-        for &(owner, owner_address) in ready {
-            let Some((plan, _, _)) = &self.pawn_open else {
-                return;
-            };
-            let Some(entry) = self.peers.get(&viewer) else {
-                return;
+    fn send_remote_vitals(
+        &mut self,
+        viewer: SocketAddrV4,
+        ready: &[(u32, SocketAddrV4)],
+        now: Instant,
+    ) {
+        for (owner, owner_address) in self.waiting_players(viewer, ready, |r| r.vitals_at) {
+            let current = self
+                .peers
+                .get(&owner_address)
+                .and_then(|source| source.pawn_character_state.as_ref());
+            let (Some((plan, _, _)), Some(entry), Some(current)) =
+                (&self.pawn_open, self.peers.get(&viewer), current)
+            else {
+                continue;
             };
             if !has_room(entry) {
                 return;
@@ -484,17 +536,15 @@ impl PeerLab {
             let Some(remote) = entry.remote_players.get(&owner) else {
                 continue;
             };
-            let Some(channel) = remote.pawn else {
-                continue;
-            };
-            let Some(current) = self
-                .peers
-                .get(&owner_address)
-                .and_then(|source| source.pawn_character_state.as_ref())
+            let (Some(channel), Some(component)) = (remote.pawn, remote.character_state_guid)
             else {
                 continue;
             };
-            if *current == remote.character_state || !entry.peer.actor_channel_settled(channel) {
+            if remote
+                .vitals_at
+                .is_some_and(|at| now.saturating_duration_since(at) < REMOTE_VITALS_INTERVAL)
+                || !entry.peer.actor_channel_settled(channel)
+            {
                 continue;
             }
             let changed: BTreeMap<u32, RepValue> = current
@@ -505,29 +555,29 @@ impl PeerLab {
             if changed.is_empty() {
                 continue;
             }
-            let mut cache = self.guid_cache.clone();
-            let mut exports = entry.exports.clone();
-            let composed = compose_character_state_update(
-                &mut cache,
-                &mut exports,
-                plan,
-                pawn_key(owner),
-                &changed,
-                entry.peer.connection_byte_order(),
-            );
+            let order = entry.peer.connection_byte_order();
+            let composed = compose_character_state_update(plan, component, &changed, order);
             let Some(entry) = self.peers.get_mut(&viewer) else {
                 return;
             };
-            let sent = composed.and_then(|update| {
-                entry.peer.reliable_actor_update_datagrams(
-                    channel,
-                    update.payload,
-                    update.exports.as_slice(),
-                )
-            });
-            let sent = match sent {
-                Ok(sent) => sent,
-                Err(error) if transport_capacity_can_drain(entry, &error, channel) => return,
+            let sent = composed
+                .and_then(|payload| entry.peer.reliable_actor_bunch_datagrams(channel, payload));
+            if let Err(error) = &sent
+                && transport_capacity_can_drain(entry, error, channel)
+            {
+                return;
+            }
+            // Also after a permanent error: the same values cannot succeed.
+            if let Some(remote) = entry.remote_players.get_mut(&owner) {
+                remote.character_state.extend(changed);
+                remote.vitals_at = Some(now);
+            }
+            match sent {
+                Ok(sent) => {
+                    entry.ack_pending = false;
+                    bump(&mut self.stats.remote_players.vitals_sent);
+                    self.send_all(&sent, viewer);
+                }
                 Err(_) => {
                     bump(&mut self.stats.remote_players.errors);
                     if entry.peer.is_failed() {
@@ -535,47 +585,21 @@ impl PeerLab {
                         bump(&mut self.stats.peers_failed);
                         return;
                     }
-                    // Composing the same values again cannot succeed.
-                    if let Some(remote) = entry.remote_players.get_mut(&owner) {
-                        remote.character_state.extend(changed);
-                    }
-                    continue;
                 }
-            };
-            commit_exports(&mut exports, &sent);
-            entry.exports = exports;
-            entry.ack_pending = false;
-            if let Some(remote) = entry.remote_players.get_mut(&owner) {
-                remote.character_state.extend(changed);
             }
-            self.guid_cache = cache;
-            bump(&mut self.stats.remote_players.vitals_sent);
-            self.send_all(&sent, viewer);
         }
     }
 
     /// Send `viewer` every other player's changed movement: unreliable, one
     /// packet each, only once the pawn's open is ACKed; a vitals update still
-    /// on its way does not hold it back. Whoever was sent
-    /// longest ago goes first, so a full ring cannot freeze the same players.
+    /// on its way does not hold it back.
     fn send_remote_movement(
         &mut self,
         viewer: SocketAddrV4,
         ready: &[(u32, SocketAddrV4)],
         now: Instant,
     ) {
-        let Some(entry) = self.peers.get(&viewer) else {
-            return;
-        };
-        let mut waiting: Vec<_> = ready
-            .iter()
-            .filter_map(|(owner, address)| {
-                let remote = entry.remote_players.get(owner)?;
-                Some((remote.movement_at, *owner, *address))
-            })
-            .collect();
-        waiting.sort_unstable();
-        for (_, owner, owner_address) in waiting {
+        for (owner, owner_address) in self.waiting_players(viewer, ready, |r| r.movement_at) {
             let Some(movement) = self
                 .peers
                 .get(&owner_address)

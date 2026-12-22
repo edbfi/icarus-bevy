@@ -5,7 +5,7 @@ use super::super::super::{
     actor_channel::{ActorBunchBody, BlockTarget, SubObjectClass, read_actor_bunch_body},
     archive::ByteOrder,
     packet::Bunch,
-    pawn_open::{handle, remote_pawn_movement},
+    pawn_open::{character_state_handle as state, handle, remote_pawn_movement},
     rep_layout::{RepCommand, parse_rep_properties},
     sequencing::PacketSequencer,
 };
@@ -296,7 +296,6 @@ fn changed_vitals_reach_the_other_player_even_when_the_update_is_lost() {
             .get_or_insert_default()
             .extend(values);
     };
-    use super::super::super::pawn_open::character_state_handle as state;
     let died = [
         (state::HEALTH, RepValue::Int(0)),
         (state::CURRENT_ALIVE_STATE, RepValue::Enum(1)),
@@ -319,6 +318,7 @@ fn changed_vitals_reach_the_other_player_even_when_the_update_is_lost() {
     let entry = lab.peers.get_mut(&second.address).unwrap();
     let repair = entry.peer.ack_packet().unwrap();
     assert!(lab.send(&repair, second.address));
+    let now = now + REMOTE_VITALS_INTERVAL;
     let seen = settle(&mut lab, &mut [&mut second], now).remove(0);
     assert_eq!(vitals(&seen), [died, revived].map(BTreeMap::from));
     assert_eq!(lab.stats.remote_players.vitals_sent, 2);
@@ -334,13 +334,16 @@ fn changed_vitals_reach_the_other_player_even_when_the_update_is_lost() {
     };
     lab.refresh_pawn_temperature(1, patch).unwrap();
     assert!(lab.update_pawn_properties(None, false).is_empty());
+    // Too soon after the last update; later changes would join this one.
+    assert!(vitals(&settle(&mut lab, &mut [&mut second], now)[0]).is_empty());
+    let now = now + REMOTE_VITALS_INTERVAL;
     let seen = settle(&mut lab, &mut [&mut second], now).remove(0);
     let external = (state::EXTERNAL_TEMPERATURE, RepValue::Int(-7));
     assert_eq!(vitals(&seen), [BTreeMap::from([external])]);
 }
 
 #[test]
-fn a_nearly_full_ring_takes_turns_between_moving_players() {
+fn a_nearly_full_ring_takes_turns_between_players_and_kinds_of_update() {
     let mut lab = shown_lab();
     let mut now = Instant::now();
     let mut players = [1, 2, 3].map(|connection| join(&mut lab, connection));
@@ -352,7 +355,7 @@ fn a_nearly_full_ring_takes_turns_between_moving_players() {
         now,
     );
     let mut served = Vec::new();
-    for step in 1..=4_u8 {
+    for step in 1..=8_u8 {
         now += Duration::from_secs(1);
         let at = [f32::from(step) * 10.0, 0.0, 300.0];
         for player in [&mut *first, &mut *second] {
@@ -364,6 +367,9 @@ fn a_nearly_full_ring_takes_turns_between_moving_players() {
                 Some(field),
                 now,
             );
+            let entry = lab.peers.get_mut(&player.address).unwrap();
+            let values = entry.pawn_character_state.get_or_insert_default();
+            values.insert(state::HEALTH, RepValue::Int(i32::from(step)));
         }
         // Unanswered packets leave room for one more update.
         loop {
@@ -377,18 +383,19 @@ fn a_nearly_full_ring_takes_turns_between_moving_players() {
         }
         lab.replicate_remote_players(now);
         let shown = &lab.peers[&viewer.address].remote_players;
-        served.extend(
-            [1, 2]
-                .into_iter()
-                .filter(|o| shown[o].movement_at == Some(now)),
-        );
+        for owner in [1, 2] {
+            let times = [shown[&owner].movement_at, shown[&owner].vitals_at];
+            let sent = times.map(|at| at == Some(now));
+            served.extend(sent[0].then_some((owner, "movement")));
+            served.extend(sent[1].then_some((owner, "vitals")));
+        }
         deliver_bunches(&mut lab, &viewer.socket, &mut viewer.client, |_| true);
     }
-    assert_eq!(served.len(), 4, "one update fits each time");
-    assert!(
-        served.windows(2).all(|pair| pair[0] != pair[1]),
-        "{served:?}"
-    );
+    assert_eq!(served.len(), 8, "one update fits each time");
+    // Within any four updates everyone's movement and vitals went out once.
+    for round in served.chunks(4) {
+        assert_eq!(BTreeSet::from_iter(round).len(), 4, "{served:?}");
+    }
 }
 
 #[test]

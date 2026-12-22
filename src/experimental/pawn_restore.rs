@@ -18,7 +18,7 @@
 //! (the server data.pak's `D_ItemsStatic` order, F-830).
 use std::collections::{BTreeMap, BTreeSet};
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Result, bail, ensure};
 
 use super::actor_channel::{
     ActorBunchBody, BlockTarget, CompressedRotator, ContentBlock, NetGuidRef, SubObjectClass,
@@ -749,57 +749,37 @@ pub fn compose_live_pawn_vitals_update(
     )
 }
 
-/// Frame changed `UPlayerCharacterState` values of the open pawn `key` as one
-/// update of its character-state component, for a connection other than its
-/// owner's. Failures change neither the GUID cache nor the exports.
+/// Frame changed `UPlayerCharacterState` values as one update of the open
+/// character-state component `component`. The connection must have ACKed the
+/// pawn's open, which exported the component's path, so none is sent again.
 pub fn compose_character_state_update(
-    cache: &mut NetGuidCache,
-    exports: &mut ConnectionExports,
     plan: &PawnOpenPlan,
-    key: ActorKey,
+    component: u32,
     values: &BTreeMap<u32, RepValue>,
     order: ByteOrder,
-) -> Result<RestoredPawnUpdate> {
+) -> Result<Payload> {
     ensure!(
         !values.is_empty(),
         "a character state update carries values"
     );
-    let component = plan
-        .components
-        .get(plan.actor_state)
-        .context("pawn component index out of range")?;
     let codec = actor_codec(plan.engine_net_version, order);
     let rep_codec = RepLayoutCodec {
         actor: codec,
         checksums: false,
         limits: RepLayoutLimits::default(),
     };
-    let (mut next_cache, mut next_exports) = (cache.clone(), exports.clone());
-    next_exports.begin_bunch();
-    let actor = next_cache.actor_guid(key)?;
-    let reference = component_reference(&mut next_cache, &mut next_exports, key, actor, component)?;
-    let block = rep_block(
-        BlockTarget::SubObject {
-            object: NetGuidRef::plain(reference.guid),
-            class: SubObjectClass::StablyNamed,
-        },
-        values,
-        &plan.content.character_state_layout,
-        &rep_codec,
-    )?;
-    let update = RestoredPawnUpdate {
-        exports: exports_of(&[reference], &codec)?,
-        payload: encode_actor_bunch_body(
-            &ActorBunchBody {
-                spawn: None,
-                blocks: vec![block],
-            },
-            &codec,
-        )?,
+    let target = BlockTarget::SubObject {
+        object: NetGuidRef::plain(component),
+        class: SubObjectClass::StablyNamed,
     };
-    *cache = next_cache;
-    *exports = next_exports;
-    Ok(update)
+    let layout = &plan.content.character_state_layout;
+    encode_actor_bunch_body(
+        &ActorBunchBody {
+            spawn: None,
+            blocks: vec![rep_block(target, values, layout, &rep_codec)?],
+        },
+        &codec,
+    )
 }
 
 /// [`compose_live_pawn_vitals_update`] plus explicit slot deltas of inventories

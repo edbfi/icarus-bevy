@@ -741,7 +741,7 @@ pub fn compose_pawn_open_with_guids(
 /// left out. The Owner and Controller references name an actor that is never
 /// open here. The frozen-movement flag, stats and inventories have no audience
 /// condition in the original, but nothing here needs another player's yet.
-/// Also returns the pawn's component GUIDs, exported by this open.
+/// Also returns the GUIDs this open used.
 pub fn compose_remote_pawn_open(
     cache: &mut NetGuidCache,
     exports: &mut ConnectionExports,
@@ -749,7 +749,7 @@ pub fn compose_remote_pawn_open(
     state: &RemotePawnState,
     channel_index: u32,
     order: ByteOrder,
-) -> Result<(ComposedActorOpen, Vec<u32>)> {
+) -> Result<(ComposedActorOpen, ComponentActorGuids)> {
     let audience = PawnAudience::Other {
         movement: state.movement.clone(),
     };
@@ -768,7 +768,6 @@ pub fn compose_remote_pawn_open(
         },
     };
     compose_pawn_open_for(cache, exports, plan, &state, audience, channel_index, order)
-        .map(|(composed, guids)| (composed, guids.components.into_iter().flatten().collect()))
 }
 
 fn compose_pawn_open_for(
