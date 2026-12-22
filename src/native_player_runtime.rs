@@ -326,6 +326,7 @@ impl PlayerRegistry {
                     .map(|r| r.projection(a.is_new))
             })
     }
+
     /// Keep a missing epoch distinct from a refused action on a known attachment.
     fn active_player(
         &self,

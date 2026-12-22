@@ -139,12 +139,14 @@ object ID, expected position and destination. The server chooses both
 positions and checks terrain and clearance separately. Both must use
 whole centimetres within 200 cm of the player's last accepted move. A
 nearby destination cannot bring a distant object into reach (F-1579).
-The pawn must have opened at a configured or saved position. With the
-default placement the first reported move is checked only against the
-world bounds. That session cannot move shared objects, even after an
-acknowledged move or a correction (N-108, F-1581).
-The check covers the current opening.
+
+The pawn must have opened at a configured or saved position. With default
+placement, the server checks the first reported position only against the
+world bounds. In the rehearsal, the server acknowledged that move and
+refused to move a nearby object (N-108, F-1581).
+The placement check covers the current opening.
 It does not verify how an earlier session obtained a saved position.
+
 The lookup requires a completed join, positive health and a location eligible
 for checkpoint capture (historical rules in F-1128 and F-1206). A returning
 player whose pawn opened away from its saved location needs a successful
