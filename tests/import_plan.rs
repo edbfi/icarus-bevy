@@ -3091,9 +3091,16 @@ fn candidate_check_conflicts_with_every_inspection_selector_and_stage_name() {
 }
 
 fn player_check_members(user_header: &[u8]) -> Vec<u8> {
-    let members = [3, 5].map(|slot| {
+    player_check_members_for(user_header, [(LINK_PLAYER, 3), (LINK_PLAYER, 5)])
+}
+
+fn player_check_members_for<const N: usize>(
+    user_header: &[u8],
+    roster: [(&str, i32); N],
+) -> Vec<u8> {
+    let members = roster.map(|(user, slot)| {
         struct_element(&[
-            tag("UserID", "StrProperty", user_header, &fstring(LINK_PLAYER)),
+            tag("UserID", "StrProperty", user_header, &fstring(user)),
             int_tag("ChrSlot", slot),
         ])
     });
@@ -3113,16 +3120,15 @@ fn player_check_id(slot: i32) -> Vec<u8> {
 }
 
 fn player_check_id_with_header(slot: i32, player_header: &[u8]) -> Vec<u8> {
+    player_check_id_for(LINK_PLAYER, slot, player_header)
+}
+
+fn player_check_id_for(user: &str, slot: i32, player_header: &[u8]) -> Vec<u8> {
     struct_tag(
         "PlayerCharacterID",
         "PlayerCharacterID",
         &struct_element(&[
-            tag(
-                "PlayerID",
-                "StrProperty",
-                player_header,
-                &fstring(LINK_PLAYER),
-            ),
+            tag("PlayerID", "StrProperty", player_header, &fstring(user)),
             int_tag("ChrSlot", slot),
         ]),
     )
@@ -3197,43 +3203,44 @@ fn player_ordinals(
         .collect()
 }
 
+fn roster_record(controller: bool, id: &[u16], slot: i32) -> Vec<u8> {
+    let mut encoded = (-i32::try_from(id.len() + 1).unwrap())
+        .to_le_bytes()
+        .to_vec();
+    encoded.extend(id.iter().flat_map(|u| u.to_le_bytes()));
+    encoded.extend([0, 0]);
+    let player = struct_tag(
+        "PlayerCharacterID",
+        "PlayerCharacterID",
+        &struct_element(&[
+            tag("PlayerID", "StrProperty", &[0], &encoded),
+            int_tag("ChrSlot", slot),
+        ]),
+    );
+    if controller {
+        recorder_fields(
+            "/Script/Icarus.PlayerRecorderComponent",
+            &[player, int_tag("PlayerRecorderVersion", 1)],
+        )
+    } else {
+        recorder_fields(
+            CHARACTER,
+            &[player, int_tag("PlayerStateRecorderVersion", 1)],
+        )
+    }
+}
+
 #[test]
 fn player_roster_keeps_repeats_and_unmatched_saved_identities() {
-    let record = |controller, id: &[u16], slot| {
-        let mut encoded = (-i32::try_from(id.len() + 1).unwrap())
-            .to_le_bytes()
-            .to_vec();
-        encoded.extend(id.iter().flat_map(|u| u.to_le_bytes()));
-        encoded.extend([0, 0]);
-        let player = struct_tag(
-            "PlayerCharacterID",
-            "PlayerCharacterID",
-            &struct_element(&[
-                tag("PlayerID", "StrProperty", &[0], &encoded),
-                int_tag("ChrSlot", slot),
-            ]),
-        );
-        if controller {
-            recorder_fields(
-                "/Script/Icarus.PlayerRecorderComponent",
-                &[player, int_tag("PlayerRecorderVersion", 1)],
-            )
-        } else {
-            recorder_fields(
-                CHARACTER,
-                &[player, int_tag("PlayerStateRecorderVersion", 1)],
-            )
-        }
-    };
     // An inactive prospect permits unmatched records through staging.
     let records = [
-        record(false, &units("Éa"), 1),
-        record(true, &units("éa"), 1),
-        record(false, &[0xd800], 1),
-        record(true, &units("ÉA"), 1),
-        record(true, &units("Éa"), 1),
-        record(true, &[0xd801], 1),
-        record(false, &[], -1),
+        roster_record(false, &units("Éa"), 1),
+        roster_record(true, &units("éa"), 1),
+        roster_record(false, &[0xd800], 1),
+        roster_record(true, &units("ÉA"), 1),
+        roster_record(true, &units("Éa"), 1),
+        roster_record(true, &[0xd801], 1),
+        roster_record(false, &[], -1),
     ];
     let bytes = envelope_with_prospect_info(2, &records, &end(), None, None);
     let candidate = DecodedImportCandidate::decode(&bytes[..]).unwrap();

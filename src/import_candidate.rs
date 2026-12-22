@@ -661,7 +661,7 @@ pub struct SavedPlayerGroup<'a> {
 }
 
 impl SavedPlayerGroup<'_> {
-    fn first_index(&self) -> usize {
+    pub(crate) fn first_index(&self) -> usize {
         self.controllers
             .first()
             .map_or(usize::MAX, |r| r.0)
