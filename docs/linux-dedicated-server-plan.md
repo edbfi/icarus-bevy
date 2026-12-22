@@ -444,6 +444,12 @@ In priority order.
    on the same slot. Using the right account with a different slot
    returned no links. Missing or ambiguous pairs and a different encoding
    of the same payload withheld the whole batch (F-1575, F-1576).
+   After an item transfer, an offline test reopened the inventory
+   checkpoint and restored world separately. Both players still shared
+   a spawn. Only the sender kept the ship assignment, and the recipient
+   held the transferred stack. The lookup returned no links for a
+   different map in the same catalog or for the same map name in a
+   different catalog (F-1580, F-1582).
    Mapping official saves, verifying ownership and continuing play with
    stock clients remain open (CP-038).
    On 40 authored saves with two retained characters sharing an identity,
