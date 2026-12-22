@@ -1282,7 +1282,8 @@ To find a specific player's restored targets offline, call
 even after reopening. Each saved player ID and slot must have exactly
 one retained controller and one retained character. The lookup folds
 ASCII case only (F-663, unscoped, and F-949 from 3.0.32). It refuses
-empty rosters, empty or malformed IDs, and missing or ambiguous pairs.
+empty rosters, empty or malformed IDs, and missing or ambiguous pairs
+(F-1575, F-1578).
 
 Pass both the assigned `PlayerKey` and the fresh player ID to `get`.
 The links belong to that snapshot and checkpoint batch only. The caller
