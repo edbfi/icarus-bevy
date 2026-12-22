@@ -3203,43 +3203,44 @@ fn player_ordinals(
         .collect()
 }
 
+fn roster_record(controller: bool, id: &[u16], slot: i32) -> Vec<u8> {
+    let mut encoded = (-i32::try_from(id.len() + 1).unwrap())
+        .to_le_bytes()
+        .to_vec();
+    encoded.extend(id.iter().flat_map(|u| u.to_le_bytes()));
+    encoded.extend([0, 0]);
+    let player = struct_tag(
+        "PlayerCharacterID",
+        "PlayerCharacterID",
+        &struct_element(&[
+            tag("PlayerID", "StrProperty", &[0], &encoded),
+            int_tag("ChrSlot", slot),
+        ]),
+    );
+    if controller {
+        recorder_fields(
+            "/Script/Icarus.PlayerRecorderComponent",
+            &[player, int_tag("PlayerRecorderVersion", 1)],
+        )
+    } else {
+        recorder_fields(
+            CHARACTER,
+            &[player, int_tag("PlayerStateRecorderVersion", 1)],
+        )
+    }
+}
+
 #[test]
 fn player_roster_keeps_repeats_and_unmatched_saved_identities() {
-    let record = |controller, id: &[u16], slot| {
-        let mut encoded = (-i32::try_from(id.len() + 1).unwrap())
-            .to_le_bytes()
-            .to_vec();
-        encoded.extend(id.iter().flat_map(|u| u.to_le_bytes()));
-        encoded.extend([0, 0]);
-        let player = struct_tag(
-            "PlayerCharacterID",
-            "PlayerCharacterID",
-            &struct_element(&[
-                tag("PlayerID", "StrProperty", &[0], &encoded),
-                int_tag("ChrSlot", slot),
-            ]),
-        );
-        if controller {
-            recorder_fields(
-                "/Script/Icarus.PlayerRecorderComponent",
-                &[player, int_tag("PlayerRecorderVersion", 1)],
-            )
-        } else {
-            recorder_fields(
-                CHARACTER,
-                &[player, int_tag("PlayerStateRecorderVersion", 1)],
-            )
-        }
-    };
     // An inactive prospect permits unmatched records through staging.
     let records = [
-        record(false, &units("Éa"), 1),
-        record(true, &units("éa"), 1),
-        record(false, &[0xd800], 1),
-        record(true, &units("ÉA"), 1),
-        record(true, &units("Éa"), 1),
-        record(true, &[0xd801], 1),
-        record(false, &[], -1),
+        roster_record(false, &units("Éa"), 1),
+        roster_record(true, &units("éa"), 1),
+        roster_record(false, &[0xd800], 1),
+        roster_record(true, &units("ÉA"), 1),
+        roster_record(true, &units("Éa"), 1),
+        roster_record(true, &[0xd801], 1),
+        roster_record(false, &[], -1),
     ];
     let bytes = envelope_with_prospect_info(2, &records, &end(), None, None);
     let candidate = DecodedImportCandidate::decode(&bytes[..]).unwrap();

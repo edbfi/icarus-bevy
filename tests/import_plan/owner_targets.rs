@@ -716,8 +716,8 @@ fn assigned_controller_links_require_unique_pairs_after_reopen() -> anyhow::Resu
         let reopened = SnapshotStore::open_existing(directory.path())?
             .load_current()?
             .snapshot;
-        let lookup = |batch| {
-            prepare_assigned_controller_links(&reopened, &catalog, &roles, digest, pin, batch)
+        let lookup = |checkpoints| {
+            prepare_assigned_controller_links(&reopened, &catalog, &roles, digest, pin, checkpoints)
         };
         if !valid {
             let error = lookup(&checkpoints)
@@ -727,24 +727,24 @@ fn assigned_controller_links_require_unique_pairs_after_reopen() -> anyhow::Resu
             continue;
         }
         let links = lookup(&checkpoints)?;
-        let five = links.get(rows[0].key, 1).unwrap();
-        let three = links.get(rows[1].key, 2).unwrap();
-        let same_slot = links.get(rows[2].key, 3).unwrap();
+        let five_links = links.get(rows[0].key, 1).unwrap();
+        let three_links = links.get(rows[1].key, 2).unwrap();
+        let same_slot_links = links.get(rows[2].key, 3).unwrap();
         assert_eq!(
             (
-                five.recorder_index,
-                three.recorder_index,
-                same_slot.recorder_index
+                five_links.recorder_index,
+                three_links.recorder_index,
+                same_slot_links.recorder_index
             ),
             (3, 0, 8)
         );
-        assert!(same_slot.dropship_spawn == Omitted);
+        assert!(same_slot_links.dropship_spawn == Omitted);
         assert!(links.get(rows[1].key, 3).is_none());
         assert!(links.get(rows[0].key, 0).is_none());
         assert!(links.get(PlayerKey::new(20, 3)?, 1).is_none());
         assert!(links.get(PlayerKey::new(30, 5)?, 1).is_none());
-        assert!(three.dropship == Omitted && five.gravestone == Unassigned);
-        assert!(three.dropship_spawn == five.dropship_spawn);
+        assert!(three_links.dropship == Omitted && five_links.gravestone == Unassigned);
+        assert!(three_links.dropship_spawn == five_links.dropship_spawn);
         let target = |recorder_index, id| Owner {
             recorder_index,
             owner: OwnerHandle {
@@ -752,19 +752,73 @@ fn assigned_controller_links_require_unique_pairs_after_reopen() -> anyhow::Resu
                 incarnation: 1,
             },
         };
-        assert!(five.dropship_spawn == target(2, 3));
-        assert!(five.dropship == target(4, 1));
+        assert!(five_links.dropship_spawn == target(2, 3));
+        assert!(five_links.dropship == target(4, 1));
 
         // The envelope decoder retains opaque components for the same payload.
         let opaque = source.preserved().encoded_sha256();
         assert_eq!(section.payload_sha256(), digest);
         assert_ne!(section.encoded_sha256(), opaque);
-        let other = source.prepare_players()?;
-        let mismatched = other.prepare_player_checkpoints(opaque, &context, &release, rows)?;
+        let other_players = source.prepare_players()?;
+        let mismatched =
+            other_players.prepare_player_checkpoints(opaque, &context, &release, rows)?;
         let error = lookup(&mismatched)
             .err()
             .expect("different preserved section");
         assert_eq!(error.to_string(), "controller checkpoint source mismatch");
+    }
+    Ok(())
+}
+
+#[test]
+fn assigned_controller_links_reject_missing_or_invalid_identities() -> anyhow::Result<()> {
+    use icarus_bevy::import_candidate::{PlayerAssignment, PreparedPlayerRecords};
+    use icarus_bevy::import_plan::prepare_assigned_controller_links;
+    use icarus_bevy::native_players::PlayerKey;
+
+    let native = CompiledNativeCatalog::parse(NATIVE)?;
+    let catalog = ContentCatalog::parse(&content(native.identity()))?
+        .with_native_world_catalog(native.clone())?;
+    let (context, baseline) = character_checkpoint();
+    let assignment = [PlayerAssignment {
+        recorder_index: 1,
+        key: PlayerKey::new(20, 3)?,
+        baseline,
+    }];
+    // Both halves of a pair agree even for an empty or unpaired UTF-16 ID.
+    let pair = |id: &[u16]| vec![roster_record(true, id, 3), roster_record(false, id, 3)];
+    let invalid = "invalid saved player ID at controller recorder 0";
+    for (records, rows, reason) in [
+        (
+            vec![recorder_fields(NO_RECORDER, &[])],
+            &assignment[..0],
+            "no retained controllers",
+        ),
+        (pair(&[]), &assignment[..], invalid),
+        (pair(&[0xd800]), &assignment[..], invalid),
+    ] {
+        let bytes = envelope_with_prospect_info(2, &records, &end(), None, Some(MAP));
+        let source = DecodedImportCandidate::decode(bytes.as_slice())?;
+        let (initial, batch) = controller_restore(&native, &source, SECOND_NAME, "Unused")?;
+        // Complete the actor restore independently so an empty roster reaches the lookup.
+        let restored = prepare_owner_restore(&initial, &batch)?;
+        let section = initial.preserved_prospect.as_deref().unwrap();
+        let players = PreparedPlayerRecords::from_preserved(section)?;
+        let checkpoints = players.prepare_player_checkpoints(
+            section.encoded_sha256(),
+            &context,
+            &row_profile().pin,
+            rows,
+        )?;
+        let result = prepare_assigned_controller_links(
+            restored.snapshot(),
+            &catalog,
+            &[],
+            section.payload_sha256(),
+            &batch.lifecycle_id,
+            &checkpoints,
+        );
+        assert_eq!(result.err().expect("invalid roster").to_string(), reason);
     }
     Ok(())
 }
