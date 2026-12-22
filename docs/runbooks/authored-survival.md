@@ -137,8 +137,9 @@ At an exclusive simulation boundary before replication, supply the live
 player key and epoch and a `SharedObjectMove` with the current player ID,
 object ID, expected position and destination. The server chooses both
 positions and checks terrain and clearance separately. Both must use
-whole centimetres within 200 cm of the player's last accepted move. The
-lookup requires a completed join, positive health and a location eligible
+whole centimetres within 200 cm of the player's last accepted move. A
+nearby destination cannot bring a distant object into reach (F-1579).
+The lookup requires a completed join, positive health and a location eligible
 for checkpoint capture (historical rules in F-1128 and F-1206). A returning
 player whose pawn opened away from its saved location needs a successful
 correction first. With correction disabled or failed, the player can walk
