@@ -419,9 +419,13 @@ In priority order.
    two controllers shared one spawn and the second also resolved a ship.
    An invalid final pose or an extended header on a member field or
    controller assignment withheld the batch (F-1570, F-1571, N-107).
-   The fixture uses caller-declared roles and native
-   coordinates. Mapping official saves and verifying ownership and
-   continued play with stock clients remain open (CP-038).
+   The fixture uses caller-declared roles and native coordinates.
+   After another authored world reopened, an offline lookup matched
+   three characters to their saved controllers, including two players
+   on the same slot. Missing or ambiguous pairs and a different encoding of
+   the same payload withheld all links (F-1575). Mapping official saves,
+   verifying ownership and continuing play with stock clients remain
+   open (CP-038).
    On 40 authored saves with two retained characters sharing an identity,
    a test compared checkpoint preparation with native pawn restore for
    health, oxygen, water and food. Values matched on 23 saves under
