@@ -8,8 +8,8 @@ For the independent server, see the [protected native entry trial](protected-nat
 ## B: server here
 
 1. Install: a kept build, selected by its manifest record with
-   `--reference-input M-<digits>`. On 2026-12-13 use M-2063 for the pin
-   (27305548), M-1740 for 27051353 or M-1654 for 26860960.
+   `--reference-input M-<digits>`. On 2026-12-22 use M-2416 for the pin
+   (27435261), M-2063 for 27305548 or M-1740 for 27051353.
    Session and `scope.md` bind it and the
    launcher verifies the whole tree as the
    [offline intake](original-server-launcher.md#kept-build-intake) does, then
@@ -68,10 +68,11 @@ clearance at each spot remain unverified (F-1402).
 For an authorized observation, record the control separately from any text
 box used to display the result. Keep the report private and leave it unsent.
 Confirm the map, prospect and pinned client build
-`27305688` (REL-3.1.0). Record the actual menu path, control label or key, and whether it
+`27435392` (REL-3.1.1). Record the actual menu path, control label or key, and whether it
 copies the location. The Escape-menu copy button documented in REF-038 was
-for build `15834284`. Its presence on the pin and the source of the two
-readings on build `27051540` remain unverified (F-1402, M-1999).
+for build `15834284`. The pinned server package still contains it. The button
+copies the character's actor location as X, Y and Z in centimetres (F-1546).
+Whether the pinned client ships the same button is unverified.
 
 For each spot, stand still and privately retain the exact copied text, or the
 displayed text and how it was obtained. Label it with the spot and time. Pair
@@ -91,11 +92,15 @@ what the reported height measures relative to the pawn and terrain. Establish
 the mapping with documentation for that coordinate source on the pin or with
 independently anchored measurements. Before converting either historical
 reading, show that it came from that source and that the surface and clearance
-evidence identifies the same standing spot in the saved Olympus world. These
-links and the coordinate frame remain unverified for the two reported readings
-(F-1402). World X, Y and Z in centimetres fits best against the drop ship's
-saved spawn location. The ship's other saved position favours a reversed Z
-(F-1543). Leave spawn selection pending until both spots qualify (U-038).
+evidence identifies the same standing spot in the saved Olympus world. For
+the two historical readings, the button's code gives the frame (F-1546). It
+agrees with the best fit against the drop ship's saved spawn location (F-1543).
+The owner reports safe ground at both spots (F-1542). The packaged map tile
+under them has the same landscape and foliage positions on the pin. Its nearest
+parsed object at ground height is 14.5 m from the first reading (F-1547). Object
+extents and runtime objects are not covered. Record the first reading, unchanged,
+as the candidate spawn in the trial case and watch for a fall or obstruction at
+entry (U-038).
 
 ### Fresh prospect
 

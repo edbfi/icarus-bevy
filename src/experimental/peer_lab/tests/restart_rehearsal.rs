@@ -2435,7 +2435,7 @@ fn check_orderly_close(inventory_transfers: Option<bool>) {
 fn current_release_checkpoint_restores_after_restart_and_rejoin() {
     let release = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
     let inputs = Inputs::with_release(false, None, &release, &[]);
-    assert_eq!(inputs.network_version, 190_935_261, "REL-3.1.0");
+    assert_eq!(inputs.network_version, 215_644_897, "REL-3.1.1");
     assert!(inputs.leave.is_none());
     let key = PlayerKey::new(ACCOUNT, SLOT).unwrap();
     let limit = Duration::from_secs(5);
@@ -2480,7 +2480,7 @@ fn current_release_checkpoint_restores_after_restart_and_rejoin() {
     assert_eq!(stopped.record["sessions"]["closed_by_shutdown"], 1);
     assert_eq!(
         stopped.players.written_under().unwrap().build_id,
-        27_305_548
+        27_435_261
     );
     assert_eq!(stopped.players.len(), 1);
     let saved = stopped.players.projection(key).unwrap();
@@ -2623,8 +2623,8 @@ fn check_current_release_bag_rejoin(catalog_only: bool) {
     };
     let inputs = Inputs::with_release(true, None, &release, extra_tables);
     let pin = ReleaseProfile::load(&release).unwrap().pin;
-    assert_eq!(pin.build_id, 27_305_548, "REL-3.1.0");
-    assert_eq!(inputs.network_version, 190_935_261, "REL-3.1.0");
+    assert_eq!(pin.build_id, 27_435_261, "REL-3.1.1");
+    assert_eq!(inputs.network_version, 215_644_897, "REL-3.1.1");
     assert!(inputs.leave.is_none());
     let key = PlayerKey::new(ACCOUNT, SLOT).unwrap();
     let limit = Duration::from_secs(5);
