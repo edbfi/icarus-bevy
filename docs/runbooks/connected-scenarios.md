@@ -61,18 +61,17 @@ needed, obtain separate current authorization and follow the
 [connected-run gates](../gates.md#before-any-original-server-or-client-run).
 The owner confirmed loading Olympus and running on the ground on the official
 server. They pasted the readings into a report-issue box to take screenshots
-through GeForce NOW (F-1490). They copied the readings with the game's built-in
-copy coordinates function while on safe ground (F-1540). Overhead clearance was
-not described.
+through GeForce NOW (F-1490). The owner reports using the game's built-in copy
+coordinates function while standing on safe ground (F-1542). The surface and
+clearance at each spot remain unverified (F-1402).
 
 For an authorized observation, record the control separately from any text
 box used to display the result. Keep the report private and leave it unsent.
 Confirm the map, prospect and pinned client build
 `27305688` (REL-3.1.0). Record the actual menu path, control label or key, and whether it
 copies the location. The Escape-menu copy button documented in REF-038 was
-for build `15834284`. The owner reports using the
-built-in function on build `27051540` (F-1540). Its presence on the pin
-remains unverified.
+for build `15834284`. Its presence on the pin and the source of the two
+readings on build `27051540` remain unverified (F-1402, M-1999).
 
 For each spot, stand still and privately retain the exact copied text, or the
 displayed text and how it was obtained. Label it with the spot and time. Pair
@@ -92,10 +91,10 @@ what the reported height measures relative to the pawn and terrain. Establish
 the mapping with documentation for that coordinate source on the pin or with
 independently anchored measurements. Before converting either historical
 reading, show that it came from that source and that the surface and clearance
-evidence identifies the same standing spot in the saved Olympus world. The
-two historical readings fit world X, Y and Z in centimetres best among the
-mappings tested on 3.0.39 (F-1541). Their origin, height reference, overhead
-clearance and the ground on the pinned build remain unverified (F-1402, F-1540). Leave spawn selection pending until both spots qualify (U-038).
+evidence identifies the same standing spot in the saved Olympus world. These
+links and the coordinate frame remain unverified for the two reported readings
+(F-1402). World X, Y and Z in centimetres is only the best fit tested so far
+(F-1543). Leave spawn selection pending until both spots qualify (U-038).
 
 ### Fresh prospect
 
