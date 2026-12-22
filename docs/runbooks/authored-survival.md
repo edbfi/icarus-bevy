@@ -125,6 +125,44 @@ shutdown. The returning pawn receives its saved vitals before the player
 record, applies one location correction and persists a later move (F-1423).
 F-1336 records the earlier 3.0.39 rehearsal.
 
+## Moving a shared object
+
+The experimental Rust helper `move_shared_object` lets the server move a
+foundation object for a player. Enable `network.authoritative_movement`
+and `network.pawn_move_acks` with checkpoints. Attach `MovableObject` to
+an entity with a stable `DomainId` and a `Position` in centimetres. On reopen, attach
+the marker to the loaded object by ID and keep its saved position.
+
+At an exclusive simulation boundary before replication, supply the live
+player key and epoch and a `SharedObjectMove` with the current player ID,
+object ID, expected position and destination. The server chooses both
+positions and checks terrain and clearance separately. Both must use
+whole centimetres within 200 cm of the player's last accepted move. A
+nearby destination cannot bring a distant object into reach (F-1579).
+
+The pawn must have opened at a configured or saved position. With default
+placement, the server checks the first reported position only against the
+world bounds. In the rehearsal, the server acknowledged that move and
+refused to move a nearby object (N-108, F-1581).
+The placement check covers the current opening.
+It does not verify how an earlier session obtained a saved position.
+
+The lookup requires a completed join, positive health and a location eligible
+for checkpoint capture (historical rules in F-1128 and F-1206). A returning
+player whose pawn opened away from its saved location needs a successful
+correction first. With correction disabled or failed, the player can walk
+but cannot move shared objects for that session. The last accepted location
+has no age limit within the session. A skipped or rejected move leaves it
+unchanged. These authored limits do not establish collision or stock
+movement behavior.
+
+A different current position or a failed snapshot preflight refuses the
+move. The position check cannot detect an intervening move away and back.
+Issue commands immediately and discard them on session changes. Success
+updates memory. Require a later save receipt for durability. Only the ID
+and position persist. The server exposes no client command for this
+operation and does not enable native world replication in player stores.
+
 ## Player inventory
 
 `network.player_inventory` selects fresh schema 15/section 1; omission: schema 14.

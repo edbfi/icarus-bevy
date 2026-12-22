@@ -2040,7 +2040,7 @@ struct PawnMoves {
     /// The live pawn's position descends from the stored checkpoint location
     /// (a new checkpoint, the pawn opened at it, or a relocation applied), so
     /// [`PeerLab::enable_checkpoint_saved_locations`] may save this session's
-    /// location. Set at the checkpoint's reservation; read by nothing else.
+    /// location. Shared object moves require the same eligibility.
     saves_location: bool,
     /// The facing that came with `location`, in degrees.
     yaw: Option<f32>,
