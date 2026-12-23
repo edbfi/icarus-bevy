@@ -175,6 +175,9 @@ pub struct PlayerContext {
     map_url: String,
     inputs: PlayerInputs,
     growth_rows: Arc<[String]>,
+    /// Runtime requirement restored from the verified startup inputs by
+    /// PlayerSnapshot::open. Storage binds the list in the world digest.
+    pub(crate) requires_shared_objects: bool,
 }
 impl PlayerContext {
     pub(crate) fn authored_world_digest(&self) -> [u8; 32] {
@@ -202,6 +205,7 @@ impl PlayerContext {
             map_url,
             inputs,
             growth_rows: growth_rows.into(),
+            requires_shared_objects: false,
         };
         value.validate()?;
         Ok(value)

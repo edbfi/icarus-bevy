@@ -962,8 +962,21 @@ fn shared_objects_bind_preparation_and_capture_to_the_same_declaration() {
     cleared.network.shared_objects.clear();
     assert!(network::fresh_configured_snapshot(players, &cleared.network).is_err());
     let mut fresh = network::fresh_configured_snapshot(players, network).unwrap();
-    let mut unconfigured = build_app(&ServerConfig::default(), &fresh).unwrap();
+    let default = ServerConfig::default();
+    assert!(build_app(&default, &fresh).is_err());
+    // Raw storage has only digests until open_player_snapshot rebinds the
+    // context. A host skipping that step cannot attach the prepared players.
+    let mut loaded = serde_json::from_slice(&serde_json::to_vec(&fresh).unwrap()).unwrap();
+    let mut unconfigured = build_app(&default, &loaded).unwrap();
+    assert!(
+        network::install_player_registry(unconfigured.world_mut(), players, &default.network)
+            .is_err()
+    );
     assert!(network::install_player_registry(unconfigured.world_mut(), players, network).is_err());
+    network::open_player_snapshot(&mut loaded, players).unwrap();
+    assert!(build_app(&default, &loaded).is_err());
+    let mut configured = build_app(&config, &loaded).unwrap();
+    assert_eq!(capture(configured.world_mut()).unwrap(), fresh);
     assert!(build_app(&cleared, &fresh).is_err());
     fresh.entities.clear();
     assert!(build_app(&config, &fresh).is_err());

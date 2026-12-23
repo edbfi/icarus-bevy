@@ -943,8 +943,9 @@ pub enum SimulationSet {
 pub fn build_app(config: &ServerConfig, snapshot: &WorldSnapshot) -> Result<App> {
     config.validate()?;
     snapshot.validate()?;
-    if config.network.player_persistence.is_some() && snapshot.native_players.is_some()
-        || !config.network.shared_objects.is_empty()
+    if snapshot.native_players.as_ref().is_some_and(|players| {
+        config.network.player_persistence.is_some() || players.context().requires_shared_objects
+    }) || !config.network.shared_objects.is_empty()
     {
         let players = snapshot
             .native_players

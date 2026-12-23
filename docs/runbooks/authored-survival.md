@@ -147,9 +147,9 @@ underscores. Supply a nonzero class checksum. Keep names short. The
 initial export, including the map path and space for full-width network
 IDs, must fit in one packet (N-109, F-1583). Use a package separate
 from the map. Even offline startup checks the packet size and static
-path identities against the map and release before creating the store.
-The server sends these
-objects to all joined peers, so keep private state out of the declaration.
+path identities against the map and release before creating the store
+(F-1584, N-110). The server sends these objects to all joined peers,
+so keep private state out of the declaration.
 It does not wait for a level visibility report.
 
 `run` seeds the objects when it creates a store. The player context binds

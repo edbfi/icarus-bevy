@@ -2364,7 +2364,10 @@ pub fn install_player_registry(
     network: &NetworkConfig,
 ) -> Result<()> {
     crate::simulation::check_shared_declaration(world, &network.shared_objects)?;
-    if network.player_persistence.is_some() || !network.shared_objects.is_empty() {
+    if network.player_persistence.is_some()
+        || !network.shared_objects.is_empty()
+        || players.is_some_and(|p| p.context.requires_shared_objects)
+    {
         shared_objects::validate_context(players, network)?;
     }
     if !network.shared_objects.is_empty() {
@@ -2768,12 +2771,13 @@ fn prepare_run_with_catalog(
         growth_row,
     );
     let inputs = player_inputs(network, declaration, &bytes, &resolved_values, tick_hz)?;
-    let context = crate::native_players::PlayerContext::new(
+    let mut context = crate::native_players::PlayerContext::new(
         declaration.prospect_id.encode_utf16().collect(),
         declaration.map_url.clone(),
         inputs,
         growth_rows,
     )?;
+    context.requires_shared_objects = !network.shared_objects.is_empty();
     crate::native_players::PlayerSnapshot::fresh(context.clone(), &profile.pin)?;
     let inventory_mode = if network.player_inventory_transfers {
         crate::native_player_inventory::PlayerInventoryMode::TransfersV2
