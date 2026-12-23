@@ -53,8 +53,8 @@ impl AssignedInventories<'_> {
         );
 
         // The replay, a single player's balance rows and the output coexist.
-        // Charge slot copies before cloning. Only schema 16 needs the
-        // separate runtime and reload allowance.
+        // Charge slot copies before cloning. In-memory projections defer
+        // the additional runtime and reload allowance to store preflight.
         let mut budget = Budget::default();
         budget.array::<u8>(self.replay_bytes)?;
         recipe.charge_replay_recipe(&mut budget)?;

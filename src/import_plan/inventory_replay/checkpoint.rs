@@ -162,7 +162,12 @@ pub fn prepare_inventory_player_snapshot(
         .as_ref()
         .context("expected player inventory")?;
     let (mut players, bags) = with_assigned_inventories(root, expected, |_, view| {
-        let bags = view.prepare_transfer_bags(recipe)?;
+        let bags: crate::native_player_inventory::PlayerInventorySnapshot =
+            if net.player_inventory_assignments {
+                view.prepare_assigned_bags(recipe)?.into_section().into()
+            } else {
+                view.prepare_transfer_bags(recipe)?.into()
+            };
         Ok((view.checkpoints.into_snapshot(), bags))
     })?;
     // Rebind growth rows by name before comparing the immutable parts of
@@ -186,7 +191,7 @@ pub fn prepare_inventory_player_snapshot(
     }
     let mut snapshot = network::fresh_configured_snapshot(Some(&prepared), net)?;
     snapshot.native_players = Some(players);
-    snapshot.player_inventory = Some(bags.into());
+    snapshot.player_inventory = Some(bags);
     SnapshotStore::preflight(&snapshot)?;
     Ok(snapshot)
 }

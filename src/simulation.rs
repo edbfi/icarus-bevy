@@ -73,6 +73,8 @@ pub const SNAPSHOT_SCHEMA_PLAYERS: u32 = 14;
 /// Opt-in independently authored player inventory, fresh stores only.
 pub const SNAPSHOT_SCHEMA_PLAYER_INVENTORY: u32 = 15;
 pub const SNAPSHOT_SCHEMA_PLAYER_TRANSFERS: u32 = 16;
+/// Transfer bags with a separately retained starting balance for every player.
+pub const SNAPSHOT_SCHEMA_PLAYER_ASSIGNMENTS: u32 = 17;
 
 /// Stable domain identity, independent of Bevy's runtime entity allocation.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -224,6 +226,7 @@ impl<'de> Deserialize<'de> for WorldSnapshot {
             SNAPSHOT_SCHEMA_PLAYERS
                 | SNAPSHOT_SCHEMA_PLAYER_INVENTORY
                 | SNAPSHOT_SCHEMA_PLAYER_TRANSFERS
+                | SNAPSHOT_SCHEMA_PLAYER_ASSIGNMENTS
         ) && fields.native_players.is_some()
         {
             return Err(serde::de::Error::custom(
@@ -285,6 +288,7 @@ impl WorldSnapshot {
             SNAPSHOT_SCHEMA_PLAYERS
                 | SNAPSHOT_SCHEMA_PLAYER_INVENTORY
                 | SNAPSHOT_SCHEMA_PLAYER_TRANSFERS
+                | SNAPSHOT_SCHEMA_PLAYER_ASSIGNMENTS
         ) {
             match (&self.player_inventory, self.schema_version) {
                 (Some(inventory), schema) if inventory.mode().snapshot_schema() == schema => {

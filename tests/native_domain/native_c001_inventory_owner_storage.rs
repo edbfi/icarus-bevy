@@ -353,7 +353,7 @@ fn duplicate_members_cannot_conceal_future_inventory_discriminators() {
                 let extra = match duplicate {
                     "header" => "\"schema_version\":9",
                     // The player schema is current; one past it is the future one.
-                    "future_header" => "\"schema_version\":17",
+                    "future_header" => "\"schema_version\":18",
                     _ => "\"native_inventory_owner_import\":null",
                 };
                 if future_first {

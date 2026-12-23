@@ -1416,19 +1416,22 @@ pub(crate) fn player_inventory_declaration_digest(
     consumption: Option<ConsumptionConfig>,
     damage: Option<DepletionDamageConfig>,
     actual_tick_hz: u32,
-    transfers: bool,
+    mode: crate::native_player_inventory::PlayerInventoryMode,
 ) -> anyhow::Result<[u8; 32]> {
+    use crate::native_player_inventory::PlayerInventoryMode;
     use sha2::Digest;
     let base =
         player_survival_declaration_digest(declaration, consumption, damage, actual_tick_hz)?;
-    if !transfers {
-        return Ok(base);
-    }
+    let format = match mode {
+        PlayerInventoryMode::LocalV1 => return Ok(base),
+        PlayerInventoryMode::TransfersV2 => 2_u32,
+        PlayerInventoryMode::AssignmentsV3 => 3_u32,
+    };
     Ok(sha2::Sha256::digest(serde_json::to_vec(&(
         "authored_player_inventory_transfers_v1",
         true,
-        16_u32,
-        2_u32,
+        mode.snapshot_schema(),
+        format,
         base,
     ))?)
     .into())
@@ -1692,28 +1695,30 @@ mod consumption_phase_tests {
         ] {
             let base =
                 player_survival_declaration_digest(&declaration, consumption, damage, 7).unwrap();
-            assert_eq!(
-                player_inventory_declaration_digest(&declaration, consumption, damage, 7, false)
+            use crate::native_player_inventory::PlayerInventoryMode;
+            let digest = |mode| {
+                player_inventory_declaration_digest(&declaration, consumption, damage, 7, mode)
+                    .unwrap()
+            };
+            assert_eq!(digest(PlayerInventoryMode::LocalV1), base);
+            for (mode, schema, format) in [
+                (PlayerInventoryMode::TransfersV2, 16_u32, 2_u32),
+                (PlayerInventoryMode::AssignmentsV3, 17_u32, 3_u32),
+            ] {
+                let expected: [u8; 32] = sha2::Sha256::digest(
+                    serde_json::to_vec(&(
+                        "authored_player_inventory_transfers_v1",
+                        true,
+                        schema,
+                        format,
+                        base,
+                    ))
                     .unwrap(),
-                base
-            );
-            let expected: [u8; 32] = sha2::Sha256::digest(
-                serde_json::to_vec(&(
-                    "authored_player_inventory_transfers_v1",
-                    true,
-                    16_u32,
-                    2_u32,
-                    base,
-                ))
-                .unwrap(),
-            )
-            .into();
-            assert_eq!(
-                player_inventory_declaration_digest(&declaration, consumption, damage, 7, true)
-                    .unwrap(),
-                expected
-            );
-            assert_ne!(expected, base);
+                )
+                .into();
+                assert_eq!(digest(mode), expected);
+                assert_ne!(expected, base);
+            }
         }
     }
     #[test]
@@ -2174,11 +2179,15 @@ pub fn apply_player_inventory_action(
     epoch: u64,
     request: &crate::native_player_inventory::PlayerInventoryRequestV1,
 ) -> anyhow::Result<crate::native_inventory::InventoryActionOutcomeV1> {
-    if world
-        .get_resource::<PlayerRegistry>()
-        .and_then(|r| r.inventory_mode())
-        == Some(crate::native_player_inventory::PlayerInventoryMode::TransfersV2)
-    {
+    if matches!(
+        world
+            .get_resource::<PlayerRegistry>()
+            .and_then(|r| r.inventory_mode()),
+        Some(
+            crate::native_player_inventory::PlayerInventoryMode::TransfersV2
+                | crate::native_player_inventory::PlayerInventoryMode::AssignmentsV3
+        )
+    ) {
         reconcile_consumption_runtime(world)?;
         crate::network::reconcile_player_authority(world)?;
     }
@@ -2229,7 +2238,7 @@ pub(crate) fn drain_inventory_activations(world: &mut World) -> Vec<u64> {
     failed
 }
 
-/// Schemas 15/16 keep survival in the same exclusive full-generation admission
+/// Schemas 15–17 keep survival in the same exclusive full-generation admission
 /// boundary. Schema 14 retains its original registry and proof behavior.
 pub fn consume_player_vitals(world: &mut World, rates: ConsumptionRates) -> anyhow::Result<usize> {
     advance_player_survival(world, rates, DepletionDamageRates::ZERO)
@@ -2315,7 +2324,7 @@ pub fn edit_player_checkpoint(
     );
     anyhow::ensure!(
         registry.has_inventory(),
-        "world checkpoint edits require schema 15 or 16"
+        "world checkpoint edits require schema 15, 16 or 17"
     );
     let players = generation
         .native_players
@@ -2495,7 +2504,7 @@ fn commit_deferred_locations(world: &mut World) -> anyhow::Result<(u64, u64)> {
 /// rules of every other checkpoint edit, and is refused once its leave is cut
 /// off. A failed checkpoint writer refuses the whole batch, as it refuses
 /// inventory transfers and leave cut-offs: no later submission can publish
-/// it. Schema 14 commits in memory, as survival debits do; schemas 15/16
+/// it. Schema 14 commits in memory, as survival debits do; schemas 15–17
 /// stage every save and preflight the full generation once, as survival
 /// does, committing all or none. The next writer submission publishes them.
 /// The private leave proof refuses it: its journal binds every revision.
