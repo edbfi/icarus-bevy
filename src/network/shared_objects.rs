@@ -4,7 +4,7 @@ use anyhow::{Context, Result, ensure};
 use bevy::prelude::{App, Entity, Resource, World};
 use sha2::{Digest, Sha256};
 
-use super::{BoundNetwork, NetworkConfig, PreparedPlayers};
+use super::{BoundNetwork, NetworkConfig};
 use crate::{
     config::SharedObjectConfig,
     experimental::{
@@ -80,15 +80,21 @@ pub(crate) fn world_digest(network: &NetworkConfig) -> Result<[u8; 32]> {
     Ok(Sha256::digest(bytes).into())
 }
 
-pub(super) fn validate_context(
-    players: Option<&PreparedPlayers>,
+pub(crate) fn validate_context(
+    context: Option<&crate::native_players::PlayerContext>,
     network: &NetworkConfig,
 ) -> Result<()> {
+    // Hosts without shared objects may bind their own world inputs.
+    if network.shared_objects.is_empty()
+        && !context.is_some_and(|players| players.requires_shared_objects)
+    {
+        return Ok(());
+    }
     validate(network)?;
-    let players = players.context("shared objects require prepared players")?;
+    let players = context.context("shared objects require a player store")?;
     ensure!(
-        players.context.authored_world_digest() == world_digest(network)?,
-        "shared object world differs from prepared players"
+        players.authored_world_digest() == world_digest(network)?,
+        "shared object declaration differs from the player store"
     );
     Ok(())
 }

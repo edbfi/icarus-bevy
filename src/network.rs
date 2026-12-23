@@ -2242,12 +2242,11 @@ pub fn fresh_configured_snapshot(
     players: Option<&PreparedPlayers>,
     network: &NetworkConfig,
 ) -> Result<crate::simulation::WorldSnapshot> {
-    if players.is_some()
-        || network.player_persistence.is_some()
-        || !network.shared_objects.is_empty()
-    {
-        shared_objects::validate_context(players, network)?;
-    }
+    ensure!(
+        network.player_persistence.is_none() || players.is_some(),
+        "missing prepared players"
+    );
+    shared_objects::validate_context(players.map(|p| &p.context), network)?;
     let mut snapshot = fresh_player_snapshot(players);
     if !network.shared_objects.is_empty() {
         snapshot.entities = network
@@ -2364,12 +2363,7 @@ pub fn install_player_registry(
     network: &NetworkConfig,
 ) -> Result<()> {
     crate::simulation::check_shared_declaration(world, &network.shared_objects)?;
-    if network.player_persistence.is_some()
-        || !network.shared_objects.is_empty()
-        || players.is_some_and(|p| p.context.requires_shared_objects)
-    {
-        shared_objects::validate_context(players, network)?;
-    }
+    shared_objects::validate_context(players.map(|p| &p.context), network)?;
     if !network.shared_objects.is_empty() {
         shared_objects::resolve(world, &network.shared_objects)?;
     }

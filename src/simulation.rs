@@ -943,20 +943,13 @@ pub enum SimulationSet {
 pub fn build_app(config: &ServerConfig, snapshot: &WorldSnapshot) -> Result<App> {
     config.validate()?;
     snapshot.validate()?;
-    if snapshot.native_players.as_ref().is_some_and(|players| {
-        config.network.player_persistence.is_some() || players.context().requires_shared_objects
-    }) || !config.network.shared_objects.is_empty()
-    {
-        let players = snapshot
+    crate::network::shared_objects::validate_context(
+        snapshot
             .native_players
             .as_ref()
-            .context("shared objects require a player store")?;
-        ensure!(
-            players.context().authored_world_digest()
-                == crate::network::shared_objects::world_digest(&config.network)?,
-            "shared object declaration differs from the player store"
-        );
-    }
+            .map(|players| players.context()),
+        &config.network,
+    )?;
     let imported = snapshot
         .native_import
         .as_ref()
