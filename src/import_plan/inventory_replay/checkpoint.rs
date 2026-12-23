@@ -5,7 +5,8 @@ use std::path::Path;
 
 use super::*;
 use crate::{
-    data_pak::MAX_TABLE_ROWS, import_plan::RecorderRowTable, persistence::inventory_checkpoint,
+    data_pak::MAX_TABLE_ROWS, import_plan::RecorderRowTable, native_players::StoreRefusal,
+    persistence::inventory_checkpoint,
 };
 
 impl DecodedImportCandidate {
@@ -166,7 +167,9 @@ pub fn prepare_inventory_player_snapshot(
     })?;
     // Rebind growth rows by name before comparing the immutable parts of
     // each caller-supplied baseline to the configured player recipe.
-    players.open(&prepared.context, &prepared.release)?;
+    players
+        .open(&prepared.context, &prepared.release)
+        .map_err(staging_refusal)?;
     // Report in assignment order, independent of the private account keys.
     if let Some((id, field)) = players
         .records
@@ -186,6 +189,34 @@ pub fn prepare_inventory_player_snapshot(
     snapshot.player_inventory = Some(bags.into());
     SnapshotStore::preflight(&snapshot)?;
     Ok(snapshot)
+}
+
+// No destination has been opened. Store recovery advice would send the
+// operator to the data directory that supplies the startup catalog.
+fn staging_refusal(error: StoreRefusal) -> anyhow::Error {
+    let fields = match error {
+        StoreRefusal::Prospect => "network.player_persistence.prospect_id".to_owned(),
+        StoreRefusal::Map => "network.player_persistence.map_url".to_owned(),
+        StoreRefusal::Inputs(names) => {
+            let mut fields = names.join(", ");
+            if names.contains(&"network.authored_world") {
+                fields.push_str(" (check network.shared_objects too)");
+            }
+            fields
+        }
+        StoreRefusal::MissingRow { table, .. } => {
+            return anyhow::anyhow!(
+                "checkpoint baselines reference a {table} row missing from the startup catalog"
+            );
+        }
+        StoreRefusal::RowOutOfRange { table, .. } => {
+            return anyhow::anyhow!(
+                "checkpoint baselines reference a {table} row beyond index 255 in the startup catalog"
+            );
+        }
+        StoreRefusal::Invalid(_) => return error.into(),
+    };
+    anyhow::anyhow!("checkpoint baselines and startup config differ at {fields}")
 }
 
 /// Read the players and final inventory state together, without copying

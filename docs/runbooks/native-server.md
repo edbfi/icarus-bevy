@@ -786,7 +786,10 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   ID and the field (F-1593, N-117).
   The result is a preflighted schema-16 snapshot with the configured
   shared objects at their starting positions. Staging writes no store.
-  Use a fresh disposable store for the rehearsal and retain the original
+  For a rehearsal, use a disposable `config.data_dir` with the required
+  startup inputs and no saved world. With `path` set to that directory,
+  publish the result with `SnapshotStore::open(path)?.save_new(&snapshot)?`.
+  Start the offline server with the same `data_dir` and retain the original
   checkpoint. Two offline starts preserved the cart and both players
   across a bag edit in the authored fixture (F-1592).
 

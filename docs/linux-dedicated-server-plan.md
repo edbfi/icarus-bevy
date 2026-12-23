@@ -985,8 +985,8 @@ In priority order.
    Using the offline server configuration, the same rehearsal staged
    both players, their bags and an authored cart together. Two separate
    server processes reopened the store before and after the inventory
-   edit without the replay directory. A mismatched food limit stopped
-   staging and identified the player and field (F-1592).
+   edit without the replay directory (F-1592). A mismatched food limit
+   stopped staging and identified the player and field (F-1593).
    The caller still supplies the keys and baselines. Live import of the
    combined player and bag state remains open. Check unequal starting
    quantities, ownership and linked contents through continued play

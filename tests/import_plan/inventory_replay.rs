@@ -1226,7 +1226,7 @@ fn check_assigned_split(
 ) -> anyhow::Result<()> {
     use icarus_bevy::{
         config::SharedObjectConfig,
-        import_plan::prepare_inventory_player_snapshot,
+        import_plan::{open_inventory_players, prepare_inventory_player_snapshot},
         native_inventory::{ItemTotalV1, StackId},
         native_player_inventory::{
             PlayerInventoryActionV1, PlayerInventoryRequestV1, PlayerStackEndpointV1,
@@ -1302,7 +1302,9 @@ fn check_assigned_split(
     let source = replay.path().join("moved");
     let original = store_files(&source);
     let sha = moved["sha256"].as_str().unwrap();
-    let stage = |config| prepare_inventory_player_snapshot(&source, sha, config);
+    let stage = |config: &icarus_bevy::config::ServerConfig| {
+        prepare_inventory_player_snapshot(&source, sha, config)
+    };
     assert_eq!(
         prepare_inventory_player_snapshot(&source, &"0".repeat(64), &config)
             .unwrap_err()
@@ -1326,15 +1328,77 @@ fn check_assigned_split(
         "transfer bag recipe mismatch"
     );
     fs::write(&recipe, serde_json::to_vec(&definition)?)?;
+    for field in ["prospect_id", "map_url"] {
+        let mut changed = config.clone();
+        let persistence = changed.network.player_persistence.as_mut().unwrap();
+        if field == "prospect_id" {
+            persistence.prospect_id = "Other".into();
+        } else {
+            persistence.map_url = "/Authored/Other".into();
+        }
+        assert_eq!(
+            format!("{:#}", stage(&changed).unwrap_err()),
+            format!(
+                "checkpoint baselines and startup config differ at network.player_persistence.{field}"
+            )
+        );
+    }
     let mut changed = config.clone();
     changed.network.shared_objects[0].position_cm[1] += 1;
-    assert!(
-        stage(&changed)
-            .unwrap_err()
-            .to_string()
-            .contains("network.authored_world")
+    assert_eq!(
+        format!("{:#}", stage(&changed).unwrap_err()),
+        "checkpoint baselines and startup config differ at network.authored_world (check network.shared_objects too)"
     );
+    // Resolve the baseline's Creature row before comparing recipe indices.
+    let rows = TempDir::new()?;
+    let mut creature = baseline;
+    creature.vitals.growth_row = 0;
+    let digest = character_pair_checkpoint(
+        rows.path(),
+        slot(1, "Ore", &[(7, 8)]),
+        &definition,
+        (prepared.context.clone(), creature),
+    )?;
+    let initial = rows.path().join("initial");
+    let saved = store_files(&initial);
+    let fillers: Vec<_> = (0..255).map(|i| format!("Filler_{i}")).collect();
+    let mut names = vec!["Player"];
+    names.extend(fillers.iter().map(String::as_str));
+    names.push("Creature");
+    for (catalog, reason) in [
+        (&names[..1], "missing from"),
+        (&names[..], "beyond index 255 in"),
+    ] {
+        let mut target = config.clone();
+        target.data_dir = rows.path().join(catalog.len().to_string());
+        let pak = pak_writer::fresh_join_pak_with(&[(
+            "Character/D_CharacterGrowth.json",
+            pak_writer::table_json(catalog),
+        )]);
+        pak_writer::install_rows_without_pak(&target.data_dir, &pak, &row_profile().pin)?;
+        let error = prepare_inventory_player_snapshot(&initial, &digest, &target).unwrap_err();
+        assert_eq!(
+            format!("{error:#}"),
+            format!(
+                "checkpoint baselines reference a D_CharacterGrowth row {reason} the startup catalog"
+            )
+        );
+        assert!(!target.data_dir.join("server.lock").exists());
+    }
+    assert_eq!(store_files(&initial), saved);
+    rows.close()?;
+    // The replay retains only referenced names, so Player moves from 0 to 1.
+    let growth = |players: &icarus_bevy::native_players::PlayerSnapshot| {
+        players
+            .projection_by_id(1)
+            .unwrap()
+            .checkpoint
+            .vitals
+            .growth_row
+    };
+    assert_eq!(growth(&open_inventory_players(&source, sha)?), 0);
     let state = stage(&config)?;
+    assert_eq!(growth(state.native_players.as_ref().unwrap()), 1);
     assert_eq!(state.schema_version, SNAPSHOT_SCHEMA_PLAYER_TRANSFERS);
     assert_eq!(state.entities[0].position.0, [20., 50., 80.]);
     assert_eq!(store_files(&source), original);
