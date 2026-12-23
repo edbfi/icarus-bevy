@@ -291,6 +291,15 @@ impl PeerLab {
         (save.key == key && self.remote_ready(entry)).then_some(save.location_cm)
     }
 
+    /// A joined player can occupy a point even when an unapplied restore
+    /// keeps that walk out of the checkpoint. Never substitute a saved pose.
+    pub(crate) fn occupied_locations(&self) -> impl Iterator<Item = [f64; 3]> + '_ {
+        self.peers
+            .values()
+            .filter(|entry| self.remote_ready(entry))
+            .filter_map(|entry| eligible_location(entry).map(|(_, location, _)| location))
+    }
+
     /// Apply accepted session locations to live server-owned Bevy entities.
     ///
     /// Epochs are allocated by this lab and are never reused while

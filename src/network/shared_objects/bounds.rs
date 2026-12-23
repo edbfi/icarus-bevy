@@ -5,17 +5,18 @@ use super::{DomainId, MOVE_WORLD_BOUND_CM, Position, SharedObjectBounds};
 use crate::{experimental::session_open::quantize_spawn_vector, spawn_placement::SpawnPoint};
 use anyhow::{Result, ensure};
 
-pub(crate) struct ObjectMotion {
+pub(crate) struct ObjectMotion<'a> {
     pub id: DomainId,
     pub start: Position,
     pub player_cm: [f64; 3],
+    pub occupants: &'a mut dyn Iterator<Item = [f64; 3]>,
 }
 
 pub(crate) fn check_bounds(
     bounds: &[SharedObjectBounds],
     positions: &[Position],
     spawn_points: &[SpawnPoint],
-    motion: Option<ObjectMotion>,
+    motion: Option<ObjectMotion<'_>>,
 ) -> Result<()> {
     if bounds.is_empty() {
         return Ok(());
@@ -58,6 +59,13 @@ pub(crate) fn check_bounds(
                 }
             }
         }
+        // A player may already be inside the box. Allow moving it clear.
+        for location in motion.occupants {
+            ensure!(
+                clears_point(&bounds[i], positions[i], location),
+                "network.shared_object_bounds[{i}] blocks a live player position"
+            );
+        }
     } else {
         for (i, &position) in positions.iter().enumerate() {
             for j in 0..i {
@@ -71,19 +79,20 @@ pub(crate) fn check_bounds(
         let location = point.location();
         let packed = quantize_spawn_vector(location)?.decode();
         for (i, (shape, center)) in bounds.iter().zip(positions).enumerate() {
-            let clear = |at: [f32; 3]| {
-                (0..3).any(|axis| {
-                    (f64::from(at[axis]) - f64::from(center.0[axis])).abs()
-                        > f64::from(shape.half_extents_cm[axis])
-                })
-            };
             ensure!(
-                clear(location) && clear(packed),
+                clears_point(shape, *center, location.map(f64::from))
+                    && clears_point(shape, *center, packed.map(f64::from)),
                 "network.shared_object_bounds[{i}] blocks network.spawn.points[{j}]"
             );
         }
     }
     Ok(())
+}
+
+fn clears_point(shape: &SharedObjectBounds, center: Position, point: [f64; 3]) -> bool {
+    (0..3).any(|axis| {
+        (point[axis] - f64::from(center.0[axis])).abs() > f64::from(shape.half_extents_cm[axis])
+    })
 }
 
 fn check_pair(
@@ -158,6 +167,7 @@ mod tests {
                     id: DomainId(2),
                     start: Position([-5., 0., 0.]),
                     player_cm: [x, 0., 0.],
+                    occupants: &mut std::iter::empty(),
                 }),
             )
             .is_ok()
@@ -183,6 +193,7 @@ mod tests {
                     id: DomainId(2),
                     start: Position(a),
                     player_cm: a.map(f64::from),
+                    occupants: &mut std::iter::empty(),
                 }),
             )
             .is_ok()
