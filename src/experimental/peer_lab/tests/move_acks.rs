@@ -1096,6 +1096,7 @@ fn a_pending_relocation_answers_with_corrections_and_suspends_acknowledgements()
     };
     use super::super::located::Relocation;
     let mut lab = moving_lab(true);
+    lab.enable_authoritative_movement().unwrap();
     let (socket, address, mut client) = moving_peer(&mut lab);
     let start = Instant::now();
     let at = |ms: u64| start + Duration::from_millis(ms);
@@ -1108,6 +1109,15 @@ fn a_pending_relocation_answers_with_corrections_and_suspends_acknowledgements()
         at(0),
     );
     assert_eq!(acked, [1.0]);
+    // Spend the full margin before the correction.
+    move_at(
+        &mut lab,
+        &socket,
+        &mut client,
+        Some(authored_move(1.01, [500.0, 0.0, 100.0], Some(1))),
+        at(0),
+    );
+    assert_eq!(lab.peers[&address].pawn_moves.remaining_slack_cm, Some(0.0));
     lab.checkpoint_location_correction = true;
     let target = [90_000.0, 0.0, 150.0];
     lab.peers.get_mut(&address).unwrap().pawn_moves.relocation =
@@ -1175,12 +1185,11 @@ fn a_pending_relocation_answers_with_corrections_and_suspends_acknowledgements()
     }
     assert_eq!(
         lab.peers[&address].pawn_moves.location.map(|(at, _)| at),
-        Some([0.0, 0.0, 100.0])
+        Some([500.0, 0.0, 100.0])
     );
     assert_eq!(lab.stats.pawn_move_positions_rejected, 0);
     assert_eq!(lab.stats.checkpoint_relocation.moves_held, 3);
-    // The client reports the target, 900 m from the stored location 0.45 s
-    // ago: applied, stored and acknowledged, never refused.
+    // The client reports the target. The jump is stored and acknowledged.
     let applied = responses(
         &mut lab,
         &mut client,
@@ -1195,6 +1204,18 @@ fn a_pending_relocation_answers_with_corrections_and_suspends_acknowledgements()
     );
     assert_eq!(lab.stats.pawn_move_positions_rejected, 0);
     assert_eq!(lab.stats.checkpoint_relocation.applied, 1);
+    // The applied relocation starts a new allowance at the same instant.
+    let step = [90_500.0, 0.0, 120.0];
+    responses(
+        &mut lab,
+        &mut client,
+        Some(authored_move(1.76, step, Some(1))),
+        at(750),
+    );
+    assert_eq!(
+        lab.peers[&address].pawn_moves.location,
+        Some((step.map(f64::from), at(750)))
+    );
     // Bounds resume from there: a jump back is refused as before.
     let refused = responses(
         &mut lab,
