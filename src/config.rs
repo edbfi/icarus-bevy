@@ -53,6 +53,21 @@ pub const MAX_BEGIN_TIMEOUT_SECONDS: u64 = 3_600;
 /// Largest accepted `network.server_frozen_movement_release_delay_ms` (10 minutes).
 pub const MAX_FROZEN_MOVEMENT_RELEASE_DELAY_MS: u64 = 600_000;
 
+/// One independently authored foundation object in a checkpoint world.
+/// Only its domain ID and position persist. The player context pins the
+/// declaration, including permission to move it through a server action.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SharedObjectConfig {
+    pub id: u64,
+    pub position_cm: [i32; 3],
+    pub archetype: String,
+    pub package: String,
+    pub checksum: u32,
+    #[serde(default)]
+    pub movable: bool,
+}
+
 /// EXPERIMENTAL opt-in UDP session layer (`[network]`), built from the
 /// loopback peer lab. It demonstrates no ICARUS compatibility and runs no
 /// gameplay; disabled by default.
@@ -63,6 +78,9 @@ pub struct NetworkConfig {
     /// unqualified with stock clients; absence retains the ordinary path.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub player_persistence: Option<PlayerPersistenceConfig>,
+    /// Experimental foundation objects ordered by increasing domain ID.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub shared_objects: Vec<SharedObjectConfig>,
     /// Independently authored schema-15 recipe; fresh stores only.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub player_inventory: Option<PathBuf>,
@@ -275,6 +293,7 @@ impl Default for NetworkConfig {
     fn default() -> Self {
         Self {
             player_persistence: None,
+            shared_objects: Vec::new(),
             player_inventory: None,
             player_inventory_transfers: false,
             player_inventory_projection: None,
@@ -359,6 +378,7 @@ pub const LEVEL_VISIBILITY_ACTORS_GATED: &str = "network.level_visibility_actors
 
 impl NetworkConfig {
     pub fn validate(&self) -> Result<()> {
+        crate::network::shared_objects::validate(self)?;
         ensure!(
             !self.installed_row_catalog || self.data_pak.is_none(),
             "network.installed_row_catalog conflicts with network.data_pak"

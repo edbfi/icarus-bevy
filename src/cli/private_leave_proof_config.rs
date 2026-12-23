@@ -14,6 +14,10 @@ pub(super) fn validate_config(config: &ServerConfig) -> Result<()> {
         config.network.player_inventory.is_none() && !config.network.player_inventory_transfers,
         "private leave proof requires schema 14"
     );
+    ensure!(
+        config.network.shared_objects.is_empty(),
+        "private leave proof refuses shared objects"
+    );
     // Its first-pawn receipt binds an open composed from the bound
     // reservation; the early pawn opens before any reservation exists.
     ensure!(
