@@ -3289,7 +3289,7 @@ fn validate_static_installation(bound: &mut BoundNetwork, network: &NetworkConfi
     ensure!(
         bound.shared_objects == network.shared_objects
             && bound.shared_object_bounds == network.shared_object_bounds,
-        "shared object declaration changed"
+        "shared objects or bounds changed after preparation"
     );
     if !bound.shared_objects.is_empty() {
         return shared_objects::validate_session(bound, network);

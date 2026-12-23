@@ -696,7 +696,7 @@ pub(crate) fn check_shared_declaration(
         network.shared_objects == mode.map_or(&[][..], |m| m.shared_objects.as_ref())
             && network.shared_object_bounds
                 == mode.map_or(&[][..], |m| m.shared_object_bounds.as_ref()),
-        "shared objects differ from capture configuration"
+        "shared objects or bounds differ from capture configuration"
     );
     Ok(())
 }
