@@ -801,7 +801,9 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   the named startup input. If `network.player_persistence` differs,
   check the inventory switches, consumption and depletion damage as well
   as that table. With survival rules enabled, also check `tick_hz`
-  (F-1608, N-128).
+  (F-1608, N-128, F-1610, N-131). If the starting totals differ at a
+  recorder, check whether you prepared the baselines for a fresh schema
+  17 store with `network.player_inventory_assignments` enabled.
   Keep the data directory in place. A missing
   growth row or one beyond index 255 stops staging before the recipe
   comparison (F-1595, N-119). Once rows resolve,
