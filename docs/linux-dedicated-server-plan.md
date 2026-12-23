@@ -136,6 +136,13 @@ In priority order.
    the pickup. The server refused a placement behind the bench, then
    both peers saw a permitted move and the new position persisted
    (F-1602, N-124).
+   Offline startup rejected a box covering a configured spawn point,
+   including a point that rounded onto a cart face in the opening packet.
+   The server refused to move the cart onto the point and kept the
+   previous snapshot. Capture and restart also rejected an obstructed
+   point (F-1604, N-125). With bounds enabled, session preparation
+   now rejects a replacement lab with different spawn points
+   (F-1605, N-126). Pawn and terrain clearance remain open.
    The server still needs to accept the interaction from stock clients
    and let both players resume play in a shared region (CP-037).
    For the 3.1.0 offline entry case, the native publisher rebuilt the row catalog

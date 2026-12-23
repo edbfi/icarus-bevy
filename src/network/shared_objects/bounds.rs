@@ -2,6 +2,7 @@
 //! The caller supplies validated whole-centimetre centres in declaration order.
 
 use super::{DomainId, MOVE_WORLD_BOUND_CM, Position, SharedObjectBounds};
+use crate::{experimental::session_open::quantize_spawn_vector, spawn_placement::SpawnPoint};
 use anyhow::{Result, ensure};
 
 pub(crate) struct ObjectMotion {
@@ -13,6 +14,7 @@ pub(crate) struct ObjectMotion {
 pub(crate) fn check_bounds(
     bounds: &[SharedObjectBounds],
     positions: &[Position],
+    spawn_points: &[SpawnPoint],
     motion: Option<ObjectMotion>,
 ) -> Result<()> {
     if bounds.is_empty() {
@@ -61,6 +63,24 @@ pub(crate) fn check_bounds(
             for j in 0..i {
                 check_pair(bounds, positions, i, j, position)?;
             }
+        }
+    }
+    // Keep every configured opening available, including the point the
+    // opening packet encodes. Only the final layout persists between joins.
+    for (j, point) in spawn_points.iter().enumerate() {
+        let location = point.location();
+        let packed = quantize_spawn_vector(location)?.decode();
+        for (i, (shape, center)) in bounds.iter().zip(positions).enumerate() {
+            let clear = |at: [f32; 3]| {
+                (0..3).any(|axis| {
+                    (f64::from(at[axis]) - f64::from(center.0[axis])).abs()
+                        > f64::from(shape.half_extents_cm[axis])
+                })
+            };
+            ensure!(
+                clear(location) && clear(packed),
+                "network.shared_object_bounds[{i}] blocks network.spawn.points[{j}]"
+            );
         }
     }
     Ok(())
@@ -133,6 +153,7 @@ mod tests {
             check_bounds(
                 &bounds,
                 &[Position([0.; 3]), Position([-4., 0., 0.])],
+                &[],
                 Some(ObjectMotion {
                     id: DomainId(2),
                     start: Position([-5., 0., 0.]),
@@ -157,6 +178,7 @@ mod tests {
             check_bounds(
                 &bounds,
                 &[Position([0.; 3]), Position(b)],
+                &[],
                 Some(ObjectMotion {
                     id: DomainId(2),
                     start: Position(a),

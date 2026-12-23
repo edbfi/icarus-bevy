@@ -170,6 +170,23 @@ edge or corner counts as a collision. Startup and capture check all
 pairs. A server move checks the full straight path from the current
 position to the destination. A blocked move leaves the object in place
 (F-1596).
+Keep each configured `network.spawn.points` location outside every box.
+Both the resolved location and the coordinates encoded in the opening
+packet must clear the box. A point on a face counts as blocked. Startup,
+capture and restart check the layout. A move checks its destination
+against these points and may pass through a point on the way. This check
+excludes saved player locations and the default opening (F-1604, N-125).
+
+Before upgrading a store that uses bounds, back it up and test startup
+on a copy. If a saved object blocks a spawn point, keep the original
+store and configuration intact. Changing the points or bounds breaks
+the store binding. If only a saved position blocks the point, use the
+previous build on a copy to move the object clear and save, then retry
+startup. You can also test a copy of an earlier backup whose saved
+objects leave all spawn points clear. Use the same configuration.
+If the initial declaration itself blocks the point, keep using the
+previous build. This build has no migration for that configuration.
+
 These boxes apply only to declared shared objects. They do not model
 pawns, terrain or client meshes. If a Rust host marks a separate object
 as movable, the host checks its clearance (F-1597, N-120).
@@ -190,7 +207,10 @@ Native catalog replication and preserved
 prospects remain incompatible with player stores.
 
 Rust hosts must use the same objects and bounds for preparation, app
-creation and installation (F-1585, N-111, F-1600, N-122). Use
+creation and installation (F-1585, N-111, F-1600, N-122). With bounds
+enabled, set the spawn points before preparing the session. Preparation
+pins the list, even when empty. Installation checks that the live lab
+still uses those points (F-1605, N-126). Use
 `network::fresh_configured_snapshot` for fresh state. On load, call
 `open_player_snapshot` before building the app. The stored digest alone
 cannot tell the app which objects to check. Install the player registry and call

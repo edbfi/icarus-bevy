@@ -195,6 +195,10 @@ impl PlayerContext {
         self.inputs.authored_world
     }
 
+    pub(crate) fn spawn_digest(&self) -> [u8; 32] {
+        self.inputs.spawn
+    }
+
     pub(crate) fn declaration_digest(&self) -> [u8; 32] {
         self.inputs.declaration
     }
