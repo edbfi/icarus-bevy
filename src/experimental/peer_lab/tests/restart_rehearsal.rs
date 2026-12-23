@@ -3512,8 +3512,8 @@ fn current_release_restores_a_shared_object_after_reverse_rejoin() {
     let bench_position = Position([x, y + 60., z]);
     let places = [
         Position([x + 60., y, z]),
-        Position([x + 180., y, z]),
-        Position([x, y + WALK_STEP_CM + 200., z]),
+        Position([x, y + 150., z]),
+        Position([x + 200., y + 40., z]),
     ];
     config.network.shared_objects = vec![SharedObjectConfig {
         id: object.0,
@@ -3567,12 +3567,12 @@ fn current_release_restores_a_shared_object_after_reverse_rejoin() {
                 .unwrap()
         });
         let mut walk = SPAWN;
-        walk[actor] += WALK_STEP_CM;
-        // All three reports arrive together. Turning back 225 cm leaves
-        // at most 275 cm of slack. The last 400 cm must not change reach
-        // or the location saved at shutdown, even though its ACK is due.
+        walk[actor] += [WALK_STEP_CM, 40.][actor];
+        // All three reports arrive together. Turning back leaves at most
+        // 275 or 300 cm of slack. The last 400 cm must not change reach
+        // or the saved location, even though its ACK is due.
         let mut turn = walk;
-        turn[actor] += 225.;
+        turn[actor] += [225., 200.][actor];
         let mut beyond = walk;
         beyond[actor] += 400.;
         let timestamp = 10.0;
@@ -3605,9 +3605,9 @@ fn current_release_restores_a_shared_object_after_reverse_rejoin() {
             assert!(!moves.saves_location);
         }
         let epoch = epochs[actor];
-        let counts = &server.lab().peers[&players[actor].address]
-            .pawn_moves
-            .counts;
+        let moves = &server.lab().peers[&players[actor].address].pawn_moves;
+        assert_eq!(moves.location.unwrap().0, walk.map(f64::from));
+        let counts = &moves.counts;
         assert_eq!(
             (counts.positions_accepted, counts.positions_rejected),
             (2, 1)
@@ -3624,7 +3624,7 @@ fn current_release_restores_a_shared_object_after_reverse_rejoin() {
         // Both destinations are within reach. The second clears the bench
         // at both ends but passes through its centre from this generation's
         // cart position. Neither move may change the next capture.
-        let across = Position([x - 60., y + [120., 80.][actor], z]);
+        let across = [Position([x - 60., y + 120., z]), Position([x, y - 20., z])][actor];
         for destination in [bench_position, across] {
             let blocked = SharedObjectMove {
                 destination,
@@ -3666,7 +3666,12 @@ fn current_release_restores_a_shared_object_after_reverse_rejoin() {
             destination: Position(SPAWN),
             ..wrong_player
         };
-        assert!(move_shared_object(world, keys[other], epochs[other], &unlocated).is_err());
+        assert_eq!(
+            move_shared_object(world, keys[other], epochs[other], &unlocated)
+                .unwrap_err()
+                .to_string(),
+            "shared object move requires a live player location"
+        );
         assert_eq!(capture(world).unwrap(), before);
         if !server.reopened {
             let far = Position([x + 500., y, z]);
@@ -3705,14 +3710,58 @@ fn current_release_restores_a_shared_object_after_reverse_rejoin() {
             assert_eq!(capture(world).unwrap(), complete);
             world.despawn(incomplete);
             assert_eq!(capture(world).unwrap(), before);
+        } else {
+            let blocked_reach = |world: &mut bevy::prelude::World, destination| {
+                let before = capture(world).unwrap();
+                let blocked = SharedObjectMove {
+                    destination,
+                    ..request
+                };
+                let error = move_shared_object(world, key, epoch, &blocked).unwrap_err();
+                assert_eq!(
+                    error.to_string(),
+                    "network.shared_object_bounds[1] blocks shared object reach"
+                );
+                assert_eq!(capture(world).unwrap(), before);
+            };
+            // The cart's path is clear and the destination is exactly 200 cm
+            // away, but the bench lies between the player and the saved cart.
+            blocked_reach(world, destination);
+
+            walk[0] += WALK_STEP_CM;
+            let sidestep = authored_move(11., walk, Some(MOVEMENT_MODE_WALKING));
+            let player = &mut players[actor];
+            player.exchange(&mut server, &[sidestep]);
+            player.until(
+                &mut server,
+                Duration::from_secs(10),
+                "the sidestep ACK",
+                |seen, _| seen.acks().last() == Some(&11.),
+            );
+            let moves = &server.lab().peers[&player.address].pawn_moves;
+            assert_eq!(moves.location.unwrap().0, walk.map(f64::from));
+            let counts = &moves.counts;
+            assert_eq!(
+                (counts.positions_accepted, counts.positions_rejected),
+                (3, 1)
+            );
+            // The sidestep clears the pickup. Only the player's reach to
+            // this alternate destination passes through the bench.
+            blocked_reach(server.app.world_mut(), Position([x - 70., y + 88., z]));
         }
+        let world = server.app.world_mut();
         move_shared_object(world, key, epoch, &request).unwrap();
         let moved = capture(world).unwrap();
         let stale = SharedObjectMove {
             destination: Position(SPAWN),
             ..request
         };
-        assert!(move_shared_object(world, key, epoch, &stale).is_err());
+        assert_eq!(
+            move_shared_object(world, key, epoch, &stale)
+                .unwrap_err()
+                .to_string(),
+            "shared object position changed"
+        );
         assert_eq!(capture(world).unwrap(), moved);
 
         // Distinguish the owners' bags in the same generation as the cart.
