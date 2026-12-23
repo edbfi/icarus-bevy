@@ -154,7 +154,10 @@ It does not wait for a level visibility report.
 
 `run` seeds the objects when it creates a store. The player context binds
 the list, including the initial positions and permissions, under
-`network.authored_world`. Keep it unchanged across restarts. A missing
+`network.authored_world`. Keep it unchanged across restarts. If the
+world input differs, check both `network.authored_world` and
+`network.shared_objects`, including each object's movement permission
+(F-1587, N-113). A missing
 object or a changed position on a fixed object stops startup. A movable
 object reopens at its saved position. Without the list, the existing
 world digest stays unchanged. Rust hosts that use no shared objects
