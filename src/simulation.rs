@@ -681,6 +681,7 @@ pub struct SnapshotMode {
     native: bool,
     shared_objects: Arc<[crate::config::SharedObjectConfig]>,
     shared_object_bounds: Arc<[crate::config::SharedObjectBounds]>,
+    spawn_points: Arc<[crate::spawn_placement::SpawnPoint]>,
     players: Option<crate::native_players::PlayerContext>,
     player_inventory: Option<PlayerInventoryBinding>,
     player_inventory_activation: Option<Arc<()>>,
@@ -696,6 +697,12 @@ pub(crate) fn check_shared_declaration(
     network: &crate::config::NetworkConfig,
 ) -> Result<()> {
     let mode = world.get_resource::<SnapshotMode>();
+    if !network.shared_object_bounds.is_empty() {
+        ensure!(
+            network.spawn.points == mode.map_or(&[][..], |m| m.spawn_points.as_ref()),
+            "network.spawn differs from capture configuration"
+        );
+    }
     ensure!(
         network.shared_objects == mode.map_or(&[][..], |m| m.shared_objects.as_ref())
             && network.shared_object_bounds
@@ -969,6 +976,7 @@ pub fn build_app(config: &ServerConfig, snapshot: &WorldSnapshot) -> Result<App>
             native: snapshot.native_world.is_some(),
             shared_objects: config.network.shared_objects.clone().into(),
             shared_object_bounds: config.network.shared_object_bounds.clone().into(),
+            spawn_points: config.network.spawn.points.as_slice().into(),
             players: snapshot
                 .native_players
                 .as_ref()
@@ -1075,11 +1083,7 @@ pub fn build_app(config: &ServerConfig, snapshot: &WorldSnapshot) -> Result<App>
         app.world_mut().spawn((entity.id, entity.position));
     }
     if !config.network.shared_objects.is_empty() {
-        crate::network::shared_objects::resolve(
-            app.world_mut(),
-            &config.network.shared_objects,
-            &config.network.shared_object_bounds,
-        )?;
+        crate::network::shared_objects::resolve(app.world_mut(), &config.network)?;
     }
     if matches!(
         snapshot.schema_version,
@@ -1465,5 +1469,10 @@ pub(crate) fn validate_shared_positions(
             positions.push(snapshot.entities[at].position);
         }
     }
-    crate::network::shared_objects::check_bounds(&mode.shared_object_bounds, &positions, motion)
+    crate::network::shared_objects::check_bounds(
+        &mode.shared_object_bounds,
+        &positions,
+        &mode.spawn_points,
+        motion,
+    )
 }

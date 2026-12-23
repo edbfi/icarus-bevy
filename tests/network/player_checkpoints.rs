@@ -987,6 +987,7 @@ fn offline_shared_object_bounds_are_pinned_and_checked_at_capture_and_restart() 
     use icarus_bevy::{
         config::{SharedObjectBounds, SharedObjectConfig},
         simulation::{DomainId, Position},
+        spawn_placement::SpawnPoint,
     };
 
     let (directory, mut config) = shared_object_inputs();
@@ -1004,7 +1005,30 @@ fn offline_shared_object_bounds_are_pinned_and_checked_at_capture_and_restart() 
             half_extents_cm: [10; 3],
         })
         .into();
+    let spawn = |x| SpawnPoint {
+        x,
+        y: 50.,
+        z: 80.,
+        yaw: None,
+    };
+    // The bench ends at 51 cm. The first spawn rounds clear of it at 51.1 cm.
+    config.network.spawn.points = vec![spawn(51.06), spawn(0.)];
     let path = directory.path().join("server.toml");
+    for (point, x, object) in [
+        (0, 41., 1),   // Inside the fixed bench.
+        (1, 10., 0),   // On the cart's lower face.
+        (1, 30.04, 0), // Rounds onto the cart's upper face on the wire.
+    ] {
+        let mut blocked = config.clone();
+        blocked.network.spawn.points[point] = spawn(x);
+        fs::write(&path, toml::to_string(&blocked).unwrap()).unwrap();
+        let (status, logs) = run_checkpoint_cli(&path);
+        let reason =
+            format!("network.shared_object_bounds[{object}] blocks network.spawn.points[{point}]");
+        assert!(!status.success(), "{logs:?}");
+        assert!(logs.iter().any(|line| line.contains(&reason)), "{logs:?}");
+        assert!(!config.data_dir.exists());
+    }
     fs::write(&path, toml::to_string(&config).unwrap()).unwrap();
     let (status, logs) = run_checkpoint_cli(&path);
     assert!(status.success(), "{logs:?}");
@@ -1030,34 +1054,45 @@ fn offline_shared_object_bounds_are_pinned_and_checked_at_capture_and_restart() 
         "check network.shared_objects and network.shared_object_bounds",
     );
 
-    // Close the one-centimetre gap between the cart and the fixed bench.
-    let touching = Position([21., 50., 80.]);
-    {
-        let mut store = SnapshotStore::open_existing(&config.data_dir).unwrap();
-        let mut saved = store.load_current().unwrap().snapshot;
-        let network = &config.network;
-        let (_, prepared) =
-            network::prepare_run(network, network::peer_lab_config(network)).unwrap();
-        network::open_player_snapshot(&mut saved, prepared.as_ref()).unwrap();
-        let mut app = build_app(&config, &saved).unwrap();
-        let world = app.world_mut();
-        assert_eq!(capture(world).unwrap(), saved);
+    let mut saved = SnapshotStore::open_existing(&config.data_dir)
+        .unwrap()
+        .load_current()
+        .unwrap()
+        .snapshot;
+    let network = &config.network;
+    let (_, prepared) = network::prepare_run(network, network::peer_lab_config(network)).unwrap();
+    network::open_player_snapshot(&mut saved, prepared.as_ref()).unwrap();
+    let mut app = build_app(&config, &saved).unwrap();
+    let world = app.world_mut();
+    assert_eq!(capture(world).unwrap(), saved);
+    for (cart, reason) in [
+        (
+            Position([21., 50., 80.]),
+            "contacts network.shared_object_bounds",
+        ),
+        (
+            Position([0., 50., 80.]),
+            "network.shared_object_bounds[0] blocks network.spawn.points[1]",
+        ),
+    ] {
         for (id, mut position) in world.query::<(&DomainId, &mut Position)>().iter_mut(world) {
             if *id == DomainId(11) {
-                *position = touching;
+                *position = cart;
             }
         }
         let error = capture(world).unwrap_err();
-        assert!(
-            format!("{error:#}").contains("network.shared_object_bounds"),
-            "{error:#}"
-        );
+        assert!(format!("{error:#}").contains(reason), "{error:#}");
 
-        // The raw store can publish a structurally valid but colliding generation.
-        saved.entities[0].position = touching;
-        store.save(&saved).unwrap();
+        // Keep a valid previous generation for each structurally valid collision.
+        {
+            let mut store = SnapshotStore::open_existing(&config.data_dir).unwrap();
+            store.save(&saved).unwrap();
+            let mut blocked = saved.clone();
+            blocked.entities[0].position = cart;
+            store.save(&blocked).unwrap();
+        }
+        refused(&config, reason);
     }
-    refused(&config, "contacts network.shared_object_bounds");
 }
 
 #[test]

@@ -89,7 +89,7 @@ impl SpawnPoint {
 
     /// The wire location; exact for a validated point up to `f32` rounding,
     /// which keeps it within the bound (the bound is an `f32` value).
-    fn location(&self) -> [f32; 3] {
+    pub(crate) fn location(&self) -> [f32; 3] {
         [self.x, self.y, self.z].map(|value| value as f32)
     }
 }
@@ -175,6 +175,10 @@ impl SpawnResolver {
 
     pub fn point_count(&self) -> usize {
         self.points.len()
+    }
+
+    pub(crate) fn matches_config(&self, config: &SpawnConfig) -> bool {
+        self.points == config.points
     }
 
     /// The resolution the next joining connection would get, without

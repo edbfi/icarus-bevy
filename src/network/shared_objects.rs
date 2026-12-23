@@ -76,11 +76,12 @@ pub(crate) fn validate(network: &NetworkConfig) -> Result<()> {
         );
     }
     if !bounds.is_empty() {
+        network.spawn.validate()?;
         let positions: Vec<_> = objects
             .iter()
             .map(|object| record(object).position)
             .collect();
-        check_bounds(bounds, &positions, None)?;
+        check_bounds(bounds, &positions, &network.spawn.points, None)?;
     }
     Ok(())
 }
@@ -117,6 +118,11 @@ pub(crate) fn validate_context(
     ensure!(
         players.authored_world_digest() == world_digest(network)?,
         "shared object declaration differs from the player store"
+    );
+    ensure!(
+        network.shared_object_bounds.is_empty()
+            || players.spawn_digest() == super::spawn_digest(network)?,
+        "network.spawn differs from the player store"
     );
     Ok(())
 }
@@ -211,6 +217,9 @@ pub(super) fn validate_session(bound: &mut BoundNetwork, network: &NetworkConfig
         paths.iter().map(|path| path.archetype.as_slice()),
         bound.saved_managers.iter().map(|(_, plan)| plan),
     )?;
+    if !bound.shared_object_bounds.is_empty() {
+        bound.lab.pin_spawn_points(&network.spawn)?;
+    }
     Ok(())
 }
 
@@ -234,9 +243,10 @@ pub(crate) fn validate_position(
 /// Other foundation records remain private.
 pub(crate) fn resolve(
     world: &mut World,
-    objects: &[SharedObjectConfig],
-    bounds: &[SharedObjectBounds],
+    network: &NetworkConfig,
 ) -> Result<Vec<(Entity, Position)>> {
+    let objects = &network.shared_objects;
+    let bounds = &network.shared_object_bounds;
     let mut matches = vec![None; objects.len()];
     for entity in world.iter_entities() {
         let Some(id) = entity.get::<DomainId>() else {
@@ -267,7 +277,7 @@ pub(crate) fn resolve(
         .collect::<Result<Vec<_>>>()?;
     if !bounds.is_empty() {
         let positions: Vec<_> = resolved.iter().map(|&(_, position)| position).collect();
-        check_bounds(bounds, &positions, None)?;
+        check_bounds(bounds, &positions, &network.spawn.points, None)?;
     }
     Ok(resolved)
 }
@@ -303,7 +313,7 @@ pub(super) fn prepare(
         .authored_session
         .as_ref()
         .context("missing shared object session")?;
-    let resolved = resolve(world, &bound.shared_objects, &bound.shared_object_bounds)?;
+    let resolved = resolve(world, network)?;
     let mut objects = Vec::new();
     for (config, (entity, position)) in bound.shared_objects.iter().zip(resolved) {
         let id = DomainId(config.id);
@@ -495,36 +505,33 @@ mod tests {
 
     #[test]
     fn shared_positions_must_be_unique_live_foundation_records() {
-        let mut objects = network().shared_objects;
+        let mut network = network();
         let mut world = World::new();
-        let seed = record(&objects[0]);
+        let seed = record(&network.shared_objects[0]);
         let entity = world.spawn((seed.id, seed.position)).id();
         assert_eq!(
-            resolve(&mut world, &objects, &[]).unwrap(),
+            resolve(&mut world, &network).unwrap(),
             [(entity, seed.position)]
         );
         world.entity_mut(entity).insert(Disabled);
-        assert!(resolve(&mut world, &objects, &[]).is_err());
+        assert!(resolve(&mut world, &network).is_err());
         world
             .entity_mut(entity)
             .remove::<Disabled>()
             .insert(PlayerEpoch(1));
-        assert!(resolve(&mut world, &objects, &[]).is_err());
+        assert!(resolve(&mut world, &network).is_err());
         world.entity_mut(entity).remove::<PlayerEpoch>();
         let duplicate = world.spawn((seed.id, seed.position, Disabled)).id();
-        assert!(resolve(&mut world, &objects, &[]).is_err());
+        assert!(resolve(&mut world, &network).is_err());
         world.despawn(duplicate);
         let moved = Position([0., 44., 100.]);
         world.entity_mut(entity).insert(moved);
-        assert!(resolve(&mut world, &objects, &[]).is_err());
-        objects[0].movable = true;
-        assert_eq!(
-            resolve(&mut world, &objects, &[]).unwrap(),
-            [(entity, moved)]
-        );
+        assert!(resolve(&mut world, &network).is_err());
+        network.shared_objects[0].movable = true;
+        assert_eq!(resolve(&mut world, &network).unwrap(), [(entity, moved)]);
         for x in [0.25, f32::NAN, MOVE_WORLD_BOUND_CM as f32 + 1.] {
             world.entity_mut(entity).insert(Position([x, 44., 100.]));
-            assert!(resolve(&mut world, &objects, &[]).is_err());
+            assert!(resolve(&mut world, &network).is_err());
         }
     }
 }

@@ -2369,11 +2369,7 @@ pub fn install_player_registry(
     crate::simulation::check_shared_declaration(world, network)?;
     shared_objects::validate_context(players.map(|p| &p.context), network)?;
     if !network.shared_objects.is_empty() {
-        shared_objects::resolve(
-            world,
-            &network.shared_objects,
-            &network.shared_object_bounds,
-        )?;
+        shared_objects::resolve(world, network)?;
     }
     if let Some(players) = players {
         let registry = world
@@ -2928,7 +2924,7 @@ fn player_inputs(
     let digest = |part: &[u8]| -> [u8; 32] { Sha256::digest(part).into() };
     Ok(crate::native_players::PlayerInputs {
         authored_gameplay: digest(gameplay),
-        spawn: digest(&serde_json::to_vec(&network.spawn)?),
+        spawn: spawn_digest(network)?,
         authored_world: shared_objects::world_digest(network)?,
         declaration: crate::native_player_runtime::player_inventory_declaration_digest(
             declaration,
@@ -2950,6 +2946,10 @@ fn inventory_mode(network: &NetworkConfig) -> crate::native_player_inventory::Pl
     } else {
         PlayerInventoryMode::LocalV1
     }
+}
+
+fn spawn_digest(network: &NetworkConfig) -> Result<[u8; 32]> {
+    Ok(Sha256::digest(serde_json::to_vec(&network.spawn)?).into())
 }
 
 fn read_gameplay_bytes(path: &std::path::Path) -> Result<Vec<u8>> {
