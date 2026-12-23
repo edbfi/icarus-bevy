@@ -146,7 +146,7 @@ pub struct PlayerInputs {
     /// `network.authored_world`, `network.shared_objects` and optional
     /// `network.shared_object_bounds`.
     pub authored_world: [u8; 32],
-    /// `network.player_persistence`.
+    /// Player persistence declaration, survival rules and inventory policy.
     pub declaration: [u8; 32],
     /// The resolved fresh-player values: starting maxima and the growth row by name.
     pub initial_values: [u8; 32],

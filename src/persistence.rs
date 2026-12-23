@@ -865,7 +865,8 @@ fn prepare_generation<O: GenerationOutput>(
     // Dispatch by schema before considering an optional source sidecar.
     let output = match snapshot.schema_version {
         crate::simulation::SNAPSHOT_SCHEMA_PLAYER_INVENTORY
-        | crate::simulation::SNAPSHOT_SCHEMA_PLAYER_TRANSFERS => O::serialize_bounded_generation(
+        | crate::simulation::SNAPSHOT_SCHEMA_PLAYER_TRANSFERS
+        | crate::simulation::SNAPSHOT_SCHEMA_PLAYER_ASSIGNMENTS => O::serialize_bounded_generation(
             &PlayerInventoryOut {
                 schema_version: snapshot.schema_version,
                 tick: snapshot.tick,
@@ -1435,7 +1436,6 @@ impl SnapshotStore {
     /// sidecar, which is verified by size and digest before it is decoded.
     fn decode_generation(&self, bytes: &[u8]) -> Result<(WorldSnapshot, Option<SectionReference>)> {
         let authored_owners = discriminators::header(bytes)?;
-        discriminators::player_inventory(bytes)?;
         if authored_owners {
             ensure!(
                 bytes.len() as u64 <= MAX_REFERENCED_SNAPSHOT_BYTES,
@@ -1449,7 +1449,9 @@ impl SnapshotStore {
         match header.schema_version.as_u64() {
             Some(schema)
                 if schema == u64::from(crate::simulation::SNAPSHOT_SCHEMA_PLAYER_INVENTORY)
-                    || schema == u64::from(crate::simulation::SNAPSHOT_SCHEMA_PLAYER_TRANSFERS) =>
+                    || schema == u64::from(crate::simulation::SNAPSHOT_SCHEMA_PLAYER_TRANSFERS)
+                    || schema
+                        == u64::from(crate::simulation::SNAPSHOT_SCHEMA_PLAYER_ASSIGNMENTS) =>
             {
                 ensure!(
                     bytes.len() as u64 <= MAX_DOMAIN_SNAPSHOT_BYTES,
@@ -4558,7 +4560,7 @@ mod crash_consistency_tests {
         state.entities.push(state.entities[0].clone());
         invalid.push(state);
         let mut state = snapshot(10);
-        state.schema_version = crate::simulation::SNAPSHOT_SCHEMA_PLAYER_TRANSFERS + 1;
+        state.schema_version = crate::simulation::SNAPSHOT_SCHEMA_PLAYER_ASSIGNMENTS + 1;
         invalid.push(state);
         for mut state in [inert(10, 1), owners(10, 1, 2), scalar_owners(10, 1, 8)] {
             state.preserved_prospect = inert(10, 2).preserved_prospect;

@@ -1,6 +1,6 @@
 # Authored survival
 
-Authored [players](../architecture.md#persistence), schemas 14–16.
+Authored [players](../architecture.md#persistence), schemas 14–17.
 Rules default absent; F-1183/F-1200 cover 14/15.
 
 ## Configuration and reopening
@@ -36,7 +36,7 @@ epochs; later events wait for next cut.
 
 Tick `t`: `floor((t+1)*r/hz) - floor(t*r/hz)` debit/damage. One atomic batch/revision
 follows Gameplay, before Finish; unchanged currents use none.
-Schemas 15/16 preflight the full generation at `t+1`; direct APIs retain current
+Schemas 15–17 preflight the full generation at `t+1`. Direct APIs retain current
 tick. Overflow/failure refuses mutation. Projections follow Finish;
 polling/pressure/NAKs never replay effects. Saved tick owns day/fractional phase;
 no wall-time catch-up/extra accumulator. Offline ticks advance day, charging no
@@ -261,26 +261,42 @@ for this operation.
 
 ## Player inventory
 
-`network.player_inventory` selects fresh schema 15/section 1; omission: schema 14.
-True `network.player_inventory_transfers` requires recipe/checkpoints and fresh
-schema 16/section 2. False/default keeps legacy bytes/digests. No upgrade,
-downgrade, reset or migration; policy/recipe/context changes refuse reopen.
+With player persistence enabled, omitting `network.player_inventory` keeps
+schema 14. For a fresh store with an inventory recipe, select the policy
+before preparing players. Both switches default to false.
+
+| Schema | Inventory section | `network.player_inventory_transfers` | `network.player_inventory_assignments` |
+| --- | --- | --- | --- |
+| 15 | 1, local actions | false | false |
+| 16 | 2, shared starting totals | true | false |
+| 17 | 3, individual starting totals | true | true |
+
+Schema 17 keeps a row for each bag owner with that player's positive
+starting counts. Missing items started at zero. Only new players receive
+the starter items. A returning player can have an empty bag even if the
+recipe grants items (F-1606). See the [offline staging procedure](native-server.md#supplied-saves).
+Use the same policy, recipe and context on restart. A mismatch stops
+startup. The server cannot migrate, downgrade or reset the store.
+
 `check-config` checks shape; `run` prepares recipes before state. Recipe 1:
 format/items/inventories/owner-free starter. Recipe 2 adds nonempty consumables
 (item/oxygen/water/food); gains are integers 0..=10000000, ≥1 positive/item.
 Unknown/duplicate items refuse. Example: `config/player-inventory-consumables.example.json`.
 Canonical item/inventory/eligibility/effect order binds identity; starter order
-binds routing. Recipe 2 Use and section 2 accounting are independent versions.
+binds routing. Recipe version and inventory section version are independent.
 
 Local move/split/merge/consume/place_overflow remain. Recipe 2 use takes only
 source, consumes one on change and caps oxygen/water/food at maxima. All-full
 Use validates source/CAS: exact NoChange without increment headroom. Consume
 has no vital effect; health never gates Use. Distinct player/bag CAS, aggregate
 revision and global stack IDs (F-1200); world preflight, no registry bypass/private
-proof. Section 2 keeps sparse cumulative received/sent/consumed per owner:
-starter+received=contents+consumed+sent; global received=sent. Consumption stays
-with its consumer; flows never net. Leave pins owner bag/flows/mode/context,
-excluding global revision/allocator; unrelated transfers remain settleable.
+proof. Sections 2 and 3 track each owner's cumulative receipts, transfers
+out and consumption. For each item, starting count plus receipts must
+equal contents plus consumption and transfers out. Across all players,
+receipts must equal transfers out. Consumption stays with its consumer.
+Leave freezes the owner's starting counts, bag, transfers, mode and
+context. Unrelated transfers can advance the global revision and stack allocator
+without invalidating the leave.
 
 `network.player_inventory_projection = "BINDING.json"` (default absent; needs
 player persistence and `player_inventory`; F-1202) sends each owner's bag to its
@@ -311,10 +327,13 @@ fields refuse. Local fields: player_id/expected_player_revision/expected_bag_rev
 Endpoints: owner {player_id, incarnation:1}, inventory, stack_id or slot;
 local overflow slot null appends. Transfers require source/destination/positive
 amount/source_cas/destination_cas; both CAS: expected_player_revision/
-expected_bag_revision. Only section 2 transfers: normal/overflow source to another
-owner's empty normal slot. Whole retains ID; partial allocates one; both player/
-bag revisions +1, aggregate +1, no NoChange. Live calls need two independently
-held key/epoch authorities after queued-auth reconciliation; IDs grant none.
+expected_bag_revision. Sections 2 and 3 allow transfers from a normal or
+overflow slot to another owner's empty normal slot. Whole stacks keep
+their IDs. A split allocates a new ID. A transfer advances each player's
+revision, each bag revision and the aggregate revision once. Transfers
+never return `NoChange`. Live calls
+need two independently held keys and epochs after queued authentication
+has been reconciled. Player IDs alone grant no authority.
 
 Both commands report `recovered_previous` on success, including dry runs.
 If true, the command used the preceding committed snapshot because the newest
@@ -323,8 +342,10 @@ one was unusable. A receipt identifies the newly published generation.
 Lock spans load/save; Applied saves once. Dry-run/NoChange/rejection preserve
 bytes. Success prints SaveReceipt after publication, errors none.
 Caps: 4 MiB recipe, 16 MiB section, 65536 stacks, 64 MiB
-generation/graph. Eight copies/128 baseline pins; section 2 also reserves pin
-roots/accounting scratch/64 KiB requests. Admission may fail below caps.
+generation/graph. The budget covers eight copies and 128 baseline pins.
+Sections 2 and 3 also reserve space for pin roots, accounting and 64 KiB
+requests. Section 3 includes a temporary dense balance for one owner.
+Admission may fail below caps.
 No stock RPC/consent/trade/import/player removal or client proof.
 
 ### Recover an uncertain inventory edit

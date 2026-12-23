@@ -562,12 +562,41 @@ dto!(PlayerInventorySnapshotV1,1,{pub format:u32,pub recipe_id:String,pub recipe
 
 dto!(PlayerBagV2,4096,{pub owner:PlayerInventoryOwnerV1,pub revision:u64,pub consumed:Vec<ItemTotalV1>,pub received:Vec<ItemTotalV1>,pub sent:Vec<ItemTotalV1>,pub inventories:Vec<InventoryStateV1>});
 dto!(PlayerInventorySnapshotV2,1,{pub format:u32,pub recipe_id:String,pub recipe:PlayerInventoryRecipe,pub baseline:InventoryInitialTotalsV1,pub revision:u64,pub next_stack_id:u64,pub bags:Vec<PlayerBagV2>});
+dto!(PlayerStartingTotals,4096,{pub owner:PlayerInventoryOwnerV1,pub items:Vec<ItemTotalV1>});
+
+/// Format 3 keeps transfer fields at the top level and adds one sparse
+/// starting balance per bag. Only serialization uses flatten. Decode goes
+/// through the same bounded fields as the earlier formats.
+#[derive(Clone, PartialEq, Debug, Serialize)]
+pub struct PlayerInventorySnapshotV3 {
+    /// These transfer fields carry format 3. Use [`PlayerInventorySnapshotV3::validate`]
+    /// to check them together with each owner's starting balance.
+    #[serde(flatten)]
+    pub transfers: PlayerInventorySnapshotV2,
+    pub starting: Vec<PlayerStartingTotals>,
+}
+impl<'de> Deserialize<'de> for PlayerInventorySnapshotV3 {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        match PlayerInventorySnapshot::deserialize(d)? {
+            PlayerInventorySnapshot::V3(v) => Ok(*v),
+            _ => Err(de::Error::custom("expected player inventory format 3")),
+        }
+    }
+}
+impl Graph for PlayerInventorySnapshotV3 {
+    const LIMIT: usize = 1;
+    fn walk(&self, b: &mut Budget) -> Result<()> {
+        self.transfers.walk(b)?;
+        self.starting.walk(b)
+    }
+}
 
 /// The selected section object; V1 keeps its concrete durable layout.
 #[derive(Clone, PartialEq, Debug)]
 pub enum PlayerInventorySnapshot {
     V1(PlayerInventorySnapshotV1),
     V2(Box<PlayerInventorySnapshotV2>),
+    V3(Box<PlayerInventorySnapshotV3>),
 }
 impl From<PlayerInventorySnapshotV1> for PlayerInventorySnapshot {
     fn from(v: PlayerInventorySnapshotV1) -> Self {
@@ -579,21 +608,25 @@ impl From<PlayerInventorySnapshotV2> for PlayerInventorySnapshot {
         Self::V2(Box::new(v))
     }
 }
+impl From<PlayerInventorySnapshotV3> for PlayerInventorySnapshot {
+    fn from(v: PlayerInventorySnapshotV3) -> Self {
+        Self::V3(Box::new(v))
+    }
+}
 impl Serialize for PlayerInventorySnapshot {
     fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
         match self {
             Self::V1(v) => v.serialize(s),
             Self::V2(v) => v.serialize(s),
+            Self::V3(v) => v.serialize(s),
         }
     }
 }
 // Presence is distinct from an empty array, and null never means absent.
-#[derive(Default)]
-struct FlowField(Option<Vec<ItemTotalV1>>);
-impl<'de> Deserialize<'de> for FlowField {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
-        Vec::field(d).map(|v| Self(Some(v)))
-    }
+fn present_rows<'de, D: Deserializer<'de>, T: Field + Graph>(
+    d: D,
+) -> std::result::Result<Option<Vec<T>>, D::Error> {
+    Vec::field(d).map(Some)
 }
 enum BagRow {
     V1(PlayerBagV1),
@@ -610,15 +643,15 @@ impl<'de> Deserialize<'de> for BagRow {
             revision: u64,
             #[serde(deserialize_with = "field")]
             consumed: Vec<ItemTotalV1>,
-            #[serde(default)]
-            received: FlowField,
-            #[serde(default)]
-            sent: FlowField,
+            #[serde(default, deserialize_with = "present_rows")]
+            received: Option<Vec<ItemTotalV1>>,
+            #[serde(default, deserialize_with = "present_rows")]
+            sent: Option<Vec<ItemTotalV1>>,
             #[serde(deserialize_with = "field")]
             inventories: Vec<InventoryStateV1>,
         }
         let f: Fields = crate::json::object(d)?;
-        match (f.received.0, f.sent.0) {
+        match (f.received, f.sent) {
             (None, None) => Ok(Self::V1(PlayerBagV1 {
                 owner: f.owner,
                 revision: f.revision,
@@ -738,16 +771,18 @@ impl<'de> Deserialize<'de> for PlayerInventorySnapshot {
             #[serde(deserialize_with = "field")]
             next_stack_id: u64,
             bags: BagRows,
+            #[serde(default, deserialize_with = "present_rows")]
+            starting: Option<Vec<PlayerStartingTotals>>,
         }
         let f: Fields = crate::json::object(d)
             .map_err(|_| de::Error::custom("player inventory object invalid"))?;
         let rows = match (f.format, f.bags) {
             (1, BagRows::Empty) => BagRows::V1(Vec::new()),
-            (2, BagRows::Empty) => BagRows::V2(Vec::new()),
+            (2 | 3, BagRows::Empty) => BagRows::V2(Vec::new()),
             (_, v) => v,
         };
         let value = match (f.format, rows) {
-            (1, BagRows::V1(bags)) => PlayerInventorySnapshotV1 {
+            (1, BagRows::V1(bags)) if f.starting.is_none() => PlayerInventorySnapshotV1 {
                 format: 1,
                 recipe_id: f.recipe_id,
                 recipe: f.recipe,
@@ -757,18 +792,31 @@ impl<'de> Deserialize<'de> for PlayerInventorySnapshot {
                 bags,
             }
             .into(),
-            (2, BagRows::V2(bags)) => {
-                charge::<D::Error>(size_of::<PlayerInventorySnapshotV2>())?;
-                PlayerInventorySnapshotV2 {
-                    format: 2,
+            (2 | 3, BagRows::V2(bags)) => {
+                let transfers = PlayerInventorySnapshotV2 {
+                    format: f.format,
                     recipe_id: f.recipe_id,
                     recipe: f.recipe,
                     baseline: f.baseline,
                     revision: f.revision,
                     next_stack_id: f.next_stack_id,
                     bags,
+                };
+                match (f.format, f.starting) {
+                    (2, None) => {
+                        charge::<D::Error>(size_of::<PlayerInventorySnapshotV2>())?;
+                        transfers.into()
+                    }
+                    (3, Some(starting)) if starting.len() == transfers.bags.len() => {
+                        charge::<D::Error>(size_of::<PlayerInventorySnapshotV3>())?;
+                        PlayerInventorySnapshotV3 {
+                            transfers,
+                            starting,
+                        }
+                        .into()
+                    }
+                    _ => return Err(de::Error::custom("player inventory starting rows invalid")),
                 }
-                .into()
             }
             _ => {
                 return Err(de::Error::custom(
@@ -794,10 +842,20 @@ impl Graph for PlayerInventorySnapshot {
                 b.add(size_of::<PlayerInventorySnapshotV2>())?;
                 v.walk(b)
             }
+            Self::V3(v) => {
+                b.add(size_of::<PlayerInventorySnapshotV3>())?;
+                v.walk(b)
+            }
         }
     }
 }
 pub(crate) fn player_inventory_v2_bytes(v: &PlayerInventorySnapshotV2) -> Result<usize> {
+    boxed_section_bytes(v)
+}
+pub(crate) fn player_inventory_v3_bytes(v: &PlayerInventorySnapshotV3) -> Result<usize> {
+    boxed_section_bytes(v)
+}
+fn boxed_section_bytes(v: &impl Graph) -> Result<usize> {
     graph(v)?
         .checked_add(size_of::<PlayerInventorySnapshot>())
         .ok_or_else(|| anyhow::anyhow!("inventory allocation limit"))
@@ -806,26 +864,42 @@ pub(crate) fn player_inventory_v2_charge(
     v: &PlayerInventorySnapshotV2,
     copies: usize,
 ) -> Result<()> {
-    let pins = graph(&v.baseline)?
+    transfer_section_charge(v, &v.baseline, copies, 3)
+}
+pub(crate) fn player_inventory_v3_charge(
+    v: &PlayerInventorySnapshotV3,
+    copies: usize,
+) -> Result<()> {
+    // Each leave pin still owns one dense baseline. Expanding one owner's
+    // sparse starting counts during validation needs a fourth dense vector.
+    transfer_section_charge(v, &v.transfers.baseline, copies, 4)
+}
+fn transfer_section_charge(
+    section: &(impl Graph + Serialize),
+    baseline: &InventoryInitialTotalsV1,
+    copies: usize,
+    dense_vectors: usize,
+) -> Result<()> {
+    let pins = graph(baseline)?
         .checked_add(64)
         .and_then(|n| {
             n.checked_add(crate::native_player_runtime::inventory_pin_v2_overhead_bytes())
         })
         .and_then(|n| n.checked_mul(128));
-    // Four wide sums, three dense total vectors with maximum item strings,
+    // Four wide sums, dense total vectors with maximum item strings,
     // and two bounded endpoint plans. All remain inside the existing cap.
     let scratch = MAX_INVENTORY_ITEMS
-        .checked_mul(4 * size_of::<u128>() + 3 * (size_of::<ItemTotalV1>() + 64))
+        .checked_mul(4 * size_of::<u128>() + dense_vectors * (size_of::<ItemTotalV1>() + 64))
         .and_then(|n| n.checked_add(2 * 1024 + 64 * 1024));
     ensure!(
-        player_inventory_v2_bytes(v)?
+        boxed_section_bytes(section)?
             .checked_mul(copies)
             .and_then(|n| pins.and_then(|p| n.checked_add(p)))
             .and_then(|n| scratch.and_then(|p| n.checked_add(p)))
             .is_some_and(|n| n <= MAX_INVENTORY_GRAPH_BYTES),
         "player inventory allocation limit"
     );
-    encoded(v, MAX_INVENTORY_STATE_BYTES)?;
+    encoded(section, MAX_INVENTORY_STATE_BYTES)?;
     Ok(())
 }
 dto!(PlayerStackEndpointV1,1,{pub owner:PlayerInventoryOwnerV1,pub inventory:String,pub stack_id:StackId});
@@ -3259,6 +3333,94 @@ mod player_section_layout_tests {
 #[cfg(test)]
 mod player_section_budget_tests {
     use super::*;
+    use serde_json::json;
+
+    fn assigned_section() -> serde_json::Value {
+        let owner = json!({"player_id": 1, "incarnation": 1});
+        json!({
+            "format": 3, "recipe_id": "id",
+            "recipe": {"format": 1, "items": [], "inventories": [], "starter": []},
+            "baseline": {"items": []}, "revision": 1, "next_stack_id": 1,
+            "bags": [{"owner": owner, "revision": 1, "consumed": [],
+                      "sent": [], "received": [], "inventories": []}],
+            "starting": [{"owner": owner, "items": [{"item": "wood", "count": 5}]}]
+        })
+    }
+
+    #[test]
+    fn starting_rows_are_flat_required_and_exclusive_to_format_three() {
+        let wire = assigned_section();
+        let section: PlayerInventorySnapshotV3 = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(section.transfers.format, 3);
+        assert_eq!(section.starting[0].items[0].count, 5);
+        let carrier = PlayerInventorySnapshot::from(section);
+        assert_eq!(serde_json::to_value(&carrier).unwrap(), wire);
+
+        let reject = |v| assert!(serde_json::from_value::<PlayerInventorySnapshot>(v).is_err());
+        for starting in [
+            json!(null),
+            json!([]),
+            json!([[wire["starting"][0]["owner"], []]]),
+            json!([{"items": []}]),
+        ] {
+            let mut bad = wire.clone();
+            bad["starting"] = starting;
+            reject(bad);
+        }
+        let mut bad = wire.clone();
+        let bag = bad["bags"][0].as_object_mut().unwrap();
+        bag.remove("received");
+        bag.remove("sent");
+        reject(bad);
+        let mut bad = wire.clone();
+        bad["starting"][0]["items"] = json!(vec![
+            json!({"item": "i", "count": 1});
+            MAX_INVENTORY_ITEMS + 1
+        ]);
+        reject(bad);
+        let mut bad = wire.clone();
+        bad.as_object_mut().unwrap().remove("starting");
+        reject(bad);
+
+        let mut empty = wire;
+        empty["bags"] = json!([]);
+        empty["starting"] = json!([]);
+        assert!(serde_json::from_value::<PlayerInventorySnapshot>(empty.clone()).is_ok());
+        for format in [1, 2] {
+            empty["format"] = json!(format);
+            reject(empty.clone());
+        }
+    }
+
+    #[test]
+    fn starting_rows_share_the_decode_and_retained_graph_budgets() {
+        let wire = serde_json::to_vec(&assigned_section()).unwrap();
+        let mut section: PlayerInventorySnapshotV3 = serde_json::from_slice(&wire).unwrap();
+        let boxed = graph(&section).unwrap();
+        assert_eq!(
+            boxed,
+            graph(&section.transfers).unwrap() + graph(&section.starting).unwrap()
+        );
+        assert_eq!(
+            player_inventory_v3_bytes(&section).unwrap(),
+            boxed + size_of::<PlayerInventorySnapshot>()
+        );
+        for remaining in [boxed - 1, boxed] {
+            let _scope = InventoryDecodeScope::enter();
+            InventoryDecodeScope::charge_bytes(MAX_INVENTORY_GRAPH_BYTES - remaining).unwrap();
+            assert_eq!(
+                serde_json::from_slice::<PlayerInventorySnapshot>(&wire).is_ok(),
+                remaining == boxed
+            );
+        }
+        // Even an empty starting array can retain a full allocation. Scale
+        // the copy count to exercise the cap with just one bag.
+        let copies = MAX_INVENTORY_GRAPH_BYTES / (MAX_INVENTORY_ITEMS * size_of::<ItemTotalV1>());
+        player_inventory_v3_charge(&section, copies).unwrap();
+        section.starting[0].items = Vec::with_capacity(MAX_INVENTORY_ITEMS);
+        assert!(player_inventory_v3_charge(&section, copies).is_err());
+    }
+
     #[test]
     fn boxed_root_sparse_spare_capacity_and_nested_decode_share_budget() {
         let text = r#"{"bags":[{"sent":[],"received":[{"item":"i","count":1}],"owner":{"player_id":1,"incarnation":1},"revision":1,"consumed":[],"inventories":[]}],"format":2,"recipe_id":"id","recipe":{"format":1,"items":[],"inventories":[],"starter":[]},"baseline":{"items":[]},"revision":1,"next_stack_id":1}"#;

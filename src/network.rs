@@ -2280,6 +2280,9 @@ pub fn fresh_player_snapshot(
                     crate::native_player_inventory::PlayerInventoryMode::TransfersV2 => {
                         i.empty_v2().into()
                     }
+                    crate::native_player_inventory::PlayerInventoryMode::AssignmentsV3 => {
+                        i.empty_v3().into()
+                    }
                 }),
             // prepare_run validated this release; were it invalid, the missing
             // checkpoints would fail snapshot validation before any state opens.
@@ -2325,7 +2328,7 @@ pub fn open_player_snapshot(
     if let (Some(prepared), Some(stored)) = (players, snapshot.player_inventory.as_ref()) {
         ensure!(
             prepared.inventory_mode == stored.mode(),
-            "network.player_persistence / network.player_inventory_transfers differs from stored policy"
+            "network.player_persistence / network.player_inventory_transfers / network.player_inventory_assignments differs from stored policy"
         );
     }
     snapshot.validate()?;
@@ -2379,7 +2382,7 @@ pub fn install_player_registry(
         );
         ensure!(
             registry.inventory_mode() == players.inventory.as_ref().map(|_| players.inventory_mode),
-            "network.player_persistence / network.player_inventory_transfers differs from registry activation"
+            "network.player_persistence / network.player_inventory_transfers / network.player_inventory_assignments differs from registry activation"
         );
         crate::native_player_runtime::install(
             world,
@@ -2774,15 +2777,18 @@ fn prepare_run_with_catalog(
     )?;
     context.requires_shared_objects = !network.shared_objects.is_empty();
     crate::native_players::PlayerSnapshot::fresh(context.clone(), &profile.pin)?;
-    let inventory_mode = if network.player_inventory_transfers {
-        crate::native_player_inventory::PlayerInventoryMode::TransfersV2
-    } else {
-        crate::native_player_inventory::PlayerInventoryMode::LocalV1
-    };
-    if let Some(recipe) = &inventory
-        && network.player_inventory_transfers
-    {
-        crate::native_inventory::player_inventory_v2_charge(&recipe.empty_v2(), 8)?;
+    let inventory_mode = inventory_mode(network);
+    if let Some(recipe) = &inventory {
+        use crate::native_player_inventory::PlayerInventoryMode;
+        match inventory_mode {
+            PlayerInventoryMode::LocalV1 => (),
+            PlayerInventoryMode::TransfersV2 => {
+                crate::native_inventory::player_inventory_v2_charge(&recipe.empty_v2(), 8)?
+            }
+            PlayerInventoryMode::AssignmentsV3 => {
+                crate::native_inventory::player_inventory_v3_charge(&recipe.empty_v3(), 8)?
+            }
+        }
     }
     let players = PreparedPlayers {
         inventory_mode,
@@ -2925,10 +2931,21 @@ fn player_inputs(
             network.player_consumption,
             network.player_depletion_damage,
             tick_hz,
-            network.player_inventory_transfers,
+            inventory_mode(network),
         )?,
         initial_values: digest(&serde_json::to_vec(initial_values)?),
     })
+}
+
+fn inventory_mode(network: &NetworkConfig) -> crate::native_player_inventory::PlayerInventoryMode {
+    use crate::native_player_inventory::PlayerInventoryMode;
+    if network.player_inventory_assignments {
+        PlayerInventoryMode::AssignmentsV3
+    } else if network.player_inventory_transfers {
+        PlayerInventoryMode::TransfersV2
+    } else {
+        PlayerInventoryMode::LocalV1
+    }
 }
 
 fn spawn_digest(network: &NetworkConfig) -> Result<[u8; 32]> {

@@ -162,7 +162,14 @@ pub fn prepare_inventory_player_snapshot(
         .as_ref()
         .context("expected player inventory")?;
     let (mut players, bags) = with_assigned_inventories(root, expected, |_, view| {
-        let bags = view.prepare_transfer_bags(recipe)?;
+        let bags: crate::native_player_inventory::PlayerInventorySnapshot =
+            if net.player_inventory_assignments {
+                view.prepare_assigned_bags(recipe)?.into_section().into()
+            } else {
+                view.prepare_transfer_bags(recipe)
+                    .map_err(staging_bag_refusal)?
+                    .into()
+            };
         Ok((view.checkpoints.into_snapshot(), bags))
     })?;
     // Rebind growth rows by name before comparing the immutable parts of
@@ -186,9 +193,19 @@ pub fn prepare_inventory_player_snapshot(
     }
     let mut snapshot = network::fresh_configured_snapshot(Some(&prepared), net)?;
     snapshot.native_players = Some(players);
-    snapshot.player_inventory = Some(bags.into());
+    snapshot.player_inventory = Some(bags);
     SnapshotStore::preflight(&snapshot)?;
     Ok(snapshot)
+}
+
+fn staging_bag_refusal(error: anyhow::Error) -> anyhow::Error {
+    if error.is::<transfer_bags::StartingTotalsMismatch>() {
+        anyhow::anyhow!(
+            "{error} (check network.player_inventory_assignments for a fresh schema 17 store)"
+        )
+    } else {
+        error
+    }
 }
 
 // No destination has been opened. Store recovery advice would send the
@@ -200,6 +217,11 @@ fn staging_refusal(error: StoreRefusal) -> anyhow::Error {
         StoreRefusal::Inputs(names) => {
             let mut fields = names.join(", ");
             fields.push_str(StoreRefusal::input_hint(&names));
+            if names.contains(&"network.player_persistence") {
+                fields.push_str(
+                    " (check network.player_inventory_transfers, network.player_inventory_assignments, network.player_consumption, network.player_depletion_damage and, with survival rules enabled, tick_hz)",
+                );
+            }
             fields
         }
         StoreRefusal::MissingRow { table, .. } => {

@@ -789,18 +789,28 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   with the checkpoint directory, its separately retained digest and the
   target `ServerConfig`. Disable networking and configure player
   persistence, the matching inventory recipe and inventory transfers.
+  For different starting quantities, set
+  `network.player_inventory_assignments = true` before building the
+  checkpoint baselines. This selects schema 17. Leaving the option
+  off selects schema 16 and requires the shared recipe totals.
   Build the baselines with the target player context, including its
   prospect, map, gameplay, spawn and shared object declarations.
   The function reads the same inputs as offline startup, checks the
   assignments and bags together and resolves saved growth rows by name.
   If a context field differs, reconcile the checkpoint baselines with
-  the named startup input. Keep the data directory in place. A missing
+  the named startup input. If `network.player_persistence` differs,
+  check the inventory switches, consumption and depletion damage as well
+  as that table. With survival rules enabled, also check `tick_hz`
+  (F-1608, N-128, F-1610, N-131). If the starting totals differ at a
+  recorder, check whether you prepared the baselines for a fresh schema
+  17 store with `network.player_inventory_assignments` enabled.
+  Keep the data directory in place. A missing
   growth row or one beyond index 255 stops staging before the recipe
   comparison (F-1595, N-119). Once rows resolve,
   the function compares vital limits, biome and growth with the configured
   player recipe. A recipe mismatch identifies the lowest affected player
   ID and the field (F-1593, N-117).
-  The result is a preflighted schema-16 snapshot with the configured
+  The result is a preflighted snapshot with the configured
   shared objects at their starting positions. Staging writes no store.
   For a rehearsal, use a disposable `config.data_dir` with the required
   startup inputs and no saved world. With `path` set to that directory,
@@ -808,6 +818,11 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   Start the offline server with the same `data_dir` and retain the original
   checkpoint. Two offline starts preserved the cart and both players
   across a bag edit in the authored fixture (F-1592).
+  In schema 17 the two characters kept their own starting counts across
+  a split, consumption and a return transfer. Neither received an item
+  present only in the starter recipe (F-1606). This rehearsal covers
+  plain character bags. Staging refuses linked containers and extra
+  item state. It grants no account authority.
 
   To check restored controller targets alongside the final bags, call
   `view.controller_links(snapshot, catalog, roles, payload_sha256, lifecycle_id)`

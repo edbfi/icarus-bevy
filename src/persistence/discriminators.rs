@@ -94,6 +94,8 @@ struct Probe<'a> {
 
 #[derive(Default)]
 struct HeaderProbe {
+    assignments: bool,
+    other_schema: bool,
     authored_owners: bool,
     legacy_preservation: bool,
     future: bool,
@@ -120,8 +122,10 @@ impl<'de> Visitor<'de> for &mut HeaderProbe {
                             == u64::from(crate::simulation::SNAPSHOT_SCHEMA_C001_INVENTORY_OWNERS)
                         || schema
                             == u64::from(crate::simulation::SNAPSHOT_SCHEMA_C001_SCALAR_OWNERS);
-                    self.future |=
-                        schema > u64::from(crate::simulation::SNAPSHOT_SCHEMA_PLAYER_TRANSFERS);
+                    let assigned = u64::from(crate::simulation::SNAPSHOT_SCHEMA_PLAYER_ASSIGNMENTS);
+                    self.assignments |= schema == assigned;
+                    self.other_schema |= schema != assigned;
+                    self.future |= schema > assigned;
                 }
             } else {
                 map.next_value::<IgnoredAny>()?;
@@ -140,13 +144,16 @@ pub(super) fn header(bytes: &[u8]) -> anyhow::Result<bool> {
     let result = decoder
         .deserialize_map(&mut probe)
         .and_then(|()| decoder.end());
-    if probe.future {
+    if probe.future || (probe.assignments && probe.other_schema) {
         return Err(super::UnsupportedSchema.into());
     }
     result.map_err(|error| crate::json_parse_error("decode native snapshot JSON", error))?;
     if probe.legacy_preservation {
         preserved_encoding(bytes)?;
     }
+    // Older schemas must still refuse section 3 before recovery can fall
+    // back to a generation that lacks the per-owner balances.
+    player_inventory(bytes, probe.assignments)?;
     Ok(probe.authored_owners)
 }
 
@@ -289,11 +296,12 @@ fn scan(bytes: &[u8], rules: &[Rule]) -> anyhow::Result<()> {
 
 // Always scan all occurrences before typed admission; malformed siblings and
 // duplicate fields cannot conceal a future recipe/section format from recovery.
-pub(super) fn player_inventory(bytes: &[u8]) -> anyhow::Result<()> {
+fn player_inventory(bytes: &[u8], assignments: bool) -> anyhow::Result<()> {
+    let formats: &[u32] = if assignments { &[3] } else { &[1, 2] };
     scan(
         bytes,
         rules![
-            "player_inventory/format" => Kind::ExactFormats(&[1, 2]),
+            "player_inventory/format" => Kind::ExactFormats(formats),
             "player_inventory/recipe/format" => Kind::ExactFormats(&[1, 2]),
         ],
     )
@@ -776,7 +784,7 @@ mod tests {
 
     #[test]
     fn authored_schema_headers_are_scanned_and_future_duplicates_are_terminal() {
-        let future = crate::simulation::SNAPSHOT_SCHEMA_PLAYER_TRANSFERS + 1;
+        let future = crate::simulation::SNAPSHOT_SCHEMA_PLAYER_ASSIGNMENTS + 1;
         for schema in [9, 10, 11, 12] {
             assert!(header(format!("{{\"schema_version\":{schema}}}").as_bytes()).unwrap());
             for other in [9, 10, 11, 12] {
@@ -859,6 +867,26 @@ mod tests {
 mod player_recipe_versions {
     use super::*;
     #[test]
+    fn assigned_sections_cannot_fall_back_across_policy_or_version_changes() {
+        let valid =
+            br#"{"schema_version":17,"player_inventory":{"format":3,"recipe":{"format":2}}}"#;
+        header(valid).unwrap();
+        for invalid in [
+            r#"{"schema_version":17,"player_inventory":{"format":2}}"#,
+            r#"{"schema_version":17,"player_inventory":{"format":3,"format":4}}"#,
+            r#"{"schema_version":17,"player_inventory":{"format":3,"recipe":{"format":3}}}"#,
+            r#"{"schema_version":16,"schema_version":17,"player_inventory":{"format":3}}"#,
+        ] {
+            assert!(
+                header(invalid.as_bytes())
+                    .unwrap_err()
+                    .is::<super::super::UnsupportedSchema>(),
+                "{invalid}"
+            );
+        }
+    }
+
+    #[test]
     fn exact_recipe_set_scans_every_integer_and_noninteger_occurrence() {
         for accepted in [1, 2] {
             player_inventory(
@@ -866,6 +894,7 @@ mod player_recipe_versions {
                     "{{\"player_inventory\":{{\"format\":1,\"recipe\":{{\"format\":{accepted}}}}}}}"
                 )
                 .as_bytes(),
+                false,
             )
             .unwrap();
         }
@@ -902,7 +931,7 @@ mod player_recipe_versions {
                     };
                     let text = format!("{{\"player_inventory\":{{\"format\":1,{pair}}}}}");
                     assert!(
-                        player_inventory(text.as_bytes())
+                        player_inventory(text.as_bytes(), false)
                             .unwrap_err()
                             .is::<super::super::UnsupportedSchema>(),
                         "{text}"
@@ -910,6 +939,10 @@ mod player_recipe_versions {
                 }
             }
         }
-        player_inventory(br#"{"player_inventory":{"format":2,"recipe":{"format":2}}}"#).unwrap();
+        player_inventory(
+            br#"{"player_inventory":{"format":2,"recipe":{"format":2}}}"#,
+            false,
+        )
+        .unwrap();
     }
 }

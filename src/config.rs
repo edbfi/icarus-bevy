@@ -92,11 +92,14 @@ pub struct NetworkConfig {
     /// Optional object collision. When enabled, cover every shared ID in order.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub shared_object_bounds: Vec<SharedObjectBounds>,
-    /// Independently authored schema-15 recipe; fresh stores only.
+    /// Independently authored inventory recipe for fresh stores (schemas 15–17).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub player_inventory: Option<PathBuf>,
     #[serde(skip_serializing_if = "is_false")]
     pub player_inventory_transfers: bool,
+    /// Schema 17 retains a starting balance for each assigned character.
+    #[serde(skip_serializing_if = "is_false")]
+    pub player_inventory_assignments: bool,
     /// EXPERIMENTAL, default absent; requires `player_persistence` and
     /// `player_inventory`. An independently authored JSON binding of every
     /// recipe inventory and item key to data.pak row identities (no values).
@@ -308,6 +311,7 @@ impl Default for NetworkConfig {
             shared_object_bounds: Vec::new(),
             player_inventory: None,
             player_inventory_transfers: false,
+            player_inventory_assignments: false,
             player_inventory_projection: None,
             authored_controller_leave: false,
             player_consumption: None,
@@ -452,6 +456,10 @@ impl NetworkConfig {
             !self.player_inventory_transfers
                 || (self.player_inventory.is_some() && self.player_persistence.is_some()),
             "network.player_inventory_transfers requires inventory and player persistence"
+        );
+        ensure!(
+            !self.player_inventory_assignments || self.player_inventory_transfers,
+            "network.player_inventory_assignments requires network.player_inventory_transfers"
         );
         ensure!(
             self.player_inventory_projection.is_none()
