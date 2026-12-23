@@ -773,8 +773,10 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
 
   When characters start with different quantities, use
   `view.prepare_assigned_bags(&recipe)` for an in-memory check. The same
-  restrictions on records and item fields apply. Iterate over `bags()`
-  to read each final bag alongside its saved starting counts. An omitted
+  restrictions on records and item fields apply. Pair these bags only
+  with `view.players()` from the same replay. Owner IDs are local to
+  that batch. Iterate over `bags()` to read each final bag alongside
+  its saved starting counts. An omitted
   item started at zero, even if the starter recipe grants it. Check the
   owner's starting count plus receipts against the final slots plus
   transfers out. The result cannot be saved as schema 16 (F-1599).
