@@ -170,6 +170,12 @@ edge or corner counts as a collision. Startup and capture check all
 pairs. A server move checks the full straight path from the current
 position to the destination. A blocked move leaves the object in place
 (F-1596).
+Keep each configured `network.spawn.points` location outside every box.
+Both the resolved location and the coordinates encoded in the opening
+packet must clear the box. A point on a face counts as blocked. Startup,
+capture and restart check the layout. A move checks its destination
+against these points and may pass through a point on the way. This check
+excludes saved player locations and the default opening (F-1604, N-125).
 These boxes apply only to declared shared objects. They do not model
 pawns, terrain or client meshes. If a Rust host marks a separate object
 as movable, the host checks its clearance (F-1597, N-120).
