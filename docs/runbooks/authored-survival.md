@@ -127,11 +127,54 @@ F-1336 records the earlier 3.0.39 rehearsal.
 
 ## Moving a shared object
 
-The experimental Rust helper `move_shared_object` lets the server move a
-foundation object for a player. Enable `network.authoritative_movement`
-and `network.pawn_move_acks` with checkpoints. Attach `MovableObject` to
-an entity with a stable `DomainId` and a `Position` in centimetres. On reopen, attach
-the marker to the loaded object by ID and keep its saved position.
+For a fresh player store, declare up to 32 public foundation objects in
+increasing order of positive domain ID. This optional example uses invented
+identities for scripted peers. It has no matching asset in a stock client.
+
+```toml
+[[network.shared_objects]]
+id = 42
+position_cm = [1060, -2000, 300]
+archetype = "Default__WorkshopCart_C"
+package = "/Authored/WorkshopCart"
+checksum = 42
+movable = true
+```
+
+Use whole centimetres within ±1,048,576 on each axis. The class name and
+each part of the absolute package path accept ASCII letters, digits and
+underscores. Supply a nonzero class checksum. Keep names short. The
+initial export, including the map path and space for full-width network
+IDs, must fit in one packet (N-109, F-1583). Use a package separate
+from the map. Even offline startup checks the packet size and static
+path identities against the map and release before creating the store
+(F-1584, N-110). The server sends these objects to all joined peers,
+so keep private state out of the declaration.
+It does not wait for a level visibility report.
+
+`run` seeds the objects when it creates a store. The player context binds
+the list, including the initial positions and permissions, under
+`network.authored_world`. Keep it unchanged across restarts. If the
+world input differs, check both `network.authored_world` and
+`network.shared_objects`, including each object's movement permission
+(F-1587, N-113). A missing
+object or a changed position on a fixed object stops startup. A movable
+object reopens at its saved position. Without the list, the existing
+world digest stays unchanged. Rust hosts that use no shared objects
+can keep their own world bindings (F-1586, N-112).
+Native catalog replication and preserved
+prospects remain incompatible with player stores.
+
+Rust hosts must use the same object list for preparation, app creation
+and installation (F-1585, N-111). Use `network::fresh_configured_snapshot`
+for fresh state. On load, call `open_player_snapshot` before building
+the app. The stored digest alone cannot tell the app which objects to
+check. Install the player registry and call
+`PreparedSession::prepare_app` before binding. `network::install_configured`
+attaches the session components by domain ID. Only objects declared
+with `movable = true` receive the `MovableObject` marker. For a server
+action through `move_shared_object`, enable `network.authoritative_movement`
+and `network.pawn_move_acks` with checkpoints.
 
 At an exclusive simulation boundary before replication, supply the live
 player key and epoch and a `SharedObjectMove` with the current player ID,
@@ -160,8 +203,8 @@ A different current position or a failed snapshot preflight refuses the
 move. The position check cannot detect an intervening move away and back.
 Issue commands immediately and discard them on session changes. Success
 updates memory. Require a later save receipt for durability. Only the ID
-and position persist. The server exposes no client command for this
-operation and does not enable native world replication in player stores.
+and position persist for each object. The server exposes no client command
+for this operation.
 
 ## Player inventory
 
