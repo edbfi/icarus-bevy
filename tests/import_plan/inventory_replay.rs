@@ -1106,6 +1106,60 @@ fn publish_characters(
     Ok(receipt.sha256().to_owned())
 }
 
+fn empty_assigned_checkpoint(
+    root: &Path,
+    n: usize,
+    recipe: &PlayerInventoryRecipeV1,
+) -> anyhow::Result<String> {
+    let bytes = link_prospect(2, &vec![character(&[]); n]);
+    let world = character_inventory::preserve_store(root, &bytes);
+    let input = DecodedImportCandidate::from_preserved(character_inventory::read_section(&world))?;
+    let mut spec = assigned_spec_for(
+        &input,
+        input.preserved().encoded_sha256(),
+        (0..n).map(|i| (i, i as u64 + 1)),
+        character_checkpoint(),
+    );
+    spec["player_recipe"] = json!(recipe);
+    publish_characters(root, input, spec)
+}
+
+#[test]
+fn assigned_bags_charge_staging_without_runtime_copies() -> anyhow::Result<()> {
+    use icarus_bevy::{
+        import_plan::with_assigned_inventories,
+        native_player_inventory::CompiledPlayerInventoryRecipe,
+    };
+
+    // One projection fits. Eight copies of the slot arrays alone exceed 64 MiB.
+    let n = 820;
+    let dir = TempDir::new()?;
+    let mut recipe = player_recipe();
+    recipe.starter.clear();
+    let bag = &mut recipe.inventories[0];
+    bag.initial_slots = 256;
+    bag.slot_rules.resize(256, bag.slot_rules[1].clone());
+    let digest = empty_assigned_checkpoint(dir.path(), n, &recipe)?;
+    let compiled = CompiledPlayerInventoryRecipe::compile(recipe)?;
+    with_assigned_inventories(&dir.path().join("initial"), &digest, |_, view| {
+        assert_eq!(
+            view.prepare_transfer_bags(&compiled)
+                .unwrap_err()
+                .to_string(),
+            "player inventory allocation limit"
+        );
+        let assigned = view.prepare_assigned_bags(&compiled)?;
+        assert_eq!(assigned.bags().len(), n);
+        for (bag, starting) in assigned.bags() {
+            assert!(starting.is_empty());
+            let slots = &bag.inventories[0].slots;
+            assert_eq!(slots.len(), 256);
+            assert!(slots.iter().all(Option::is_none));
+        }
+        Ok(())
+    })
+}
+
 #[test]
 fn wide_assigned_replay_keeps_one_shared_baseline() -> anyhow::Result<()> {
     use icarus_bevy::{
@@ -1118,15 +1172,6 @@ fn wide_assigned_replay_keeps_one_shared_baseline() -> anyhow::Result<()> {
     let n = 820;
     let dir = TempDir::new()?;
     let root = dir.path();
-    let bytes = link_prospect(2, &vec![character(&[]); n]);
-    let world = character_inventory::preserve_store(root, &bytes);
-    let input = DecodedImportCandidate::from_preserved(character_inventory::read_section(&world))?;
-    let mut spec = assigned_spec_for(
-        &input,
-        input.preserved().encoded_sha256(),
-        (0..n).map(|i| (i, i as u64 + 1)),
-        character_checkpoint(),
-    );
     let mut recipe = player_recipe();
     recipe.starter.clear();
     for i in recipe.items.len()..513 {
@@ -1134,8 +1179,7 @@ fn wide_assigned_replay_keeps_one_shared_baseline() -> anyhow::Result<()> {
         item.key = format!("i{i}");
         recipe.items.push(item);
     }
-    spec["player_recipe"] = json!(recipe);
-    let digest = publish_characters(root, input, spec)?;
+    let digest = empty_assigned_checkpoint(root, n, &recipe)?;
     let compiled = CompiledPlayerInventoryRecipe::compile(recipe)?;
     with_assigned_inventories(&root.join("initial"), &digest, |_, view| {
         let staged = view.prepare_transfer_bags(&compiled)?;

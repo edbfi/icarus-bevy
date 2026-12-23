@@ -959,7 +959,9 @@ impl PreparedAssignedBags {
         transfers: PlayerInventorySnapshotV2,
         starting: Vec<PlayerStartingTotals>,
         players: &PlayerSnapshot,
+        mut budget: Budget,
     ) -> Result<Self> {
+        budget.assigned_validation(&transfers)?;
         transfers.validate_bags(players, Some(&starting))?;
         Ok(Self {
             transfers,
@@ -986,6 +988,7 @@ impl PlayerInventorySnapshotV2 {
         self.bags.iter().find(|b| b.owner.player_id == id)
     }
     pub fn validate(&self, players: &PlayerSnapshot) -> Result<()> {
+        player_inventory_v2_charge(self, 8)?;
         self.validate_bags(players, None)
     }
 
@@ -994,13 +997,16 @@ impl PlayerInventorySnapshotV2 {
         players: &PlayerSnapshot,
         starting: Option<&[PlayerStartingTotals]>,
     ) -> Result<()> {
-        player_inventory_v2_charge(self, 8)?;
         players.validate()?;
         ensure!(
             self.format == 2 && self.revision > 0 && self.next_stack_id > 0,
             "player inventory header invalid"
         );
-        validate_retained_recipe_parts(&self.recipe, &self.recipe_id, &self.baseline)?;
+        // The assigned projection is built directly from the compiled
+        // recipe. Independently supplied snapshots must prove that binding.
+        if starting.is_none() {
+            validate_retained_recipe_parts(&self.recipe, &self.recipe_id, &self.baseline)?;
+        }
         ensure!(
             self.bags.len() == players.records.len()
                 && starting.is_none_or(|rows| rows.len() == self.bags.len())

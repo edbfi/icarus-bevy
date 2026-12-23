@@ -1344,6 +1344,40 @@ impl Budget {
         totals.walk(self)
     }
 
+    /// Validate one projected owner at a time while the replay and the
+    /// complete output stay resident. Player scratch is in Batch::charge.
+    pub(crate) fn assigned_validation(
+        &mut self,
+        section: &PlayerInventorySnapshotV2,
+    ) -> Result<()> {
+        // The compiled contract clones the definitions. Global flows,
+        // target and contents use wide sums. Starting and consumed counts
+        // each expand into one dense vector in recipe order.
+        section.recipe.items().inventory_walk(self)?;
+        section.recipe.inventories().inventory_walk(self)?;
+        self.array::<[u128; 4]>(section.baseline.items.len())?;
+        self.retain_totals(&section.baseline)?;
+        self.retain_totals(&section.baseline)?;
+
+        // Allow 8 KiB for contract and owner wrappers, IDs and tree roots,
+        // and 128 bytes per indexed entry including tree node headroom.
+        // Rule validation indexes both items and one slot's allowed items.
+        self.add(8 * 1024)?;
+        self.array::<[u8; 128]>(section.bags.len())?;
+        self.array::<[u8; 256]>(section.baseline.items.len())?;
+        let mut largest = 0;
+        for bag in &section.bags {
+            let mut local = Budget(inventory_collection_bytes(&bag.inventories)?);
+            for inv in &bag.inventories {
+                let stacks = inv.slots.iter().flatten().count() + inv.overflow.len();
+                self.array::<[u8; 128]>(stacks)?;
+                local.array::<[u8; 128]>(stacks)?;
+            }
+            largest = largest.max(local.bytes());
+        }
+        self.add(largest)
+    }
+
     pub(crate) fn retain_inventories(&mut self, inventories: &Vec<InventoryStateV1>) -> Result<()> {
         inventories.walk(self)
     }
@@ -3493,6 +3527,32 @@ mod transfer_graph_boundary_tests {
             bag.sent = bag.received.clone();
         }
         s
+    }
+
+    #[test]
+    fn assigned_validation_reserves_only_the_largest_local_copy() {
+        let mut world = fixture();
+        let s = section_mut(&mut world);
+        let scratch = |s: &PlayerInventorySnapshotV2| {
+            let mut budget = Budget::default();
+            budget.assigned_validation(s).unwrap();
+            budget.bytes()
+        };
+        let before = scratch(s);
+        // Grow the spare slots of two bags without adding any stack IDs.
+        let size = |i: usize, s: &PlayerInventorySnapshotV2| {
+            inventory_collection_bytes(&s.bags[i].inventories).unwrap()
+        };
+        let small = size(1, s);
+        s.bags[1].inventories[1].slots.resize(256, None);
+        let required = before + size(1, s) - small;
+        assert!(required > before);
+        assert_eq!(scratch(s), required);
+        s.bags[0].inventories[1].slots.resize(256, None);
+        assert_eq!(scratch(s), required);
+        let remaining = MAX_INVENTORY_GRAPH_BYTES - required;
+        Budget(remaining).assigned_validation(s).unwrap();
+        assert!(Budget(remaining + 1).assigned_validation(s).is_err());
     }
 
     #[test]

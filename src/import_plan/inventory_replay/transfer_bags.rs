@@ -19,7 +19,7 @@ impl AssignedInventories<'_> {
         &self,
         recipe: &CompiledPlayerInventoryRecipe,
     ) -> Result<PlayerInventorySnapshotV2> {
-        let result = self.project_bags(recipe, None)?;
+        let (result, _) = self.project_bags(recipe, None)?;
         result.validate(self.players())?;
         Ok(result)
     }
@@ -32,15 +32,15 @@ impl AssignedInventories<'_> {
         recipe: &CompiledPlayerInventoryRecipe,
     ) -> Result<PreparedAssignedBags> {
         let mut starting = Vec::new();
-        let transfers = self.project_bags(recipe, Some(&mut starting))?;
-        PreparedAssignedBags::prepare(transfers, starting, self.players())
+        let (transfers, budget) = self.project_bags(recipe, Some(&mut starting))?;
+        PreparedAssignedBags::prepare(transfers, starting, self.players(), budget)
     }
 
     fn project_bags(
         &self,
         recipe: &CompiledPlayerInventoryRecipe,
         mut starting: Option<&mut Vec<PlayerStartingTotals>>,
-    ) -> Result<PlayerInventorySnapshotV2> {
+    ) -> Result<(PlayerInventorySnapshotV2, Budget)> {
         let assignments = self.checkpoints.assignments();
         let candidate = self.containers.source().source();
         ensure!(
@@ -53,17 +53,17 @@ impl AssignedInventories<'_> {
         );
 
         // The replay, a single player's balance rows and the output coexist.
-        // Charge the slot copies before cloning. The final validation also
-        // checks the native snapshot's full runtime and reload allowance.
+        // Charge slot copies before cloning. Only schema 16 needs the
+        // separate runtime and reload allowance.
         let mut budget = Budget::default();
         budget.array::<u8>(self.replay_bytes)?;
         recipe.charge_replay_recipe(&mut budget)?;
         let mut result = recipe.empty_v2();
+        let retained = budget.bytes();
         budget.array::<AssignedItemBalance>(result.baseline.items.len())?;
+        let balance_bytes = budget.bytes() - retained;
         result.bags = budget.import_buffer(assignments.len())?;
         if let Some(rows) = starting.as_deref_mut() {
-            // Validation expands only one owner's counts at a time.
-            budget.retain_totals(&result.baseline)?;
             *rows = budget.import_buffer(assignments.len())?;
         }
         // The same quantity may occupy fewer stacks than the recipe issues.
@@ -113,7 +113,8 @@ impl AssignedInventories<'_> {
                 inventories: bag.inventories.clone(),
             });
         }
-        Ok(result)
+        budget.release(balance_bytes)?;
+        Ok((result, budget))
     }
 }
 
