@@ -133,6 +133,55 @@ pub fn open_inventory_players(root: &Path, expected: &str) -> Result<PlayerSnaps
     })
 }
 
+/// Stage a fresh offline player store from one verified assignment and bag
+/// replay. Keep the checkpoint for fields outside the player projection.
+/// This neither opens a destination nor authorizes accounts or world import.
+pub fn prepare_inventory_player_snapshot(
+    root: &Path,
+    expected: &str,
+    config: &crate::config::ServerConfig,
+) -> Result<crate::simulation::WorldSnapshot> {
+    use crate::{network, persistence::SnapshotStore};
+
+    let net = &config.network;
+    ensure!(
+        !net.enabled && net.player_inventory_transfers,
+        "expected offline player inventory transfers"
+    );
+    config.validate()?;
+    let (_, prepared) = network::prepare_cli_run_in_data_dir(
+        net,
+        network::peer_lab_config(net),
+        config.tick_hz,
+        &config.data_dir,
+    )?;
+    let prepared = prepared.context("expected player persistence")?;
+    let recipe = prepared
+        .inventory
+        .as_ref()
+        .context("expected player inventory")?;
+    let (mut players, bags) = with_assigned_inventories(root, expected, |_, view| {
+        let bags = view.prepare_transfer_bags(recipe)?;
+        Ok((view.checkpoints.into_snapshot(), bags))
+    })?;
+    // Rebind growth rows by name before comparing the immutable parts of
+    // each caller-supplied baseline to the configured player recipe.
+    players.open(&prepared.context, &prepared.release)?;
+    for record in &players.records {
+        if let Some(field) = record.checkpoint.recipe_mismatch(&prepared.initial_vitals) {
+            anyhow::bail!(
+                "player ID {} vitals.{field} differs from startup",
+                record.id
+            );
+        }
+    }
+    let mut snapshot = network::fresh_configured_snapshot(Some(&prepared), net)?;
+    snapshot.native_players = Some(players);
+    snapshot.player_inventory = Some(bags.into());
+    SnapshotStore::preflight(&snapshot)?;
+    Ok(snapshot)
+}
+
 /// Read the players and final inventory state together, without copying
 /// the slot arrays. Only invoke the caller after the full replay matches
 /// the external receipt. Refuse inventory-only checkpoints and any saved
