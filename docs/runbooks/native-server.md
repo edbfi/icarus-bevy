@@ -763,7 +763,8 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   fields allowed are a literal stack count and an explicit indication
   that no container is linked. The original checkpoint retains that
   indication. The adapter copies the final slots, stack IDs and transfer
-  totals. It reserves the recipe's starter IDs without issuing items.
+  totals. It reserves the recipe's starter IDs without issuing items,
+  even when the saved quantities occupy fewer stacks (F-1588, N-114).
   Keep the verified checkpoint for the rest of the saved fields. Preparing
   bags grants no account authority and publishes no world (CP-039).
 

@@ -968,6 +968,12 @@ In priority order.
    zero health and omitted inherited zero health. An authored batch of
    683 characters reached the 4,096 issue limit with two more counted
    as omitted (N-096, F-1509).
+   In an offline rehearsal, two authored characters started with equal
+   quantities in different slots. After a split transfer, both characters
+   and their bags reopened together in a native schema 16 store. The
+   characters activated in reverse order. The recipient consumed one
+   transferred item and the next generation retained the edited stacks
+   and transfer totals (F-1588, N-114).
    The caller still supplies the keys and baselines. Live import of the
    combined player and bag state remains open. Check unequal starting
    quantities, ownership and linked contents through continued play
