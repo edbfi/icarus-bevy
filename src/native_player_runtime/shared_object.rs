@@ -18,7 +18,8 @@ pub struct MovableObject;
 
 /// Trusted server input for one immediate move in the current session.
 /// Both positions are whole centimetres. The caller chooses an allowed
-/// placement and must check terrain and clearance independently.
+/// placement. Authored shared object bounds cover only object-to-object
+/// clearance. The caller still checks terrain and other obstacles.
 #[derive(Clone, Copy)]
 pub struct SharedObjectMove {
     pub player_id: u64,
@@ -99,7 +100,11 @@ pub fn move_shared_object(
         "shared object position changed"
     );
     record.position = request.destination;
-    crate::simulation::validate_shared_positions(world, &generation)?;
+    crate::simulation::validate_shared_positions(
+        world,
+        &generation,
+        Some((request.object, request.expected)),
+    )?;
     SnapshotStore::preflight(&generation)?;
     *world
         .get_mut::<Position>(entity)

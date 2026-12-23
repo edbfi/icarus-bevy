@@ -1,12 +1,15 @@
 //! Public foundation objects on an authored player store. The snapshot owns
 //! positions. The pinned declaration owns the wire identities and permissions.
+mod bounds;
+pub(crate) use bounds::check_bounds;
+
 use anyhow::{Context, Result, ensure};
 use bevy::prelude::{App, Entity, Resource, World};
 use sha2::{Digest, Sha256};
 
 use super::{BoundNetwork, NetworkConfig};
 use crate::{
-    config::SharedObjectConfig,
+    config::{SharedObjectBounds, SharedObjectConfig},
     experimental::{
         packet_lab::PACKET_HANDLER_BITS,
         peer_lab::MOVE_WORLD_BOUND_CM,
@@ -22,6 +25,11 @@ use crate::{
 
 pub(crate) fn validate(network: &NetworkConfig) -> Result<()> {
     let objects = &network.shared_objects;
+    let bounds = &network.shared_object_bounds;
+    ensure!(
+        bounds.is_empty() || bounds.iter().map(|b| b.id).eq(objects.iter().map(|o| o.id)),
+        "network.shared_object_bounds must match every network.shared_objects ID in order"
+    );
     if objects.is_empty() {
         return Ok(());
     }
@@ -67,12 +75,25 @@ pub(crate) fn validate(network: &NetworkConfig) -> Result<()> {
             "network.shared_objects[{index}].checksum invalid or inconsistent"
         );
     }
+    if !bounds.is_empty() {
+        let positions: Vec<_> = objects
+            .iter()
+            .map(|object| record(object).position)
+            .collect();
+        check_bounds(bounds, &positions, None)?;
+    }
     Ok(())
 }
 
 pub(crate) fn world_digest(network: &NetworkConfig) -> Result<[u8; 32]> {
     // Preserve the exact input bytes of every pre-existing player store.
-    let bytes = if network.shared_objects.is_empty() {
+    let bytes = if !network.shared_object_bounds.is_empty() {
+        serde_json::to_vec(&(
+            &network.authored_world,
+            &network.shared_objects,
+            &network.shared_object_bounds,
+        ))?
+    } else if network.shared_objects.is_empty() {
         serde_json::to_vec(&network.authored_world)?
     } else {
         serde_json::to_vec(&(&network.authored_world, &network.shared_objects))?
@@ -86,6 +107,7 @@ pub(crate) fn validate_context(
 ) -> Result<()> {
     // Hosts without shared objects may bind their own world inputs.
     if network.shared_objects.is_empty()
+        && network.shared_object_bounds.is_empty()
         && !context.is_some_and(|players| players.requires_shared_objects)
     {
         return Ok(());
@@ -213,6 +235,7 @@ pub(crate) fn validate_position(
 pub(crate) fn resolve(
     world: &mut World,
     objects: &[SharedObjectConfig],
+    bounds: &[SharedObjectBounds],
 ) -> Result<Vec<(Entity, Position)>> {
     let mut matches = vec![None; objects.len()];
     for entity in world.iter_entities() {
@@ -233,7 +256,7 @@ pub(crate) fn resolve(
         matches[i] = Some((entity.id(), position));
     }
     let mut active = world.query::<&DomainId>();
-    matches
+    let resolved = matches
         .into_iter()
         .enumerate()
         .map(|(i, entry)| {
@@ -241,7 +264,12 @@ pub(crate) fn resolve(
                 .filter(|(entity, _)| active.get(world, *entity).is_ok())
                 .with_context(|| format!("network.shared_objects[{i}] missing or disabled"))
         })
-        .collect()
+        .collect::<Result<Vec<_>>>()?;
+    if !bounds.is_empty() {
+        let positions: Vec<_> = resolved.iter().map(|&(_, position)| position).collect();
+        check_bounds(bounds, &positions, None)?;
+    }
+    Ok(resolved)
 }
 
 pub(super) struct Bindings {
@@ -275,7 +303,7 @@ pub(super) fn prepare(
         .authored_session
         .as_ref()
         .context("missing shared object session")?;
-    let resolved = resolve(world, &bound.shared_objects)?;
+    let resolved = resolve(world, &bound.shared_objects, &bound.shared_object_bounds)?;
     let mut objects = Vec::new();
     for (config, (entity, position)) in bound.shared_objects.iter().zip(resolved) {
         let id = DomainId(config.id);
@@ -359,6 +387,16 @@ mod tests {
     fn object_declaration_round_trips_without_changing_existing_inputs() {
         let mut network = network();
         validate(&network).unwrap();
+        let previous: [u8; 32] = Sha256::digest(
+            serde_json::to_vec(&(&network.authored_world, &network.shared_objects)).unwrap(),
+        )
+        .into();
+        assert_eq!(world_digest(&network).unwrap(), previous);
+        assert!(
+            !toml::to_string(&network)
+                .unwrap()
+                .contains("shared_object_bounds")
+        );
         assert!(!network.shared_objects[0].movable);
         network.shared_objects[0].movable = true;
         let written = toml::to_string(&network).unwrap();
@@ -377,6 +415,38 @@ mod tests {
                 .unwrap()
                 .contains("shared_objects")
         );
+    }
+
+    #[test]
+    fn shared_bounds_require_all_ids_and_clearance_in_the_world() {
+        let mut network = network();
+        let shape = SharedObjectBounds {
+            id: 21,
+            half_extents_cm: [5, 6, 7],
+        };
+        network.shared_object_bounds.push(shape);
+        validate(&network).unwrap();
+        for size in [0, u32::MAX] {
+            network.shared_object_bounds[0].half_extents_cm[1] = size;
+            assert!(validate(&network).is_err());
+        }
+        network.shared_object_bounds[0] = shape;
+        network.shared_objects.push(SharedObjectConfig {
+            id: 22,
+            position_cm: [10, 40, 100],
+            ..network.shared_objects[0].clone()
+        });
+        assert!(validate(&network).is_err());
+        network
+            .shared_object_bounds
+            .push(SharedObjectBounds { id: 22, ..shape });
+        assert!(validate(&network).is_err()); // touching
+        network.shared_objects[1].position_cm[0] += 1;
+        validate(&network).unwrap();
+        network.shared_object_bounds.reverse();
+        assert!(validate(&network).is_err());
+        network.shared_objects.clear();
+        assert!(validate(&network).is_err());
     }
 
     #[test]
@@ -430,28 +500,31 @@ mod tests {
         let seed = record(&objects[0]);
         let entity = world.spawn((seed.id, seed.position)).id();
         assert_eq!(
-            resolve(&mut world, &objects).unwrap(),
+            resolve(&mut world, &objects, &[]).unwrap(),
             [(entity, seed.position)]
         );
         world.entity_mut(entity).insert(Disabled);
-        assert!(resolve(&mut world, &objects).is_err());
+        assert!(resolve(&mut world, &objects, &[]).is_err());
         world
             .entity_mut(entity)
             .remove::<Disabled>()
             .insert(PlayerEpoch(1));
-        assert!(resolve(&mut world, &objects).is_err());
+        assert!(resolve(&mut world, &objects, &[]).is_err());
         world.entity_mut(entity).remove::<PlayerEpoch>();
         let duplicate = world.spawn((seed.id, seed.position, Disabled)).id();
-        assert!(resolve(&mut world, &objects).is_err());
+        assert!(resolve(&mut world, &objects, &[]).is_err());
         world.despawn(duplicate);
         let moved = Position([0., 44., 100.]);
         world.entity_mut(entity).insert(moved);
-        assert!(resolve(&mut world, &objects).is_err());
+        assert!(resolve(&mut world, &objects, &[]).is_err());
         objects[0].movable = true;
-        assert_eq!(resolve(&mut world, &objects).unwrap(), [(entity, moved)]);
+        assert_eq!(
+            resolve(&mut world, &objects, &[]).unwrap(),
+            [(entity, moved)]
+        );
         for x in [0.25, f32::NAN, MOVE_WORLD_BOUND_CM as f32 + 1.] {
             world.entity_mut(entity).insert(Position([x, 44., 100.]));
-            assert!(resolve(&mut world, &objects).is_err());
+            assert!(resolve(&mut world, &objects, &[]).is_err());
         }
     }
 }

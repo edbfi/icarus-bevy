@@ -152,12 +152,32 @@ path identities against the map and release before creating the store
 so keep private state out of the declaration.
 It does not wait for a level visibility report.
 
+To check clearance between shared objects, add one box for every object,
+in the same ID order. Omit the list to keep the previous behaviour and
+store digest. For the cart above, this example reserves 80 cm along X,
+50 cm along Y and 60 cm along Z.
+
+```toml
+[[network.shared_object_bounds]]
+id = 42
+half_extents_cm = [40, 25, 30]
+```
+
+Each half extent is a positive whole number of centimetres. The box
+stays aligned to the world axes and centred on the object. Keep the
+entire box within the world bound. Even touching another box at an
+edge or corner counts as a collision. Startup and capture check all
+pairs. A server move checks the full straight path from the current
+position to the destination. A blocked move leaves the object in place.
+These boxes apply only to declared shared objects. They do not model
+pawns, terrain or client meshes.
+
 `run` seeds the objects when it creates a store. The player context binds
-the list, including the initial positions and permissions, under
+the list, including initial positions, permissions and optional boxes, under
 `network.authored_world`. Keep it unchanged across restarts. If the
 world input differs, check both `network.authored_world` and
 `network.shared_objects`, including each object's movement permission
-(F-1587, N-113). A missing
+(F-1587, N-113). Also check `network.shared_object_bounds`. A missing
 object or a changed position on a fixed object stops startup. A movable
 object reopens at its saved position. Without the list, the existing
 world digest stays unchanged. Rust hosts that use no shared objects
@@ -196,7 +216,7 @@ player whose pawn opened away from its saved location needs a successful
 correction first. With correction disabled or failed, the player can walk
 but cannot move shared objects for that session. The last accepted location
 has no age limit within the session. A skipped or rejected move leaves it
-unchanged. These authored limits do not establish collision or stock
+unchanged. These authored limits do not establish pawn collision or stock
 movement behavior.
 
 A different current position or a failed snapshot preflight refuses the

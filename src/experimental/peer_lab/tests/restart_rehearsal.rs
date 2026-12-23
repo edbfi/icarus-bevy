@@ -3425,7 +3425,7 @@ fn check_shared_object_permission_pin(
 #[test]
 fn current_release_restores_a_shared_object_after_reverse_rejoin() {
     use crate::{
-        config::SharedObjectConfig,
+        config::{SharedObjectBounds, SharedObjectConfig},
         native_player_runtime::{MovableObject, SharedObjectMove, move_shared_object},
         simulation::{DomainId, EntityRecord, Position, SNAPSHOT_SCHEMA_PLAYER_TRANSFERS},
     };
@@ -3466,6 +3466,16 @@ fn current_release_restores_a_shared_object_after_reverse_rejoin() {
             package: "/Authored/WorkshopBench".into(),
             checksum: 44,
             movable: false,
+        },
+    ];
+    config.network.shared_object_bounds = vec![
+        SharedObjectBounds {
+            id: object.0,
+            half_extents_cm: [12, 8, 7],
+        },
+        SharedObjectBounds {
+            id: bench.0,
+            half_extents_cm: [8, 12, 8],
         },
     ];
     config.validate().unwrap();
@@ -3561,6 +3571,22 @@ fn current_release_restores_a_shared_object_after_reverse_rejoin() {
         let world = server.app.world_mut();
         let before = capture(world).unwrap();
         let key = keys[actor];
+        // Both destinations are within reach. The second clears the bench
+        // at both ends but passes through its centre from this generation's
+        // cart position. Neither move may change the next capture.
+        let across = Position([x - 60., y + [120., 80.][actor], z]);
+        for destination in [bench_position, across] {
+            let blocked = SharedObjectMove {
+                destination,
+                ..request
+            };
+            let error = move_shared_object(world, key, epoch, &blocked).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "network.shared_object_bounds[0] contacts network.shared_object_bounds[1]"
+            );
+            assert_eq!(capture(world).unwrap(), before);
+        }
         // The bench also replicated and is in reach, but only the cart is movable.
         let move_bench = SharedObjectMove {
             object: bench,
