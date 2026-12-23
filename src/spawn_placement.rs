@@ -177,6 +177,10 @@ impl SpawnResolver {
         self.points.len()
     }
 
+    pub(crate) fn matches_config(&self, config: &SpawnConfig) -> bool {
+        self.points == config.points
+    }
+
     /// The resolution the next joining connection would get, without
     /// consuming anything. `saved` is the player's restored saved location
     /// when the restore pipeline has one at open time; it is used raised by

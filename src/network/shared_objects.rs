@@ -217,6 +217,9 @@ pub(super) fn validate_session(bound: &mut BoundNetwork, network: &NetworkConfig
         paths.iter().map(|path| path.archetype.as_slice()),
         bound.saved_managers.iter().map(|(_, plan)| plan),
     )?;
+    if !bound.shared_object_bounds.is_empty() {
+        bound.lab.pin_spawn_points(&network.spawn)?;
+    }
     Ok(())
 }
 

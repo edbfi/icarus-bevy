@@ -3789,6 +3789,7 @@ pub struct PeerLab {
     /// Per-connection placement ([`PeerLab::enable_spawn_points`]); without
     /// points every connection keeps the controller plan's location.
     spawn: SpawnResolver,
+    spawn_points_pinned: bool,
     /// Opt-in level visibility dispatch and actor opens
     /// ([`PeerLab::enable_level_visibility_actors`]); `None` leaves field 82
     /// ignored.
@@ -4846,6 +4847,7 @@ impl PeerLab {
             authoritative_movement: false,
             remote_player_pawns: false,
             spawn: SpawnResolver::default(),
+            spawn_points_pinned: false,
             level_visibility: None,
             level_actor_holders: BTreeMap::new(),
             unreliable_actor_bunches: UnreliableActorBunchCounts::default(),
@@ -7859,6 +7861,7 @@ impl PeerLab {
     /// reconnects use saved pawn placement and consume no point. Controller and
     /// pawn locations can differ; client effects remain unqualified. Yaw is kept
     /// but unsent. Empty points use the plan location. Needs a controller plan.
+    /// Shared object bounds pin the points during session preparation.
     pub fn enable_spawn_points(&mut self, config: &SpawnConfig) -> Result<()> {
         ensure!(
             self.peers.is_empty() && self.peak_peers == 0,
@@ -7868,7 +7871,20 @@ impl PeerLab {
             config.is_empty() || self.player_controller_open.is_some(),
             "spawn points need the PlayerController open"
         );
+        ensure!(
+            !self.spawn_points_pinned || self.spawn.matches_config(config),
+            "shared object bounds pin the spawn points"
+        );
         self.spawn = SpawnResolver::new(config)?;
+        Ok(())
+    }
+
+    pub(crate) fn pin_spawn_points(&mut self, config: &SpawnConfig) -> Result<()> {
+        ensure!(
+            self.spawn.matches_config(config),
+            "spawn points differ from shared object clearance configuration"
+        );
+        self.spawn_points_pinned = true;
         Ok(())
     }
 

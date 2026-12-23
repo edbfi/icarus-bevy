@@ -3450,6 +3450,22 @@ fn shared_object_bounds_bind_session_and_app_before_installation() {
     let (mut unprotected_session, _) = prepare(&unprotected);
     assert!(unprotected_session.prepare_app(&mut app).is_err());
 
+    // A host can replace just the lab, leaving both declarations intact.
+    let mut unbounded = config.clone();
+    unbounded.network.shared_object_bounds.clear();
+    let (mut replacement, _) = prepare(&unbounded);
+    let mut blocked = config.network.spawn.clone();
+    blocked.points[0].y = -1940.; // Centre of the bench.
+    let lab = &mut replacement.session_mut().lab;
+    lab.enable_spawn_points(&blocked).unwrap();
+    std::mem::swap(&mut original.session_mut().lab, lab);
+    let mismatch = original.prepare_app(&mut app);
+    std::mem::swap(&mut original.session_mut().lab, lab);
+    assert_eq!(
+        mismatch.unwrap_err().to_string(),
+        "spawn points differ from shared object clearance configuration"
+    );
+
     let mut changed = config.clone();
     changed.network.shared_object_bounds[0].half_extents_cm[2] += 1;
     let (mut other, _) = prepare(&changed);
@@ -3466,6 +3482,9 @@ fn shared_object_bounds_bind_session_and_app_before_installation() {
     );
     std::mem::swap(original.session_mut(), other.session_mut());
     original.prepare_app(&mut app).unwrap();
+    let lab = &mut original.session_mut().lab;
+    assert!(lab.enable_spawn_points(&blocked).is_err());
+    lab.enable_spawn_points(&config.network.spawn).unwrap();
 }
 
 /// A fixed bench must not gain movement permission across a restart.
