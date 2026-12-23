@@ -765,6 +765,8 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   indication. The adapter copies the final slots, stack IDs and transfer
   totals. It reserves the recipe's starter IDs without issuing items,
   even when the saved quantities occupy fewer stacks (F-1588, N-114).
+  Staging counts the saved totals once per character and the shared
+  baseline once for the whole batch (F-1589, N-115).
   Keep the verified checkpoint for the rest of the saved fields. Preparing
   bags grants no account authority and publishes no world (CP-039).
 
