@@ -153,9 +153,9 @@ so keep private state out of the declaration.
 It does not wait for a level visibility report.
 
 To check clearance between shared objects, add one box for every object,
-in the same ID order. Omit the list to keep the previous behaviour and
-store digest. For the cart above, this example reserves 80 cm along X,
-50 cm along Y and 60 cm along Z.
+in the same ID order. Omit `network.shared_object_bounds` to keep the
+previous behaviour and store digest. For the cart above, this example
+reserves 80 cm along X, 50 cm along Y and 60 cm along Z.
 
 ```toml
 [[network.shared_object_bounds]]
@@ -174,25 +174,26 @@ These boxes apply only to declared shared objects. They do not model
 pawns, terrain or client meshes. If a Rust host marks a separate object
 as movable, the host checks its clearance (F-1597, N-120).
 
-`run` seeds the objects when it creates a store. The player context binds
-the list, including initial positions, permissions and optional boxes, under
-`network.authored_world`. Keep it unchanged across restarts. If the
-world input differs, check `network.authored_world`,
+`run` seeds the objects when it creates a store. The player context
+includes `network.shared_objects` and any `network.shared_object_bounds`
+in the `network.authored_world` digest. Keep initial positions, movement
+permissions and bounds unchanged across restarts.
+If the world input differs, check `network.authored_world`,
 `network.shared_objects` (including movement permissions) and
 `network.shared_object_bounds`. Restart and offline staging name all
 three because they share one digest (F-1587, N-113, F-1598, N-121). A missing
 object or a changed position on a fixed object stops startup. A movable
-object reopens at its saved position. Without the list, the existing
-world digest stays unchanged. Rust hosts that use no shared objects
+object reopens at its saved position. Omitting `network.shared_objects`
+preserves the original world digest. Rust hosts that use no shared objects
 can keep their own world bindings (F-1586, N-112).
 Native catalog replication and preserved
 prospects remain incompatible with player stores.
 
-Rust hosts must use the same object list for preparation, app creation
-and installation (F-1585, N-111). Use `network::fresh_configured_snapshot`
-for fresh state. On load, call `open_player_snapshot` before building
-the app. The stored digest alone cannot tell the app which objects to
-check. Install the player registry and call
+Rust hosts must use the same objects and bounds for preparation, app
+creation and installation (F-1585, N-111, F-1600, N-122). Use
+`network::fresh_configured_snapshot` for fresh state. On load, call
+`open_player_snapshot` before building the app. The stored digest alone
+cannot tell the app which objects to check. Install the player registry and call
 `PreparedSession::prepare_app` before binding. `network::install_configured`
 attaches the session components by domain ID. Only objects declared
 with `movable = true` receive the `MovableObject` marker. For a server
