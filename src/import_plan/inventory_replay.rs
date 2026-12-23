@@ -5,6 +5,7 @@ use std::io::Write;
 
 mod checkpoint;
 mod players;
+mod transfer_bags;
 pub(crate) use checkpoint::move_inventory_stack;
 pub use checkpoint::{
     inspect_inventory_checkpoint, open_inventory_players, with_assigned_inventories,
@@ -344,6 +345,26 @@ struct Splits {
     originals: Vec<StackId>,
 }
 
+// Replay already rejected living slots and validated the literal no-link
+// selector. Keep that selector on the saved item in the checkpoint.
+fn extra_stack_field(item: &SavedItem) -> Option<&'static str> {
+    if !item.guid.is_empty() || item.owner_lookup_id != -1 {
+        Some("ownership")
+    } else if !item.stats.is_empty() {
+        Some("stats")
+    } else if !item.alterations.is_empty() {
+        Some("alterations")
+    } else if item
+        .dynamic
+        .iter()
+        .any(|&(i, v)| i != 7 && (i, v) != (13, -1))
+    {
+        Some("dynamic property")
+    } else {
+        None
+    }
+}
+
 impl Splits {
     fn original(&self, id: StackId) -> Option<StackId> {
         match id.get().checked_sub(self.first) {
@@ -363,15 +384,8 @@ impl Splits {
             .stacks()
             .saved_item(original)
             .context("expected character stack")?;
-        // Replay excludes unresolved owners from moves and refuses living slots.
-        // Only a literal count and an optional explicit no-link may be shared.
         ensure!(
-            saved.stats.is_empty()
-                && saved.alterations.is_empty()
-                && saved
-                    .dynamic
-                    .iter()
-                    .all(|&(i, v)| i == 7 || (i, v) == (13, -1)),
+            extra_stack_field(saved).is_none(),
             "expected plain character stack"
         );
         let next = StackId::new(self.first + self.originals.len() as u64)?;
@@ -403,6 +417,7 @@ impl SavedInventories<'_> {
 /// No account authority or live inventory is inferred.
 pub struct AssignedInventories<'a> {
     checkpoints: PreparedPlayerCheckpoints<'a>,
+    replay_bytes: usize,
     contracts: &'a InventoryContractsV1,
     bags: AssignedPlayerBags<'a>,
     transfers: &'a [Option<AssignedTransfer>],
@@ -724,7 +739,7 @@ impl DecodedImportCandidate {
                 zero_quantities: zero_quantities.as_mut(),
                 issues: issues.as_deref_mut(),
             }),
-            budget,
+            &mut budget,
         )?;
         ensure!(
             moves.is_empty() || container_associations.unwrap_or_default() == 0,
@@ -803,6 +818,7 @@ impl DecodedImportCandidate {
             receipt,
             assigned.map(|(checkpoints, bags)| AssignedInventories {
                 checkpoints,
+                replay_bytes: budget.bytes(),
                 contracts: contracts.definition(),
                 bags,
                 transfers: &transfers[..moves.len()],
