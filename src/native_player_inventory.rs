@@ -1584,8 +1584,7 @@ pub(crate) mod transfer_staging_tests {
         }
     }
 
-    #[test]
-    fn boundary_each_transfer_reserve_refusal_preserves_input_then_succeeds() {
+    fn two_player_snapshot() -> WorldSnapshot {
         let inventory = |key: &str, slots| InventoryDefinitionV1 {
             key: key.into(),
             initial_slots: slots,
@@ -1598,7 +1597,7 @@ pub(crate) mod transfer_staging_tests {
             force_add_when_zero: false,
             overflow_limit: 0,
         };
-        let snapshot = fixture(
+        fixture(
             PlayerInventoryRecipeV1 {
                 format: 1,
                 items: vec![ItemDefinitionV1 {
@@ -1614,7 +1613,49 @@ pub(crate) mod transfer_staging_tests {
                 }],
             },
             2,
+        )
+    }
+
+    #[test]
+    fn assigned_bags_require_matching_owners_and_individual_balances() {
+        let snapshot = two_player_snapshot();
+        let section = snapshot.player_inventory.as_ref().unwrap().as_v2().unwrap();
+        let players = snapshot.native_players.as_ref().unwrap();
+        let prepare = |starting| {
+            PreparedAssignedBags::prepare(section.clone(), starting, players, Budget::default())
+        };
+        let starting = || {
+            section
+                .bags
+                .iter()
+                .map(|bag| PlayerStartingTotals {
+                    owner: bag.owner,
+                    items: section.baseline.items.clone(),
+                })
+                .collect::<Vec<_>>()
+        };
+        prepare(starting()).unwrap();
+
+        // Keep the batch total unchanged while moving one unit between owners.
+        let mut shifted = starting();
+        shifted[0].items[0].count -= 1;
+        shifted[1].items[0].count += 1;
+        assert_eq!(
+            prepare(shifted).unwrap_err().to_string(),
+            "inventory conservation mismatch"
         );
+
+        let mut swapped = starting();
+        swapped.swap(0, 1);
+        assert_eq!(
+            prepare(swapped).unwrap_err().to_string(),
+            "starting inventory owner mismatch"
+        );
+    }
+
+    #[test]
+    fn boundary_each_transfer_reserve_refusal_preserves_input_then_succeeds() {
+        let snapshot = two_player_snapshot();
         snapshot.validate().unwrap();
         let before = serde_json::to_vec(&snapshot).unwrap();
         let req = request(&snapshot);

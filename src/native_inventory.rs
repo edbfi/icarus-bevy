@@ -1340,7 +1340,7 @@ impl Budget {
         self.retain_totals(totals)
     }
 
-    pub(crate) fn retain_totals(&mut self, totals: &InventoryInitialTotalsV1) -> Result<()> {
+    fn retain_totals(&mut self, totals: &InventoryInitialTotalsV1) -> Result<()> {
         totals.walk(self)
     }
 

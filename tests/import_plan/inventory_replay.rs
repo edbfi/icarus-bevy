@@ -1167,8 +1167,9 @@ fn wide_assigned_replay_keeps_one_shared_baseline() -> anyhow::Result<()> {
         native_player_inventory::CompiledPlayerInventoryRecipe,
     };
 
-    // At this width a second charge for every bag's initial totals would
-    // exceed the 64 MiB staging limit (N-115).
+    // Both projections must fit without duplicating the dense starting
+    // totals per bag. Schema 16 shares one baseline (N-115). Assigned
+    // bags need no sparse rows for these empty inventories.
     let n = 820;
     let dir = TempDir::new()?;
     let root = dir.path();
