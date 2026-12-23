@@ -1018,11 +1018,209 @@ pub(super) fn transfer_assigned_stack(
     Ok(moved["sha256"].as_str().unwrap().to_owned())
 }
 
+fn split_flags<'a>(sender: &'a str, recipient: &'a str, count: &'a str) -> [&'a str; 8] {
+    [
+        "--player-id",
+        sender,
+        "--to-player-id",
+        recipient,
+        "--to-inventory-id",
+        "2",
+        "--split-count",
+        count,
+    ]
+}
+
+fn two_stack_recipe() -> icarus_bevy::native_player_inventory::PlayerInventoryRecipeV1 {
+    let mut recipe = player_recipe();
+    recipe.starter[0].count = 4;
+    let mut second = recipe.starter[0].clone();
+    second.requested_slot = 2;
+    recipe.starter.push(second);
+    recipe
+}
+
+fn character_pair_checkpoint(root: &Path, second: &[(i32, i32)]) -> anyhow::Result<String> {
+    let player = |health, location: [f32; 3], item| {
+        character_with_fields(
+            CHARACTER,
+            1,
+            vec![
+                int_tag("Health", health),
+                struct_tag("Location", "Vector", &floats(&location)),
+                character_inventories(&[item]),
+            ],
+        )
+    };
+    let bytes = link_prospect(
+        2,
+        &[
+            player(41, [1., 2., 3.], slot(2, "Ore", &[(7, 8), (13, -1)])),
+            player(72, [4., 5., 6.], slot(1, "Ore", second)),
+        ],
+    );
+    let world = character_inventory::preserve_store(root, &bytes);
+    let section = character_inventory::read_section(&world);
+    let mut spec = assigned_spec(section.encoded_sha256());
+    spec["player_recipe"] = json!(two_stack_recipe());
+    spec["players"]["recorder_indices"] = json!([0, 1]);
+    spec["players"]["use_saved_locations_cm"] = json!(true);
+    let replay = serde_json::to_vec(&spec)?;
+    let receipt = DecodedImportCandidate::from_preserved(section)?
+        .replay_inventories(&ContentCatalog::parse(&replay_catalog())?, &replay)?;
+    fs::write(root.join("catalog"), replay_catalog())?;
+    fs::write(root.join("spec"), replay)?;
+    success(publish_assigned(root, receipt.sha256(), "initial"));
+    Ok(receipt.sha256().to_owned())
+}
+
+#[test]
+fn transfer_bags_refuse_a_different_baseline_or_extra_item_state() -> anyhow::Result<()> {
+    use icarus_bevy::{
+        import_plan::with_assigned_inventories,
+        native_player_inventory::CompiledPlayerInventoryRecipe,
+    };
+    let recipe = CompiledPlayerInventoryRecipe::compile(two_stack_recipe())?;
+    for (second, expected) in [
+        (
+            &[(7, 7)][..],
+            "inventory starting totals differ at recorder 1",
+        ),
+        (
+            &[(7, 8), (6, 77)],
+            "unsupported dynamic property at recorder 1 inventory 0 item 0",
+        ),
+    ] {
+        let dir = TempDir::new()?;
+        let digest = character_pair_checkpoint(dir.path(), second)?;
+        with_assigned_inventories(&dir.path().join("initial"), &digest, |_, view| {
+            let error = view.prepare_transfer_bags(&recipe).unwrap_err();
+            assert_eq!(error.to_string(), expected);
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
+fn assigned_split_survives_reverse_activation_and_live_consumption() -> anyhow::Result<()> {
+    use icarus_bevy::{
+        config::ServerConfig,
+        import_plan::with_assigned_inventories,
+        native_inventory::{ItemTotalV1, StackId},
+        native_player_inventory::{
+            CompiledPlayerInventoryRecipe, PlayerInventoryActionV1, PlayerInventoryRequestV1,
+            PlayerStackEndpointV1,
+        },
+        native_player_runtime::{PlayerRegistry, activate_player, apply_player_inventory_action},
+        native_players::PlayerKey,
+        persistence::SnapshotStore,
+        simulation::{SNAPSHOT_SCHEMA_PLAYER_TRANSFERS, WorldSnapshot, build_app, capture},
+    };
+    let dir = TempDir::new()?;
+    let inputs = TempDir::new_in(dir.path())?;
+    let digest = character_pair_checkpoint(inputs.path(), &[(7, 8)])?;
+    let moved = advance(
+        inputs.path(),
+        "initial",
+        &digest,
+        ["0", "1", "2", "2"],
+        "../moved",
+        &split_flags("1", "2", "2"),
+    );
+    inputs.close()?;
+    let recipe = CompiledPlayerInventoryRecipe::compile(two_stack_recipe())?;
+    let state = with_assigned_inventories(
+        &dir.path().join("moved"),
+        moved["sha256"].as_str().unwrap(),
+        |_, view| {
+            // Same quantities, one starter stack instead of two.
+            let other = CompiledPlayerInventoryRecipe::compile(player_recipe())?;
+            assert!(view.prepare_transfer_bags(&other).is_err());
+            Ok(WorldSnapshot {
+                schema_version: SNAPSHOT_SCHEMA_PLAYER_TRANSFERS,
+                native_players: Some(view.players().clone()),
+                player_inventory: Some(view.prepare_transfer_bags(&recipe)?.into()),
+                ..Default::default()
+            })
+        },
+    )?;
+    // Activate from the native generation alone, then persist the live edit.
+    let path = dir.path().join("authored");
+    SnapshotStore::open(&path)?.save_new(&state)?;
+    let mut store = SnapshotStore::open_existing(&path)?;
+    let config = ServerConfig::default();
+    let mut app = build_app(&config, &store.load_current()?.snapshot)?;
+    let recipient = PlayerKey::new(11, 3)?;
+    let sender = PlayerKey::new(22, 3)?;
+    let (_, baseline) = character_checkpoint();
+    for (key, epoch, id, health, position) in [
+        (recipient, 1, 2, 72, [4., 5., 6.]),
+        (sender, 2, 1, 41, [1., 2., 3.]),
+    ] {
+        app.world_mut()
+            .resource_mut::<PlayerRegistry>()
+            .reserve(key, epoch, baseline)?;
+        let player = activate_player(app.world_mut(), epoch)?;
+        assert_eq!((player.player_id, player.is_new), (id, false));
+        assert_eq!(player.checkpoint.vitals.health, health);
+        assert_eq!(player.checkpoint.location_cm, position);
+    }
+    assert_eq!(capture(app.world_mut())?, state);
+    let section = state.player_inventory.as_ref().unwrap();
+    let owner = section.bag(2).unwrap().owner;
+    apply_player_inventory_action(
+        app.world_mut(),
+        recipient,
+        1,
+        &PlayerInventoryRequestV1 {
+            player_id: 2,
+            expected_player_revision: 1,
+            expected_bag_revision: 1,
+            action: PlayerInventoryActionV1::Consume {
+                source: PlayerStackEndpointV1 {
+                    owner,
+                    inventory: "bag".into(),
+                    stack_id: StackId::new(3)?,
+                },
+                amount: 1,
+            },
+        },
+    )?;
+    let edited = capture(app.world_mut())?;
+    assert_eq!(store.save(&edited)?.generation, 2);
+    drop(store);
+    drop(app);
+    let restored = SnapshotStore::open_existing(&path)?
+        .load_current()?
+        .snapshot;
+    let mut restarted = build_app(&config, &restored)?;
+    assert_eq!(capture(restarted.world_mut())?, edited);
+    let bags = restored.player_inventory.as_ref().unwrap().as_v2().unwrap();
+    let a = bags.bag(1).unwrap();
+    let b = bags.bag(2).unwrap();
+    let ore = |count| ItemTotalV1 {
+        item: "ore".into(),
+        count,
+    };
+    // Two starter IDs per character are reserved, but only three stacks exist.
+    assert_eq!(bags.next_stack_id, 5);
+    assert_eq!(a.sent, [ore(2)]);
+    assert_eq!(b.received, [ore(2)]);
+    assert_eq!(b.consumed, [ore(1)]);
+    assert!(a.received.is_empty() && a.consumed.is_empty() && b.sent.is_empty());
+    for (bag, slot, id, count) in [(a, 2, 1, 6), (b, 1, 2, 8), (b, 2, 3, 1)] {
+        let stack = bag.inventories[0].slots[slot].as_ref().unwrap();
+        assert_eq!((stack.id.get(), stack.count), (id, count));
+    }
+    Ok(())
+}
+
 #[test]
 fn moved_bag_and_projected_vitals_reopen_together_without_the_parent() {
     use icarus_bevy::{
         import_plan::{open_inventory_players, with_assigned_inventories},
-        native_player_inventory::PlayerInventoryOwnerV1,
+        native_player_inventory::{CompiledPlayerInventoryRecipe, PlayerInventoryOwnerV1},
         native_players::PlayerKey,
     };
 
@@ -1190,25 +1388,13 @@ fn moved_bag_and_projected_vitals_reopen_together_without_the_parent() {
         ));
     }
     // Send two units to the first player, then return one from the new stack.
-    let split = |sender, recipient, count| {
-        [
-            "--player-id",
-            sender,
-            "--to-player-id",
-            recipient,
-            "--to-inventory-id",
-            "2",
-            "--split-count",
-            count,
-        ]
-    };
     let part = advance(
         root,
         "initial",
         receipt.sha256(),
         ["2", "2", "1", "1"],
         "part",
-        &split("2", "1", "2"),
+        &split_flags("2", "1", "2"),
     );
     let part_digest = part["sha256"].as_str().unwrap();
     // The recipient can also split the new stack locally or into the pack.
@@ -1229,7 +1415,7 @@ fn moved_bag_and_projected_vitals_reopen_together_without_the_parent() {
         part_digest,
         ["0", "4", "1", "2"],
         "../divided",
-        &split("1", "2", "1"),
+        &split_flags("1", "2", "1"),
     );
     drop(inputs);
 
@@ -1277,6 +1463,11 @@ fn moved_bag_and_projected_vitals_reopen_together_without_the_parent() {
         &split_dir,
         divided["sha256"].as_str().unwrap(),
         |_, view| {
+            let recipe = CompiledPlayerInventoryRecipe::parse(&spec["player_recipe"].to_string())?;
+            assert_eq!(
+                view.prepare_transfer_bags(&recipe).unwrap_err().to_string(),
+                "transfer bags require only retained character records"
+            );
             for (key, id, totals) in [(first_key, 1, (4, 1, 2, 5)), (second_key, 2, (3, 2, 1, 2))] {
                 let rows = view.balances(key, owner(id))?;
                 let ore = &rows[0];

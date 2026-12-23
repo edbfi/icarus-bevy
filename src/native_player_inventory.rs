@@ -339,6 +339,16 @@ fn handle(id: u64) -> OwnerHandle {
         incarnation: 1,
     }
 }
+impl PlayerInventoryRecipe {
+    pub(crate) fn minimum_next_stack_id(&self, bags: usize) -> Result<u64> {
+        self.starter()
+            .len()
+            .checked_mul(bags)
+            .and_then(|n| u64::try_from(n).ok())
+            .and_then(|n| n.checked_add(1))
+            .context("player inventory allocator exhausted")
+    }
+}
 fn starters(recipe: &PlayerInventoryRecipe, id: u64) -> InitialInventoryItemsV1 {
     InitialInventoryItemsV1 {
         items: recipe
@@ -392,16 +402,8 @@ impl PlayerInventorySnapshotV1 {
             self.bags.len() == records.len(),
             "player inventory coverage invalid"
         );
-        let issued = self
-            .recipe
-            .starter()
-            .len()
-            .checked_mul(self.bags.len())
-            .and_then(|n| u64::try_from(n).ok())
-            .and_then(|n| n.checked_add(1))
-            .context("player inventory allocator exhausted")?;
         ensure!(
-            self.next_stack_id >= issued,
+            self.next_stack_id >= self.recipe.minimum_next_stack_id(self.bags.len())?,
             "player inventory allocator precedes issuance"
         );
         let mut seen = BTreeSet::new();
@@ -949,16 +951,8 @@ impl PlayerInventorySnapshotV2 {
                 && self.bags.windows(2).all(|r| r[0].owner < r[1].owner),
             "player inventory coverage invalid"
         );
-        let issued = self
-            .recipe
-            .starter()
-            .len()
-            .checked_mul(self.bags.len())
-            .and_then(|n| u64::try_from(n).ok())
-            .and_then(|n| n.checked_add(1))
-            .context("player inventory allocator exhausted")?;
         ensure!(
-            self.next_stack_id >= issued,
+            self.next_stack_id >= self.recipe.minimum_next_stack_id(self.bags.len())?,
             "player inventory allocator precedes issuance"
         );
         let contracts = CompiledInventoryContractsV1::player_bound(

@@ -755,6 +755,18 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   Keep the view private and check the receipt for unresolved associations
   and item owners.
 
+  For an offline schema-16 rehearsal, pass the compiled player recipe to
+  `view.prepare_transfer_bags(&recipe)`. Pair the result only with
+  `view.players()` from the same callback. The source must have only
+  retained character records. Each character must start with the recipe's
+  item totals, even if the saved slots differ. The only optional item
+  fields allowed are a literal stack count and an explicit indication
+  that no container is linked. The original checkpoint retains that
+  indication. The adapter copies the final slots, stack IDs and transfer
+  totals. It reserves the recipe's starter IDs without issuing items.
+  Keep the verified checkpoint for the rest of the saved fields. Preparing
+  bags grants no account authority and publishes no world (CP-039).
+
   To check restored controller targets alongside the final bags, call
   `view.controller_links(snapshot, catalog, roles, payload_sha256, lifecycle_id)`
   inside the callback. Supply the restored schema-7 world and the same
