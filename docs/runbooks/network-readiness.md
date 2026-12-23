@@ -260,7 +260,8 @@ opt-in): client unreliable bunches since bind, all connections: per channel kind
 Bevy entities keyed by checkpoint epoch. The entities are session state and
 are excluded from snapshot capture. Enabling any of `authoritative_movement`,
 `checkpoint_saved_locations` or `remote_player_pawns` gives each pawn one
-500 cm allowance for arrival jitter across reports. With all three off,
+500 cm allowance for arrival jitter across reports (F-1594, N-118).
+With all three off,
 acknowledgement-only checks allow the full margin on each report.
 Accepted travel spends the shared allowance, including changes in direction.
 Server time adds 5,000 cm/s to the distance available since the last
