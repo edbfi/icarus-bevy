@@ -1441,7 +1441,7 @@ pub fn capture(world: &mut World) -> Result<WorldSnapshot> {
 pub(crate) fn validate_shared_positions(
     world: &World,
     snapshot: &WorldSnapshot,
-    moved_from: Option<(DomainId, Position)>,
+    motion: Option<crate::network::shared_objects::ObjectMotion>,
 ) -> Result<()> {
     let mode = world
         .get_resource::<SnapshotMode>()
@@ -1461,5 +1461,5 @@ pub(crate) fn validate_shared_positions(
             positions.push(snapshot.entities[at].position);
         }
     }
-    crate::network::shared_objects::check_bounds(&mode.shared_object_bounds, &positions, moved_from)
+    crate::network::shared_objects::check_bounds(&mode.shared_object_bounds, &positions, motion)
 }

@@ -18,8 +18,9 @@ pub struct MovableObject;
 
 /// Trusted server input for one immediate move in the current session.
 /// Both positions are whole centimetres. The caller chooses an allowed
-/// placement. Authored shared object bounds cover only object-to-object
-/// clearance. The caller still checks terrain and other obstacles.
+/// placement. For declared boxes the server checks the object's path
+/// and the player's reach to both centres against other declared boxes.
+/// The caller still checks terrain and other obstacles.
 #[derive(Clone, Copy)]
 pub struct SharedObjectMove {
     pub player_id: u64,
@@ -103,7 +104,11 @@ pub fn move_shared_object(
     crate::simulation::validate_shared_positions(
         world,
         &generation,
-        Some((request.object, request.expected)),
+        Some(crate::network::shared_objects::ObjectMotion {
+            id: request.object,
+            start: request.expected,
+            player_cm: location,
+        }),
     )?;
     SnapshotStore::preflight(&generation)?;
     *world
