@@ -721,18 +721,18 @@ fn assigned_spec(digest: [u8; 32]) -> Value {
     // Generate private baselines from two characters with no saved vitals.
     // Their key order is deliberately the opposite of their ID order.
     let input = DecodedImportCandidate::decode(&source(8)[..]).unwrap();
-    assigned_spec_for(&input, digest, [(0, 22), (2, 11)])
+    assigned_spec_for(&input, digest, [(0, 22), (2, 11)], character_checkpoint())
 }
 
 fn assigned_spec_for(
     input: &DecodedImportCandidate,
     digest: [u8; 32],
     accounts: impl IntoIterator<Item = (usize, u64)>,
+    (context, mut baseline): (PlayerContext, PlayerCheckpoint),
 ) -> Value {
     use icarus_bevy::{import_candidate::PlayerAssignment, native_players::PlayerKey};
 
     let players = input.prepare_players().unwrap();
-    let (context, mut baseline) = character_checkpoint();
     baseline.location_cm[0] = ASSIGNED_X;
     let assign = |recorder_index, account| PlayerAssignment {
         recorder_index,
@@ -1058,6 +1058,7 @@ fn character_pair_checkpoint(
     root: &Path,
     second: Vec<u8>,
     recipe: &PlayerInventoryRecipeV1,
+    initial: (PlayerContext, PlayerCheckpoint),
 ) -> anyhow::Result<String> {
     let player = |health, location: [f32; 3], item| {
         character_with_fields(
@@ -1079,10 +1080,15 @@ fn character_pair_checkpoint(
     );
     let world = character_inventory::preserve_store(root, &bytes);
     let section = character_inventory::read_section(&world);
-    let mut spec = assigned_spec(section.encoded_sha256());
+    let empty = link_prospect(2, &[character(&[]), character(&[])]);
+    let mut spec = assigned_spec_for(
+        &DecodedImportCandidate::decode(&empty[..])?,
+        section.encoded_sha256(),
+        [(0, 22), (1, 11)],
+        initial,
+    );
     spec["player_recipe"] = json!(recipe);
     spec["preserve_unresolved_character_item_owners"] = json!(true);
-    spec["players"]["recorder_indices"] = json!([0, 1]);
     spec["players"]["use_saved_locations_cm"] = json!(true);
     publish_characters(root, DecodedImportCandidate::from_preserved(section)?, spec)
 }
@@ -1119,6 +1125,7 @@ fn wide_assigned_replay_keeps_one_shared_baseline() -> anyhow::Result<()> {
         &input,
         input.preserved().encoded_sha256(),
         (0..n).map(|i| (i, i as u64 + 1)),
+        character_checkpoint(),
     );
     let mut recipe = player_recipe();
     recipe.starter.clear();
@@ -1193,7 +1200,8 @@ fn transfer_bags_refuse_a_different_baseline_or_extra_item_state() -> anyhow::Re
         ),
     ] {
         let dir = TempDir::new()?;
-        let digest = character_pair_checkpoint(dir.path(), second, &definition)?;
+        let digest =
+            character_pair_checkpoint(dir.path(), second, &definition, character_checkpoint())?;
         with_assigned_inventories(&dir.path().join("initial"), &digest, |_, view| {
             let error = view.prepare_transfer_bags(&recipe).unwrap_err();
             assert_eq!(error.to_string(), expected);
@@ -1217,21 +1225,71 @@ fn check_assigned_split(
     next_id: u64,
 ) -> anyhow::Result<()> {
     use icarus_bevy::{
-        config::ServerConfig,
-        import_plan::with_assigned_inventories,
+        config::SharedObjectConfig,
+        import_plan::{open_inventory_players, prepare_inventory_player_snapshot},
         native_inventory::{ItemTotalV1, StackId},
         native_player_inventory::{
-            CompiledPlayerInventoryRecipe, PlayerInventoryActionV1, PlayerInventoryRequestV1,
-            PlayerStackEndpointV1,
+            PlayerInventoryActionV1, PlayerInventoryRequestV1, PlayerStackEndpointV1,
         },
         native_player_runtime::{PlayerRegistry, activate_player, apply_player_inventory_action},
         native_players::PlayerKey,
+        network,
         persistence::SnapshotStore,
         simulation::{SNAPSHOT_SCHEMA_PLAYER_TRANSFERS, WorldSnapshot, build_app, capture},
     };
     let dir = TempDir::new()?;
-    let inputs = TempDir::new_in(dir.path())?;
-    let digest = character_pair_checkpoint(inputs.path(), slot(1, "Ore", &[(7, 8)]), &definition)?;
+    let mut config = offline_player_config(dir.path());
+    let recipe = dir.path().join("inventory.json");
+    fs::write(&recipe, serde_json::to_vec(&definition)?)?;
+    config.network.player_inventory = Some(recipe.clone());
+    config.network.player_inventory_transfers = true;
+    config.network.shared_objects.push(SharedObjectConfig {
+        id: 11,
+        position_cm: [20, 50, 80],
+        archetype: "Default__Cart".into(),
+        package: "/Authored/Cart".into(),
+        checksum: 27,
+        movable: true,
+    });
+    let (_, prepared) = network::prepare_cli_run_in_data_dir(
+        &config.network,
+        network::peer_lab_config(&config.network),
+        config.tick_hz,
+        &config.data_dir,
+    )?;
+    let prepared = prepared.unwrap();
+    let baseline = PlayerCheckpoint {
+        location_cm: [1., 2., 3.],
+        vitals: prepared.initial_vitals,
+    };
+    // A replay can carry diagnostic ceilings under the correct context.
+    // Do not admit them as the configured character limits.
+    let diagnostic = TempDir::new()?;
+    let mut inflated = baseline;
+    inflated.vitals.max_food += 1;
+    let digest = character_pair_checkpoint(
+        diagnostic.path(),
+        slot(1, "Ore", &[(7, 8)]),
+        &definition,
+        (prepared.context.clone(), inflated),
+    )?;
+    let error =
+        prepare_inventory_player_snapshot(&diagnostic.path().join("initial"), &digest, &config)
+            .unwrap_err();
+    // Both baselines differ. ID 1 sorts last by private account key.
+    assert_eq!(
+        error.to_string(),
+        "player ID 1 vitals.max_food differs from startup"
+    );
+    diagnostic.close()?;
+    let replay = TempDir::new()?;
+    let inputs = TempDir::new_in(replay.path())?;
+    let digest = character_pair_checkpoint(
+        inputs.path(),
+        slot(1, "Ore", &[(7, 8)]),
+        &definition,
+        (prepared.context.clone(), baseline),
+    )?;
     let moved = advance(
         inputs.path(),
         "initial",
@@ -1241,34 +1299,146 @@ fn check_assigned_split(
         &split_flags("1", "2", "2"),
     );
     inputs.close()?;
-    let recipe = CompiledPlayerInventoryRecipe::compile(definition)?;
-    let state = with_assigned_inventories(
-        &dir.path().join("moved"),
-        moved["sha256"].as_str().unwrap(),
-        |_, view| {
-            // Same quantities, different starter stack count.
-            let other = CompiledPlayerInventoryRecipe::compile(other)?;
-            assert_eq!(
-                view.prepare_transfer_bags(&other).unwrap_err().to_string(),
-                "transfer bag recipe mismatch"
-            );
-            Ok(WorldSnapshot {
-                schema_version: SNAPSHOT_SCHEMA_PLAYER_TRANSFERS,
-                native_players: Some(view.players().clone()),
-                player_inventory: Some(view.prepare_transfer_bags(&recipe)?.into()),
-                ..Default::default()
-            })
-        },
+    let source = replay.path().join("moved");
+    let original = store_files(&source);
+    let sha = moved["sha256"].as_str().unwrap();
+    let stage = |config: &icarus_bevy::config::ServerConfig| {
+        prepare_inventory_player_snapshot(&source, sha, config)
+    };
+    assert_eq!(
+        prepare_inventory_player_snapshot(&source, &"0".repeat(64), &config)
+            .unwrap_err()
+            .to_string(),
+        "inventory checkpoint identity mismatch"
+    );
+    let mut live = config.clone();
+    live.network.enabled = true;
+    let mut local = config.clone();
+    local.network.player_inventory_transfers = false;
+    for unsupported in [&live, &local] {
+        assert_eq!(
+            stage(unsupported).unwrap_err().to_string(),
+            "expected offline player inventory transfers"
+        );
+    }
+    // Same quantities, different starter stack count.
+    fs::write(&recipe, serde_json::to_vec(&other)?)?;
+    assert_eq!(
+        stage(&config).unwrap_err().to_string(),
+        "transfer bag recipe mismatch"
+    );
+    fs::write(&recipe, serde_json::to_vec(&definition)?)?;
+    for field in ["prospect_id", "map_url"] {
+        let mut changed = config.clone();
+        let persistence = changed.network.player_persistence.as_mut().unwrap();
+        if field == "prospect_id" {
+            persistence.prospect_id = "Other".into();
+        } else {
+            persistence.map_url = "/Authored/Other".into();
+        }
+        assert_eq!(
+            format!("{:#}", stage(&changed).unwrap_err()),
+            format!(
+                "checkpoint baselines and startup config differ at network.player_persistence.{field}"
+            )
+        );
+    }
+    let mut changed = config.clone();
+    changed.network.shared_objects[0].position_cm[1] += 1;
+    assert_eq!(
+        format!("{:#}", stage(&changed).unwrap_err()),
+        "checkpoint baselines and startup config differ at network.authored_world (check network.shared_objects too)"
+    );
+    // Resolve the baseline's Creature row before comparing recipe indices.
+    let rows = TempDir::new()?;
+    let mut creature = baseline;
+    creature.vitals.growth_row = 0;
+    let digest = character_pair_checkpoint(
+        rows.path(),
+        slot(1, "Ore", &[(7, 8)]),
+        &definition,
+        (prepared.context.clone(), creature),
     )?;
-    // Activate from the native generation alone, then persist the live edit.
-    let path = dir.path().join("authored");
-    SnapshotStore::open(&path)?.save_new(&state)?;
-    let mut store = SnapshotStore::open_existing(&path)?;
-    let config = ServerConfig::default();
-    let mut app = build_app(&config, &store.load_current()?.snapshot)?;
+    let initial = rows.path().join("initial");
+    let saved = store_files(&initial);
+    let fillers: Vec<_> = (0..255).map(|i| format!("Filler_{i}")).collect();
+    let mut names = vec!["Player"];
+    names.extend(fillers.iter().map(String::as_str));
+    names.push("Creature");
+    for (catalog, reason) in [
+        (&names[..1], "missing from"),
+        (&names[..], "beyond index 255 in"),
+    ] {
+        let mut target = config.clone();
+        target.data_dir = rows.path().join(catalog.len().to_string());
+        let pak = pak_writer::fresh_join_pak_with(&[(
+            "Character/D_CharacterGrowth.json",
+            pak_writer::table_json(catalog),
+        )]);
+        pak_writer::install_rows_without_pak(&target.data_dir, &pak, &row_profile().pin)?;
+        let error = prepare_inventory_player_snapshot(&initial, &digest, &target).unwrap_err();
+        assert_eq!(
+            format!("{error:#}"),
+            format!(
+                "checkpoint baselines reference a D_CharacterGrowth row {reason} the startup catalog"
+            )
+        );
+        assert!(!target.data_dir.join("server.lock").exists());
+    }
+    assert_eq!(store_files(&initial), saved);
+    rows.close()?;
+    // The replay retains only referenced names, so Player moves from 0 to 1.
+    let growth = |players: &icarus_bevy::native_players::PlayerSnapshot| {
+        players
+            .projection_by_id(1)
+            .unwrap()
+            .checkpoint
+            .vitals
+            .growth_row
+    };
+    assert_eq!(growth(&open_inventory_players(&source, sha)?), 0);
+    let state = stage(&config)?;
+    assert_eq!(growth(state.native_players.as_ref().unwrap()), 1);
+    assert_eq!(state.schema_version, SNAPSHOT_SCHEMA_PLAYER_TRANSFERS);
+    assert_eq!(state.entities[0].position.0, [20., 50., 80.]);
+    assert_eq!(store_files(&source), original);
+    assert!(!config.data_dir.join("server.lock").exists());
+    replay.close()?;
+    // Only the native generation and authored configuration remain.
+    let path = &config.data_dir;
+    fs::write(dir.path().join("server.toml"), toml::to_string(&config)?)?;
+    let restart = |mut expected: WorldSnapshot, generation| -> anyhow::Result<_> {
+        let output = server(
+            dir.path(),
+            &[
+                "run",
+                "--config",
+                "server.toml",
+                "--compressed",
+                "--max-ticks",
+                "3",
+            ],
+        );
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let store = SnapshotStore::open_existing(path)?;
+        let mut loaded = store.load_current()?;
+        assert_eq!(loaded.selected_generation, generation);
+        network::open_player_snapshot(&mut loaded.snapshot, Some(&prepared))?;
+        expected.tick += 3;
+        assert_eq!(loaded.snapshot, expected);
+        let mut app = build_app(&config, &loaded.snapshot)?;
+        network::install_player_registry(app.world_mut(), Some(&prepared), &config.network)?;
+        assert_eq!(capture(app.world_mut())?, expected);
+        Ok((store, app, expected))
+    };
+    SnapshotStore::open(path)?.save_new(&state)?;
+    let (mut store, mut app, state) = restart(state, 2)?;
     let recipient = PlayerKey::new(11, 3)?;
     let sender = PlayerKey::new(22, 3)?;
-    let (_, baseline) = character_checkpoint();
     for (key, epoch, id, health, position) in [
         (recipient, 1, 2, 72, [4., 5., 6.]),
         (sender, 2, 1, 41, [1., 2., 3.]),
@@ -1303,14 +1473,10 @@ fn check_assigned_split(
         },
     )?;
     let edited = capture(app.world_mut())?;
-    assert_eq!(store.save(&edited)?.generation, 2);
+    assert_eq!(store.save(&edited)?.generation, 3);
     drop(store);
     drop(app);
-    let restored = SnapshotStore::open_existing(&path)?
-        .load_current()?
-        .snapshot;
-    let mut restarted = build_app(&config, &restored)?;
-    assert_eq!(capture(restarted.world_mut())?, edited);
+    let (_store, _app, restored) = restart(edited, 4)?;
     let bags = restored.player_inventory.as_ref().unwrap().as_v2().unwrap();
     let a = bags.bag(1).unwrap();
     let b = bags.bag(2).unwrap();
