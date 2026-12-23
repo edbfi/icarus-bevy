@@ -182,9 +182,10 @@ on a copy. If a saved object blocks a spawn point, keep the original
 store and configuration intact. Changing the points or bounds breaks
 the store binding. If only a saved position blocks the point, use the
 previous build on a copy to move the object clear and save, then retry
-startup. You can also test a backup with a clear layout. If the initial
-declaration itself blocks the point, keep using the previous build.
-This build has no migration for that configuration.
+startup. You can also test a copy of an earlier backup whose saved
+objects leave all spawn points clear. Use the same configuration.
+If the initial declaration itself blocks the point, keep using the
+previous build. This build has no migration for that configuration.
 
 These boxes apply only to declared shared objects. They do not model
 pawns, terrain or client meshes. If a Rust host marks a separate object
