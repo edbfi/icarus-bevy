@@ -1336,8 +1336,12 @@ impl Budget {
         inventories: &Vec<InventoryStateV1>,
         totals: &InventoryInitialTotalsV1,
     ) -> Result<()> {
-        inventories.walk(self)?;
+        self.retain_inventories(inventories)?;
         totals.walk(self)
+    }
+
+    pub(crate) fn retain_inventories(&mut self, inventories: &Vec<InventoryStateV1>) -> Result<()> {
+        inventories.walk(self)
     }
 }
 
