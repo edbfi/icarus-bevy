@@ -778,6 +778,9 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   item started at zero, even if the starter recipe grants it. Check the
   owner's starting count plus receipts against the final slots plus
   transfers out. The result cannot be saved as schema 16 (F-1599).
+  The replay, projected bags and temporary validation data share a
+  64 MiB allowance. A batch that fits in memory can still exceed the
+  separate runtime and reload allowance for schema 16 (F-1601, N-123).
 
   To stage both players and bags for an offline restart, call
   `import_plan::prepare_inventory_player_snapshot(root, expected, config)`
