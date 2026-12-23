@@ -238,11 +238,16 @@ the server accepts the new position
 
 The final box must also clear the last accepted position of each fully
 joined player, including the mover. A point on a face counts as blocked.
-A returning player's walk still counts even when the server cannot save
-it after an unapplied correction. A player who has yet to report an
-accepted position contributes no point to this check. The server can
-move a box clear of a player already inside it. The host still needs to
-check pawn volumes and contact along the path (F-1609, N-130).
+If a returning player's saved location was never restored, their walk
+still counts even though the server withholds it from the save. Players
+without an accepted position contribute no point to this check. The
+server can move a box clear of a player already inside it. The host
+still needs to check pawn volumes and contact along the path (F-1609,
+N-130).
+
+For a movable box, keep at least one half-extent below 200 cm. If all
+three are 200 cm or more, every destination within reach would leave
+the mover inside the box or on its surface.
 
 The pawn must have opened at a configured or saved position. With default
 placement, the server checks the first reported position only against the

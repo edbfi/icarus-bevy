@@ -3690,8 +3690,8 @@ fn current_release_restores_a_shared_object_after_reverse_rejoin() {
         assert!(move_shared_object(world, key, epoch, &wrong_player).is_err());
         assert_eq!(capture(world).unwrap(), before);
         // The other player has either never moved or walked after an
-        // unapplied restore. The cart and destination are both within
-        // reach of spawn, but neither session has a saveable location.
+        // unapplied restore. The cart and destination are within reach
+        // from spawn or the later walk, but neither position permits a move.
         let other = 1 - actor;
         let unlocated = SharedObjectMove {
             destination: Position(SPAWN),
