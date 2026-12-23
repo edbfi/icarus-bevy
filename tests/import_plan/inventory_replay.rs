@@ -1567,6 +1567,15 @@ fn check_assigned_split(
             format!("{:#}", stage(&changed).unwrap_err()),
             "checkpoint baselines and startup config differ at network.authored_world (check network.shared_objects and network.shared_object_bounds too)"
         );
+        changed.network.player_inventory_assignments = true;
+        let error = stage(&changed).unwrap_err().to_string();
+        for field in [
+            "network.shared_object_bounds",
+            "network.player_inventory_transfers",
+            "network.player_inventory_assignments",
+        ] {
+            assert!(error.contains(field), "{error}");
+        }
         // Resolve the baseline's Creature row before comparing recipe indices.
         let rows = TempDir::new()?;
         let mut creature = baseline;

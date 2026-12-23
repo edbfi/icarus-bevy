@@ -13,7 +13,10 @@ status_interval_seconds = 10
 [network]
 # Authored bags require checkpoints and fresh storage; recipe versions are independent.
 # player_inventory = "config/player-inventory-consumables.example.json"
-# player_inventory_transfers = false # true selects new schema 16; no migration
+# Fresh stores only. Transfers use schema 16 with shared starting totals.
+# Set both switches to true for schema 17 with per-player starting totals.
+# player_inventory_transfers = false
+# player_inventory_assignments = false
 # OPTIONAL, EXPERIMENTAL: replicate each player's own bag to that player's pawn
 # inventories. The binding names, for every recipe inventory and item, data.pak
 # row identities only (D_InventoryInfo, D_TagQueries, D_ItemsStatic); unknown,

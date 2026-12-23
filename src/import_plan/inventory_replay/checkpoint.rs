@@ -205,6 +205,11 @@ fn staging_refusal(error: StoreRefusal) -> anyhow::Error {
         StoreRefusal::Inputs(names) => {
             let mut fields = names.join(", ");
             fields.push_str(StoreRefusal::input_hint(&names));
+            if names.contains(&"network.player_persistence") {
+                fields.push_str(
+                    " (check network.player_inventory_transfers and network.player_inventory_assignments too)",
+                );
+            }
             fields
         }
         StoreRefusal::MissingRow { table, .. } => {
