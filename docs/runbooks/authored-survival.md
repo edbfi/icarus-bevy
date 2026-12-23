@@ -208,11 +208,12 @@ boxes separately. Both positions must use whole centimetres and lie
 within 200 cm of the player's last accepted move. A
 nearby destination cannot bring a distant object into reach (F-1579).
 
-With `network.shared_object_bounds`, the server also checks the straight
-lines from the player's accepted position to the object's current and
-proposed centres. Touching any other declared box blocks the interaction,
-even when the object itself would move freely. A player can step around
-the obstruction and try again after the server accepts the new position
+When moving an object listed in `network.shared_object_bounds`, the
+server also checks the straight lines from the player's accepted position
+to the object's current and proposed centres. Touching any other declared
+box blocks the interaction, even when the object itself would move
+freely. A player can step around the obstruction and try again after
+the server accepts the new position
 (F-1602, N-124).
 
 The pawn must have opened at a configured or saved position. With default
