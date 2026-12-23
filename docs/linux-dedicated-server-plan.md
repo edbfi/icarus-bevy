@@ -986,6 +986,12 @@ In priority order.
    checkpoint. It now receives no acknowledgement and leaves the checkpoint
    intact. After a late reply, schemas 14, 15 and 16 reopened with the
    original revision and position (N-059, F-1424).
+   Authoritative movement now shares one 500 cm jitter allowance across
+   reports. In a scripted two-player rehearsal, the server acknowledged
+   the last of three reports in a packet but refused its position. Both
+   before and after restart, the previous position governed cart reach
+   and was saved at shutdown (N-116, F-1591). Collision and stock-client
+   movement remain unverified.
 6. Reliability F-1029/F-1030/F-872/F-873/F-875/F-833/F-932/M-1055/F-877. REL-3.0.38 authored durability covers corrupt-generation recovery F-1302, worker-termination recovery F-1303, SIGKILL recovery F-1304, and 24 alternating termination cycles across a 10,000-entity campaign F-1306. Matched-tick synthetic runs add native evidence F-1305. The first paced 72-hour synthetic hold failed its zero-miss target with six misses. It verified the final snapshot and met the numeric tick targets. Retained RSS grew 1.78%, below the 5% bound, with an unexplained upward trend of 6.04 KiB/hour (F-1326). The three-run heavy stability gate, physical power loss U-035, and matched ICARUS performance proof F-871 remain open.
    In an authored native recovery test, a transient missing position left the
    active peer and published manifest intact. The next periodic save committed

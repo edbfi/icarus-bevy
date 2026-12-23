@@ -264,8 +264,8 @@ Server time adds 5,000 cm/s to the distance available since the last
 accepted position. At most 500 cm of unused distance carries forward.
 A configured or saved position bounds the first report. With default
 placement, the first report still has only the world bounds. An ACK
-confirms receipt even when the server refuses a position. These authored
-limits have no stock-client qualification.
+confirms receipt even when the server refuses a position (N-116, F-1591).
+These authored limits have no stock-client qualification.
 `remote_players` (with `remote_player_pawns`): `player_states_opened`,
 `pawns_opened`, `vitals_sent`, `movements_{sent,lost}` (lost: newest updates only),
 `channels_closed`, `errors`. None shows
