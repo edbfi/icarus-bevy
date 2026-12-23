@@ -987,10 +987,12 @@ In priority order.
    server processes reopened the store before and after the inventory
    edit without the replay directory (F-1592). A mismatched food limit
    stopped staging and identified the player and field (F-1593).
-   The caller still supplies the keys and baselines. Live import of the
-   combined player and bag state remains open. Check unequal starting
-   quantities, ownership and linked contents through continued play
-   after restart (CP-039).
+   In memory, two assigned bags retained different starting quantities
+   after a split transfer. Schema 16 still refused to store those bags
+   (F-1599). The caller supplies the keys and baselines. Live import of
+   the combined player and bag state remains open. Check persistence of
+   unequal starting quantities, ownership and linked contents through
+   continued play after restart (CP-039).
    Stock-client qualification remains open.
 4. Network bounds F-841/F-975/F-1015/F-1016; restore F-973/F-978 to F-993/F-1054 to F-1056/F-1063/F-1064/F-1066; ticks F-995 to F-1000. Entry F-1185; failed leave F-1186. F-1197 conditional leave codec retains inherited-layout/old-trace limits. F-1188 adds default-off private leave/restart checks; client proof remains open. F-1265 compares both entry paths through the first record ACK. Authored REL-3.0.38 food consumption is qualified by F-1311. Leave/rejoin need a codec bound for the current 3.1.1 profile. F-1280 covers 3.0.37 only; Begin limit F-1209; membership F-1171. F-1177 active; preserved-world hosting refuses; U-069/U-070/U-076 open.
 5. Replication replay/scheduling F-762/F-761, lifecycle/costs F-938/F-952. Authored speed stats accompany stock-client locomotion F-1185; authoritative motion/physics, collision, audio and stat UI remain unqualified (U-025/U-080). Corrections: layout F-1204, codec F-1205. REL-3.0.38 authored spawn placement reaches both controller and pawn opens, with invalid points refused before admission (F-1316). The authored checkpoint path persists an accepted location, withholds pre-correction moves, applies one correction and accepts a later replacement (F-1318). An authored pawn-channel field reaches the production receive path and its bounded diagnostic metadata survives client close and server shutdown (F-1319). These findings cover native placement, checkpoint and parser accounting. Inventory-action field semantics and stock-client behavior remain open. Protocol: REF-001; [configuration](runbooks/native-server.md#network-sessions-experimental).
