@@ -1025,7 +1025,10 @@ fn offline_shared_object_bounds_are_pinned_and_checked_at_capture_and_restart() 
     };
     let mut changed = config.clone();
     changed.network.shared_object_bounds[0].half_extents_cm[2] = 9;
-    refused(&changed, "player store input changed");
+    refused(
+        &changed,
+        "check network.shared_objects and network.shared_object_bounds",
+    );
 
     // Close the one-centimetre gap between the cart and the fixed bench.
     let touching = Position([21., 50., 80.]);
@@ -1054,7 +1057,7 @@ fn offline_shared_object_bounds_are_pinned_and_checked_at_capture_and_restart() 
         saved.entities[0].position = touching;
         store.save(&saved).unwrap();
     }
-    refused(&config, "network.shared_object_bounds");
+    refused(&config, "contacts network.shared_object_bounds");
 }
 
 #[test]

@@ -1347,7 +1347,7 @@ fn check_assigned_split(
     changed.network.shared_objects[0].position_cm[1] += 1;
     assert_eq!(
         format!("{:#}", stage(&changed).unwrap_err()),
-        "checkpoint baselines and startup config differ at network.authored_world (check network.shared_objects too)"
+        "checkpoint baselines and startup config differ at network.authored_world (check network.shared_objects and network.shared_object_bounds too)"
     );
     // Resolve the baseline's Creature row before comparing recipe indices.
     let rows = TempDir::new()?;

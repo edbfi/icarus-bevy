@@ -199,9 +199,7 @@ fn staging_refusal(error: StoreRefusal) -> anyhow::Error {
         StoreRefusal::Map => "network.player_persistence.map_url".to_owned(),
         StoreRefusal::Inputs(names) => {
             let mut fields = names.join(", ");
-            if names.contains(&"network.authored_world") {
-                fields.push_str(" (check network.shared_objects too)");
-            }
+            fields.push_str(StoreRefusal::input_hint(&names));
             fields
         }
         StoreRefusal::MissingRow { table, .. } => {
