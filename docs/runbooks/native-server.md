@@ -771,6 +771,20 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   Keep the verified checkpoint for the rest of the saved fields. Preparing
   bags grants no account authority and publishes no world (CP-039).
 
+  To stage both players and bags for an offline restart, call
+  `import_plan::prepare_inventory_player_snapshot(root, expected, config)`
+  with the checkpoint directory, its separately retained digest and the
+  target `ServerConfig`. Disable networking and configure player
+  persistence, the matching inventory recipe and inventory transfers.
+  The function reads the same inputs as offline startup, checks the
+  assignments and bags together and resolves saved growth rows by name.
+  Vital limits, biome and growth must match the configured player recipe.
+  The result is a preflighted schema-16 snapshot with the configured
+  shared objects at their starting positions. Staging writes no store.
+  Use a fresh disposable store for the rehearsal and retain the original
+  checkpoint. Two offline starts preserved the cart and both players
+  across a bag edit in the authored fixture (F-1592).
+
   To check restored controller targets alongside the final bags, call
   `view.controller_links(snapshot, catalog, roles, payload_sha256, lifecycle_id)`
   inside the callback. Supply the restored schema-7 world and the same
