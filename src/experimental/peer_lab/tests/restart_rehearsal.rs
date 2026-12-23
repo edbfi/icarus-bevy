@@ -3508,10 +3508,21 @@ fn current_release_restores_a_shared_object_after_reverse_rejoin() {
         });
         let mut walk = SPAWN;
         walk[actor] += WALK_STEP_CM;
+        // All three reports arrive together. Turning back 225 cm leaves
+        // at most 275 cm of slack. The last 400 cm must not change reach
+        // or the location saved at shutdown, even though its ACK is due.
+        let mut turn = walk;
+        turn[actor] += 225.;
+        let mut beyond = walk;
+        beyond[actor] += 400.;
         let timestamp = 10.0;
         players[actor].exchange(
             &mut server,
-            &[authored_move(timestamp, walk, Some(MOVEMENT_MODE_WALKING))],
+            &[
+                authored_move(8., turn, Some(MOVEMENT_MODE_WALKING)),
+                authored_move(9., walk, Some(MOVEMENT_MODE_WALKING)),
+                authored_move(timestamp, beyond, Some(MOVEMENT_MODE_WALKING)),
+            ],
         );
         if server.reopened {
             players[0].exchange(
@@ -3534,6 +3545,13 @@ fn current_release_restores_a_shared_object_after_reverse_rejoin() {
             assert!(!moves.saves_location);
         }
         let epoch = epochs[actor];
+        let counts = &server.lab().peers[&players[actor].address]
+            .pawn_moves
+            .counts;
+        assert_eq!(
+            (counts.positions_accepted, counts.positions_rejected),
+            (2, 1)
+        );
         let request = SharedObjectMove {
             player_id: ids[actor],
             object,

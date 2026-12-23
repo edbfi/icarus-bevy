@@ -230,7 +230,7 @@ fn accepted_moves_reach_the_other_player_and_a_lost_one_is_sent_again() {
     now += Duration::from_secs(1);
     assert!(movement(&pass(&mut lab, &mut second, now, true)).is_empty());
 
-    // Two moves within the interval: the first goes out, the newest follows.
+    // The first move goes out, then the latest accepted move follows.
     let (near, far) = ([130.0, -40.5, 300.0], [135.0, -40.5, 300.0]);
     walk(&mut lab, near, now);
     let lost = pass(&mut lab, &mut second, now, false);
@@ -240,7 +240,12 @@ fn accepted_moves_reach_the_other_player_and_a_lost_one_is_sent_again() {
     now += REMOTE_MOVEMENT_INTERVAL;
     let again = pass(&mut lab, &mut second, now, true);
     assert_eq!(movement(&again), [facing(near)]);
+    // Remote display alone shares the margin. After the move to far,
+    // spend 250 cm each way and try to add 1 cm at the same instant.
     walk(&mut lab, far, now);
+    walk(&mut lab, [385.0, -40.5, 300.0], now);
+    walk(&mut lab, far, now);
+    walk(&mut lab, [136.0, -40.5, 300.0], now);
     assert!(movement(&pass(&mut lab, &mut second, now, true)).is_empty());
     now += REMOTE_MOVEMENT_INTERVAL;
     let newest = pass(&mut lab, &mut second, now, true);
@@ -248,7 +253,7 @@ fn accepted_moves_reach_the_other_player_and_a_lost_one_is_sent_again() {
 
     // A refused location is not shown to anyone.
     walk(&mut lab, [900_000.0, 0.0, 0.0], now);
-    assert_eq!(lab.stats.pawn_move_positions_rejected, 1);
+    assert_eq!(lab.stats.pawn_move_positions_rejected, 2);
     now += REMOTE_MOVEMENT_INTERVAL;
     assert!(movement(&pass(&mut lab, &mut second, now, true)).is_empty());
     assert_eq!(lab.stats.remote_players.movements_sent, 4);

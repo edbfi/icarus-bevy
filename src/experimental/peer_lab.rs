@@ -1959,10 +1959,10 @@ pub const MOVE_ACK_INTERVAL: Duration = Duration::from_millis(100);
 /// within this many centimetres of the origin (the engine's default half
 /// world extent), F-1128.
 pub const MOVE_WORLD_BOUND_CM: f64 = 1_048_576.0;
-/// Authored speed bound between two stored locations, centimetres per
-/// second of server arrival time, with [`MOVE_DISTANCE_SLACK_CM`] added for
-/// arrival jitter (F-1128).
+/// Authored speed bound in centimetres per second of server arrival time
+/// (F-1128). Moves used for simulation, saves or replication share one margin.
 pub const MOVE_MAX_SPEED_CM_PER_S: f64 = 5_000.0;
+/// Maximum unused distance allowance for arrival jitter, in centimetres.
 pub const MOVE_DISTANCE_SLACK_CM: f64 = 500.0;
 /// Shortest interval between two logged location refusals per connection.
 pub const MOVE_VIOLATION_LOG_INTERVAL: Duration = Duration::from_secs(10);
@@ -1985,6 +1985,17 @@ pub fn check_move_location(
     location: [f64; 3],
     now: Instant,
 ) -> std::result::Result<(), MoveLocationRefusal> {
+    remaining_move_slack(previous, location, now, MOVE_DISTANCE_SLACK_CM).map(drop)
+}
+
+/// Return the unused jitter margin after accepting this report.
+/// Only elapsed server time replenishes it, even within one bunch.
+fn remaining_move_slack(
+    previous: Option<([f64; 3], Instant)>,
+    location: [f64; 3],
+    now: Instant,
+    slack_cm: f64,
+) -> std::result::Result<f64, MoveLocationRefusal> {
     if !location.iter().all(|component| component.is_finite()) {
         return Err(MoveLocationRefusal::NotFinite);
     }
@@ -2002,11 +2013,13 @@ pub fn check_move_location(
             .map(|(from, to)| (to - from) * (to - from))
             .sum::<f64>()
             .sqrt();
-        if distance > MOVE_MAX_SPEED_CM_PER_S * elapsed + MOVE_DISTANCE_SLACK_CM {
+        let available = MOVE_MAX_SPEED_CM_PER_S * elapsed + slack_cm;
+        if distance > available {
             return Err(MoveLocationRefusal::TooFar);
         }
+        return Ok((available - distance).min(MOVE_DISTANCE_SLACK_CM));
     }
-    Ok(())
+    Ok(MOVE_DISTANCE_SLACK_CM)
 }
 
 /// One session's pawn moves ([`PeerLab::enable_pawn_move_acks`]): the
@@ -2023,6 +2036,9 @@ struct PawnMoves {
     deferred: bool,
     /// The last stored location (centimetres) and its arrival instant.
     location: Option<([f64; 3], Instant)>,
+    /// Unspent jitter allowance for simulation, saves or replication. A new anchor
+    /// or the acknowledgement-only path starts with the full margin.
+    remaining_slack_cm: Option<f64>,
     /// The server's own placement (a saved or configured source, F-1140)
     /// and when the pawn opened there: the starting point the first stored
     /// location is checked against. Unset for the default placement, which
@@ -3027,6 +3043,7 @@ fn receive_pawn_moves(
     codec: &RepLayoutCodec,
     now: Instant,
     connection: Option<u32>,
+    share_slack: bool,
 ) -> MoveOutcomes {
     use super::character_move::MOVEMENT_MODE_NONE;
     let malformed = |state: &mut PawnMoves, stats: &mut PeerLabStats| {
@@ -3072,8 +3089,10 @@ fn receive_pawn_moves(
             }
             continue;
         }
-        match check_move_location(state.location.or(state.placement), location, now) {
-            Ok(()) => {
+        let slack = state.remaining_slack_cm.unwrap_or(MOVE_DISTANCE_SLACK_CM);
+        match remaining_move_slack(state.location.or(state.placement), location, now, slack) {
+            Ok(remaining) => {
+                state.remaining_slack_cm = share_slack.then_some(remaining);
                 state.location = Some((location, now));
                 state.yaw = Some(packed.new.fields.rotation.degrees()[1]);
                 state.counts.positions_accepted = state.counts.positions_accepted.saturating_add(1);
@@ -7760,11 +7779,13 @@ impl PeerLab {
     /// bunch on the pawn channel, its open included, is ACKed (the client
     /// drops unreliable bunches on a channel it has not opened); it does not
     /// wait for the release itself, which the original's own acknowledgements
-    /// precede. A move without base and with a movement mode stores its
-    /// location as session state after [`check_move_location`] (F-1128);
-    /// nothing is ever corrected. Malformed moves are counted and skipped and
-    /// never close a session. Unqualified with a stock client. Needs the pawn
-    /// open; must be called before any peer exists.
+    /// precede. A move without a base and with a movement mode must pass
+    /// the world and speed checks in [`check_move_location`] (F-1128).
+    /// Authoritative movement, saved locations and remote pawns each
+    /// enable one shared jitter allowance per pawn across reports.
+    /// A refusal alone sends no correction. Malformed moves are counted
+    /// and skipped without closing the session. Needs the pawn
+    /// open before admission. Unqualified with a stock client.
     pub fn enable_pawn_move_acks(&mut self) -> Result<()> {
         ensure!(
             self.peers.is_empty() && self.peak_peers == 0,
@@ -7804,8 +7825,9 @@ impl PeerLab {
     }
 
     /// Enable the authored authoritative movement bridge before peers exist.
-    /// Accepted locations are applied to live Bevy entities by checkpoint epoch
-    /// during the poll boundary. The default acknowledgement path is unchanged.
+    /// Each peer shares one jitter allowance across moves. Only elapsed server
+    /// time replenishes it. Accepted locations are applied to live Bevy entities
+    /// by checkpoint epoch during the poll boundary.
     pub fn enable_authoritative_movement(&mut self) -> Result<()> {
         ensure!(
             self.peers.is_empty() && self.peak_peers == 0,
@@ -9456,6 +9478,9 @@ impl PeerLab {
                                         &codec,
                                         now,
                                         entry.connection_id,
+                                        self.authoritative_movement
+                                            || self.checkpoint_saved_locations
+                                            || self.remote_player_pawns,
                                     ));
                                 }
                             }
@@ -12483,6 +12508,7 @@ impl PeerLab {
         // first client move is checked against it, not against nothing.
         if placement.source != PlacementSource::Default {
             entry.pawn_moves.location = None;
+            entry.pawn_moves.remaining_slack_cm = None;
             entry.pawn_moves.placement = Some((placement.location.map(f64::from), Instant::now()));
         }
         entry.controller_startup_pawn_guid = cache.actor_guid(state.key).ok();
