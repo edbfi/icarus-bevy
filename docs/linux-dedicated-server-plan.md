@@ -123,6 +123,9 @@ In priority order.
    bench's movement permission prevented reopening the store. Offline
    startup refused a missing object without replacing the manifest and
    rejected an oversized object export before creating state (F-1583, N-109).
+   Offline startup also refused an object package that conflicted with
+   the map. A Rust host could not drop the declaration from a prepared
+   store on restart (F-1584, F-1585, N-110, N-111).
    The server still needs to accept the interaction from stock clients
    and let both players resume play in a shared region (CP-037).
    For the 3.1.0 offline entry case, the native publisher rebuilt the row catalog

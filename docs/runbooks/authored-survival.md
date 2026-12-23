@@ -161,8 +161,10 @@ world digest stays unchanged. Native catalog replication and preserved
 prospects remain incompatible with player stores.
 
 Rust hosts must use the same object list for preparation, app creation
-and installation. Use `network::fresh_configured_snapshot` for fresh state and
-`open_player_snapshot` on load. Install the player registry and call
+and installation (F-1585, N-111). Use `network::fresh_configured_snapshot`
+for fresh state. On load, call `open_player_snapshot` before building
+the app. The stored digest alone cannot tell the app which objects to
+check. Install the player registry and call
 `PreparedSession::prepare_app` before binding. `network::install_configured`
 attaches the session components by domain ID. Only objects declared
 with `movable = true` receive the `MovableObject` marker. For a server
