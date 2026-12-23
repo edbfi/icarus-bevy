@@ -1576,6 +1576,21 @@ fn check_assigned_split(
         ] {
             assert!(error.contains(field), "{error}");
         }
+        let mut survival = config.clone();
+        survival.network.player_consumption =
+            Some(icarus_bevy::native_player_runtime::ConsumptionConfig {
+                oxygen: 0,
+                water: 1,
+                food: 0,
+            });
+        let error = stage(&survival).unwrap_err().to_string();
+        for field in [
+            "network.player_consumption",
+            "network.player_depletion_damage",
+            "tick_hz",
+        ] {
+            assert!(error.contains(field), "{error}");
+        }
         // Resolve the baseline's Creature row before comparing recipe indices.
         let rows = TempDir::new()?;
         let mut creature = baseline;
@@ -1619,7 +1634,7 @@ fn check_assigned_split(
         shared.network.player_inventory_assignments = false;
         assert_eq!(
             stage(&shared).unwrap_err().to_string(),
-            "inventory starting totals differ at recorder 0"
+            "inventory starting totals differ at recorder 0 (check network.player_inventory_assignments for a fresh schema 17 store)"
         );
     }
     // The replay retains only referenced names, so Player moves from 0 to 1.

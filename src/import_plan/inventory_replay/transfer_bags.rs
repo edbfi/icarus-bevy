@@ -8,6 +8,16 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 
+// Staging can suggest a different storage policy for this refusal alone.
+#[derive(Debug)]
+pub(super) struct StartingTotalsMismatch(usize);
+
+impl std::fmt::Display for StartingTotalsMismatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "inventory starting totals differ at recorder {}", self.0)
+    }
+}
+
 impl AssignedInventories<'_> {
     /// Stage the complete set of plain character bags for offline use with
     /// `players()`. Schema 16 binds one starting balance for every player.
@@ -83,7 +93,7 @@ impl AssignedInventories<'_> {
                 .with_context(|| format!("inventory owner mismatch at recorder {recorder}"))?;
             ensure!(
                 starting.is_some() || bag.initial_totals == result.baseline,
-                "inventory starting totals differ at recorder {recorder}"
+                StartingTotalsMismatch(recorder)
             );
             for (inventory, saved) in bag.saved.inventories.iter().enumerate() {
                 for (slot, item) in saved.items.iter().enumerate() {

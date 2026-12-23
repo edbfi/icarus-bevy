@@ -1,6 +1,6 @@
 # Authored survival
 
-Authored [players](../architecture.md#persistence), schemas 14–16.
+Authored [players](../architecture.md#persistence), schemas 14–17.
 Rules default absent; F-1183/F-1200 cover 14/15.
 
 ## Configuration and reopening

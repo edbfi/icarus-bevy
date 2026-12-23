@@ -569,6 +569,8 @@ dto!(PlayerStartingTotals,4096,{pub owner:PlayerInventoryOwnerV1,pub items:Vec<I
 /// through the same bounded fields as the earlier formats.
 #[derive(Clone, PartialEq, Debug, Serialize)]
 pub struct PlayerInventorySnapshotV3 {
+    /// These transfer fields carry format 3. Use [`PlayerInventorySnapshotV3::validate`]
+    /// to check them together with each owner's starting balance.
     #[serde(flatten)]
     pub transfers: PlayerInventorySnapshotV2,
     pub starting: Vec<PlayerStartingTotals>,

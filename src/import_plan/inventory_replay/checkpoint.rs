@@ -166,7 +166,9 @@ pub fn prepare_inventory_player_snapshot(
             if net.player_inventory_assignments {
                 view.prepare_assigned_bags(recipe)?.into_section().into()
             } else {
-                view.prepare_transfer_bags(recipe)?.into()
+                view.prepare_transfer_bags(recipe)
+                    .map_err(staging_bag_refusal)?
+                    .into()
             };
         Ok((view.checkpoints.into_snapshot(), bags))
     })?;
@@ -196,6 +198,16 @@ pub fn prepare_inventory_player_snapshot(
     Ok(snapshot)
 }
 
+fn staging_bag_refusal(error: anyhow::Error) -> anyhow::Error {
+    if error.is::<transfer_bags::StartingTotalsMismatch>() {
+        anyhow::anyhow!(
+            "{error} (check network.player_inventory_assignments for a fresh schema 17 store)"
+        )
+    } else {
+        error
+    }
+}
+
 // No destination has been opened. Store recovery advice would send the
 // operator to the data directory that supplies the startup catalog.
 fn staging_refusal(error: StoreRefusal) -> anyhow::Error {
@@ -207,7 +219,7 @@ fn staging_refusal(error: StoreRefusal) -> anyhow::Error {
             fields.push_str(StoreRefusal::input_hint(&names));
             if names.contains(&"network.player_persistence") {
                 fields.push_str(
-                    " (check network.player_inventory_transfers and network.player_inventory_assignments too)",
+                    " (check network.player_inventory_transfers, network.player_inventory_assignments, network.player_consumption, network.player_depletion_damage and, with survival rules enabled, tick_hz)",
                 );
             }
             fields

@@ -981,7 +981,8 @@ fn local_v2(
 }
 /// A verified, in-memory transfer projection. Each owner's starting counts
 /// come from the saved character, independently of the fresh-player recipe.
-/// This cannot be published as a schema 16 inventory.
+/// Offline staging stores this projection in schema 17. Schema 16 requires
+/// a shared starting balance.
 pub struct PreparedAssignedBags {
     transfers: PlayerInventorySnapshotV2,
     starting: Vec<PlayerStartingTotals>,
