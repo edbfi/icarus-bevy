@@ -1,7 +1,10 @@
 use super::*;
 use character_inventory::{character, item_types, player_recipe, slot};
 use container_inventories::{contracts, manager};
-use icarus_bevy::{import_plan::with_saved_inventories, native_world::CompiledNativeCatalog};
+use icarus_bevy::{
+    import_plan::with_saved_inventories, native_player_inventory::PlayerInventoryRecipeV1,
+    native_world::CompiledNativeCatalog,
+};
 
 fn spec() -> Value {
     let types = item_types();
@@ -715,11 +718,19 @@ fn success(result: std::process::Output) -> Value {
 const ASSIGNED_X: f64 = 123.456_789_012_345_67;
 
 fn assigned_spec(digest: [u8; 32]) -> Value {
-    use icarus_bevy::{import_candidate::PlayerAssignment, native_players::PlayerKey};
-
     // Generate private baselines from two characters with no saved vitals.
     // Their key order is deliberately the opposite of their ID order.
     let input = DecodedImportCandidate::decode(&source(8)[..]).unwrap();
+    assigned_spec_for(&input, digest, [(0, 22), (2, 11)])
+}
+
+fn assigned_spec_for(
+    input: &DecodedImportCandidate,
+    digest: [u8; 32],
+    accounts: impl IntoIterator<Item = (usize, u64)>,
+) -> Value {
+    use icarus_bevy::{import_candidate::PlayerAssignment, native_players::PlayerKey};
+
     let players = input.prepare_players().unwrap();
     let (context, mut baseline) = character_checkpoint();
     baseline.location_cm[0] = ASSIGNED_X;
@@ -728,7 +739,10 @@ fn assigned_spec(digest: [u8; 32]) -> Value {
         key: PlayerKey::new(account, 3).unwrap(),
         baseline,
     };
-    let assignments = [assign(0, 22), assign(2, 11)];
+    let assignments: Vec<_> = accounts
+        .into_iter()
+        .map(|(i, key)| assign(i, key))
+        .collect();
     let prepared = players
         .prepare_player_checkpoints(
             input.preserved().encoded_sha256(),
@@ -741,7 +755,7 @@ fn assigned_spec(digest: [u8; 32]) -> Value {
     replay["format"] = json!(2);
     replay["players"] = json!({
         "source_sha256": icarus_bevy::steam_fetch::hex(&digest),
-        "recorder_indices": [0,2],
+        "recorder_indices": assignments.iter().map(|a| a.recorder_index).collect::<Vec<_>>(),
         "baselines": prepared.snapshot()
     });
     replay
@@ -1031,7 +1045,7 @@ fn split_flags<'a>(sender: &'a str, recipient: &'a str, count: &'a str) -> [&'a 
     ]
 }
 
-fn two_stack_recipe() -> icarus_bevy::native_player_inventory::PlayerInventoryRecipeV1 {
+fn two_stack_recipe() -> PlayerInventoryRecipeV1 {
     let mut recipe = player_recipe();
     recipe.starter[0].count = 4;
     let mut second = recipe.starter[0].clone();
@@ -1040,7 +1054,11 @@ fn two_stack_recipe() -> icarus_bevy::native_player_inventory::PlayerInventoryRe
     recipe
 }
 
-fn character_pair_checkpoint(root: &Path, second: &[(i32, i32)]) -> anyhow::Result<String> {
+fn character_pair_checkpoint(
+    root: &Path,
+    second: Vec<u8>,
+    recipe: &PlayerInventoryRecipeV1,
+) -> anyhow::Result<String> {
     let player = |health, location: [f32; 3], item| {
         character_with_fields(
             CHARACTER,
@@ -1056,22 +1074,68 @@ fn character_pair_checkpoint(root: &Path, second: &[(i32, i32)]) -> anyhow::Resu
         2,
         &[
             player(41, [1., 2., 3.], slot(2, "Ore", &[(7, 8), (13, -1)])),
-            player(72, [4., 5., 6.], slot(1, "Ore", second)),
+            player(72, [4., 5., 6.], second),
         ],
     );
     let world = character_inventory::preserve_store(root, &bytes);
     let section = character_inventory::read_section(&world);
     let mut spec = assigned_spec(section.encoded_sha256());
-    spec["player_recipe"] = json!(two_stack_recipe());
+    spec["player_recipe"] = json!(recipe);
+    spec["preserve_unresolved_character_item_owners"] = json!(true);
     spec["players"]["recorder_indices"] = json!([0, 1]);
     spec["players"]["use_saved_locations_cm"] = json!(true);
+    publish_characters(root, DecodedImportCandidate::from_preserved(section)?, spec)
+}
+
+fn publish_characters(
+    root: &Path,
+    input: DecodedImportCandidate,
+    spec: Value,
+) -> anyhow::Result<String> {
     let replay = serde_json::to_vec(&spec)?;
-    let receipt = DecodedImportCandidate::from_preserved(section)?
-        .replay_inventories(&ContentCatalog::parse(&replay_catalog())?, &replay)?;
+    let receipt = input.replay_inventories(&ContentCatalog::parse(&replay_catalog())?, &replay)?;
     fs::write(root.join("catalog"), replay_catalog())?;
     fs::write(root.join("spec"), replay)?;
     success(publish_assigned(root, receipt.sha256(), "initial"));
     Ok(receipt.sha256().to_owned())
+}
+
+#[test]
+fn wide_assigned_replay_keeps_one_shared_baseline() -> anyhow::Result<()> {
+    use icarus_bevy::{
+        import_plan::with_assigned_inventories,
+        native_player_inventory::CompiledPlayerInventoryRecipe,
+    };
+
+    // At this width a second charge for every bag's initial totals would
+    // exceed the 64 MiB staging limit (N-115).
+    let n = 820;
+    let dir = TempDir::new()?;
+    let root = dir.path();
+    let bytes = link_prospect(2, &vec![character(&[]); n]);
+    let world = character_inventory::preserve_store(root, &bytes);
+    let input = DecodedImportCandidate::from_preserved(character_inventory::read_section(&world))?;
+    let mut spec = assigned_spec_for(
+        &input,
+        input.preserved().encoded_sha256(),
+        (0..n).map(|i| (i, i as u64 + 1)),
+    );
+    let mut recipe = player_recipe();
+    recipe.starter.clear();
+    for i in recipe.items.len()..513 {
+        let mut item = recipe.items[0].clone();
+        item.key = format!("i{i}");
+        recipe.items.push(item);
+    }
+    spec["player_recipe"] = json!(recipe);
+    let digest = publish_characters(root, input, spec)?;
+    let compiled = CompiledPlayerInventoryRecipe::compile(recipe)?;
+    with_assigned_inventories(&root.join("initial"), &digest, |_, view| {
+        let staged = view.prepare_transfer_bags(&compiled)?;
+        assert_eq!(staged.bags.len(), n);
+        assert_eq!(staged.baseline.items.len(), 513);
+        Ok(())
+    })
 }
 
 #[test]
@@ -1080,19 +1144,56 @@ fn transfer_bags_refuse_a_different_baseline_or_extra_item_state() -> anyhow::Re
         import_plan::with_assigned_inventories,
         native_player_inventory::CompiledPlayerInventoryRecipe,
     };
-    let recipe = CompiledPlayerInventoryRecipe::compile(two_stack_recipe())?;
+    let definition = two_stack_recipe();
+    let recipe = CompiledPlayerInventoryRecipe::compile(definition.clone())?;
+    let fields = || character_inventory::item_fields(1, "Ore", &[(7, 8)]);
+    let mut owned = fields();
+    owned[1] = int_tag("ItemOwnerLookupId", 0);
+    owned.push(tag("ItemGuid", "StrProperty", &[0], &fstring("TestItem")));
+    let with = |extra| {
+        let mut item = fields();
+        item.push(extra);
+        struct_element(&item)
+    };
+    let name = || tag("Name", "StrProperty", &[0], &fstring("Test"));
+    let stats = struct_array(
+        "AdditionalStats",
+        "InventorySlotStatData",
+        &[struct_element(&[
+            int_tag("Index", -1),
+            name(),
+            int_tag("Value", 4),
+        ])],
+    );
+    let alterations = struct_array(
+        "Alterations",
+        "InventorySlotAlterationData",
+        &[struct_element(&[name()])],
+    );
     for (second, expected) in [
         (
-            &[(7, 7)][..],
+            slot(1, "Ore", &[(7, 7)]),
             "inventory starting totals differ at recorder 1",
         ),
         (
-            &[(7, 8), (6, 77)],
+            slot(1, "Ore", &[(7, 8), (6, 77)]),
             "unsupported dynamic property at recorder 1 inventory 0 item 0",
+        ),
+        (
+            struct_element(&owned),
+            "unsupported ownership at recorder 1 inventory 0 item 0",
+        ),
+        (
+            with(stats),
+            "unsupported stats at recorder 1 inventory 0 item 0",
+        ),
+        (
+            with(alterations),
+            "unsupported alterations at recorder 1 inventory 0 item 0",
         ),
     ] {
         let dir = TempDir::new()?;
-        let digest = character_pair_checkpoint(dir.path(), second)?;
+        let digest = character_pair_checkpoint(dir.path(), second, &definition)?;
         with_assigned_inventories(&dir.path().join("initial"), &digest, |_, view| {
             let error = view.prepare_transfer_bags(&recipe).unwrap_err();
             assert_eq!(error.to_string(), expected);
@@ -1104,6 +1205,17 @@ fn transfer_bags_refuse_a_different_baseline_or_extra_item_state() -> anyhow::Re
 
 #[test]
 fn assigned_split_survives_reverse_activation_and_live_consumption() -> anyhow::Result<()> {
+    // Three stacks survive. Reserve enough IDs for those stacks and for
+    // the recipe, which would issue either two or four across both bags.
+    check_assigned_split(player_recipe(), two_stack_recipe(), 4)?;
+    check_assigned_split(two_stack_recipe(), player_recipe(), 5)
+}
+
+fn check_assigned_split(
+    definition: PlayerInventoryRecipeV1,
+    other: PlayerInventoryRecipeV1,
+    next_id: u64,
+) -> anyhow::Result<()> {
     use icarus_bevy::{
         config::ServerConfig,
         import_plan::with_assigned_inventories,
@@ -1119,7 +1231,7 @@ fn assigned_split_survives_reverse_activation_and_live_consumption() -> anyhow::
     };
     let dir = TempDir::new()?;
     let inputs = TempDir::new_in(dir.path())?;
-    let digest = character_pair_checkpoint(inputs.path(), &[(7, 8)])?;
+    let digest = character_pair_checkpoint(inputs.path(), slot(1, "Ore", &[(7, 8)]), &definition)?;
     let moved = advance(
         inputs.path(),
         "initial",
@@ -1129,13 +1241,13 @@ fn assigned_split_survives_reverse_activation_and_live_consumption() -> anyhow::
         &split_flags("1", "2", "2"),
     );
     inputs.close()?;
-    let recipe = CompiledPlayerInventoryRecipe::compile(two_stack_recipe())?;
+    let recipe = CompiledPlayerInventoryRecipe::compile(definition)?;
     let state = with_assigned_inventories(
         &dir.path().join("moved"),
         moved["sha256"].as_str().unwrap(),
         |_, view| {
-            // Same quantities, one starter stack instead of two.
-            let other = CompiledPlayerInventoryRecipe::compile(player_recipe())?;
+            // Same quantities, different starter stack count.
+            let other = CompiledPlayerInventoryRecipe::compile(other)?;
             assert_eq!(
                 view.prepare_transfer_bags(&other).unwrap_err().to_string(),
                 "transfer bag recipe mismatch"
@@ -1206,8 +1318,7 @@ fn assigned_split_survives_reverse_activation_and_live_consumption() -> anyhow::
         item: "ore".into(),
         count,
     };
-    // Two starter IDs per character are reserved, but only three stacks exist.
-    assert_eq!(bags.next_stack_id, 5);
+    assert_eq!(bags.next_stack_id, next_id);
     assert_eq!(a.sent, [ore(2)]);
     assert_eq!(b.received, [ore(2)]);
     assert_eq!(b.consumed, [ore(1)]);

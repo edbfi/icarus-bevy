@@ -755,10 +755,11 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   Keep the view private and check the receipt for unresolved associations
   and item owners.
 
-  For an offline schema-16 rehearsal, pass the compiled player recipe to
-  `view.prepare_transfer_bags(&recipe)`. Pair the result only with
-  `view.players()` from the same callback. The source must have only
-  retained character records. Each character must start with the recipe's
+  For an offline schema-16 rehearsal, compile the replay input's
+  `player_recipe` and pass it to `view.prepare_transfer_bags(&recipe)`.
+  Pair the result only with `view.players()` from the same callback.
+  The source may contain only retained character records.
+  Each character must start with the recipe's
   item totals, even if the saved slots differ. The only optional item
   fields allowed are a literal stack count and an explicit indication
   that no container is linked. The original checkpoint retains that
