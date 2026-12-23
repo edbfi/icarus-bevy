@@ -126,6 +126,11 @@ In priority order.
    Offline startup also refused an object package that conflicted with
    the map. A Rust host could not drop the declaration from a prepared
    store on restart (F-1584, F-1585, N-110, N-111).
+   With authored boxes around the cart and bench, the server refused
+   to move the cart onto or through the bench before and after reverse
+   rejoin. Both scripted peers saw the permitted moves. Changed bounds
+   and a saved collision each stopped offline startup without replacing
+   the manifest (F-1596). Stock-client placement remains open (CP-040).
    The server still needs to accept the interaction from stock clients
    and let both players resume play in a shared region (CP-037).
    For the 3.1.0 offline entry case, the native publisher rebuilt the row catalog
@@ -1000,7 +1005,7 @@ In priority order.
    before and after restart, the previous position governed cart reach
    and was saved at shutdown (N-116, F-1591). Checkpoint saving and
    remote player updates each enforced the same limit independently
-   of the movement bridge (N-118, F-1594). Collision and stock-client
+   of the movement bridge (N-118, F-1594). Pawn collision and stock-client
    movement remain unverified.
 6. Reliability F-1029/F-1030/F-872/F-873/F-875/F-833/F-932/M-1055/F-877. REL-3.0.38 authored durability covers corrupt-generation recovery F-1302, worker-termination recovery F-1303, SIGKILL recovery F-1304, and 24 alternating termination cycles across a 10,000-entity campaign F-1306. Matched-tick synthetic runs add native evidence F-1305. The first paced 72-hour synthetic hold failed its zero-miss target with six misses. It verified the final snapshot and met the numeric tick targets. Retained RSS grew 1.78%, below the 5% bound, with an unexplained upward trend of 6.04 KiB/hour (F-1326). The three-run heavy stability gate, physical power loss U-035, and matched ICARUS performance proof F-871 remain open.
    In an authored native recovery test, a transient missing position left the

@@ -168,9 +168,11 @@ stays aligned to the world axes and centred on the object. Keep the
 entire box within the world bound. Even touching another box at an
 edge or corner counts as a collision. Startup and capture check all
 pairs. A server move checks the full straight path from the current
-position to the destination. A blocked move leaves the object in place.
+position to the destination. A blocked move leaves the object in place
+(F-1596).
 These boxes apply only to declared shared objects. They do not model
-pawns, terrain or client meshes.
+pawns, terrain or client meshes. If a Rust host marks a separate object
+as movable, the host checks its clearance (F-1597, N-120).
 
 `run` seeds the objects when it creates a store. The player context binds
 the list, including initial positions, permissions and optional boxes, under
@@ -199,7 +201,8 @@ and `network.pawn_move_acks` with checkpoints.
 At an exclusive simulation boundary before replication, supply the live
 player key and epoch and a `SharedObjectMove` with the current player ID,
 object ID, expected position and destination. The server chooses both
-positions and checks terrain and clearance separately. Both must use
+positions and checks terrain and any obstacles outside the declared
+boxes separately. Both must use
 whole centimetres within 200 cm of the player's last accepted move. A
 nearby destination cannot bring a distant object into reach (F-1579).
 
