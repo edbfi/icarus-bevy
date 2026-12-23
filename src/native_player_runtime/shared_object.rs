@@ -2,7 +2,7 @@
 //! operation like an inventory transfer, with no inbound RPC dispatch.
 
 use anyhow::{Context, Result, ensure};
-use bevy::prelude::{Component, With, Without, World};
+use bevy::prelude::{Component, Entity, With, Without, World};
 
 use super::{PlayerKey, PlayerRegistry, reconcile_consumption_runtime};
 use crate::{
@@ -83,24 +83,26 @@ pub fn move_shared_object(
     // Capture rejects incomplete entities and duplicate IDs. Check that the
     // generation with the new position still fits before changing live state.
     let mut generation = capture(world)?;
+    type Movable = (With<MovableObject>, Without<PlayerEpoch>);
+    let mut objects = world.query_filtered::<(Entity, &DomainId), Movable>();
+    let (entity, _) = objects
+        .iter(world)
+        .find(|(_, id)| **id == request.object)
+        .context("shared object is missing or not movable")?;
     let record = generation
         .entities
         .iter_mut()
         .find(|record| record.id == request.object)
         .context("missing shared object in snapshot")?;
-    record.position = request.destination;
-    crate::simulation::validate_shared_positions(world, &generation)?;
-    type Movable = (With<MovableObject>, Without<PlayerEpoch>);
-    let mut objects = world.query_filtered::<(&DomainId, &mut Position), Movable>();
-    let (_, mut position) = objects
-        .iter_mut(world)
-        .find(|(id, _)| **id == request.object)
-        .context("missing movable object")?;
     ensure!(
-        *position == request.expected,
+        record.position == request.expected,
         "shared object position changed"
     );
+    record.position = request.destination;
+    crate::simulation::validate_shared_positions(world, &generation)?;
     SnapshotStore::preflight(&generation)?;
-    *position = request.destination;
+    *world
+        .get_mut::<Position>(entity)
+        .context("missing shared object position")? = request.destination;
     Ok(())
 }

@@ -3413,6 +3413,7 @@ fn check_shared_object_permission_pin(
     )
     .unwrap();
     let refusal = network::validate_player_snapshot(saved, changed_players.as_ref()).unwrap_err();
+    assert!(refusal.to_string().contains("network.shared_objects"));
     assert_eq!(
         refusal.downcast_ref::<StoreRefusal>(),
         Some(&StoreRefusal::Inputs(vec!["network.authored_world"]))
@@ -3548,7 +3549,12 @@ fn current_release_restores_a_shared_object_after_reverse_rejoin() {
             expected: bench_position,
             ..request
         };
-        assert!(move_shared_object(world, key, epoch, &move_bench).is_err());
+        assert_eq!(
+            move_shared_object(world, key, epoch, &move_bench)
+                .unwrap_err()
+                .to_string(),
+            "shared object is missing or not movable"
+        );
         assert_eq!(capture(world).unwrap(), before);
         assert!(move_shared_object(world, keys[1 - actor], epoch, &request).is_err());
         assert_eq!(capture(world).unwrap(), before);

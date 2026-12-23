@@ -88,8 +88,13 @@ impl std::fmt::Display for StoreRefusal {
             ),
             Self::Inputs(names) => write!(
                 f,
-                "player store input changed: {} differs from the input the store was created with; {ASIDE}",
-                names.join(", ")
+                "player store input changed: {} differs from the input the store was created with{}; {ASIDE}",
+                names.join(", "),
+                if names.contains(&"network.authored_world") {
+                    " (check network.shared_objects too)"
+                } else {
+                    ""
+                }
             ),
             Self::MissingRow { table, row } => write!(
                 f,
