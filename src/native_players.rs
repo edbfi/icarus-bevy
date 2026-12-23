@@ -74,6 +74,15 @@ pub enum StoreRefusal {
     },
     Invalid(PlayerError),
 }
+impl StoreRefusal {
+    pub(crate) fn input_hint(names: &[&str]) -> &'static str {
+        if names.contains(&"network.authored_world") {
+            " (check network.shared_objects and network.shared_object_bounds too)"
+        } else {
+            ""
+        }
+    }
+}
 impl std::fmt::Display for StoreRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         const ASIDE: &str = "restore it or move the state directory aside to start a fresh store";
@@ -90,11 +99,7 @@ impl std::fmt::Display for StoreRefusal {
                 f,
                 "player store input changed: {} differs from the input the store was created with{}; {ASIDE}",
                 names.join(", "),
-                if names.contains(&"network.authored_world") {
-                    " (check network.shared_objects too)"
-                } else {
-                    ""
-                }
+                Self::input_hint(names)
             ),
             Self::MissingRow { table, row } => write!(
                 f,
@@ -138,7 +143,8 @@ pub struct PlayerInputs {
     pub authored_gameplay: [u8; 32],
     /// `network.spawn`.
     pub spawn: [u8; 32],
-    /// `network.authored_world` and any `network.shared_objects` declaration.
+    /// `network.authored_world`, `network.shared_objects` and optional
+    /// `network.shared_object_bounds`.
     pub authored_world: [u8; 32],
     /// `network.player_persistence`.
     pub declaration: [u8; 32],

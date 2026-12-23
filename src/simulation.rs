@@ -676,6 +676,7 @@ pub(crate) struct PlayerInventoryBinding {
 pub struct SnapshotMode {
     native: bool,
     shared_objects: Arc<[crate::config::SharedObjectConfig]>,
+    shared_object_bounds: Arc<[crate::config::SharedObjectBounds]>,
     players: Option<crate::native_players::PlayerContext>,
     player_inventory: Option<PlayerInventoryBinding>,
     player_inventory_activation: Option<Arc<()>>,
@@ -688,14 +689,14 @@ pub struct SnapshotMode {
 
 pub(crate) fn check_shared_declaration(
     world: &World,
-    objects: &[crate::config::SharedObjectConfig],
+    network: &crate::config::NetworkConfig,
 ) -> Result<()> {
-    let declared = world
-        .get_resource::<SnapshotMode>()
-        .map_or(&[][..], |mode| mode.shared_objects.as_ref());
+    let mode = world.get_resource::<SnapshotMode>();
     ensure!(
-        objects == declared,
-        "shared objects differ from capture configuration"
+        network.shared_objects == mode.map_or(&[][..], |m| m.shared_objects.as_ref())
+            && network.shared_object_bounds
+                == mode.map_or(&[][..], |m| m.shared_object_bounds.as_ref()),
+        "shared objects or bounds differ from capture configuration"
     );
     Ok(())
 }
@@ -963,6 +964,7 @@ pub fn build_app(config: &ServerConfig, snapshot: &WorldSnapshot) -> Result<App>
         .insert_resource(SnapshotMode {
             native: snapshot.native_world.is_some(),
             shared_objects: config.network.shared_objects.clone().into(),
+            shared_object_bounds: config.network.shared_object_bounds.clone().into(),
             players: snapshot
                 .native_players
                 .as_ref()
@@ -1069,7 +1071,11 @@ pub fn build_app(config: &ServerConfig, snapshot: &WorldSnapshot) -> Result<App>
         app.world_mut().spawn((entity.id, entity.position));
     }
     if !config.network.shared_objects.is_empty() {
-        crate::network::shared_objects::resolve(app.world_mut(), &config.network.shared_objects)?;
+        crate::network::shared_objects::resolve(
+            app.world_mut(),
+            &config.network.shared_objects,
+            &config.network.shared_object_bounds,
+        )?;
     }
     if matches!(
         snapshot.schema_version,
@@ -1426,16 +1432,21 @@ pub fn capture(world: &mut World) -> Result<WorldSnapshot> {
         }
         return Err(IncompleteDomainEntity { id: first.0 }.into());
     }
-    validate_shared_positions(world, &snapshot)?;
+    validate_shared_positions(world, &snapshot, None)?;
     Ok(snapshot)
 }
 
 /// Keep the same capture contract during a move, autosave and final save,
 /// including after network teardown has removed the replication components.
-pub(crate) fn validate_shared_positions(world: &World, snapshot: &WorldSnapshot) -> Result<()> {
+pub(crate) fn validate_shared_positions(
+    world: &World,
+    snapshot: &WorldSnapshot,
+    moved_from: Option<(DomainId, Position)>,
+) -> Result<()> {
     let mode = world
         .get_resource::<SnapshotMode>()
         .context("missing snapshot mode")?;
+    let mut positions = Vec::with_capacity(mode.shared_object_bounds.len());
     for (index, object) in mode.shared_objects.iter().enumerate() {
         let at = snapshot
             .entities
@@ -1446,6 +1457,9 @@ pub(crate) fn validate_shared_positions(world: &World, snapshot: &WorldSnapshot)
             object,
             snapshot.entities[at].position,
         )?;
+        if !mode.shared_object_bounds.is_empty() {
+            positions.push(snapshot.entities[at].position);
+        }
     }
-    Ok(())
+    crate::network::shared_objects::check_bounds(&mode.shared_object_bounds, &positions, moved_from)
 }

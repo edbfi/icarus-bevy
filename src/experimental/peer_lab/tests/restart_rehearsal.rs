@@ -3321,6 +3321,27 @@ fn sees_shared_object(
     true
 }
 
+fn add_fixed_bench(config: &mut ServerConfig) {
+    config
+        .network
+        .shared_objects
+        .push(crate::config::SharedObjectConfig {
+            id: 44,
+            position_cm: [1000, -1940, 300],
+            archetype: BENCH_ARCHETYPE.into(),
+            package: "/Authored/WorkshopBench".into(),
+            checksum: 44,
+            movable: false,
+        });
+    config
+        .network
+        .shared_object_bounds
+        .push(crate::config::SharedObjectBounds {
+            id: 44,
+            half_extents_cm: [8, 12, 8],
+        });
+}
+
 #[test]
 fn current_release_requires_placement_and_an_active_player_to_move_objects() {
     use crate::{
@@ -3334,6 +3355,8 @@ fn current_release_requires_placement_and_an_active_player_to_move_objects() {
         let inputs = Inputs::with_release(false, None, &release, &[]);
         let mut config = Server::resolve_config(&inputs.config);
         config.network.authoritative_movement = authoritative;
+        // A declared bench must not take over the host's own movable ID 42.
+        add_fixed_bench(&mut config);
         if !placed {
             config.network.spawn.points.clear();
         }
@@ -3396,6 +3419,48 @@ fn current_release_requires_placement_and_an_active_player_to_move_objects() {
     }
 }
 
+#[test]
+fn shared_object_bounds_bind_session_and_app_before_installation() {
+    let release = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
+    let inputs = Inputs::with_release(false, None, &release, &[]);
+    let mut config = Server::resolve_config(&inputs.config);
+    add_fixed_bench(&mut config);
+    let prepare = |config: &ServerConfig| {
+        config.validate().unwrap();
+        let (session, players) = network::prepare_run_in_data_dir(
+            &config.network,
+            network::peer_lab_config(&config.network),
+            config.tick_hz,
+            &config.data_dir,
+        )
+        .unwrap();
+        let mut session = session.unwrap();
+        session.prepare_runtime(config.autosave_seconds).unwrap();
+        (session, players)
+    };
+    let (mut original, players) = prepare(&config);
+    let initial = network::fresh_configured_snapshot(players.as_ref(), &config.network).unwrap();
+    let mut app = build_app(&config, &initial).unwrap();
+    network::install_player_registry(app.world_mut(), players.as_ref(), &config.network).unwrap();
+
+    let mut changed = config.clone();
+    changed.network.shared_object_bounds[0].half_extents_cm[2] += 1;
+    let (mut other, _) = prepare(&changed);
+    assert_eq!(
+        other.prepare_app(&mut app).unwrap_err().to_string(),
+        "shared objects or bounds differ from capture configuration"
+    );
+
+    // Keep the app and config matched, changing only the prepared session.
+    std::mem::swap(original.session_mut(), other.session_mut());
+    assert_eq!(
+        original.prepare_app(&mut app).unwrap_err().to_string(),
+        "shared objects or bounds changed after preparation"
+    );
+    std::mem::swap(original.session_mut(), other.session_mut());
+    original.prepare_app(&mut app).unwrap();
+}
+
 /// A fixed bench must not gain movement permission across a restart.
 fn check_shared_object_permission_pin(
     config: &ServerConfig,
@@ -3425,7 +3490,7 @@ fn check_shared_object_permission_pin(
 #[test]
 fn current_release_restores_a_shared_object_after_reverse_rejoin() {
     use crate::{
-        config::SharedObjectConfig,
+        config::{SharedObjectBounds, SharedObjectConfig},
         native_player_runtime::{MovableObject, SharedObjectMove, move_shared_object},
         simulation::{DomainId, EntityRecord, Position, SNAPSHOT_SCHEMA_PLAYER_TRANSFERS},
     };
@@ -3450,24 +3515,19 @@ fn current_release_restores_a_shared_object_after_reverse_rejoin() {
         Position([x + 180., y, z]),
         Position([x, y + WALK_STEP_CM + 200., z]),
     ];
-    config.network.shared_objects = vec![
-        SharedObjectConfig {
-            id: object.0,
-            position_cm: [1060, -2000, 300],
-            archetype: CART_ARCHETYPE.into(),
-            package: "/Authored/WorkshopCart".into(),
-            checksum: 42,
-            movable: true,
-        },
-        SharedObjectConfig {
-            id: bench.0,
-            position_cm: [1000, -1940, 300],
-            archetype: BENCH_ARCHETYPE.into(),
-            package: "/Authored/WorkshopBench".into(),
-            checksum: 44,
-            movable: false,
-        },
-    ];
+    config.network.shared_objects = vec![SharedObjectConfig {
+        id: object.0,
+        position_cm: [1060, -2000, 300],
+        archetype: CART_ARCHETYPE.into(),
+        package: "/Authored/WorkshopCart".into(),
+        checksum: 42,
+        movable: true,
+    }];
+    config.network.shared_object_bounds = vec![SharedObjectBounds {
+        id: object.0,
+        half_extents_cm: [12, 8, 7],
+    }];
+    add_fixed_bench(&mut config);
     config.validate().unwrap();
     let mut prior = None;
     let mut water = [3, 3];
@@ -3561,6 +3621,22 @@ fn current_release_restores_a_shared_object_after_reverse_rejoin() {
         let world = server.app.world_mut();
         let before = capture(world).unwrap();
         let key = keys[actor];
+        // Both destinations are within reach. The second clears the bench
+        // at both ends but passes through its centre from this generation's
+        // cart position. Neither move may change the next capture.
+        let across = Position([x - 60., y + [120., 80.][actor], z]);
+        for destination in [bench_position, across] {
+            let blocked = SharedObjectMove {
+                destination,
+                ..request
+            };
+            let error = move_shared_object(world, key, epoch, &blocked).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "network.shared_object_bounds[0] contacts network.shared_object_bounds[1]"
+            );
+            assert_eq!(capture(world).unwrap(), before);
+        }
         // The bench also replicated and is in reach, but only the cart is movable.
         let move_bench = SharedObjectMove {
             object: bench,
