@@ -799,7 +799,8 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   assignments and bags together and resolves saved growth rows by name.
   If a context field differs, reconcile the checkpoint baselines with
   the named startup input. If `network.player_persistence` differs,
-  check the inventory switches and survival rules as well as that table.
+  check the inventory switches and survival rules as well as that table
+  (F-1608, N-128).
   Keep the data directory in place. A missing
   growth row or one beyond index 255 stops staging before the recipe
   comparison (F-1595, N-119). Once rows resolve,
