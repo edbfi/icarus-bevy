@@ -142,7 +142,13 @@ In priority order.
    previous snapshot. Capture and restart also rejected an obstructed
    point (F-1604, N-125). With bounds enabled, session preparation
    now rejects a replacement lab with different spawn points
-   (F-1605, N-126). Pawn and terrain clearance remain open.
+   (F-1605, N-126).
+   In the two-player rehearsal, the server rejected a move that put
+   the cart's face against the mover's last accepted position. After
+   restart and reverse rejoin, it also rejected a move onto the other
+   player's position even though that walk was withheld from the save.
+   Both refusals left the snapshot unchanged (F-1609, N-130).
+   Pawn volume, contact along the path and terrain clearance remain open.
    The server still needs to accept the interaction from stock clients
    and let both players resume play in a shared region (CP-037).
    For the 3.1.0 offline entry case, the native publisher rebuilt the row catalog

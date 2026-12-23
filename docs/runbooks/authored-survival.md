@@ -188,7 +188,7 @@ If the initial declaration itself blocks the point, keep using the
 previous build. This build has no migration for that configuration.
 
 These boxes apply only to declared shared objects. They do not model
-pawns, terrain or client meshes. If a Rust host marks a separate object
+pawn volumes, terrain or client meshes. If a Rust host marks a separate object
 as movable, the host checks its clearance (F-1597, N-120).
 
 `run` seeds the objects when it creates a store. The player context
@@ -235,6 +235,14 @@ box blocks the interaction, even when the object itself would move
 freely. A player can step around the obstruction and try again after
 the server accepts the new position
 (F-1602, N-124).
+
+The final box must also clear the last accepted position of each fully
+joined player, including the mover. A point on a face counts as blocked.
+A returning player's walk still counts even when the server cannot save
+it after an unapplied correction. A player who has yet to report an
+accepted position contributes no point to this check. The server can
+move a box clear of a player already inside it. The host still needs to
+check pawn volumes and contact along the path (F-1609, N-130).
 
 The pawn must have opened at a configured or saved position. With default
 placement, the server checks the first reported position only against the
