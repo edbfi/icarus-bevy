@@ -176,6 +176,16 @@ packet must clear the box. A point on a face counts as blocked. Startup,
 capture and restart check the layout. A move checks its destination
 against these points and may pass through a point on the way. This check
 excludes saved player locations and the default opening (F-1604, N-125).
+
+Before upgrading a store that uses bounds, back it up and test startup
+on a copy. If a saved object blocks a spawn point, keep the original
+store and configuration intact. Changing the points or bounds breaks
+the store binding. If only a saved position blocks the point, use the
+previous build on a copy to move the object clear and save, then retry
+startup. You can also test a backup with a clear layout. If the initial
+declaration itself blocks the point, keep using the previous build.
+This build has no migration for that configuration.
+
 These boxes apply only to declared shared objects. They do not model
 pawns, terrain or client meshes. If a Rust host marks a separate object
 as movable, the host checks its clearance (F-1597, N-120).
