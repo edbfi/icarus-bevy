@@ -3,7 +3,7 @@ use crate::{
     native_inventory::{Budget, ItemTotalV1},
     native_player_inventory::{
         CompiledPlayerInventoryRecipe, PlayerBagV2, PlayerInventoryOwnerV1,
-        PlayerInventorySnapshotV2,
+        PlayerInventorySnapshotV2, PlayerStartingTotals, PreparedAssignedBags,
     },
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -19,6 +19,28 @@ impl AssignedInventories<'_> {
         &self,
         recipe: &CompiledPlayerInventoryRecipe,
     ) -> Result<PlayerInventorySnapshotV2> {
+        let (result, _) = self.project_bags(recipe, None)?;
+        result.validate(self.players())?;
+        Ok(result)
+    }
+
+    /// Stage plain character bags with their own saved starting counts.
+    /// This does not grant account authority, create a store or replace the
+    /// verified checkpoint for fields outside the inventory projection.
+    pub fn prepare_assigned_bags(
+        &self,
+        recipe: &CompiledPlayerInventoryRecipe,
+    ) -> Result<PreparedAssignedBags> {
+        let mut starting = Vec::new();
+        let (transfers, budget) = self.project_bags(recipe, Some(&mut starting))?;
+        PreparedAssignedBags::prepare(transfers, starting, self.players(), budget)
+    }
+
+    fn project_bags(
+        &self,
+        recipe: &CompiledPlayerInventoryRecipe,
+        mut starting: Option<&mut Vec<PlayerStartingTotals>>,
+    ) -> Result<(PlayerInventorySnapshotV2, Budget)> {
         let assignments = self.checkpoints.assignments();
         let candidate = self.containers.source().source();
         ensure!(
@@ -31,14 +53,19 @@ impl AssignedInventories<'_> {
         );
 
         // The replay, a single player's balance rows and the output coexist.
-        // Charge the slot copies before cloning. The final validation also
-        // checks the native snapshot's full runtime and reload allowance.
+        // Charge slot copies before cloning. Only schema 16 needs the
+        // separate runtime and reload allowance.
         let mut budget = Budget::default();
         budget.array::<u8>(self.replay_bytes)?;
         recipe.charge_replay_recipe(&mut budget)?;
         let mut result = recipe.empty_v2();
+        let retained = budget.bytes();
         budget.array::<AssignedItemBalance>(result.baseline.items.len())?;
+        let balance_bytes = budget.bytes() - retained;
         result.bags = budget.import_buffer(assignments.len())?;
+        if let Some(rows) = starting.as_deref_mut() {
+            *rows = budget.import_buffer(assignments.len())?;
+        }
         // The same quantity may occupy fewer stacks than the recipe issues.
         // Reserve the schema's ID range without adding items or renumbering.
         result.next_stack_id = (self.splits.first + self.splits.originals.len() as u64)
@@ -55,7 +82,7 @@ impl AssignedInventories<'_> {
                 .bag(assignment.key, owner)
                 .with_context(|| format!("inventory owner mismatch at recorder {recorder}"))?;
             ensure!(
-                bag.initial_totals == result.baseline,
+                starting.is_some() || bag.initial_totals == result.baseline,
                 "inventory starting totals differ at recorder {recorder}"
             );
             for (inventory, saved) in bag.saved.inventories.iter().enumerate() {
@@ -67,25 +94,31 @@ impl AssignedInventories<'_> {
                     }
                 }
             }
-            // Replay already owns the per-character totals. Schema 16
-            // stores one shared baseline, charged with the recipe above.
+            // Replay already owns the dense per-character totals. Store
+            // only positive starting counts when staging distinct balances.
             budget.retain_inventories(&bag.inventories)?;
             let rows = self.balances(assignment.key, owner)?;
+            if let Some(totals) = &mut starting {
+                totals.push(PlayerStartingTotals {
+                    owner,
+                    items: sparse_totals(&mut budget, &rows, |row| row.initial)?,
+                });
+            }
             result.bags.push(PlayerBagV2 {
                 owner,
                 revision: 1,
                 consumed: Vec::new(),
-                received: sparse_flow(&mut budget, &rows, |row| row.received)?,
-                sent: sparse_flow(&mut budget, &rows, |row| row.sent)?,
+                received: sparse_totals(&mut budget, &rows, |row| row.received)?,
+                sent: sparse_totals(&mut budget, &rows, |row| row.sent)?,
                 inventories: bag.inventories.clone(),
             });
         }
-        result.validate(self.players())?;
-        Ok(result)
+        budget.release(balance_bytes)?;
+        Ok((result, budget))
     }
 }
 
-fn sparse_flow(
+fn sparse_totals(
     budget: &mut Budget,
     rows: &[AssignedItemBalance<'_>],
     count: impl Fn(&AssignedItemBalance<'_>) -> u64,

@@ -771,6 +771,19 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   Keep the verified checkpoint for the rest of the saved fields. Preparing
   bags grants no account authority and publishes no world (CP-039).
 
+  When characters start with different quantities, use
+  `view.prepare_assigned_bags(&recipe)` for an in-memory check. The same
+  restrictions on records and item fields apply. Pair these bags only
+  with `view.players()` from the same replay. Owner IDs are local to
+  that batch. Iterate over `bags()` to read each final bag alongside
+  its saved starting counts. An omitted item started at zero, even if
+  the starter recipe grants it. The call checks that each owner's
+  starting count plus receipts equals the final count plus transfers
+  out. The result cannot be saved as schema 16 (F-1599).
+  The replay, projected bags and temporary validation data share a
+  64 MiB allowance. A batch that fits in memory can still exceed the
+  separate runtime and reload allowance for schema 16 (F-1601, N-123).
+
   To stage both players and bags for an offline restart, call
   `import_plan::prepare_inventory_player_snapshot(root, expected, config)`
   with the checkpoint directory, its separately retained digest and the
