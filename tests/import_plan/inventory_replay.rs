@@ -1141,8 +1141,78 @@ fn wide_assigned_replay_keeps_one_shared_baseline() -> anyhow::Result<()> {
         let staged = view.prepare_transfer_bags(&compiled)?;
         assert_eq!(staged.bags.len(), n);
         assert_eq!(staged.baseline.items.len(), 513);
+        drop(staged);
+        let assigned = view.prepare_assigned_bags(&compiled)?;
+        assert_eq!(assigned.bags().len(), n);
+        assert!(assigned.bags().all(|(_, totals)| totals.is_empty()));
         Ok(())
     })
+}
+
+#[test]
+fn assigned_bags_keep_unequal_starting_counts_after_a_split() -> anyhow::Result<()> {
+    use icarus_bevy::{
+        import_plan::with_assigned_inventories, native_inventory::ItemTotalV1,
+        native_player_inventory::CompiledPlayerInventoryRecipe,
+    };
+
+    let dir = TempDir::new()?;
+    let input = TempDir::new_in(dir.path())?;
+    // Neither character saved the starter token. A missing starting row
+    // must mean zero even when the fresh-player recipe grants that item.
+    let mut definition = two_stack_recipe();
+    definition.starter[1].item = "token".into();
+    definition.starter[1].requested_slot = 0;
+    let digest = character_pair_checkpoint(
+        input.path(),
+        slot(1, "Ore", &[(7, 7)]),
+        &definition,
+        character_checkpoint(),
+    )?;
+    let moved = advance(
+        input.path(),
+        "initial",
+        &digest,
+        ["0", "1", "2", "2"],
+        "../moved",
+        &split_flags("1", "2", "2"),
+    );
+    input.close()?;
+    let recipe = CompiledPlayerInventoryRecipe::compile(definition)?;
+    let staged = with_assigned_inventories(
+        &dir.path().join("moved"),
+        moved["sha256"].as_str().unwrap(),
+        |_, view| {
+            assert_eq!(
+                view.prepare_transfer_bags(&recipe).unwrap_err().to_string(),
+                "inventory starting totals differ at recorder 0"
+            );
+            view.prepare_assigned_bags(&recipe)
+        },
+    )?;
+    dir.close()?;
+    let ore = |count| ItemTotalV1 {
+        item: "ore".into(),
+        count,
+    };
+    let mut bags = staged.bags();
+    assert_eq!(bags.len(), 2);
+    let (a, first) = bags.next().unwrap();
+    let (b, second) = bags.next().unwrap();
+    assert_eq!((a.owner.player_id, b.owner.player_id), (1, 2));
+    assert_eq!(first, [ore(8)]);
+    assert_eq!(second, [ore(7)]);
+    assert_eq!(a.sent, [ore(2)]);
+    assert_eq!(b.received, [ore(2)]);
+    assert!(a.inventories[0].slots[0].is_none() && b.inventories[0].slots[0].is_none());
+    assert!(a.received.is_empty() && b.sent.is_empty());
+    assert!(a.consumed.is_empty() && b.consumed.is_empty());
+    for (bag, slot, id, count) in [(a, 2, 1, 6), (b, 1, 2, 7), (b, 2, 3, 2)] {
+        let stack = bag.inventories[0].slots[slot].as_ref().unwrap();
+        assert_eq!((stack.id.get(), stack.count), (id, count));
+    }
+    assert_eq!(staged.next_stack_id(), 5);
+    Ok(())
 }
 
 #[test]
@@ -1153,6 +1223,26 @@ fn transfer_bags_refuse_a_different_baseline_or_extra_item_state() -> anyhow::Re
     };
     let definition = two_stack_recipe();
     let recipe = CompiledPlayerInventoryRecipe::compile(definition.clone())?;
+    let dir = TempDir::new()?;
+    let digest = character_pair_checkpoint(
+        dir.path(),
+        slot(1, "Ore", &[(7, 7)]),
+        &definition,
+        character_checkpoint(),
+    )?;
+    with_assigned_inventories(&dir.path().join("initial"), &digest, |_, view| {
+        assert_eq!(
+            view.prepare_transfer_bags(&recipe).unwrap_err().to_string(),
+            "inventory starting totals differ at recorder 1"
+        );
+        let staged = view.prepare_assigned_bags(&recipe)?;
+        assert!(
+            staged
+                .bags()
+                .all(|(bag, _)| bag.sent.is_empty() && bag.received.is_empty())
+        );
+        Ok(())
+    })?;
     let fields = || character_inventory::item_fields(1, "Ore", &[(7, 8)]);
     let mut owned = fields();
     owned[1] = int_tag("ItemOwnerLookupId", 0);
@@ -1179,10 +1269,6 @@ fn transfer_bags_refuse_a_different_baseline_or_extra_item_state() -> anyhow::Re
     );
     for (second, expected) in [
         (
-            slot(1, "Ore", &[(7, 7)]),
-            "inventory starting totals differ at recorder 1",
-        ),
-        (
             slot(1, "Ore", &[(7, 8), (6, 77)]),
             "unsupported dynamic property at recorder 1 inventory 0 item 0",
         ),
@@ -1204,6 +1290,8 @@ fn transfer_bags_refuse_a_different_baseline_or_extra_item_state() -> anyhow::Re
             character_pair_checkpoint(dir.path(), second, &definition, character_checkpoint())?;
         with_assigned_inventories(&dir.path().join("initial"), &digest, |_, view| {
             let error = view.prepare_transfer_bags(&recipe).unwrap_err();
+            assert_eq!(error.to_string(), expected);
+            let error = view.prepare_assigned_bags(&recipe).unwrap_err();
             assert_eq!(error.to_string(), expected);
             Ok(())
         })?;

@@ -904,7 +904,7 @@ fn prepare_use(
     Ok(checkpoint)
 }
 
-fn dense_consumed(
+fn dense_totals(
     baseline: &InventoryInitialTotalsV1,
     rows: &[ItemTotalV1],
 ) -> Result<Vec<ItemTotalV1>> {
@@ -927,18 +927,73 @@ fn local_v2(
         contract_id: section.recipe_id.clone(),
         revision: bag.revision,
         next_stack_id: section.next_stack_id,
-        consumed: dense_consumed(&section.baseline, &bag.consumed)?,
+        consumed: dense_totals(&section.baseline, &bag.consumed)?,
         owners: vec![OwnerInventoriesV1 {
             owner: handle(bag.owner.player_id),
             inventories: bag.inventories.clone(),
         }],
     })
 }
+/// A verified, in-memory transfer projection. Each owner's starting counts
+/// come from the saved character, independently of the fresh-player recipe.
+/// This cannot be published as a schema 16 inventory.
+pub struct PreparedAssignedBags {
+    transfers: PlayerInventorySnapshotV2,
+    starting: Vec<PlayerStartingTotals>,
+}
+
+impl std::fmt::Debug for PreparedAssignedBags {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PreparedAssignedBags")
+            .finish_non_exhaustive()
+    }
+}
+
+pub(crate) struct PlayerStartingTotals {
+    pub owner: PlayerInventoryOwnerV1,
+    pub items: Vec<ItemTotalV1>,
+}
+
+impl PreparedAssignedBags {
+    pub(crate) fn prepare(
+        transfers: PlayerInventorySnapshotV2,
+        starting: Vec<PlayerStartingTotals>,
+        players: &PlayerSnapshot,
+    ) -> Result<Self> {
+        transfers.validate_bags(players, Some(&starting))?;
+        Ok(Self {
+            transfers,
+            starting,
+        })
+    }
+
+    /// Bags in owner order, paired with their positive counts before any
+    /// replayed transfers. A missing item started at zero.
+    pub fn bags(&self) -> impl ExactSizeIterator<Item = (&PlayerBagV2, &[ItemTotalV1])> {
+        self.transfers
+            .bags
+            .iter()
+            .zip(self.starting.iter().map(|row| row.items.as_slice()))
+    }
+
+    pub fn next_stack_id(&self) -> u64 {
+        self.transfers.next_stack_id
+    }
+}
+
 impl PlayerInventorySnapshotV2 {
     pub fn bag(&self, id: u64) -> Option<&PlayerBagV2> {
         self.bags.iter().find(|b| b.owner.player_id == id)
     }
     pub fn validate(&self, players: &PlayerSnapshot) -> Result<()> {
+        self.validate_bags(players, None)
+    }
+
+    fn validate_bags(
+        &self,
+        players: &PlayerSnapshot,
+        starting: Option<&[PlayerStartingTotals]>,
+    ) -> Result<()> {
         player_inventory_v2_charge(self, 8)?;
         players.validate()?;
         ensure!(
@@ -948,6 +1003,7 @@ impl PlayerInventorySnapshotV2 {
         validate_retained_recipe_parts(&self.recipe, &self.recipe_id, &self.baseline)?;
         ensure!(
             self.bags.len() == players.records.len()
+                && starting.is_none_or(|rows| rows.len() == self.bags.len())
                 && self.bags.windows(2).all(|r| r[0].owner < r[1].owner),
             "player inventory coverage invalid"
         );
@@ -964,7 +1020,7 @@ impl PlayerInventorySnapshotV2 {
         let mut sent = vec![0u128; received.len()];
         let mut stacks = BTreeSet::new();
         let mut instances = 0usize;
-        for bag in &self.bags {
+        for (index, bag) in self.bags.iter().enumerate() {
             ensure!(
                 bag.owner.incarnation == 1
                     && bag.revision > 0
@@ -988,10 +1044,21 @@ impl PlayerInventorySnapshotV2 {
                 }
             }
             let contract = contracts.for_owner(DomainId(bag.owner.player_id))?;
+            let saved;
+            let baseline = if let Some(rows) = starting {
+                let row = &rows[index];
+                ensure!(row.owner == bag.owner, "starting inventory owner mismatch");
+                saved = InventoryInitialTotalsV1 {
+                    items: dense_totals(&self.baseline, &row.items)?,
+                };
+                &saved
+            } else {
+                &self.baseline
+            };
             validate_player_inventory_state_v2(
                 &contract,
                 &local_v2(self, bag)?,
-                &self.baseline,
+                baseline,
                 &InventoryLiveOwnersV1 {
                     owners: vec![handle(bag.owner.player_id)],
                 },
