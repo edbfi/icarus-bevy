@@ -157,7 +157,9 @@ the list, including the initial positions and permissions, under
 `network.authored_world`. Keep it unchanged across restarts. A missing
 object or a changed position on a fixed object stops startup. A movable
 object reopens at its saved position. Without the list, the existing
-world digest stays unchanged. Native catalog replication and preserved
+world digest stays unchanged. Rust hosts that use no shared objects
+can keep their own world bindings (F-1586, N-112).
+Native catalog replication and preserved
 prospects remain incompatible with player stores.
 
 Rust hosts must use the same object list for preparation, app creation
