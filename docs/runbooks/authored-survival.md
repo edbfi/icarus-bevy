@@ -196,7 +196,10 @@ Native catalog replication and preserved
 prospects remain incompatible with player stores.
 
 Rust hosts must use the same objects and bounds for preparation, app
-creation and installation (F-1585, N-111, F-1600, N-122). Use
+creation and installation (F-1585, N-111, F-1600, N-122). With bounds
+enabled, set the spawn points before preparing the session. Preparation
+pins the list, even when empty. Installation checks that the live lab
+still uses those points (F-1605, N-126). Use
 `network::fresh_configured_snapshot` for fresh state. On load, call
 `open_player_snapshot` before building the app. The stored digest alone
 cannot tell the app which objects to check. Install the player registry and call
