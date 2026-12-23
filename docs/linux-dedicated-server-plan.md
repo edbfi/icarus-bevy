@@ -131,6 +131,11 @@ In priority order.
    rejoin. Both scripted peers saw the permitted moves. Changed bounds
    and a saved collision each stopped offline startup without replacing
    the manifest (F-1596). Stock-client placement remains open (CP-040).
+   After reverse rejoin, a bench blocked a scripted player's reach to
+   the cart even though the cart had a clear path. A sidestep cleared
+   the pickup. The server refused a placement behind the bench, then
+   both peers saw a permitted move and the new position persisted
+   (F-1602, N-124).
    The server still needs to accept the interaction from stock clients
    and let both players resume play in a shared region (CP-037).
    For the 3.1.0 offline entry case, the native publisher rebuilt the row catalog

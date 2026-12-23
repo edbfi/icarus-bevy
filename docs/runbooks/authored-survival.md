@@ -202,11 +202,19 @@ and `network.pawn_move_acks` with checkpoints.
 
 At an exclusive simulation boundary before replication, supply the live
 player key and epoch and a `SharedObjectMove` with the current player ID,
-object ID, expected position and destination. The server chooses both
-positions and checks terrain and any obstacles outside the declared
-boxes separately. Both must use
-whole centimetres within 200 cm of the player's last accepted move. A
+object ID, expected position and destination. The caller chooses both
+positions and must check terrain and obstacles outside the declared
+boxes separately. Both positions must use whole centimetres and lie
+within 200 cm of the player's last accepted move. A
 nearby destination cannot bring a distant object into reach (F-1579).
+
+When moving an object listed in `network.shared_object_bounds`, the
+server also checks the straight lines from the player's accepted position
+to the object's current and proposed centres. Touching any other declared
+box blocks the interaction, even when the object itself would move
+freely. A player can step around the obstruction and try again after
+the server accepts the new position
+(F-1602, N-124).
 
 The pawn must have opened at a configured or saved position. With default
 placement, the server checks the first reported position only against the

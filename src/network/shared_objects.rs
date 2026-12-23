@@ -1,7 +1,7 @@
 //! Public foundation objects on an authored player store. The snapshot owns
 //! positions. The pinned declaration owns the wire identities and permissions.
 mod bounds;
-pub(crate) use bounds::check_bounds;
+pub(crate) use bounds::{ObjectMotion, check_bounds};
 
 use anyhow::{Context, Result, ensure};
 use bevy::prelude::{App, Entity, Resource, World};
