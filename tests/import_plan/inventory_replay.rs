@@ -1136,7 +1136,10 @@ fn assigned_split_survives_reverse_activation_and_live_consumption() -> anyhow::
         |_, view| {
             // Same quantities, one starter stack instead of two.
             let other = CompiledPlayerInventoryRecipe::compile(player_recipe())?;
-            assert!(view.prepare_transfer_bags(&other).is_err());
+            assert_eq!(
+                view.prepare_transfer_bags(&other).unwrap_err().to_string(),
+                "transfer bag recipe mismatch"
+            );
             Ok(WorldSnapshot {
                 schema_version: SNAPSHOT_SCHEMA_PLAYER_TRANSFERS,
                 native_players: Some(view.players().clone()),

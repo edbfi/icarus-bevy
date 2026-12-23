@@ -67,7 +67,9 @@ impl AssignedInventories<'_> {
                     }
                 }
             }
-            budget.retain(&bag.inventories, &bag.initial_totals)?;
+            // Replay already owns the per-character totals. Schema 16
+            // stores one shared baseline, charged with the recipe above.
+            budget.retain_inventories(&bag.inventories)?;
             let rows = self.balances(assignment.key, owner)?;
             result.bags.push(PlayerBagV2 {
                 owner,
