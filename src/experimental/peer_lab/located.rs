@@ -176,6 +176,7 @@ pub(super) fn relocating_move(
         // The pawn now stands at the stored location: saving may resume.
         state.saves_location = true;
         state.location = Some((location, now));
+        state.remaining_slack_cm = None;
         state.counts.positions_accepted = state.counts.positions_accepted.saturating_add(1);
         bump(&mut stats.pawn_move_positions_accepted);
         bump(&mut stats.checkpoint_relocation.applied);
