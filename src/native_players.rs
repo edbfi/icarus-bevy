@@ -413,25 +413,23 @@ impl PlayerCheckpoint {
         Ok(())
     }
     pub(crate) fn same_recipe(&self, other: &Self) -> bool {
-        let a = self.vitals;
-        let b = other.vitals;
-        (
-            a.max_health,
-            a.max_stamina,
-            a.max_oxygen,
-            a.max_water,
-            a.max_food,
-            a.biome_row,
-            a.growth_row,
-        ) == (
-            b.max_health,
-            b.max_stamina,
-            b.max_oxygen,
-            b.max_water,
-            b.max_food,
-            b.biome_row,
-            b.growth_row,
-        )
+        self.recipe_mismatch(&other.vitals).is_none()
+    }
+
+    /// The first immutable field that differs, without disclosing either value.
+    pub(crate) fn recipe_mismatch(&self, expected: &CharacterVitals) -> Option<&'static str> {
+        let v = self.vitals;
+        [
+            ("max_health", v.max_health != expected.max_health),
+            ("max_stamina", v.max_stamina != expected.max_stamina),
+            ("max_oxygen", v.max_oxygen != expected.max_oxygen),
+            ("max_water", v.max_water != expected.max_water),
+            ("max_food", v.max_food != expected.max_food),
+            ("biome_row", v.biome_row != expected.biome_row),
+            ("growth_row", v.growth_row != expected.growth_row),
+        ]
+        .into_iter()
+        .find_map(|(name, changed)| changed.then_some(name))
     }
 }
 impl std::fmt::Debug for PlayerCheckpoint {

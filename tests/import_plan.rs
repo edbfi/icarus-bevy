@@ -3417,24 +3417,15 @@ fn player_assignments_require_the_exact_source_ordinals_slots_and_distinct_keys(
     assert!(accepts(digest, &[a, b]));
 }
 
-#[test]
-fn prepared_vitals_survive_store_reopen_and_only_the_active_player_consumes_food() {
+fn offline_player_config(root: &Path) -> icarus_bevy::config::ServerConfig {
     use icarus_bevy::{
         authored_world_bootstrap::AuthoredWorldBootstrap,
         config::{NetworkConfig, PlayerPersistenceConfig, ServerConfig},
         gameplay_profile::{FreshPlayerValues, fresh_player_profile_from_catalog},
-        import_candidate::{CharacterPlacement, PlayerAssignment, PreparedPlayerRecords},
-        native_player_runtime::{ConsumptionRates, PlayerRegistry, consume_player_vitals},
-        native_players::PlayerKey,
         network,
-        persistence::SnapshotStore,
-        simulation::{SNAPSHOT_SCHEMA_PLAYERS, WorldSnapshot, build_app, capture},
     };
 
-    // Use the offline runner's real player context. Only authored row
-    // identities and gameplay remain when the child processes start.
-    let dir = TempDir::new().unwrap();
-    let state = dir.path().join("state");
+    let state = root.join("state");
     let profile = row_profile();
     pak_writer::install_rows_without_pak(&state, &pak_writer::fresh_join_pak(), &profile.pin)
         .unwrap();
@@ -3446,9 +3437,9 @@ fn prepared_vitals_survive_store_reopen_and_only_the_active_player_consumes_food
         },
     )
     .unwrap();
-    let gameplay = dir.path().join("gameplay.json");
+    let gameplay = root.join("gameplay.json");
     fs::write(&gameplay, serde_json::to_vec(&recipe).unwrap()).unwrap();
-    let config = ServerConfig {
+    ServerConfig {
         data_dir: state,
         network: NetworkConfig {
             enabled: false,
@@ -3470,7 +3461,24 @@ fn prepared_vitals_survive_store_reopen_and_only_the_active_player_consumes_food
             ..Default::default()
         },
         ..Default::default()
+    }
+}
+
+#[test]
+fn prepared_vitals_survive_store_reopen_and_only_the_active_player_consumes_food() {
+    use icarus_bevy::{
+        import_candidate::{CharacterPlacement, PlayerAssignment, PreparedPlayerRecords},
+        native_player_runtime::{ConsumptionRates, PlayerRegistry, consume_player_vitals},
+        native_players::PlayerKey,
+        network,
+        persistence::SnapshotStore,
+        simulation::{SNAPSHOT_SCHEMA_PLAYERS, WorldSnapshot, build_app, capture},
     };
+
+    // Use the offline runner's real player context. Only authored row
+    // identities and gameplay remain when the child processes start.
+    let dir = TempDir::new().unwrap();
+    let config = offline_player_config(dir.path());
     let path = dir.path().join("server.toml");
     fs::write(&path, toml::to_string(&config).unwrap()).unwrap();
     let (session, prepared) = network::prepare_cli_run_in_data_dir(

@@ -8,8 +8,8 @@ mod players;
 mod transfer_bags;
 pub(crate) use checkpoint::move_inventory_stack;
 pub use checkpoint::{
-    inspect_inventory_checkpoint, open_inventory_players, with_assigned_inventories,
-    with_saved_containers, with_saved_inventories,
+    inspect_inventory_checkpoint, open_inventory_players, prepare_inventory_player_snapshot,
+    with_assigned_inventories, with_saved_containers, with_saved_inventories,
 };
 
 use anyhow::{Context, Result, ensure};
