@@ -177,9 +177,10 @@ as movable, the host checks its clearance (F-1597, N-120).
 `run` seeds the objects when it creates a store. The player context binds
 the list, including initial positions, permissions and optional boxes, under
 `network.authored_world`. Keep it unchanged across restarts. If the
-world input differs, check both `network.authored_world` and
-`network.shared_objects`, including each object's movement permission
-(F-1587, N-113). Also check `network.shared_object_bounds`. A missing
+world input differs, check `network.authored_world`,
+`network.shared_objects` (including movement permissions) and
+`network.shared_object_bounds`. Restart and offline staging name all
+three because they share one digest (F-1587, N-113, F-1598, N-121). A missing
 object or a changed position on a fixed object stops startup. A movable
 object reopens at its saved position. Without the list, the existing
 world digest stays unchanged. Rust hosts that use no shared objects
