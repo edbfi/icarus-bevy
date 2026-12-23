@@ -2,7 +2,7 @@
 //! The caller supplies validated whole-centimetre centres in declaration order.
 
 use super::{DomainId, MOVE_WORLD_BOUND_CM, Position, SharedObjectBounds};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 
 pub(crate) fn check_bounds(
     bounds: &[SharedObjectBounds],
@@ -29,10 +29,10 @@ pub(crate) fn check_bounds(
     // Capture already checked the starting layout. Only the moving box can
     // cause new contact. On load and capture check every unordered pair.
     if let Some((id, start)) = moved_from {
-        let i = bounds
-            .iter()
-            .position(|shape| shape.id == id.0)
-            .context("moving object missing from network.shared_object_bounds")?;
+        let Some(i) = bounds.iter().position(|shape| shape.id == id.0) else {
+            // A host-managed object moved. No declared box changed position.
+            return Ok(());
+        };
         for j in 0..bounds.len() {
             if i != j {
                 check_pair(bounds, positions, i, j, start)?;
