@@ -68,6 +68,14 @@ pub struct SharedObjectConfig {
     pub movable: bool,
 }
 
+/// An authored, axis-aligned box centred on the shared object's live position.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SharedObjectBounds {
+    pub id: u64,
+    pub half_extents_cm: [u32; 3],
+}
+
 /// EXPERIMENTAL opt-in UDP session layer (`[network]`), built from the
 /// loopback peer lab. It demonstrates no ICARUS compatibility and runs no
 /// gameplay; disabled by default.
@@ -81,6 +89,9 @@ pub struct NetworkConfig {
     /// Experimental foundation objects ordered by increasing domain ID.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub shared_objects: Vec<SharedObjectConfig>,
+    /// Optional object collision. When enabled, cover every shared ID in order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub shared_object_bounds: Vec<SharedObjectBounds>,
     /// Independently authored schema-15 recipe; fresh stores only.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub player_inventory: Option<PathBuf>,
@@ -294,6 +305,7 @@ impl Default for NetworkConfig {
         Self {
             player_persistence: None,
             shared_objects: Vec::new(),
+            shared_object_bounds: Vec::new(),
             player_inventory: None,
             player_inventory_transfers: false,
             player_inventory_projection: None,

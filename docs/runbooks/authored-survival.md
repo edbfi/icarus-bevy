@@ -152,24 +152,48 @@ path identities against the map and release before creating the store
 so keep private state out of the declaration.
 It does not wait for a level visibility report.
 
-`run` seeds the objects when it creates a store. The player context binds
-the list, including the initial positions and permissions, under
-`network.authored_world`. Keep it unchanged across restarts. If the
-world input differs, check both `network.authored_world` and
-`network.shared_objects`, including each object's movement permission
-(F-1587, N-113). A missing
+To check clearance between shared objects, add one box for every object,
+in the same ID order. Omit `network.shared_object_bounds` to keep the
+previous behaviour and store digest. For the cart above, this example
+reserves 80 cm along X, 50 cm along Y and 60 cm along Z.
+
+```toml
+[[network.shared_object_bounds]]
+id = 42
+half_extents_cm = [40, 25, 30]
+```
+
+Each half extent is a positive whole number of centimetres. The box
+stays aligned to the world axes and centred on the object. Keep the
+entire box within the world bound. Even touching another box at an
+edge or corner counts as a collision. Startup and capture check all
+pairs. A server move checks the full straight path from the current
+position to the destination. A blocked move leaves the object in place
+(F-1596).
+These boxes apply only to declared shared objects. They do not model
+pawns, terrain or client meshes. If a Rust host marks a separate object
+as movable, the host checks its clearance (F-1597, N-120).
+
+`run` seeds the objects when it creates a store. The player context
+includes `network.shared_objects` and any `network.shared_object_bounds`
+in the `network.authored_world` digest. Keep initial positions, movement
+permissions and bounds unchanged across restarts.
+If the world input differs, check `network.authored_world`,
+`network.shared_objects` (including movement permissions) and
+`network.shared_object_bounds`. Restart and offline staging name all
+three because they share one digest (F-1587, N-113, F-1598, N-121). A missing
 object or a changed position on a fixed object stops startup. A movable
-object reopens at its saved position. Without the list, the existing
-world digest stays unchanged. Rust hosts that use no shared objects
+object reopens at its saved position. Omitting `network.shared_objects`
+preserves the original world digest. Rust hosts that use no shared objects
 can keep their own world bindings (F-1586, N-112).
 Native catalog replication and preserved
 prospects remain incompatible with player stores.
 
-Rust hosts must use the same object list for preparation, app creation
-and installation (F-1585, N-111). Use `network::fresh_configured_snapshot`
-for fresh state. On load, call `open_player_snapshot` before building
-the app. The stored digest alone cannot tell the app which objects to
-check. Install the player registry and call
+Rust hosts must use the same objects and bounds for preparation, app
+creation and installation (F-1585, N-111, F-1600, N-122). Use
+`network::fresh_configured_snapshot` for fresh state. On load, call
+`open_player_snapshot` before building the app. The stored digest alone
+cannot tell the app which objects to check. Install the player registry and call
 `PreparedSession::prepare_app` before binding. `network::install_configured`
 attaches the session components by domain ID. Only objects declared
 with `movable = true` receive the `MovableObject` marker. For a server
@@ -179,7 +203,8 @@ and `network.pawn_move_acks` with checkpoints.
 At an exclusive simulation boundary before replication, supply the live
 player key and epoch and a `SharedObjectMove` with the current player ID,
 object ID, expected position and destination. The server chooses both
-positions and checks terrain and clearance separately. Both must use
+positions and checks terrain and any obstacles outside the declared
+boxes separately. Both must use
 whole centimetres within 200 cm of the player's last accepted move. A
 nearby destination cannot bring a distant object into reach (F-1579).
 
@@ -196,7 +221,7 @@ player whose pawn opened away from its saved location needs a successful
 correction first. With correction disabled or failed, the player can walk
 but cannot move shared objects for that session. The last accepted location
 has no age limit within the session. A skipped or rejected move leaves it
-unchanged. These authored limits do not establish collision or stock
+unchanged. These authored limits do not establish pawn collision or stock
 movement behavior.
 
 A different current position or a failed snapshot preflight refuses the

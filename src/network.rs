@@ -1769,6 +1769,7 @@ pub struct BoundNetwork {
     authored_session: Option<crate::session_replication::SessionReplication>,
     declaration: Option<crate::native_replication::AuthoredReplication>,
     shared_objects: Vec<crate::config::SharedObjectConfig>,
+    shared_object_bounds: Vec<crate::config::SharedObjectBounds>,
     player_context: Option<crate::native_players::PlayerContext>,
 }
 
@@ -2362,10 +2363,14 @@ pub fn install_player_registry(
     players: Option<&PreparedPlayers>,
     network: &NetworkConfig,
 ) -> Result<()> {
-    crate::simulation::check_shared_declaration(world, &network.shared_objects)?;
+    crate::simulation::check_shared_declaration(world, network)?;
     shared_objects::validate_context(players.map(|p| &p.context), network)?;
     if !network.shared_objects.is_empty() {
-        shared_objects::resolve(world, &network.shared_objects)?;
+        shared_objects::resolve(
+            world,
+            &network.shared_objects,
+            &network.shared_object_bounds,
+        )?;
     }
     if let Some(players) = players {
         let registry = world
@@ -3191,6 +3196,7 @@ fn prepare_session_inputs(
             declaration,
             player_context: None,
             shared_objects: network.shared_objects.clone(),
+            shared_object_bounds: network.shared_object_bounds.clone(),
             lab,
             release: profile.map(|profile| profile.pin),
             tables,
@@ -3236,7 +3242,7 @@ fn prepare_installation(
     network: &NetworkConfig,
 ) -> Result<Option<shared_objects::Bindings>> {
     validate_static_installation(bound, network)?;
-    crate::simulation::check_shared_declaration(app.world(), &bound.shared_objects)?;
+    crate::simulation::check_shared_declaration(app.world(), network)?;
     reconcile_authored_clock(app.world_mut())?;
     if let Some(plan) = bound.lab.authored_clock_plan() {
         let runtime = app
@@ -3281,8 +3287,9 @@ fn prepare_installation(
 
 fn validate_static_installation(bound: &mut BoundNetwork, network: &NetworkConfig) -> Result<()> {
     ensure!(
-        bound.shared_objects == network.shared_objects,
-        "shared object declaration changed"
+        bound.shared_objects == network.shared_objects
+            && bound.shared_object_bounds == network.shared_object_bounds,
+        "shared objects or bounds changed after preparation"
     );
     if !bound.shared_objects.is_empty() {
         return shared_objects::validate_session(bound, network);

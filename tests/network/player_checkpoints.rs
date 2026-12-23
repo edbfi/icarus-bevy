@@ -983,6 +983,84 @@ fn shared_objects_bind_preparation_and_capture_to_the_same_declaration() {
 }
 
 #[test]
+fn offline_shared_object_bounds_are_pinned_and_checked_at_capture_and_restart() {
+    use icarus_bevy::{
+        config::{SharedObjectBounds, SharedObjectConfig},
+        simulation::{DomainId, Position},
+    };
+
+    let (directory, mut config) = shared_object_inputs();
+    config.network.shared_objects.push(SharedObjectConfig {
+        id: 12,
+        position_cm: [41, 50, 80],
+        archetype: "Default__Bench".into(),
+        package: "/Authored/Bench".into(),
+        checksum: 28,
+        movable: false,
+    });
+    config.network.shared_object_bounds = [11, 12]
+        .map(|id| SharedObjectBounds {
+            id,
+            half_extents_cm: [10; 3],
+        })
+        .into();
+    let path = directory.path().join("server.toml");
+    fs::write(&path, toml::to_string(&config).unwrap()).unwrap();
+    let (status, logs) = run_checkpoint_cli(&path);
+    assert!(status.success(), "{logs:?}");
+
+    let manifest = config.data_dir.join("manifest.json");
+    let refused = |candidate: &ServerConfig, reason: &str| {
+        let before = fs::read(&manifest).unwrap();
+        fs::write(&path, toml::to_string(candidate).unwrap()).unwrap();
+        let (status, logs) = run_checkpoint_cli(&path);
+        assert!(!status.success(), "{logs:?}");
+        assert!(logs.iter().any(|line| line.contains(reason)), "{logs:?}");
+        assert!(
+            !logs
+                .iter()
+                .any(|line| line.contains("\"event\":\"started\""))
+        );
+        assert_eq!(fs::read(&manifest).unwrap(), before);
+    };
+    let mut changed = config.clone();
+    changed.network.shared_object_bounds[0].half_extents_cm[2] = 9;
+    refused(
+        &changed,
+        "check network.shared_objects and network.shared_object_bounds",
+    );
+
+    // Close the one-centimetre gap between the cart and the fixed bench.
+    let touching = Position([21., 50., 80.]);
+    {
+        let mut store = SnapshotStore::open_existing(&config.data_dir).unwrap();
+        let mut saved = store.load_current().unwrap().snapshot;
+        let network = &config.network;
+        let (_, prepared) =
+            network::prepare_run(network, network::peer_lab_config(network)).unwrap();
+        network::open_player_snapshot(&mut saved, prepared.as_ref()).unwrap();
+        let mut app = build_app(&config, &saved).unwrap();
+        let world = app.world_mut();
+        assert_eq!(capture(world).unwrap(), saved);
+        for (id, mut position) in world.query::<(&DomainId, &mut Position)>().iter_mut(world) {
+            if *id == DomainId(11) {
+                *position = touching;
+            }
+        }
+        let error = capture(world).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("network.shared_object_bounds"),
+            "{error:#}"
+        );
+
+        // The raw store can publish a structurally valid but colliding generation.
+        saved.entities[0].position = touching;
+        store.save(&saved).unwrap();
+    }
+    refused(&config, "contacts network.shared_object_bounds");
+}
+
+#[test]
 fn offline_cli_seeds_shared_objects_only_on_a_fresh_store() {
     use icarus_bevy::simulation::{DomainId, EntityRecord, Position};
 
