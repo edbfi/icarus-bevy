@@ -725,6 +725,63 @@ fn locations_are_stored_within_authored_bounds_and_never_corrected() {
 }
 
 #[test]
+fn authoritative_moves_share_jitter_slack_until_server_time_replenishes_it() {
+    for authoritative in [true, false] {
+        let mut lab = moving_lab(true);
+        lab.enable_spawn_points(&SpawnConfig {
+            points: vec![crate::spawn_placement::SpawnPoint {
+                x: 0.0,
+                y: 0.0,
+                z: 100.0,
+                yaw: None,
+            }],
+        })
+        .unwrap();
+        if authoritative {
+            lab.enable_authoritative_movement().unwrap();
+        }
+        let (socket, address, mut client) = moving_peer(&mut lab);
+        let (_, start) = lab.peers[&address].pawn_moves.placement.unwrap();
+        let mut expected = None;
+        for (ms, x, mode, accepted) in [
+            // Spend 500 cm from spawn. Even reversing costs distance.
+            (0, 300.0, 1, true),
+            (0, 500.0, 1, true),
+            (0, 499.0, 1, !authoritative),
+            // Neither a skipped nor a refused report interrupts the 50 ms
+            // that earn exactly 250 cm from the last accepted position.
+            (20, 600.0, 0, false),
+            (40, 701.0, 1, !authoritative),
+            (50, 750.0, 1, true),
+            // After a slow step, at most 500 cm carries into the next move.
+            (1050, 800.0, 1, true),
+            (1050, 1300.0, 1, true),
+            (1050, 1301.0, 1, !authoritative),
+        ] {
+            let now = start + Duration::from_millis(ms);
+            let field = packed([x, 0.0, 100.0], None, Some(mode));
+            move_at(&mut lab, &socket, &mut client, Some(field), now);
+            if accepted {
+                expected = Some(([f64::from(x), 0.0, 100.0], now));
+            }
+            assert_eq!(
+                lab.peers[&address].pawn_moves.location, expected,
+                "authoritative={authoritative}, x={x}, ms={ms}"
+            );
+        }
+        assert_eq!(lab.stats.pawn_move_positions_skipped, 1);
+        assert_eq!(
+            lab.stats.pawn_move_positions_accepted,
+            if authoritative { 5 } else { 8 }
+        );
+        assert_eq!(
+            lab.stats.pawn_move_positions_rejected,
+            if authoritative { 3 } else { 0 }
+        );
+    }
+}
+
+#[test]
 fn location_checks_refuse_non_finite_outside_and_too_far() {
     let now = Instant::now();
     assert_eq!(check_move_location(None, [0.0, 1.0, 2.0], now), Ok(()));
