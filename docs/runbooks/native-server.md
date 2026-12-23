@@ -780,7 +780,10 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   prospect, map, gameplay, spawn and shared object declarations.
   The function reads the same inputs as offline startup, checks the
   assignments and bags together and resolves saved growth rows by name.
-  A missing growth row stops staging at that step. Once rows resolve,
+  If a context field differs, reconcile the checkpoint baselines with
+  the named startup input. Keep the data directory in place. A missing
+  growth row or one beyond index 255 stops staging before the recipe
+  comparison (F-1595, N-119). Once rows resolve,
   the function compares vital limits, biome and growth with the configured
   player recipe. A recipe mismatch identifies the lowest affected player
   ID and the field (F-1593, N-117).
