@@ -167,13 +167,19 @@ pub fn prepare_inventory_player_snapshot(
     // Rebind growth rows by name before comparing the immutable parts of
     // each caller-supplied baseline to the configured player recipe.
     players.open(&prepared.context, &prepared.release)?;
-    for record in &players.records {
-        if let Some(field) = record.checkpoint.recipe_mismatch(&prepared.initial_vitals) {
-            anyhow::bail!(
-                "player ID {} vitals.{field} differs from startup",
-                record.id
-            );
-        }
+    // Report in assignment order, independent of the private account keys.
+    if let Some((id, field)) = players
+        .records
+        .iter()
+        .filter_map(|record| {
+            let field = record
+                .checkpoint
+                .recipe_mismatch(&prepared.initial_vitals)?;
+            Some((record.id, field))
+        })
+        .min_by_key(|&(id, _)| id)
+    {
+        anyhow::bail!("player ID {id} vitals.{field} differs from startup");
     }
     let mut snapshot = network::fresh_configured_snapshot(Some(&prepared), net)?;
     snapshot.native_players = Some(players);

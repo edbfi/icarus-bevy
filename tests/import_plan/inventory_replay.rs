@@ -1276,10 +1276,10 @@ fn check_assigned_split(
     let error =
         prepare_inventory_player_snapshot(&diagnostic.path().join("initial"), &digest, &config)
             .unwrap_err();
-    // Both baselines differ. The store checks the first account by key.
+    // Both baselines differ. ID 1 sorts last by private account key.
     assert_eq!(
         error.to_string(),
-        "player ID 2 vitals.max_food differs from startup"
+        "player ID 1 vitals.max_food differs from startup"
     );
     diagnostic.close()?;
     let replay = TempDir::new()?;
@@ -1303,13 +1303,22 @@ fn check_assigned_split(
     let original = store_files(&source);
     let sha = moved["sha256"].as_str().unwrap();
     let stage = |config| prepare_inventory_player_snapshot(&source, sha, config);
-    assert!(prepare_inventory_player_snapshot(&source, &"0".repeat(64), &config).is_err());
+    assert_eq!(
+        prepare_inventory_player_snapshot(&source, &"0".repeat(64), &config)
+            .unwrap_err()
+            .to_string(),
+        "inventory checkpoint identity mismatch"
+    );
     let mut live = config.clone();
     live.network.enabled = true;
-    assert!(stage(&live).is_err());
     let mut local = config.clone();
     local.network.player_inventory_transfers = false;
-    assert!(stage(&local).is_err());
+    for unsupported in [&live, &local] {
+        assert_eq!(
+            stage(unsupported).unwrap_err().to_string(),
+            "expected offline player inventory transfers"
+        );
+    }
     // Same quantities, different starter stack count.
     fs::write(&recipe, serde_json::to_vec(&other)?)?;
     assert_eq!(
