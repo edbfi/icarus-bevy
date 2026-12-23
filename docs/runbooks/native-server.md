@@ -781,7 +781,8 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   The function reads the same inputs as offline startup, checks the
   assignments and bags together and resolves saved growth rows by name.
   Vital limits, biome and growth must match the configured player recipe.
-  A mismatch identifies the lowest affected player ID and the field.
+  A mismatch identifies the lowest affected player ID and the field
+  (F-1593, N-117).
   The result is a preflighted schema-16 snapshot with the configured
   shared objects at their starting positions. Staging writes no store.
   Use a fresh disposable store for the rehearsal and retain the original
