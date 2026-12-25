@@ -41,10 +41,12 @@ well as the connected window for hosting and joining.
   For the two Olympus readings, follow the
   [placement evidence procedure](connected-scenarios.md#olympus-placement-observations).
   On REL-3.1.2 the coordinate control and selected map inputs match the
-  REL-3.1.1 server packages (F-1613). Both spots pass the coordinate frame
-  and clear-ground checks within the limits of F-1546, F-1553 to F-1555
-  and F-1613. Record those limits in the case. Use the second spot, which
-  no tested bounding box reaches.
+  REL-3.1.1 server packages (F-1613). The owner's character stood at both
+  spots on 3.0.39 (F-1402). The packaged objects there have stayed the
+  same apart from kelp and sea grass meshes (F-1553). On that basis both
+  spots retain their earlier clear-ground results. Two tall firs overhang
+  the first spot. Use the second, which no tested bounding box reaches.
+  Record the limits of F-1546, F-1553 to F-1555 and F-1613 in the case.
   Bind the map and prospect, the verified coordinate source and frame
   (axis order, directions, units, origin and height reference), and the
   surface and clearance evidence for both spots before selecting one. Retain

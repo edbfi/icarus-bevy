@@ -103,11 +103,12 @@ both spots on 3.0.39, apart from kelp and sea grass meshes. No tested bounding
 box reaches the second reading from the ground up. Two tall firs overhang the
 first (F-1553, F-1555). On REL-3.1.2 the coordinate control, map, six
 sublevels and their 938 imported packages match REL-3.1.1 (F-1613). The
-clear-ground check passes within the same limits. Water, distance-LOD packages, procedural mesh collision,
-runtime objects and the client's own map, assets and copy button are not
-covered. The distances assume a zero level offset for every sublevel except the
-height map. Copy these limits into the trial case. Use the second reading
-unchanged, and repeat the checks after any pin move (U-038).
+clear-ground check passes within the same limits. Water, distance-LOD
+packages, procedural mesh collision, runtime objects and the client's own map,
+assets and copy button are not covered. The distances assume a zero level
+offset for every sublevel except the height map. Copy these limits into the
+trial case. Use the second reading unchanged, and repeat the checks after any
+pin move (U-038).
 
 ### Fresh prospect
 

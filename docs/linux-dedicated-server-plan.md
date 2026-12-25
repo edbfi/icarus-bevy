@@ -94,9 +94,13 @@ In priority order.
    27490282 from public branch metadata (M-2559, M-2560, M-2561). Its tag
    metadata, row widths and selected class identities match 27435261
    (F-1611, F-1612). Five tables changed row counts. Rebuild the installed
-   row catalog for this pin. The two historical Olympus placement checks carry over
-   within their server-side limits (F-1613). Verify the actual client before
-   a matched trial. Safe placement and entry remain open (CP-041, U-038).
+   row catalog for this pin. The two historical Olympus placement checks
+   carry over within their server-side limits (F-1613). Repeat the native
+   entry preflight with the second F-1402 reading as the only spawn point.
+   On isolated loopback, verify the pawn opens there and movement is released
+   only after the peer acknowledges its player record (U-038). Verify the
+   actual client before a matched trial. Safe placement and entry remain
+   open (CP-041, U-038).
 
    On REL-3.1.1 the native installer rebuilt the row catalog, and the hosted
    Olympus preflight passed with the second Olympus reading (F-1402) as its
@@ -273,13 +277,12 @@ In priority order.
    packaged landscape, the height of a standing character (F-1554). The packaged
    objects there are unchanged since 3.0.39 apart from kelp and sea grass meshes.
    No tested bounding box reaches the second reading from the ground up. Two tall
-   firs overhang the first (F-1553, F-1555). Water, runtime objects and the client's own
-   map, assets and copy button remain unchecked. On REL-3.1.2 the selected
-   server inputs match 3.1.1, including the control and the 938 imported
-   packages (F-1613). A bounded offline search for
-   client build 27051540 found only a build 25793767 manifest in the
-   local installations searched (U-038, M-2000). Native stock-client
-   entry remains open (U-038).
+   firs overhang the first (F-1553, F-1555). Water, runtime objects and the
+   client's own map, assets and copy button remain unchecked. On REL-3.1.2 the
+   selected server inputs match 3.1.1, including the control and the 938
+   imported packages (F-1613). A bounded offline search for client build
+   27051540 found only a build 25793767 manifest in the local installations
+   searched (U-038, M-2000). Native stock-client entry remains open (U-038).
 2. Import U-045/U-025. Restoration remains unproven (F-766/F-916).
    On the 3.0.39 server build 27051353, one dispatch wrapper calls a helper
    that copies 24 bytes into a stack argument. On the modeled normal-return
