@@ -1,6 +1,48 @@
 use super::*;
 
 #[test]
+fn hosted_welcome_map_matches_exclude_mismatches_and_socket_errors() {
+    let mut lab = PeerLab::prepare(PeerLabConfig {
+        admission: Some(PeerLabAdmission::default()),
+        ..PeerLabConfig::default()
+    })
+    .unwrap();
+    let status = |lab: &PeerLab| serde_json::to_value(lab.session_counts()).unwrap();
+    assert!(status(&lab).get("hosted_welcome_map_matches").is_none());
+    let map = "/Authored/Maps/PrivateWorkshop";
+    lab.set_authored_map_url(map.into()).unwrap();
+    lab.attach_listener(SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, 0), None)
+        .unwrap();
+    let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+    socket.connect(lab.local_addr().unwrap()).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(1)))
+        .unwrap();
+    let (address, _) = handshake_peer_on(&mut lab, &socket);
+    assert_eq!(status(&lab)["hosted_welcome_map_matches"], 0);
+
+    // A prepared message can differ from the configuration. Reading the
+    // configuration alone would falsely count this send as a match.
+    let reply = Reply::Welcome { spectator: false };
+    let other = ControlMessage::Welcome {
+        map_url: ArchiveText::text("/Authored/Maps/Elsewhere").unwrap(),
+        game_name: ArchiveText::text("").unwrap(),
+        redirect_url: ArchiveText::text("").unwrap(),
+    };
+    assert!(lab.send_control_reply(address, reply, other));
+    assert_eq!(status(&lab)["welcomes_sent"], 1);
+    assert_eq!(status(&lab)["hosted_welcome_map_matches"], 0);
+
+    lab.socket.0 = None;
+    lab.send_reply(address, &reply);
+    let counts = status(&lab);
+    assert_eq!(counts["io_errors"], 1);
+    assert_eq!(counts["welcomes_sent"], 1);
+    assert_eq!(counts["hosted_welcome_map_matches"], 0);
+    assert!(!counts.to_string().contains("PrivateWorkshop"));
+}
+
+#[test]
 fn prepared_listener_retains_authentication_and_releases_on_drop() {
     let (auth, backend) = AuthClient::test_bridge(8);
     let mut lab = PeerLab::prepare(PeerLabConfig {

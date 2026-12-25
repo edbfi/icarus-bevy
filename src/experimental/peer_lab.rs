@@ -1288,6 +1288,10 @@ pub struct SessionCounts {
     pub joined: usize,
     /// Welcome replies sent since bind.
     pub welcomes_sent: u64,
+    /// With hosting, successful Welcome sends whose outgoing map URL
+    /// exactly matched the configured map. No assertion of client receipt.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hosted_welcome_map_matches: Option<u64>,
     /// Join / SplitJoin requests that passed admission since bind.
     pub joins_succeeded: u64,
     /// Failure replies to Login or Join (capacity, identity, spawn or
@@ -3720,6 +3724,7 @@ pub struct PeerLab {
     )>,
     next_checkpoint_epoch: u64,
     authored_map_url: Option<String>,
+    hosted_welcome_map_matches: u64,
     private_rpc82_capture: Option<super::selected_rpc_capture::PrivateRpc82Capture>,
     private_pawn_bunch_capture:
         Option<super::selected_rpc_capture::pawn_bunches::PrivatePawnBunchCapture>,
@@ -4795,6 +4800,7 @@ impl PeerLab {
     ) -> Self {
         Self {
             authored_map_url: None,
+            hosted_welcome_map_matches: 0,
             private_leave_proof: None,
             private_join_remaining: None,
             private_join_failed: false,
@@ -8172,6 +8178,10 @@ impl PeerLab {
             peers_replaced: self.stats.peers_replaced,
             peak_peers: self.peak_peers,
             welcomes_sent: self.stats.welcomes_sent,
+            hosted_welcome_map_matches: self
+                .authored_map_url
+                .as_ref()
+                .map(|_| self.hosted_welcome_map_matches),
             joins_succeeded: self.stats.joins_succeeded,
             admissions_rejected: self.stats.failures_sent,
             peers_rejected: self.stats.peers_rejected,
@@ -11956,7 +11966,17 @@ impl PeerLab {
             bump(match reply {
                 Reply::Challenge => &mut self.stats.control_challenges_sent,
                 Reply::Upgrade(_) => &mut self.stats.upgrades_sent,
-                Reply::Welcome { .. } => &mut self.stats.welcomes_sent,
+                Reply::Welcome { .. } => {
+                    // Compare the actual message passed to the encoder, including
+                    // a queued reply on retry. Never log the destination (CP-042).
+                    if let (Some(expected), ControlMessage::Welcome { map_url, .. }) =
+                        (&self.authored_map_url, &message)
+                        && map_url.units().iter().copied().eq(expected.encode_utf16())
+                    {
+                        bump(&mut self.hosted_welcome_map_matches);
+                    }
+                    &mut self.stats.welcomes_sent
+                }
                 Reply::Failure(_) => &mut self.stats.failures_sent,
                 Reply::OpenPlayerController => &mut self.stats.player_controller_opens_sent,
             });

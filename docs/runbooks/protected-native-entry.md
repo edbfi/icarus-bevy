@@ -325,6 +325,7 @@ tail -n +1 -F "$CASE/server.stderr.log" | jq -Rc --unbuffered '
   fromjson? | select(.event == "status")
   | .sessions // {}
   | {active_peers, peers_created, peers_replaced, peers_rejected, joins_succeeded,
+     welcomes_sent, hosted_welcome_map_matches, io_errors,
      closed_by_authentication, closed_by_join_password, closed_by_reply}
     + with_entries(select(.key | startswith("closed_")))'
 ```
@@ -340,7 +341,9 @@ join time and expected in-game map and prospect names or distinguishing
 marker. Say where to look for them. Ask the owner to confirm the listing,
 version if shown, and password prompt.
 
-Stop on any closure, replacement or capacity refusal. In a live status,
+Stop on any closure, replacement, capacity refusal or socket error.
+Stop if `welcomes_sent` exceeds one or differs from
+`hosted_welcome_map_matches`. In a live status,
 `peers_created > active_peers` means a peer left even if every displayed
 closure counter is zero. Stop if any peer or join appears before
 submission, if more than one peer is created or more
@@ -395,11 +398,18 @@ receipt, and the owner’s observation with client build.
 
 For CP-042, record the listing name and time privately. Compare the owner's
 listing and in-world reports with `network.hosting.map_url`, `prospect_id`
-and `prospect_row` in the verified configuration. Record the Welcome map
-URL separately only if the case includes an authorized observation of
-that message for this connection. Otherwise mark the destination unknown
-and leave the comparison open. Neither the offline advert nor the scripted
-lab exchange (F-1614) establishes what the stock client received.
+and `prospect_row` in the verified configuration. For a single successful
+entry, require both `sessions.welcomes_sent` and
+`sessions.hosted_welcome_map_matches` to be one in the final report, with
+no socket errors. The second count compares the map URL supplied to the
+encoder with the configured hosting URL when the UDP send succeeds.
+It omits the URL and excludes transport retransmissions. A missing count,
+extra send or mismatch leaves the comparison open.
+
+Record the Welcome URL separately only if the case includes an authorized
+observation of that message for this connection. Otherwise mark the URL
+unknown. Neither the send counts nor the offline checks (F-1614) establish
+what the stock client received or which prospect it loaded.
 
 In `status` and
 `stopped`, use `sessions` and the [entry readiness counters](network-readiness.md#readiness-counts)

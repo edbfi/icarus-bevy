@@ -2959,10 +2959,12 @@ fn current_release_checkpoint_restores_after_restart_and_rejoin() {
 
     let mut server = Server::start(&inputs.config);
     assert!(!server.reopened);
+    assert_eq!(server.sessions().hosted_welcome_map_matches, Some(0));
     let data_dir = server.config.data_dir.clone();
     let fresh = server.initial_vitals.unwrap();
     let mut client = enter(&mut server, &inputs, limit);
     client.seen.assert_hosted_map();
+    assert_eq!(server.sessions().hosted_welcome_map_matches, Some(1));
     let mut location = SPAWN;
     let mut timestamp = 10.0;
     for _ in 0..15 {
@@ -2995,6 +2997,8 @@ fn current_release_checkpoint_restores_after_restart_and_rejoin() {
     assert_eq!(stopped.save_failures, 0);
     assert!(stopped.commits > 0);
     assert_eq!(stopped.record["sessions"]["closed_by_shutdown"], 1);
+    assert_eq!(stopped.record["sessions"]["welcomes_sent"], 1);
+    assert_eq!(stopped.record["sessions"]["hosted_welcome_map_matches"], 1);
     assert_eq!(
         stopped.players.written_under().unwrap().build_id,
         27_490_109
@@ -3009,8 +3013,10 @@ fn current_release_checkpoint_restores_after_restart_and_rejoin() {
     let mut server = Server::start(&inputs.config);
     assert!(server.reopened);
     assert_eq!(server.stored(key), Some(saved));
+    assert_eq!(server.sessions().hosted_welcome_map_matches, Some(0));
     let mut client = enter(&mut server, &inputs, Duration::from_secs(10));
     client.seen.assert_hosted_map();
+    assert_eq!(server.sessions().hosted_welcome_map_matches, Some(1));
     assert_eq!(server.registry().snapshot().len(), 1);
     assert_eq!(server.stored(key).unwrap().player_id, saved.player_id);
     assert!(server.sessions().controller_leave.is_none());
