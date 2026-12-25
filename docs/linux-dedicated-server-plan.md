@@ -93,14 +93,27 @@ In priority order.
    REL-3.1.2 pins public server build 27490109 and identifies client build
    27490282 from public branch metadata (M-2559, M-2560, M-2561). Its tag
    metadata, row widths and selected class identities match 27435261
-   (F-1611, F-1612). Five tables changed row counts. Rebuild the installed
-   row catalog for this pin. The two historical Olympus placement checks
-   carry over within their server-side limits (F-1613). Repeat the native
-   entry preflight with the second F-1402 reading as the only spawn point.
-   On isolated loopback, verify the pawn opens there and movement is released
-   only after the peer acknowledges its player record (U-038). Verify the
-   actual client before a matched trial. Safe placement and entry remain
-   open (CP-041, U-038).
+   (F-1611, F-1612). Five tables changed row counts. The two historical
+   Olympus placement checks carry over within their server-side limits
+   (F-1613).
+
+   The native installer rebuilt the 3.1.2 row catalog from the public
+   data package. The package digest matched the `data.pak` entry in M-2559.
+   Following the 3.1.1 rehearsal (F-1556), offline hosted preflight used
+   the second 3.0.39 reading (F-1402) as the only spawn point. It accepted
+   the control and rejected both an unknown prospect and a stale receipt.
+   The offline advert selected Olympus and the configured prospect.
+   In a separate unhosted loopback run, Welcome named the default lab map.
+   A scripted peer received its pawn at the configured position and got
+   the movement release only after acknowledging its player record (F-1614).
+
+   For the [protected entry trial](runbooks/protected-native-entry.md),
+   verify the server and the owner's installed client. Compare the listing
+   and selected prospect with the world the client loads. CP-042 also needs
+   evidence of the Welcome destination for that session, which the current
+   status counters cannot supply. Check footing and stats before walking
+   (CP-041). Qualify authenticated entry and movement before testing leave
+   or rejoin (U-038).
 
    On REL-3.1.1 the native installer rebuilt the row catalog, and the hosted
    Olympus preflight passed with the second Olympus reading (F-1402) as its

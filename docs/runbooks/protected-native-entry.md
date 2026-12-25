@@ -58,6 +58,11 @@ well as the connected window for hosting and joining.
   preparation for this matched trial if the frame or either spot's clear ground
   remains unverified (F-1402, U-038). The repository’s example configuration
   uses placeholder map and prospect values.
+- Record the expected in-game map and prospect names in the private case.
+  If the client omits either name, identify a visible marker that
+  distinguishes the intended world from the alternatives. Record how
+  the names or marker correspond to the configured map and prospect.
+  A map name alone cannot distinguish two prospects on the same map.
 - The operator supplies a reachable game address, game/query bind addresses
   and distinct UDP ports, and the host IPv4 address for Steam registration.
   Record approved routing and port exposure. The owner needs a throwaway
@@ -330,8 +335,10 @@ leave between samples.
 `peers_created` counts new entries since bind, even after they close.
 `peers_replaced` counts replacements at occupied addresses. Repeated echoes
 of the same live handshake increment neither count (N-090, F-1493).
-After these checks, send the owner the exact listing name and latest join
-time. Ask them to confirm the listing, version if shown, and password prompt.
+After these checks, privately send the owner the exact listing name, latest
+join time and expected in-game map and prospect names or distinguishing
+marker. Say where to look for them. Ask the owner to confirm the listing,
+version if shown, and password prompt.
 
 Stop on any closure, replacement or capacity refusal. In a live status,
 `peers_created > active_peers` means a peer left even if every displayed
@@ -343,14 +350,21 @@ events within a sample interval. If the timing is ambiguous, stop and retain
 the observations. Tell the owner **stop** so they close the client without
 another attempt.
 
-1. The owner confirms the listing and password prompt, then asks for **join**.
+1. The owner confirms the listing and password prompt, reports any map
+   and prospect shown on the listing, then asks for **join**.
    The operator replies **join** only after the readiness checks and zero-count
    status, and before the latest join time. The owner enters the password
    privately, reports **submitting** immediately before clicking and attempts
    one join. If the listing is absent or the instruction has not arrived by
    the latest join time, close the client and tell the operator.
-2. Report the join time, whether the loading screen clears and the character
-   appears on terrain, and whether looking and walking briefly work. If entry
+2. Report the join time, whether the loading screen clears, the world and
+   prospect shown in play, footing and opening stats. Mark anything the
+   client does not show as unknown. Compare the names or marker in play
+   with the invitation and report what you saw. Only if they confirm the
+   expected world and the character stands safely, try looking and walking
+   briefly and report the result. On a mismatch, unsafe placement or an
+   unconfirmed world, report the result and close the client without
+   walking. If entry
    stalls for two minutes after submitting the join, the pawn keeps falling, or
    the client shows an error, report the visible symptom and time. After the
    report or the brief movement check, use **Cancel** if available and close
@@ -377,7 +391,17 @@ retain the exit status and diagnostics. Bind any retry to a new case and current
 session after reconciling the previous attempt’s failure and resources.
 
 Retain the input manifest, private stdout/stderr, run timing and exit, cleanup
-receipt, and the owner’s observation with client build. In `status` and
+receipt, and the owner’s observation with client build.
+
+For CP-042, record the listing name and time privately. Compare the owner's
+listing and in-world reports with `network.hosting.map_url`, `prospect_id`
+and `prospect_row` in the verified configuration. Record the Welcome map
+URL separately only if the case includes an authorized observation of
+that message for this connection. Otherwise mark the destination unknown
+and leave the comparison open. Neither the offline advert nor the scripted
+lab exchange (F-1614) establishes what the stock client received.
+
+In `status` and
 `stopped`, use `sessions` and the [entry readiness counters](network-readiness.md#readiness-counts)
 under `readiness` in `status` or `readiness_before_shutdown` in `stopped`.
 Check `initial_open_outcomes` there for settled controller and pawn opens.
