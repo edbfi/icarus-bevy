@@ -20,8 +20,9 @@ cleanup plan. Keep the case directory mode 0700 and configuration and logs mode
 client. Any Steam download used for preparation belongs in the case scope as
 well as the connected window for hosting and joining.
 
-- Use REL-3.1.1 with dedicated-server build `27435261` and stock-client build
-  `27435392` (M-2416, M-2417, M-2418). The owner checks `buildid` in
+- Use REL-3.1.2 with dedicated-server build `27490109` and stock-client build
+  `27490282` (M-2559, M-2560, M-2561). Public branch metadata alone cannot
+  verify the installed client (REL-3.1.2, CP-041). The owner checks `buildid` in
   `steamapps/appmanifest_1149460.acf` in the Steam library that holds the client.
   Check immediately before launching the client and again at the main menu
   before **Join Session**. A missing or different build ends the attempt.
@@ -39,11 +40,13 @@ well as the connected window for hosting and joining.
   the placement provenance privately in the case (F-1139, F-1140, U-079).
   For the two Olympus readings, follow the
   [placement evidence procedure](connected-scenarios.md#olympus-placement-observations).
-  On REL-3.1.1 static checks verify the frame and natural ground of both spots.
-  Clear ground is accepted for both, because a character stood there on 3.0.39
-  and the packaged server objects are unchanged. Use the second, which no
-  tested bounding box reaches (F-1546, F-1553 to F-1555). Copy the limits of
-  those findings into the case.
+  On REL-3.1.2 the coordinate control and selected map inputs match the
+  REL-3.1.1 server packages (F-1613). The owner's character stood at both
+  spots on 3.0.39 (F-1402). The packaged objects there have stayed the
+  same apart from kelp and sea grass meshes (F-1553). On that basis both
+  spots retain their earlier clear-ground results. Two tall firs overhang
+  the first spot. Use the second, which no tested bounding box reaches.
+  Record the limits of F-1546, F-1553 to F-1555 and F-1613 in the case.
   Bind the map and prospect, the verified coordinate source and frame
   (axis order, directions, units, origin and height reference), and the
   surface and clearance evidence for both spots before selecting one. Retain
@@ -245,7 +248,7 @@ PY
     2> entry-preflight.stderr.log)
   printf '%s\n' "$report" > entry-preflight.json
   jq -e '.event == "entry_preflight"
-    and .release_build_id == 27435261
+    and .release_build_id == 27490109
     and .catalog_source == "installed_rows"
     and .hosting == true
     and .spawn_points == 1
@@ -303,7 +306,7 @@ and before the recorded latest server start. Leave the stop terminal available.
 ```
 
 Wait for `network_listening` in `server.stderr.log`. Check `release_build_id`
-is `27435261`, `max_players` is `1`, `join_password` is `true`,
+is `27490109`, `max_players` is `1`, `join_password` is `true`,
 `controller_startup` is `["restart-pawn"]`, `spawn_points` is `1`, and
 `row_identity_catalog` resolves from the case directory to
 `state/official/row-identities.json`. Check the first status report below
