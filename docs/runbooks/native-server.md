@@ -167,7 +167,7 @@ checksums when investigating a mismatch.
 [passwords](network-readiness.md#join-password); observed entry F-1148.
 Visibility actors remain [gated](../gates.md): `run` refuses the switch.
 The probe's `--level-visibility-actors true` needs a 3.0.34/3.0.35
-`--release-profile` from `tests/fixtures/releases/`. The 3.1.1 profile lacks
+`--release-profile` from `tests/fixtures/releases/`. The 3.1.2 profile lacks
 level-actor identities.
 Possession (`controller_possession_properties`, F-1088), connected records
 (`connected_player_records`, F-1077) and the player's record-ACK-gated pawn

@@ -9,16 +9,16 @@
 # the file until they are qualified and that key is removed. The checksum is
 # derived and checked.
 
-# The public 27435261 install and version comparison are M-2416 and M-2417.
-# F-1544 and F-1545 qualify every section below for this build. Each matches
-# 27305548.
+# The public 27490109 install and version comparison are M-2559 and M-2560.
+# F-1611 and F-1612 qualify every section below for this build. Each matches
+# 27435261.
 [release]
 app_id = 2089300
-build_id = 27435261
-project_version = "3.1.1.161784-rel-Ursa"
-network_checksum = 215644897
+build_id = 27490109
+project_version = "3.1.2.161811-rel-Ursa"
+network_checksum = 1206370309
 
-# `UGameplayTagsManager` net-index metadata (F-1544).
+# `UGameplayTagsManager` net-index metadata (F-1611).
 [tags]
 data_table_tag_count = 130
 ini_tag_count = 1985
@@ -29,7 +29,7 @@ effective_first_segment = 0
 container_bits = 6
 net_index_hash = 0x2139bf29
 
-# `FClassNetCache` field-index bounds (F-1545).
+# `FClassNetCache` field-index bounds (F-1612).
 [class_net_cache]
 stat_container = 5
 inventory = 11
@@ -40,7 +40,7 @@ bp_mount_horse = 85
 bp_tame_base = 86
 bp_icarus_player_controller_survival = 183
 
-# `FRowHandle` registry and row widths (F-1544).
+# `FRowHandle` registry and row widths (F-1611).
 [row_handles]
 table_count = 297
 zero_row_tables = [63, 167, 184]
@@ -95,7 +95,7 @@ connected_player_record = [
     { path = "/Script/Icarus", checksum = 0, no_load = false },
 ]
 
-# Survival pawn layout and component identities (F-1008, F-1545).
+# Survival pawn layout and component identities (F-1008, F-1612).
 [pawn]
 layout_version = "reworked_character"
 archetype = [
@@ -128,7 +128,7 @@ inventory_class = [
     { path = "/Script/Icarus", checksum = 0, no_load = false },
 ]
 
-# World managers and retained class identities (F-1545).
+# World managers and retained class identities (F-1612).
 [managers]
 quest_manager = [
     { path = "Default__QuestManager", checksum = 3539440926, no_load = false },

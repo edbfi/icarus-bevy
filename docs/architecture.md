@@ -62,7 +62,7 @@ A complete profile carries protocol values; its build id selects none.
   production refusal and the [visibility gate](gates.md#before-enabling-visibility-dispatch-or-effects).
   Inbound `fixed_component_bounds_v1` on 3.0.32/3.0.34 keeps complete identity/
   framing checks and bounds 149/27/8 (F-1015, F-1016, M-1197); output is metadata
-  only, unknown components opaque. The 3.1.1 profile omits these capabilities.
+  only, unknown components opaque. The 3.1.2 profile omits these capabilities.
 - Controller `selected_controller_v1` binds identity/pin/versions/bounds.
   F-1197 qualifies the 3.0.36 codec only. The
   [default-off leave experiment](runbooks/authored-survival.md#checkpoint-leave)
@@ -79,15 +79,16 @@ A complete profile carries protocol values; its build id selects none.
   both builds; pin-only reads remain possible. Clearing it does not transfer
   capabilities: their bindings must also validate. Other sections still depend
   on review of hand edits without the marker.
-- The active 3.1.1.161784 profile (Steam build 27435261, REL-3.1.1) uses
+- The active 3.1.2.161811 profile (Steam build 27490109, REL-3.1.2) uses
   130 cooked rows and 1,985 INI declarations, 2,414 expanded tag nodes and
   hash `0x2139bf29` for the selected sources. One external tag declaration
-  remains unresolved and three settings remain unrecognized (F-1544).
-  All 297 tables keep the indices and row widths of build 27305548. Row
+  remains unresolved and three settings remain unrecognized (F-1611).
+  All 297 tables keep the indices and row widths of build 27435261. Row
   order within tables is unverified. The selected native and cooked class
   identities, class bounds and survival pawn layout also match that build
-  (F-1545). Only the version and network checksum changed. This comparison
-  covers static metadata. Stock-client entry remains open (U-038).
+  (F-1612). Five tables changed row counts. Only the build, version and
+  network checksum changed in the profile. Stock-client entry remains open
+  (U-038).
 - A weekly bump requires deriving and qualifying each retained section from
   allowed inputs, updating or removing capability declarations, clearing the
   marker and rerunning compatibility scenarios. No Rust change is needed
