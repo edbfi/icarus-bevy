@@ -243,7 +243,7 @@ still counts even though the server withholds it from the save. Players
 without an accepted position contribute no point to this check. The
 server can move a box clear of a player already inside it. The host
 still needs to check pawn volumes and contact along the path (F-1609,
-N-130).
+N-130, F-1615).
 
 For a movable box, keep at least one half-extent below 200 cm. If all
 three are 200 cm or more, every destination within reach would leave
