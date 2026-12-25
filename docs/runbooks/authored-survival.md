@@ -236,14 +236,17 @@ freely. A player can step around the obstruction and try again after
 the server accepts the new position
 (F-1602, N-124).
 
-The final box must also clear the last accepted position of each fully
-joined player, including the mover. A point on a face counts as blocked.
-If a returning player's saved location was never restored, their walk
-still counts even though the server withholds it from the save. Players
-without an accepted position contribute no point to this check. The
-server can move a box clear of a player already inside it. The host
-still needs to check pawn volumes and contact along the path (F-1609,
-N-130, F-1615).
+The final box must clear each fully joined player, including the mover.
+Until the first accepted move, the server checks the pawn's opening
+position. It then uses the last accepted position, even for a walk
+withheld from the save. While a correction is pending, the server also
+reserves its target. A pawn still counts during a staged leave until
+departure. Neither a pending correction nor a staged leave permits the
+player to move an object (F-1616, N-132).
+
+A point on a face blocks placement. The server can move a box clear of a
+player already inside it. The host still needs to check pawn volumes and
+contact along the path (F-1609, N-130, F-1615).
 
 For a movable box, keep at least one half-extent below 200 cm. If all
 three are 200 cm or more, every destination within reach would leave

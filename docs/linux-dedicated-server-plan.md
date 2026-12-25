@@ -170,8 +170,12 @@ In priority order.
    that would put the cart's face against the mover's last accepted
    position. After rejoin, the server also refused to place the cart on
    the other player's new position even though it withheld that walk
-   from the save. Each refusal left the captured snapshot unchanged. Both scripted
-   peers saw the permitted moves and recovered their own bags (F-1615).
+   from the save. Each refusal left the captured snapshot unchanged.
+   Both scripted peers saw the permitted moves and recovered their own
+   bags (F-1615). In separate native tests with historical fixtures,
+   the server counted the pawn's opening position before its first move,
+   both endpoints of a pending correction and the live position during
+   a staged leave (F-1616, N-132). Leave on 3.1.2 remains unqualified.
    Pawn volume, contact along the path and terrain clearance remain open
    (CP-043).
    The server still needs to accept the interaction from stock clients
