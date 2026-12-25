@@ -8,8 +8,8 @@ For the independent server, see the [protected native entry trial](protected-nat
 ## B: server here
 
 1. Install: a kept build, selected by its manifest record with
-   `--reference-input M-<digits>`. On 2026-12-22 use M-2416 for the pin
-   (27435261), M-2063 for 27305548 or M-1740 for 27051353.
+   `--reference-input M-<digits>`. On 2026-12-25 use M-2559 for the pin
+   (27490109), M-2416 for 27435261 or M-2063 for 27305548.
    Session and `scope.md` bind it and the
    launcher verifies the whole tree as the
    [offline intake](original-server-launcher.md#kept-build-intake) does, then
@@ -69,10 +69,10 @@ them within stated limits.
 For an authorized observation, record the control separately from any text
 box used to display the result. Keep the report private and leave it unsent.
 Confirm the map, prospect and pinned client build
-`27435392` (REL-3.1.1). Record the actual menu path, control label or key, and whether it
+`27490282` (REL-3.1.2). Record the actual menu path, control label or key, and whether it
 copies the location. The Escape-menu copy button documented in REF-038 was
 for build `15834284`. The pinned server package still contains it. The button
-copies the character's actor location as X, Y and Z in centimetres (F-1546).
+copies the character's actor location as X, Y and Z in centimetres (F-1546, F-1613).
 Whether the pinned client ships the same button is unverified.
 
 For each spot, stand still and privately retain the exact copied text, or the
@@ -101,12 +101,14 @@ centimetres (F-1554). The server package's copy button agrees (F-1546). The
 packaged server objects there are unchanged since the owner's character stood at
 both spots on 3.0.39, apart from kelp and sea grass meshes. No tested bounding
 box reaches the second reading from the ground up. Two tall firs overhang the
-first (F-1553, F-1555). On that basis the clear-ground check passes for the
-server packages. Water, distance-LOD packages, procedural mesh collision,
-runtime objects and the client's own map, assets and copy button are not
-covered. The distances assume a zero level offset for every sublevel except the
-height map. Copy these limits into the trial case. Use the second reading
-unchanged, and repeat the checks after any pin move (U-038).
+first (F-1553, F-1555). On REL-3.1.2 the coordinate control, map, six
+sublevels and their 938 imported packages match REL-3.1.1 (F-1613). The
+clear-ground check passes within the same limits. Water, distance-LOD
+packages, procedural mesh collision, runtime objects and the client's own map,
+assets and copy button are not covered. The distances assume a zero level
+offset for every sublevel except the height map. Copy these limits into the
+trial case. Use the second reading unchanged, and repeat the checks after any
+pin move (U-038).
 
 ### Fresh prospect
 

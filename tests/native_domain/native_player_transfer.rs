@@ -796,7 +796,9 @@ fn policy_mode_pairing_reopen_matrix_and_default_false_encoding() {
         network::{PreparedPlayers, fresh_player_snapshot, open_player_snapshot},
     };
     let omitted: NetworkConfig = toml::from_str("").unwrap();
-    let explicit: NetworkConfig = toml::from_str("player_inventory_transfers = false").unwrap();
+    let explicit: NetworkConfig =
+        toml::from_str("player_inventory_transfers = false\nplayer_inventory_assignments = false")
+            .unwrap();
     assert_eq!(omitted, explicit);
     assert_eq!(
         serde_json::to_vec(&omitted).unwrap(),
@@ -808,6 +810,20 @@ fn policy_mode_pairing_reopen_matrix_and_default_false_encoding() {
             .contains("player_inventory_transfers")
     );
     let mut invalid = omitted;
+    assert!(
+        !serde_json::to_string(&invalid)
+            .unwrap()
+            .contains("player_inventory_assignments")
+    );
+    invalid.player_inventory_assignments = true;
+    assert!(
+        invalid
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("player_inventory_assignments")
+    );
+    invalid.player_inventory_assignments = false;
     invalid.player_inventory_transfers = true;
     assert!(invalid.validate().is_err());
     for recipe2 in [false, true] {
@@ -844,10 +860,12 @@ fn policy_mode_pairing_reopen_matrix_and_default_false_encoding() {
                 network_checksum: network_checksum("1.0.0.1"),
             },
         };
-        for selected in [
+        let modes = [
             PlayerInventoryMode::LocalV1,
             PlayerInventoryMode::TransfersV2,
-        ] {
+            PlayerInventoryMode::AssignmentsV3,
+        ];
+        for selected in modes {
             prepared.inventory_mode = selected;
             let fresh = fresh_player_snapshot(Some(&prepared));
             fresh.validate().unwrap();
@@ -857,10 +875,7 @@ fn policy_mode_pairing_reopen_matrix_and_default_false_encoding() {
             let mut store = SnapshotStore::open(dir.path()).unwrap();
             store.save(&fresh).unwrap();
             let physical = files(dir.path());
-            for requested in [
-                PlayerInventoryMode::LocalV1,
-                PlayerInventoryMode::TransfersV2,
-            ] {
+            for requested in modes {
                 prepared.inventory_mode = requested;
                 let mut copy = store.load().unwrap().unwrap().snapshot;
                 let result = open_player_snapshot(&mut copy, Some(&prepared));
@@ -870,6 +885,7 @@ fn policy_mode_pairing_reopen_matrix_and_default_false_encoding() {
                     assert!(
                         message.contains("network.player_persistence")
                             && message.contains("network.player_inventory_transfers")
+                            && message.contains("network.player_inventory_assignments")
                     );
                 }
                 assert_eq!(serde_json::to_vec(&copy).unwrap(), bytes);
@@ -928,7 +944,7 @@ fn checksummed_tampering_known_recovery_and_terminal_future_formats() {
             assert!(result.is_err());
         }
     }
-    for text in ["17", "16,\"schema_version\":17", "17,\"schema_version\":16"] {
+    for text in ["18", "16,\"schema_version\":18", "18,\"schema_version\":16"] {
         let dir = tempfile::tempdir().unwrap();
         let mut store = SnapshotStore::open(dir.path()).unwrap();
         store.save(&before).unwrap();

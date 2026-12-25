@@ -1,0 +1,2 @@
+{"created":"2026-12-23T18:09:09Z","format":"icarus-memory-journal","revisions":1,"version":1}
+{"prev":[],"record":{"class":"local-private","date":"2026-12-23","id":"M-2547","kind":"receipt","label":"Proof configuration tests on bb691118","path":"work/assigned-policy-hint-20261223/committed-lib.log","sha256":"9322d92189e07edde4b601f5c26091e884e64537a52ee805240643500c3b2bf5","size":12828,"status":"active","type":"evidence"},"rev":"5f3fc815554a1791bd4ab6d8d10d19be8077adb0dae59a2bc8f2c73388182f58","sha256":"f20622b247f09ed9197ec07b2d5435f8e7071c4afb2e3979855d792c2f696bcf"}

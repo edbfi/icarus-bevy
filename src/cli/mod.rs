@@ -124,7 +124,7 @@ enum Command {
         #[arg(long)]
         data_dir: PathBuf,
     },
-    /// Apply one private transfer to an exclusively locked schema-16 store.
+    /// Apply one private transfer to an exclusively locked schema 16 or 17 store.
     ApplyPlayerInventoryTransfer {
         #[arg(long)]
         request: PathBuf,
@@ -133,7 +133,7 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Apply one private local transaction to a locked schema-15/16 store.
+    /// Apply one private local transaction to a locked schema 15, 16 or 17 store.
     ApplyPlayerInventory {
         #[arg(long)]
         request: PathBuf,

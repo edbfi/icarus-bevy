@@ -20,8 +20,9 @@ cleanup plan. Keep the case directory mode 0700 and configuration and logs mode
 client. Any Steam download used for preparation belongs in the case scope as
 well as the connected window for hosting and joining.
 
-- Use REL-3.1.1 with dedicated-server build `27435261` and stock-client build
-  `27435392` (M-2416, M-2417, M-2418). The owner checks `buildid` in
+- Use REL-3.1.2 with dedicated-server build `27490109` and stock-client build
+  `27490282` (M-2559, M-2560, M-2561). Public branch metadata alone cannot
+  verify the installed client (REL-3.1.2, CP-041). The owner checks `buildid` in
   `steamapps/appmanifest_1149460.acf` in the Steam library that holds the client.
   Check immediately before launching the client and again at the main menu
   before **Join Session**. A missing or different build ends the attempt.
@@ -39,11 +40,13 @@ well as the connected window for hosting and joining.
   the placement provenance privately in the case (F-1139, F-1140, U-079).
   For the two Olympus readings, follow the
   [placement evidence procedure](connected-scenarios.md#olympus-placement-observations).
-  On REL-3.1.1 static checks verify the frame and natural ground of both spots.
-  Clear ground is accepted for both, because a character stood there on 3.0.39
-  and the packaged server objects are unchanged. Use the second, which no
-  tested bounding box reaches (F-1546, F-1553 to F-1555). Copy the limits of
-  those findings into the case.
+  On REL-3.1.2 the coordinate control and selected map inputs match the
+  REL-3.1.1 server packages (F-1613). The owner's character stood at both
+  spots on 3.0.39 (F-1402). The packaged objects there have stayed the
+  same apart from kelp and sea grass meshes (F-1553). On that basis both
+  spots retain their earlier clear-ground results. Two tall firs overhang
+  the first spot. Use the second, which no tested bounding box reaches.
+  Record the limits of F-1546, F-1553 to F-1555 and F-1613 in the case.
   Bind the map and prospect, the verified coordinate source and frame
   (axis order, directions, units, origin and height reference), and the
   surface and clearance evidence for both spots before selecting one. Retain
@@ -55,6 +58,11 @@ well as the connected window for hosting and joining.
   preparation for this matched trial if the frame or either spot's clear ground
   remains unverified (F-1402, U-038). The repository’s example configuration
   uses placeholder map and prospect values.
+- Record the expected in-game map and prospect names in the private case.
+  If the client omits either name, identify a visible marker that
+  distinguishes the intended world from the alternatives. Record how
+  the names or marker correspond to the configured map and prospect.
+  A map name alone cannot distinguish two prospects on the same map.
 - The operator supplies a reachable game address, game/query bind addresses
   and distinct UDP ports, and the host IPv4 address for Steam registration.
   Record approved routing and port exposure. The owner needs a throwaway
@@ -245,7 +253,7 @@ PY
     2> entry-preflight.stderr.log)
   printf '%s\n' "$report" > entry-preflight.json
   jq -e '.event == "entry_preflight"
-    and .release_build_id == 27435261
+    and .release_build_id == 27490109
     and .catalog_source == "installed_rows"
     and .hosting == true
     and .spawn_points == 1
@@ -303,7 +311,7 @@ and before the recorded latest server start. Leave the stop terminal available.
 ```
 
 Wait for `network_listening` in `server.stderr.log`. Check `release_build_id`
-is `27435261`, `max_players` is `1`, `join_password` is `true`,
+is `27490109`, `max_players` is `1`, `join_password` is `true`,
 `controller_startup` is `["restart-pawn"]`, `spawn_points` is `1`, and
 `row_identity_catalog` resolves from the case directory to
 `state/official/row-identities.json`. Check the first status report below
@@ -327,8 +335,10 @@ leave between samples.
 `peers_created` counts new entries since bind, even after they close.
 `peers_replaced` counts replacements at occupied addresses. Repeated echoes
 of the same live handshake increment neither count (N-090, F-1493).
-After these checks, send the owner the exact listing name and latest join
-time. Ask them to confirm the listing, version if shown, and password prompt.
+After these checks, privately send the owner the exact listing name, latest
+join time and expected in-game map and prospect names or distinguishing
+marker. Say where to look for them. Ask the owner to confirm the listing,
+version if shown, and password prompt.
 
 Stop on any closure, replacement or capacity refusal. In a live status,
 `peers_created > active_peers` means a peer left even if every displayed
@@ -340,14 +350,21 @@ events within a sample interval. If the timing is ambiguous, stop and retain
 the observations. Tell the owner **stop** so they close the client without
 another attempt.
 
-1. The owner confirms the listing and password prompt, then asks for **join**.
+1. The owner confirms the listing and password prompt, reports any map
+   and prospect shown on the listing, then asks for **join**.
    The operator replies **join** only after the readiness checks and zero-count
    status, and before the latest join time. The owner enters the password
    privately, reports **submitting** immediately before clicking and attempts
    one join. If the listing is absent or the instruction has not arrived by
    the latest join time, close the client and tell the operator.
-2. Report the join time, whether the loading screen clears and the character
-   appears on terrain, and whether looking and walking briefly work. If entry
+2. Report the join time, whether the loading screen clears, the world and
+   prospect shown in play, footing and opening stats. Mark anything the
+   client does not show as unknown. Compare the names or marker in play
+   with the invitation and report what you saw. Only if they confirm the
+   expected world and the character stands safely, try looking and walking
+   briefly and report the result. On a mismatch, unsafe placement or an
+   unconfirmed world, report the result and close the client without
+   walking. If entry
    stalls for two minutes after submitting the join, the pawn keeps falling, or
    the client shows an error, report the visible symptom and time. After the
    report or the brief movement check, use **Cancel** if available and close
@@ -374,7 +391,17 @@ retain the exit status and diagnostics. Bind any retry to a new case and current
 session after reconciling the previous attempt’s failure and resources.
 
 Retain the input manifest, private stdout/stderr, run timing and exit, cleanup
-receipt, and the owner’s observation with client build. In `status` and
+receipt, and the owner’s observation with client build.
+
+For CP-042, record the listing name and time privately. Compare the owner's
+listing and in-world reports with `network.hosting.map_url`, `prospect_id`
+and `prospect_row` in the verified configuration. Record the Welcome map
+URL separately only if the case includes an authorized observation of
+that message for this connection. Otherwise mark the destination unknown
+and leave the comparison open. Neither the offline advert nor the scripted
+lab exchange (F-1614) establishes what the stock client received.
+
+In `status` and
 `stopped`, use `sessions` and the [entry readiness counters](network-readiness.md#readiness-counts)
 under `readiness` in `status` or `readiness_before_shutdown` in `stopped`.
 Check `initial_open_outcomes` there for settled controller and pawn opens.

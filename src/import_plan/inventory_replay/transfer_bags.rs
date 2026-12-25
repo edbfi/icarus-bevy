@@ -8,6 +8,16 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 
+// Staging can suggest a different storage policy for this refusal alone.
+#[derive(Debug)]
+pub(super) struct StartingTotalsMismatch(usize);
+
+impl std::fmt::Display for StartingTotalsMismatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "inventory starting totals differ at recorder {}", self.0)
+    }
+}
+
 impl AssignedInventories<'_> {
     /// Stage the complete set of plain character bags for offline use with
     /// `players()`. Schema 16 binds one starting balance for every player.
@@ -53,8 +63,8 @@ impl AssignedInventories<'_> {
         );
 
         // The replay, a single player's balance rows and the output coexist.
-        // Charge slot copies before cloning. Only schema 16 needs the
-        // separate runtime and reload allowance.
+        // Charge slot copies before cloning. In-memory projections defer
+        // the additional runtime and reload allowance to store preflight.
         let mut budget = Budget::default();
         budget.array::<u8>(self.replay_bytes)?;
         recipe.charge_replay_recipe(&mut budget)?;
@@ -83,7 +93,7 @@ impl AssignedInventories<'_> {
                 .with_context(|| format!("inventory owner mismatch at recorder {recorder}"))?;
             ensure!(
                 starting.is_some() || bag.initial_totals == result.baseline,
-                "inventory starting totals differ at recorder {recorder}"
+                StartingTotalsMismatch(recorder)
             );
             for (inventory, saved) in bag.saved.inventories.iter().enumerate() {
                 for (slot, item) in saved.items.iter().enumerate() {

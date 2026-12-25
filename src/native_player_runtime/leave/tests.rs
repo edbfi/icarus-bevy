@@ -1008,4 +1008,51 @@ fn transfers_cutoff_pins_flows_and_context_but_not_global_revision_allocator() {
         inventory_pin(state.player_inventory.as_ref(), 1, digest).unwrap()
             != inventory_pin(state.player_inventory.as_ref(), 1, changed).unwrap()
     );
+
+    // The same recipe grants three items to new players, but this returning
+    // owner started empty. Freeze that balance when the player leaves.
+    let mut transfers = state
+        .player_inventory
+        .as_ref()
+        .unwrap()
+        .as_v2()
+        .unwrap()
+        .clone();
+    transfers.format = 3;
+    let bag = &mut transfers.bags[0];
+    bag.inventories[0].slots[0] = None;
+    let starting = vec![PlayerStartingTotals {
+        owner: bag.owner,
+        items: Vec::new(),
+    }];
+    let assigned = WorldSnapshot {
+        schema_version: crate::simulation::SNAPSHOT_SCHEMA_PLAYER_ASSIGNMENTS,
+        player_inventory: Some(
+            PlayerInventorySnapshotV3 {
+                transfers,
+                starting,
+            }
+            .into(),
+        ),
+        ..state
+    };
+    let mut app = build_app(&ServerConfig::default(), &assigned).unwrap();
+    app.world_mut()
+        .resource_mut::<PlayerRegistry>()
+        .reserve(key(1), 1, initial)
+        .unwrap();
+    assert!(
+        !super::super::activate_player(app.world_mut(), 1)
+            .unwrap()
+            .is_new
+    );
+    request(&mut app, 1, 1);
+    let registry = app.world().resource::<PlayerRegistry>();
+    let Some(PlayerInventoryPin::V2(pin)) = &registry.leaves[&key(1)].inventory else {
+        panic!("missing transfer pin")
+    };
+    assert_eq!(pin.mode, PlayerInventoryMode::AssignmentsV3);
+    assert_eq!(pin.baseline.items[0].count, 0);
+    assert!(pin.bag.inventories[0].slots[0].is_none());
+    Submission::capture(app.world(), &assigned).unwrap();
 }
