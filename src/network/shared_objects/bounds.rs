@@ -37,7 +37,7 @@ pub(crate) fn check_bounds(
 
     // Capture already checked the starting layout. Only the moving box can
     // cause new contact. On load and capture check every unordered pair.
-    if let Some(motion) = motion {
+    let moved = if let Some(motion) = motion {
         let Some(i) = bounds.iter().position(|shape| shape.id == motion.id.0) else {
             // A host-managed object moved. No declared box changed position.
             return Ok(());
@@ -59,20 +59,15 @@ pub(crate) fn check_bounds(
                 }
             }
         }
-        // A player may already be inside the box. Allow moving it clear.
-        for location in motion.occupants {
-            ensure!(
-                clears_point(&bounds[i], positions[i], location),
-                "network.shared_object_bounds[{i}] blocks a live player position"
-            );
-        }
+        Some((i, motion.occupants))
     } else {
         for (i, &position) in positions.iter().enumerate() {
             for j in 0..i {
                 check_pair(bounds, positions, i, j, position)?;
             }
         }
-    }
+        None
+    };
     // Keep every configured opening available, including the point the
     // opening packet encodes. Only the final layout persists between joins.
     for (j, point) in spawn_points.iter().enumerate() {
@@ -83,6 +78,16 @@ pub(crate) fn check_bounds(
                 clears_point(shape, *center, location.map(f64::from))
                     && clears_point(shape, *center, packed.map(f64::from)),
                 "network.shared_object_bounds[{i}] blocks network.spawn.points[{j}]"
+            );
+        }
+    }
+    // Report a blocked spawn consistently even while a pawn occupies it.
+    // A player may already be inside the box. Allow moving it clear.
+    if let Some((i, occupants)) = moved {
+        for location in occupants {
+            ensure!(
+                clears_point(&bounds[i], positions[i], location),
+                "network.shared_object_bounds[{i}] blocks a live player position"
             );
         }
     }

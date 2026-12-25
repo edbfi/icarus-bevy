@@ -3812,6 +3812,8 @@ fn current_release_restores_a_shared_object_after_reverse_rejoin() {
             );
             assert_eq!(capture(world).unwrap(), before);
         }
+        // The first mover stands 10 cm from the cart centre, inside its
+        // 12 cm half-width. Moving the cart clear must still succeed.
         move_shared_object(world, key, epoch, &request).unwrap();
         let moved = capture(world).unwrap();
         let stale = SharedObjectMove {

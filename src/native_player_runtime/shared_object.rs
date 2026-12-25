@@ -20,7 +20,8 @@ pub struct MovableObject;
 /// Both positions are whole centimetres. The caller chooses an allowed
 /// placement. For declared boxes the server checks the object's path
 /// and the player's reach to both centres against other declared boxes.
-/// The final box must also clear live players' accepted positions.
+/// The final box must clear each joined pawn's last accepted position
+/// (initially its opening point) and any pending correction target.
 /// The caller still checks pawn volumes, terrain and other obstacles.
 #[derive(Clone, Copy)]
 pub struct SharedObjectMove {
