@@ -65,12 +65,15 @@ pub use container_stacks::{
 pub use inventory_replay::{
     AssignedInventories, AssignedItemBalance, InventoryReplayReceipt, MAX_INVENTORY_REPLAY_BYTES,
     SavedInventories, inspect_inventory_checkpoint, open_inventory_players,
-    with_assigned_inventories, with_saved_containers, with_saved_inventories,
+    prepare_inventory_player_snapshot, with_assigned_inventories, with_saved_containers,
+    with_saved_inventories,
 };
 pub use owner_targets::{
-    C001PreparationPlan, ControllerLinks, ControllerTarget, ControllerTargetRole, NativeOwnerLink,
-    NativeOwnerTarget, NativeOwnerTargetPlan, PreparedControllerLinks, SavedControllerTarget,
-    prepare_controller_links, prepare_saved_controller_links,
+    AssignedControllerLinks, C001PreparationPlan, ControllerLinks, ControllerTarget,
+    ControllerTargetRole, NativeOwnerLink, NativeOwnerTarget, NativeOwnerTargetPlan,
+    PreparedControllerLinks, RestoredControllerTarget, SavedControllerTarget,
+    prepare_assigned_controller_links, prepare_controller_links, prepare_controller_target_restore,
+    prepare_restored_controller_links, prepare_saved_controller_links,
 };
 use recorder_rows::{RecorderRowScope, RecorderRowTable, RecorderRowTablesFile, RecorderRows};
 use world_catalog::{WorldCatalog, WorldCatalogFile};

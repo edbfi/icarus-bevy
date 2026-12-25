@@ -64,7 +64,11 @@ fn join_and_receive(
         .set_read_timeout(Some(Duration::from_secs(1)))
         .unwrap();
     let (address, mut client) = handshake_peer_on(lab, &socket);
+    // Seed an exhausted allowance to distinguish a placement reset
+    // from a freshly constructed move store.
+    let configured = lab.spawn_point_count() != 0;
     let entry = lab.peers.get_mut(&address).unwrap();
+    entry.pawn_moves.remaining_slack_cm = configured.then_some(0.0);
     entry.connection_id = Some(connection);
     entry.player = Some(RegisteredPlayer {
         player_id: connection as i32,
@@ -82,7 +86,7 @@ fn join_and_receive(
 
 /// The open body on `channel` as the client reassembles it: the first
 /// non-export bunch, with its following partial parts up to the final one.
-fn open_body(bunches: &[Bunch], channel: u32) -> Payload {
+pub(super) fn open_body(bunches: &[Bunch], channel: u32) -> Payload {
     let mut parts = bunches.iter().filter(|bunch| {
         bunch.header.channel_index == channel
             && bunch.header.reliable
@@ -187,6 +191,7 @@ fn configured_points_place_both_opens_round_robin() {
         let placement = lab.peers[&address].placement.unwrap();
         assert_eq!(placement.location, expected);
         assert_eq!(placement.source, PlacementSource::Configured);
+        assert_eq!(lab.peers[&address].pawn_moves.remaining_slack_cm, None);
         assert_eq!(placement.yaw, (expected == first).then_some(90.0));
         sockets.push(socket);
     }

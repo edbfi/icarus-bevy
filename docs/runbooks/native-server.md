@@ -184,6 +184,13 @@ Optional `authoritative_movement` defaults off and requires `pawn_move_acks`.
 Accepted locations become live Bevy entities keyed by the checkpoint epoch and
 are removed when that session leaves. They are session state, excluded from
 native snapshot capture, and unqualified with a stock client.
+Optional `remote_player_pawns` defaults off and requires `pawn_move_acks`. Each
+finalised player's PlayerState and pawn open on the other finalised players'
+connections, follow accepted locations at most every 50 ms and close when they
+leave (F-1557). With `connected_player_records` the player list then names
+everyone. Changed vitals follow the owner's own update, at most every 250 ms.
+Not sent to others: inventories, stats, the user profile, velocity, movement
+mode and moves made on a movement base. Unqualified with a stock client.
 Optional `pause_when_empty` defaults off and requires `enabled`: while no
 session is joined no simulation tick completes, a join resumes in the same
 update, and `run` refuses `--max-ticks` (so `--compressed`) with it; stop such a
@@ -748,6 +755,86 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   Keep the view private and check the receipt for unresolved associations
   and item owners.
 
+  For an offline schema-16 rehearsal, compile the replay input's
+  `player_recipe` and pass it to `view.prepare_transfer_bags(&recipe)`.
+  Pair the result only with `view.players()` from the same callback.
+  The source may contain only retained character records.
+  Each character must start with the recipe's
+  item totals, even if the saved slots differ. The only optional item
+  fields allowed are a literal stack count and an explicit indication
+  that no container is linked. The original checkpoint retains that
+  indication. The adapter copies the final slots, stack IDs and transfer
+  totals. It reserves the recipe's starter IDs without issuing items,
+  even when the saved quantities occupy fewer stacks (F-1588, N-114).
+  Staging counts the saved totals once per character and the shared
+  baseline once for the whole batch (F-1589, N-115).
+  Keep the verified checkpoint for the rest of the saved fields. Preparing
+  bags grants no account authority and publishes no world (CP-039).
+
+  When characters start with different quantities, use
+  `view.prepare_assigned_bags(&recipe)` for an in-memory check. The same
+  restrictions on records and item fields apply. Pair these bags only
+  with `view.players()` from the same replay. Owner IDs are local to
+  that batch. Iterate over `bags()` to read each final bag alongside
+  its saved starting counts. An omitted item started at zero, even if
+  the starter recipe grants it. The call checks that each owner's
+  starting count plus receipts equals the final count plus transfers
+  out. The result cannot be saved as schema 16 (F-1599).
+  The replay, projected bags and temporary validation data share a
+  64 MiB allowance. A batch that fits in memory can still exceed the
+  separate runtime and reload allowance for schema 16 (F-1601, N-123).
+
+  To stage both players and bags for an offline restart, call
+  `import_plan::prepare_inventory_player_snapshot(root, expected, config)`
+  with the checkpoint directory, its separately retained digest and the
+  target `ServerConfig`. Disable networking and configure player
+  persistence, the matching inventory recipe and inventory transfers.
+  For different starting quantities, set
+  `network.player_inventory_assignments = true` before building the
+  checkpoint baselines. This selects schema 17. Leaving the option
+  off selects schema 16 and requires the shared recipe totals.
+  Build the baselines with the target player context, including its
+  prospect, map, gameplay, spawn and shared object declarations.
+  The function reads the same inputs as offline startup, checks the
+  assignments and bags together and resolves saved growth rows by name.
+  If a context field differs, reconcile the checkpoint baselines with
+  the named startup input. If `network.player_persistence` differs,
+  check the inventory switches, consumption and depletion damage as well
+  as that table. With survival rules enabled, also check `tick_hz`
+  (F-1608, N-128, F-1610, N-131). If the starting totals differ at a
+  recorder, check whether you prepared the baselines for a fresh schema
+  17 store with `network.player_inventory_assignments` enabled.
+  Keep the data directory in place. A missing
+  growth row or one beyond index 255 stops staging before the recipe
+  comparison (F-1595, N-119). Once rows resolve,
+  the function compares vital limits, biome and growth with the configured
+  player recipe. A recipe mismatch identifies the lowest affected player
+  ID and the field (F-1593, N-117).
+  The result is a preflighted snapshot with the configured
+  shared objects at their starting positions. Staging writes no store.
+  For a rehearsal, use a disposable `config.data_dir` with the required
+  startup inputs and no saved world. With `path` set to that directory,
+  publish the result with `SnapshotStore::open(path)?.save_new(&snapshot)?`.
+  Start the offline server with the same `data_dir` and retain the original
+  checkpoint. Two offline starts preserved the cart and both players
+  across a bag edit in the authored fixture (F-1592).
+  In schema 17 the two characters kept their own starting counts across
+  a split, consumption and a return transfer. Neither received an item
+  present only in the starter recipe (F-1606). This rehearsal covers
+  plain character bags. Staging refuses linked containers and extra
+  item state. It grants no account authority.
+
+  To check restored controller targets alongside the final bags, call
+  `view.controller_links(snapshot, catalog, roles, payload_sha256, lifecycle_id)`
+  inside the callback. Supply the restored schema-7 world and the same
+  independent pins and mapping as for `prepare_assigned_controller_links`.
+  The lookup uses the checkpoint's verified assignments. The two stores
+  must preserve the same encoded section. The restored world must match
+  the inventory contract's native catalog and map. Use the player's key and ID
+  to look up their targets even if they received someone else's stack.
+  A lookup failure returns no links. Propagate it before using the combined
+  result. Neither store is changed and the lookup grants no account rights.
+
   The checkpoint format is independent of the replay file format.
   Checkpoint format 1 holds the initial placement. Format 2 adds an ordered final
   frame of up to 256 moves within the same 16 MiB limit. Its receipt
@@ -1222,12 +1309,66 @@ unassigned (zero), or a borrowed actor recorder. Its `source_index()` and
 even when the actor cannot use a fixed placement. Keep these records private.
 This lookup grants no role, ownership or native placement.
 
-Both controller link functions require complete player readback and
+Controller link lookup and target restoration require complete player readback and
 lossless typing of every retained recorder. A malformed actor GUID on
 any retained recorder rejects the whole batch. Each nonzero assignment
 must match a positive GUID on exactly one retained recorder, which must
 be an actor recorder. A direct state recorder can dispute a match but
 cannot serve as a target. Dropped records do not participate.
+
+For authored fixtures, `prepare_controller_target_restore` stages the
+first schema-7 batch from the preserved prospect. Supply the same pins,
+catalog and roles as for the lookup below. Confirm that the saved poses
+are already in the native coordinate frame with `AuthoredCoordinatesV1`.
+Use a version-2 root with a prospect ID, map and neutral metadata apart
+from the optional lobby name and member list. The active prospect's
+member list determines which controllers survive staging (F-652,
+historical). It remains in the preserved source. The actor-only adapters
+still reject a populated list. Restoration rejects extended headers on
+retained controller wrappers, identities, versions and assignments (F-1573).
+
+Each assigned target must be a respawn-only C001 spatial actor with an
+absent slot, a declared spawn component and a class without variables.
+The batch uses the saved poses and spawns a shared target once. It fails
+if there are no assignments or any target fails validation. After a
+successful restore, use the lookup below to recover the handles.
+
+The result is an in-memory candidate. It preserves the source and leaves
+unassigned actors untouched. It does not import the rest of the world,
+publish a save or establish gameplay ownership.
+
+Use `prepare_restored_controller_links` to look up respawn-only targets
+after a [schema-7 restore](authored-worlds.md#owner-lifecycle). Supply the
+snapshot, the format-2 owner catalog with its compiled native world, the
+class roles, the expected preserved payload SHA-256 and the expected
+lifecycle ID. Keep both pins independently of the snapshot being checked.
+The map must bind the same catalog and lifecycle map without an inert
+preparation contract. The lookup decodes the snapshot’s preserved prospect.
+It rejects targets that skip default resolution or require stitching.
+
+Each assigned actor needs an undisputed source identity and placement, a
+unique matching slot name and the declared role. The latest completed batch
+must have spawned or replaced that actor under the respawn-only policy.
+A previous binding alone cannot satisfy the lookup. The result gives the
+actor’s source ordinal and current domain ID and incarnation. Use those
+handles only with the checked snapshot. A failure withholds all links.
+This checks identity within one snapshot. It cannot establish how the
+restore commands were produced, validate the rest of the import or grant
+gameplay ownership. It changes no world or publication state.
+
+To find a specific player's restored targets offline, call
+`prepare_assigned_controller_links` with the same inputs and a fresh
+`PreparedPlayerCheckpoints` batch. The encoded section digest must match
+even after reopening. Each saved player ID and slot must have exactly
+one retained controller and one retained character. The lookup folds
+ASCII case only (F-663, unscoped, and F-949 from 3.0.32). It refuses
+empty rosters, empty or malformed IDs, and missing or ambiguous pairs
+(F-1575, F-1578).
+
+Pass both the assigned `PlayerKey` and the fresh player ID to `get`.
+The links belong to that snapshot and checkpoint batch only. The caller
+must verify the account assignments and the world context separately.
+This lookup grants no control of a target and saves no player state.
 
 `PreparedPlayerRecords::prepare_character_vitals` takes a native player
 context and one baseline checkpoint per retained character in source

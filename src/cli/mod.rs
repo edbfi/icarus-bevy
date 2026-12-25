@@ -124,7 +124,7 @@ enum Command {
         #[arg(long)]
         data_dir: PathBuf,
     },
-    /// Apply one private transfer to an exclusively locked schema-16 store.
+    /// Apply one private transfer to an exclusively locked schema 16 or 17 store.
     ApplyPlayerInventoryTransfer {
         #[arg(long)]
         request: PathBuf,
@@ -133,7 +133,7 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Apply one private local transaction to a locked schema-15/16 store.
+    /// Apply one private local transaction to a locked schema 15, 16 or 17 store.
     ApplyPlayerInventory {
         #[arg(long)]
         request: PathBuf,
@@ -2301,7 +2301,7 @@ fn run(
         Err(error) => return Err(error).context("inspect native state directory"),
     };
     let mut fresh_app = if !existing_state {
-        let initial = network::fresh_player_snapshot(players.as_ref());
+        let initial = network::fresh_configured_snapshot(players.as_ref(), &config.network)?;
         let mut app = build_app(&config, &initial)?;
         network::install_player_registry(app.world_mut(), players.as_ref(), &config.network)?;
         if let Some(prepared) = &mut prepared {
@@ -2334,9 +2334,10 @@ fn run(
         );
     }
     let reopened = loaded.is_some();
-    let mut snapshot = loaded
-        .map(|loaded| loaded.snapshot)
-        .unwrap_or_else(|| network::fresh_player_snapshot(players.as_ref()));
+    let mut snapshot = match loaded {
+        Some(loaded) => loaded.snapshot,
+        None => network::fresh_configured_snapshot(players.as_ref(), &config.network)?,
+    };
     let last_release = network::open_player_snapshot(&mut snapshot, players.as_ref())?;
     if let Some(proof) = &proof {
         proof.observe_opened(&snapshot)?;

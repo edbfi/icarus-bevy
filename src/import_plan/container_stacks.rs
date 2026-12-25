@@ -135,7 +135,7 @@ impl PreparedContainerInventories<'_> {
             inventories.iter().map(|&binding| (binding, None)),
             items,
             None,
-            Self::stack_budget(contracts)?,
+            &mut Self::stack_budget(contracts)?,
         )
     }
 
@@ -149,7 +149,7 @@ impl PreparedContainerInventories<'_> {
         inventories: impl ExactSizeIterator<Item = (ContainerInventoryBinding<'b>, Option<u16>)>,
         items: &[ContainerItemBinding<'_>],
         replay: Option<ContainerReplay<'_>>,
-        mut budget: Budget,
+        budget: &mut Budget,
     ) -> Result<PreparedContainerStacks<'a>> {
         let (first_stack_id, prior_count) = replay.as_ref().map_or((1, 0usize), |r| {
             let bags = r.bags;
@@ -318,7 +318,7 @@ impl PreparedContainerInventories<'_> {
                     })
                     .filter_map(Result::transpose);
                 let (inventory, initial_totals) = contracts
-                    .prepare_exact_slots(recipe, &mut budget, first_id, entries)
+                    .prepare_exact_slots(recipe, budget, first_id, entries)
                     .inspect_err(|_| {
                         if let Some(issues) = issues.take()
                             && let Some(invalid) = invalid_quantities()

@@ -176,6 +176,7 @@ pub(super) fn relocating_move(
         // The pawn now stands at the stored location: saving may resume.
         state.saves_location = true;
         state.location = Some((location, now));
+        state.remaining_slack_cm = None;
         state.counts.positions_accepted = state.counts.positions_accepted.saturating_add(1);
         bump(&mut stats.pawn_move_positions_accepted);
         bump(&mut stats.checkpoint_relocation.applied);
@@ -270,6 +271,26 @@ impl ClosedLocation {
 }
 
 impl PeerLab {
+    /// The caller has just reconciled authentication. Require a completed
+    /// join and an accepted move eligible for checkpoint capture, including
+    /// any required correction. Never fall back to a spawn or stored pose.
+    pub(crate) fn interaction_location(&self, key: PlayerKey, epoch: u64) -> Option<[f64; 3]> {
+        if !self.authoritative_movement {
+            return None;
+        }
+        let entry = self
+            .peers
+            .values()
+            .find(|peer| peer.checkpoint_epoch == Some(epoch))?;
+        // Only a configured or saved opening position bounds the first
+        // move. A world-bounded first report alone cannot establish reach.
+        entry.pawn_moves.placement?;
+        let Offer::Save(save) = location_save(entry) else {
+            return None;
+        };
+        (save.key == key && self.remote_ready(entry)).then_some(save.location_cm)
+    }
+
     /// Apply accepted session locations to live server-owned Bevy entities.
     ///
     /// Epochs are allocated by this lab and are never reused while

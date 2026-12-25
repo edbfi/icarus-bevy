@@ -1,0 +1,2 @@
+{"created":"2026-12-22T04:02:54Z","format":"icarus-memory-journal","revisions":1,"version":1}
+{"prev":[],"record":{"class":"local-private","date":"2026-12-22","id":"M-2443","kind":"receipt","label":"Two-player tests at the commit","path":"work/remote-players-loopback-20261222/t5.log","sha256":"29849af9a3413ee6992365c5cc8ada610cc29ee8dccb027607d73f80e971f849","size":11497,"status":"active","type":"evidence"},"rev":"61b5f5016146dea029e7776bc90f8ee980224457588e09e11d873a9daeeda4ee","sha256":"a02a3bd87ef8fcb83e49a75a0cd74319c7ab1bc38dcfc50ae6c1f6fae8659f2a"}

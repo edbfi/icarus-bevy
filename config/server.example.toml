@@ -13,7 +13,10 @@ status_interval_seconds = 10
 [network]
 # Authored bags require checkpoints and fresh storage; recipe versions are independent.
 # player_inventory = "config/player-inventory-consumables.example.json"
-# player_inventory_transfers = false # true selects new schema 16; no migration
+# Fresh stores only. Transfers use schema 16 with shared starting totals.
+# Set both switches to true for schema 17 with per-player starting totals.
+# player_inventory_transfers = false
+# player_inventory_assignments = false
 # OPTIONAL, EXPERIMENTAL: replicate each player's own bag to that player's pawn
 # inventories. The binding names, for every recipe inventory and item, data.pak
 # row identities only (D_InventoryInfo, D_TagQueries, D_ItemsStatic); unknown,
@@ -61,6 +64,12 @@ session_timeout_seconds = 30
 # correction answering a client move; bounded resends, then counted unapplied.
 # Both: run --private-leave-proof refuses them. Unqualified with stock clients.
 # checkpoint_location_correction = false
+
+# OPTIONAL with pawn_move_acks: show joined players to each other. Each one's
+# character opens on the others' connections, follows accepted moves and changed
+# vitals, and closes when they leave. Other players' inventories are never sent.
+# Unqualified with stock clients.
+# remote_player_pawns = false
 
 # OPTIONAL authored server-owned checkpoints, schema-14 stores only.
 # Set release_profile, authored_gameplay and authored_world. Choose the row

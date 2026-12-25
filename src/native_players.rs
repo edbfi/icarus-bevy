@@ -74,6 +74,15 @@ pub enum StoreRefusal {
     },
     Invalid(PlayerError),
 }
+impl StoreRefusal {
+    pub(crate) fn input_hint(names: &[&str]) -> &'static str {
+        if names.contains(&"network.authored_world") {
+            " (check network.shared_objects and network.shared_object_bounds too)"
+        } else {
+            ""
+        }
+    }
+}
 impl std::fmt::Display for StoreRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         const ASIDE: &str = "restore it or move the state directory aside to start a fresh store";
@@ -88,8 +97,9 @@ impl std::fmt::Display for StoreRefusal {
             ),
             Self::Inputs(names) => write!(
                 f,
-                "player store input changed: {} differs from the input the store was created with; {ASIDE}",
-                names.join(", ")
+                "player store input changed: {} differs from the input the store was created with{}; {ASIDE}",
+                names.join(", "),
+                Self::input_hint(names)
             ),
             Self::MissingRow { table, row } => write!(
                 f,
@@ -133,9 +143,10 @@ pub struct PlayerInputs {
     pub authored_gameplay: [u8; 32],
     /// `network.spawn`.
     pub spawn: [u8; 32],
-    /// `network.authored_world`.
+    /// `network.authored_world`, `network.shared_objects` and optional
+    /// `network.shared_object_bounds`.
     pub authored_world: [u8; 32],
-    /// `network.player_persistence`.
+    /// Player persistence declaration, survival rules and inventory policy.
     pub declaration: [u8; 32],
     /// The resolved fresh-player values: starting maxima and the growth row by name.
     pub initial_values: [u8; 32],
@@ -175,8 +186,19 @@ pub struct PlayerContext {
     map_url: String,
     inputs: PlayerInputs,
     growth_rows: Arc<[String]>,
+    /// Runtime requirement restored from the verified startup inputs by
+    /// PlayerSnapshot::open. Storage binds the list in the world digest.
+    pub(crate) requires_shared_objects: bool,
 }
 impl PlayerContext {
+    pub(crate) fn authored_world_digest(&self) -> [u8; 32] {
+        self.inputs.authored_world
+    }
+
+    pub(crate) fn spawn_digest(&self) -> [u8; 32] {
+        self.inputs.spawn
+    }
+
     pub(crate) fn declaration_digest(&self) -> [u8; 32] {
         self.inputs.declaration
     }
@@ -198,6 +220,7 @@ impl PlayerContext {
             map_url,
             inputs,
             growth_rows: growth_rows.into(),
+            requires_shared_objects: false,
         };
         value.validate()?;
         Ok(value)
@@ -400,25 +423,23 @@ impl PlayerCheckpoint {
         Ok(())
     }
     pub(crate) fn same_recipe(&self, other: &Self) -> bool {
-        let a = self.vitals;
-        let b = other.vitals;
-        (
-            a.max_health,
-            a.max_stamina,
-            a.max_oxygen,
-            a.max_water,
-            a.max_food,
-            a.biome_row,
-            a.growth_row,
-        ) == (
-            b.max_health,
-            b.max_stamina,
-            b.max_oxygen,
-            b.max_water,
-            b.max_food,
-            b.biome_row,
-            b.growth_row,
-        )
+        self.recipe_mismatch(&other.vitals).is_none()
+    }
+
+    /// The first immutable field that differs, without disclosing either value.
+    pub(crate) fn recipe_mismatch(&self, expected: &CharacterVitals) -> Option<&'static str> {
+        let v = self.vitals;
+        [
+            ("max_health", v.max_health != expected.max_health),
+            ("max_stamina", v.max_stamina != expected.max_stamina),
+            ("max_oxygen", v.max_oxygen != expected.max_oxygen),
+            ("max_water", v.max_water != expected.max_water),
+            ("max_food", v.max_food != expected.max_food),
+            ("biome_row", v.biome_row != expected.biome_row),
+            ("growth_row", v.growth_row != expected.growth_row),
+        ]
+        .into_iter()
+        .find_map(|(name, changed)| changed.then_some(name))
     }
 }
 impl std::fmt::Debug for PlayerCheckpoint {

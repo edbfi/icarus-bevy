@@ -1,6 +1,6 @@
 # Authored survival
 
-Authored [players](../architecture.md#persistence), schemas 14–16.
+Authored [players](../architecture.md#persistence), schemas 14–17.
 Rules default absent; F-1183/F-1200 cover 14/15.
 
 ## Configuration and reopening
@@ -36,7 +36,7 @@ epochs; later events wait for next cut.
 
 Tick `t`: `floor((t+1)*r/hz) - floor(t*r/hz)` debit/damage. One atomic batch/revision
 follows Gameplay, before Finish; unchanged currents use none.
-Schemas 15/16 preflight the full generation at `t+1`; direct APIs retain current
+Schemas 15–17 preflight the full generation at `t+1`. Direct APIs retain current
 tick. Overflow/failure refuses mutation. Projections follow Finish;
 polling/pressure/NAKs never replay effects. Saved tick owns day/fractional phase;
 no wall-time catch-up/extra accumulator. Offline ticks advance day, charging no
@@ -125,28 +125,178 @@ shutdown. The returning pawn receives its saved vitals before the player
 record, applies one location correction and persists a later move (F-1423).
 F-1336 records the earlier 3.0.39 rehearsal.
 
+## Moving a shared object
+
+For a fresh player store, declare up to 32 public foundation objects in
+increasing order of positive domain ID. This optional example uses invented
+identities for scripted peers. It has no matching asset in a stock client.
+
+```toml
+[[network.shared_objects]]
+id = 42
+position_cm = [1060, -2000, 300]
+archetype = "Default__WorkshopCart_C"
+package = "/Authored/WorkshopCart"
+checksum = 42
+movable = true
+```
+
+Use whole centimetres within ±1,048,576 on each axis. The class name and
+each part of the absolute package path accept ASCII letters, digits and
+underscores. Supply a nonzero class checksum. Keep names short. The
+initial export, including the map path and space for full-width network
+IDs, must fit in one packet (N-109, F-1583). Use a package separate
+from the map. Even offline startup checks the packet size and static
+path identities against the map and release before creating the store
+(F-1584, N-110). The server sends these objects to all joined peers,
+so keep private state out of the declaration.
+It does not wait for a level visibility report.
+
+To check clearance between shared objects, add one box for every object,
+in the same ID order. Omit `network.shared_object_bounds` to keep the
+previous behaviour and store digest. For the cart above, this example
+reserves 80 cm along X, 50 cm along Y and 60 cm along Z.
+
+```toml
+[[network.shared_object_bounds]]
+id = 42
+half_extents_cm = [40, 25, 30]
+```
+
+Each half extent is a positive whole number of centimetres. The box
+stays aligned to the world axes and centred on the object. Keep the
+entire box within the world bound. Even touching another box at an
+edge or corner counts as a collision. Startup and capture check all
+pairs. A server move checks the full straight path from the current
+position to the destination. A blocked move leaves the object in place
+(F-1596).
+Keep each configured `network.spawn.points` location outside every box.
+Both the resolved location and the coordinates encoded in the opening
+packet must clear the box. A point on a face counts as blocked. Startup,
+capture and restart check the layout. A move checks its destination
+against these points and may pass through a point on the way. This check
+excludes saved player locations and the default opening (F-1604, N-125).
+
+Before upgrading a store that uses bounds, back it up and test startup
+on a copy. If a saved object blocks a spawn point, keep the original
+store and configuration intact. Changing the points or bounds breaks
+the store binding. If only a saved position blocks the point, use the
+previous build on a copy to move the object clear and save, then retry
+startup. You can also test a copy of an earlier backup whose saved
+objects leave all spawn points clear. Use the same configuration.
+If the initial declaration itself blocks the point, keep using the
+previous build. This build has no migration for that configuration.
+
+These boxes apply only to declared shared objects. They do not model
+pawns, terrain or client meshes. If a Rust host marks a separate object
+as movable, the host checks its clearance (F-1597, N-120).
+
+`run` seeds the objects when it creates a store. The player context
+includes `network.shared_objects` and any `network.shared_object_bounds`
+in the `network.authored_world` digest. Keep initial positions, movement
+permissions and bounds unchanged across restarts.
+If the world input differs, check `network.authored_world`,
+`network.shared_objects` (including movement permissions) and
+`network.shared_object_bounds`. Restart and offline staging name all
+three because they share one digest (F-1587, N-113, F-1598, N-121). A missing
+object or a changed position on a fixed object stops startup. A movable
+object reopens at its saved position. Omitting `network.shared_objects`
+preserves the original world digest. Rust hosts that use no shared objects
+can keep their own world bindings (F-1586, N-112).
+Native catalog replication and preserved
+prospects remain incompatible with player stores.
+
+Rust hosts must use the same objects and bounds for preparation, app
+creation and installation (F-1585, N-111, F-1600, N-122). With bounds
+enabled, set the spawn points before preparing the session. Preparation
+pins the list, even when empty. Installation checks that the live lab
+still uses those points (F-1605, N-126). Use
+`network::fresh_configured_snapshot` for fresh state. On load, call
+`open_player_snapshot` before building the app. The stored digest alone
+cannot tell the app which objects to check. Install the player registry and call
+`PreparedSession::prepare_app` before binding. `network::install_configured`
+attaches the session components by domain ID. Only objects declared
+with `movable = true` receive the `MovableObject` marker. For a server
+action through `move_shared_object`, enable `network.authoritative_movement`
+and `network.pawn_move_acks` with checkpoints.
+
+At an exclusive simulation boundary before replication, supply the live
+player key and epoch and a `SharedObjectMove` with the current player ID,
+object ID, expected position and destination. The caller chooses both
+positions and must check terrain and obstacles outside the declared
+boxes separately. Both positions must use whole centimetres and lie
+within 200 cm of the player's last accepted move. A
+nearby destination cannot bring a distant object into reach (F-1579).
+
+When moving an object listed in `network.shared_object_bounds`, the
+server also checks the straight lines from the player's accepted position
+to the object's current and proposed centres. Touching any other declared
+box blocks the interaction, even when the object itself would move
+freely. A player can step around the obstruction and try again after
+the server accepts the new position
+(F-1602, N-124).
+
+The pawn must have opened at a configured or saved position. With default
+placement, the server checks the first reported position only against the
+world bounds. In the rehearsal, the server acknowledged that move and
+refused to move a nearby object (N-108, F-1581).
+The placement check covers the current opening.
+It does not verify how an earlier session obtained a saved position.
+
+The lookup requires a completed join, positive health and a location eligible
+for checkpoint capture (historical rules in F-1128 and F-1206). A returning
+player whose pawn opened away from its saved location needs a successful
+correction first. With correction disabled or failed, the player can walk
+but cannot move shared objects for that session. The last accepted location
+has no age limit within the session. A skipped or rejected move leaves it
+unchanged. These authored limits do not establish pawn collision or stock
+movement behavior.
+
+A different current position or a failed snapshot preflight refuses the
+move. The position check cannot detect an intervening move away and back.
+Issue commands immediately and discard them on session changes. Success
+updates memory. Require a later save receipt for durability. Only the ID
+and position persist for each object. The server exposes no client command
+for this operation.
+
 ## Player inventory
 
-`network.player_inventory` selects fresh schema 15/section 1; omission: schema 14.
-True `network.player_inventory_transfers` requires recipe/checkpoints and fresh
-schema 16/section 2. False/default keeps legacy bytes/digests. No upgrade,
-downgrade, reset or migration; policy/recipe/context changes refuse reopen.
+With player persistence enabled, omitting `network.player_inventory` keeps
+schema 14. For a fresh store with an inventory recipe, select the policy
+before preparing players. Both switches default to false.
+
+| Schema | Inventory section | `network.player_inventory_transfers` | `network.player_inventory_assignments` |
+| --- | --- | --- | --- |
+| 15 | 1, local actions | false | false |
+| 16 | 2, shared starting totals | true | false |
+| 17 | 3, individual starting totals | true | true |
+
+Schema 17 keeps a row for each bag owner with that player's positive
+starting counts. Missing items started at zero. Only new players receive
+the starter items. A returning player can have an empty bag even if the
+recipe grants items (F-1606). See the [offline staging procedure](native-server.md#supplied-saves).
+Use the same policy, recipe and context on restart. A mismatch stops
+startup. The server cannot migrate, downgrade or reset the store.
+
 `check-config` checks shape; `run` prepares recipes before state. Recipe 1:
 format/items/inventories/owner-free starter. Recipe 2 adds nonempty consumables
 (item/oxygen/water/food); gains are integers 0..=10000000, ≥1 positive/item.
 Unknown/duplicate items refuse. Example: `config/player-inventory-consumables.example.json`.
 Canonical item/inventory/eligibility/effect order binds identity; starter order
-binds routing. Recipe 2 Use and section 2 accounting are independent versions.
+binds routing. Recipe version and inventory section version are independent.
 
 Local move/split/merge/consume/place_overflow remain. Recipe 2 use takes only
 source, consumes one on change and caps oxygen/water/food at maxima. All-full
 Use validates source/CAS: exact NoChange without increment headroom. Consume
 has no vital effect; health never gates Use. Distinct player/bag CAS, aggregate
 revision and global stack IDs (F-1200); world preflight, no registry bypass/private
-proof. Section 2 keeps sparse cumulative received/sent/consumed per owner:
-starter+received=contents+consumed+sent; global received=sent. Consumption stays
-with its consumer; flows never net. Leave pins owner bag/flows/mode/context,
-excluding global revision/allocator; unrelated transfers remain settleable.
+proof. Sections 2 and 3 track each owner's cumulative receipts, transfers
+out and consumption. For each item, starting count plus receipts must
+equal contents plus consumption and transfers out. Across all players,
+receipts must equal transfers out. Consumption stays with its consumer.
+Leave freezes the owner's starting counts, bag, transfers, mode and
+context. Unrelated transfers can advance the global revision and stack allocator
+without invalidating the leave.
 
 `network.player_inventory_projection = "BINDING.json"` (default absent; needs
 player persistence and `player_inventory`; F-1202) sends each owner's bag to its
@@ -177,10 +327,13 @@ fields refuse. Local fields: player_id/expected_player_revision/expected_bag_rev
 Endpoints: owner {player_id, incarnation:1}, inventory, stack_id or slot;
 local overflow slot null appends. Transfers require source/destination/positive
 amount/source_cas/destination_cas; both CAS: expected_player_revision/
-expected_bag_revision. Only section 2 transfers: normal/overflow source to another
-owner's empty normal slot. Whole retains ID; partial allocates one; both player/
-bag revisions +1, aggregate +1, no NoChange. Live calls need two independently
-held key/epoch authorities after queued-auth reconciliation; IDs grant none.
+expected_bag_revision. Sections 2 and 3 allow transfers from a normal or
+overflow slot to another owner's empty normal slot. Whole stacks keep
+their IDs. A split allocates a new ID. A transfer advances each player's
+revision, each bag revision and the aggregate revision once. Transfers
+never return `NoChange`. Live calls
+need two independently held keys and epochs after queued authentication
+has been reconciled. Player IDs alone grant no authority.
 
 Both commands report `recovered_previous` on success, including dry runs.
 If true, the command used the preceding committed snapshot because the newest
@@ -189,8 +342,10 @@ one was unusable. A receipt identifies the newly published generation.
 Lock spans load/save; Applied saves once. Dry-run/NoChange/rejection preserve
 bytes. Success prints SaveReceipt after publication, errors none.
 Caps: 4 MiB recipe, 16 MiB section, 65536 stacks, 64 MiB
-generation/graph. Eight copies/128 baseline pins; section 2 also reserves pin
-roots/accounting scratch/64 KiB requests. Admission may fail below caps.
+generation/graph. The budget covers eight copies and 128 baseline pins.
+Sections 2 and 3 also reserve space for pin roots, accounting and 64 KiB
+requests. Section 3 includes a temporary dense balance for one owner.
+Admission may fail below caps.
 No stock RPC/consent/trade/import/player removal or client proof.
 
 ### Recover an uncertain inventory edit

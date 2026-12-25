@@ -619,6 +619,11 @@ pub fn prepare_inventory_owner_restore(
     // Exact retry precedes stale revision/handle expectations, but follows full
     // current-world validation. It preserves all subsequent consumption/edits.
     if staged.already_completed {
+        // Completing it raised the revision, and nothing lowers it again.
+        ensure!(
+            state.revision > request.expected_inventory_revision,
+            "completed inventory restore has no later inventory revision"
+        );
         return Ok(PreparedInventoryOwnerRestore {
             snapshot: current.clone(),
             already_completed: true,

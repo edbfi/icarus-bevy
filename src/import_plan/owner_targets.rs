@@ -1,5 +1,5 @@
-//! Verify fixed native targets using exact source identities and use those
-//! links for opt-in inert C001 preparation in memory.
+//! Verify fixed placements and restored controller targets against saved
+//! identities, and prepare opt-in inert C001 owners in memory.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -18,17 +18,25 @@ use crate::{
         tagged::{TagKind, TagProfile, is_name, read_framed_header},
         typed_value::{Scalar, TypedTree, Value},
     },
-    import_candidate::{DecodedImportCandidate, DecodedRecorder, PreparedPlayerRecords},
+    import_candidate::{
+        DecodedImportCandidate, DecodedRecorder, PreparedPlayerCheckpoints, PreparedPlayerRecords,
+    },
     native_import::{
         AuthoredCoordinatesV1, C001_INERT_METADATA_FORMAT, C001InertAdapter, C001InertBindingsV1,
         C001InertInspection, C001PlacementBindingV1, CompiledC001InertBindings,
         SemanticImportCategory, SemanticImportError, c001_source::header_valid,
         is_inert_c001_class, prepare_c001_inert_import,
     },
+    native_lifecycle::{
+        LifecycleSnapshot, OwnerHandle, PreparedRestore, Presence, RecorderKind, RecorderSource,
+        ResolvePolicy, RestoreBatch, RestoreDisposition, RestoreRecorder, SpawnComponent,
+        prepare_owner_restore,
+    },
+    native_players::PlayerKey,
     native_world::{
         CompiledNativeCatalog, MAX_NATIVE_PLACEMENTS, placement_domain_id, validate_key,
     },
-    simulation::DomainId,
+    simulation::{DomainId, SNAPSHOT_SCHEMA_LIFECYCLE, WorldSnapshot},
 };
 
 use super::{
@@ -403,6 +411,20 @@ pub struct PreparedControllerLinks<'a> {
     pub links: Vec<ControllerLinks>,
 }
 
+fn target_roles<'a>(
+    native: &CompiledNativeCatalog,
+    roles: &[(&'a str, ControllerTargetRole)],
+) -> Result<BTreeMap<&'a str, ControllerTargetRole>> {
+    let mut classes = BTreeMap::new();
+    for &(key, role) in roles {
+        ensure!(
+            native.class(key).is_some() && classes.insert(key, role).is_none(),
+            "unknown or repeated controller target class"
+        );
+    }
+    Ok(classes)
+}
+
 /// Resolve C025 assignments only against observed, verified native owners.
 /// A caller supplies the target roles for this catalog. A saved number alone
 /// cannot establish a role (F-1465, historical 3.0.39 inputs).
@@ -415,14 +437,7 @@ pub fn prepare_controller_links<'a>(
         .native_world
         .as_ref()
         .context("missing native catalog")?;
-    let mut classes = BTreeMap::new();
-    for &(key, role) in roles {
-        ensure!(
-            native.class(key).is_some() && classes.insert(key, role).is_none(),
-            "unknown or repeated controller target class"
-        );
-    }
-
+    let classes = target_roles(native, roles)?;
     let plan = plan_decoded_import(candidate, catalog)?;
     ensure!(
         plan.importable,
@@ -461,10 +476,493 @@ pub fn prepare_controller_links<'a>(
     })
 }
 
+/// A handle identifies one incarnation within the supplied snapshot only.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum RestoredControllerTarget {
+    Omitted,
+    Unassigned,
+    Owner {
+        recorder_index: usize,
+        owner: OwnerHandle,
+    },
+}
+
+/// Offline links for one checked world and one fresh checkpoint batch.
+/// A caller-supplied key does not establish account or gameplay ownership.
+pub struct AssignedControllerLinks {
+    by_player: Vec<(PlayerKey, ControllerLinks<RestoredControllerTarget>)>,
+}
+
+impl AssignedControllerLinks {
+    /// Require both the assigned native key and its fresh player ID.
+    pub fn get(
+        &self,
+        key: PlayerKey,
+        player_id: u64,
+    ) -> Option<&ControllerLinks<RestoredControllerTarget>> {
+        let index = usize::try_from(player_id.checked_sub(1)?).ok()?;
+        let (assigned, links) = self.by_player.get(index)?;
+        (*assigned == key).then_some(links)
+    }
+
+    fn bind(
+        RespawnLinks { players, links }: RespawnLinks<'_, RestoredControllerTarget>,
+        checkpoints: &PreparedPlayerCheckpoints<'_>,
+    ) -> Result<Self> {
+        ensure!(!links.is_empty(), "no retained controllers");
+        let mut controllers: BTreeMap<_, _> = links
+            .into_iter()
+            .map(|link| (link.recorder_index, link))
+            .collect();
+        let mut characters = BTreeMap::new();
+        // Roster equality (F-663, unscoped; F-949, 3.0.32) is a join
+        // condition only. Never break ties by source order.
+        for group in players.roster() {
+            let ([controller], [character]) =
+                (group.controllers.as_slice(), group.characters.as_slice())
+            else {
+                anyhow::bail!(
+                    "expected one controller and one character for saved identity at recorder {}",
+                    group.first_index()
+                );
+            };
+            let index = controller.0;
+            let id = &controller.1.player_id;
+            ensure!(
+                !id.is_empty() && char::decode_utf16(id.iter().copied()).all(|unit| unit.is_ok()),
+                "invalid saved player ID at controller recorder {index}"
+            );
+            let link = controllers
+                .remove(&index)
+                .with_context(|| format!("missing links for controller recorder {index}"))?;
+            characters.insert(character.0, link);
+        }
+        // Fresh IDs follow assignment order, even though the checkpoint
+        // snapshot stores records in key order (F-1497).
+        let mut by_player = Vec::with_capacity(checkpoints.assignments().len());
+        for assignment in checkpoints.assignments() {
+            let index = assignment.recorder_index;
+            let link = characters
+                .remove(&index)
+                .with_context(|| format!("missing controller for character recorder {index}"))?;
+            by_player.push((assignment.key, link));
+        }
+        let assigned = Self { by_player };
+        ensure!(
+            checkpoints
+                .snapshot()
+                .records
+                .iter()
+                .all(|record| assigned.get(record.key, record.id).is_some()),
+            "controller checkpoint identity mismatch"
+        );
+        Ok(assigned)
+    }
+}
+
+/// Join a complete, unambiguous saved roster to restored handles (F-1535)
+/// and caller-assigned checkpoints from the exact same preserved section.
+/// This read-only view is valid only for the supplied snapshot and batch.
+pub fn prepare_assigned_controller_links(
+    snapshot: &WorldSnapshot,
+    catalog: &ContentCatalog,
+    roles: &[(&str, ControllerTargetRole)],
+    expected_payload_sha256: [u8; 32],
+    expected_lifecycle_id: &str,
+    checkpoints: &PreparedPlayerCheckpoints<'_>,
+) -> Result<AssignedControllerLinks> {
+    let source = snapshot
+        .preserved_prospect
+        .as_ref()
+        .context("missing preserved prospect")?;
+    ensure!(
+        source.encoded_sha256() == checkpoints.source().encoded_sha256(),
+        "controller checkpoint source mismatch"
+    );
+    with_restored_controller_links(
+        snapshot,
+        catalog,
+        roles,
+        expected_payload_sha256,
+        expected_lifecycle_id,
+        |mapped| AssignedControllerLinks::bind(mapped, checkpoints),
+    )
+}
+
+/// Join saved assignments (F-1532) to the latest schema-7 restore (F-923).
+/// Check the declared mapping and the current incarnation for every target.
+/// This read-only lookup proves neither the origin of the restore commands
+/// nor the gameplay meaning of the caller's roles.
+pub fn prepare_restored_controller_links(
+    snapshot: &WorldSnapshot,
+    catalog: &ContentCatalog,
+    roles: &[(&str, ControllerTargetRole)],
+    expected_payload_sha256: [u8; 32],
+    expected_lifecycle_id: &str,
+) -> Result<Vec<ControllerLinks<RestoredControllerTarget>>> {
+    with_restored_controller_links(
+        snapshot,
+        catalog,
+        roles,
+        expected_payload_sha256,
+        expected_lifecycle_id,
+        |mapped| Ok(mapped.links),
+    )
+}
+
+fn with_restored_controller_links<T>(
+    snapshot: &WorldSnapshot,
+    catalog: &ContentCatalog,
+    roles: &[(&str, ControllerTargetRole)],
+    expected_payload_sha256: [u8; 32],
+    expected_lifecycle_id: &str,
+    finish: impl FnOnce(RespawnLinks<'_, RestoredControllerTarget>) -> Result<T>,
+) -> Result<T> {
+    let lifecycle = controller_lifecycle(snapshot, expected_lifecycle_id)?;
+    let completed = lifecycle
+        .completed
+        .as_ref()
+        .context("missing completed restore")?;
+    let candidate = controller_source(snapshot, expected_payload_sha256)?;
+    let mapped = map_respawn_targets(&candidate, lifecycle, catalog, roles, |target| {
+        use RestoredControllerTarget::{Omitted, Owner, Unassigned};
+        let (actor, binding, rank) = match target {
+            RespawnTarget::Omitted => return Ok(Omitted),
+            RespawnTarget::Unassigned => return Ok(Unassigned),
+            RespawnTarget::Actor {
+                actor,
+                binding,
+                rank,
+            } => (actor, binding, rank),
+        };
+        // Snapshot validation checks the sorted outcomes against the live
+        // slots, including the component GUID and current owner incarnation.
+        let id = placement_domain_id(rank);
+        let index = completed
+            .outcomes
+            .binary_search_by_key(&id, |o| o.target)
+            .map_err(|_| anyhow::anyhow!("controller target absent from latest restore"))?;
+        let outcome = &completed.outcomes[index];
+        ensure!(
+            outcome.guid == binding.guid
+                && outcome.policy == ResolvePolicy::RespawnOnly
+                && matches!(
+                    outcome.disposition,
+                    RestoreDisposition::Spawned | RestoreDisposition::Replaced
+                ),
+            "controller target restore mismatch"
+        );
+        Ok(Owner {
+            recorder_index: actor.source_index(),
+            owner: outcome.owner,
+        })
+    })?;
+    finish(mapped)
+}
+
+/// Stage the first schema-7 restore of the distinct actors assigned by the
+/// saved controllers. Only authored C001 poses already in the native frame
+/// qualify. As with the lookup (F-1535), roles come from the caller. This
+/// does not prepare unrelated records or authorize world publication.
+pub fn prepare_controller_target_restore(
+    snapshot: &WorldSnapshot,
+    catalog: &ContentCatalog,
+    roles: &[(&str, ControllerTargetRole)],
+    expected_payload_sha256: [u8; 32],
+    expected_lifecycle_id: &str,
+    coordinates: AuthoredCoordinatesV1,
+) -> Result<PreparedRestore> {
+    use crate::native_import::c001_source::{validate_controller_root, validate_source_headers};
+
+    let AuthoredCoordinatesV1::RightHandedZUpMetersQuatXyzwWorldSpace = coordinates;
+    let lifecycle = controller_lifecycle(snapshot, expected_lifecycle_id)?;
+    ensure!(
+        lifecycle.restore_sequence == 0 && lifecycle.completed.is_none(),
+        "controller targets require an initial restore"
+    );
+    let candidate = controller_source(snapshot, expected_payload_sha256)?;
+    validate_controller_root(candidate.root_values())?;
+    validate_source_headers(candidate.payload())?;
+    validate_controller_headers(&candidate)?;
+    let mut commands = BTreeMap::new();
+    map_respawn_targets(&candidate, lifecycle, catalog, roles, |target| {
+        if let RespawnTarget::Actor {
+            actor,
+            binding,
+            rank,
+        } = target
+        {
+            // A spawn can serve multiple controllers. Every assignment still
+            // checks its role and placement before sharing the command.
+            let index = actor.source_index();
+            if let std::collections::btree_map::Entry::Vacant(slot) = commands.entry(index) {
+                ensure!(
+                    catalog
+                        .native_world
+                        .as_deref()
+                        .and_then(|native| native.class(&binding.native_class))
+                        .is_some_and(|class| class.variables.is_empty()),
+                    "target recorder {index} requires a class without variables"
+                );
+                let command = target_command(
+                    &candidate,
+                    actor,
+                    binding,
+                    lifecycle
+                        .definition
+                        .slots
+                        .get(rank)
+                        .context("missing target slot")?,
+                )
+                .with_context(|| format!("target recorder {index}"))?;
+                slot.insert(command);
+            }
+        }
+        Ok(())
+    })?;
+    ensure!(!commands.is_empty(), "no assigned controller targets");
+    let batch = RestoreBatch {
+        lifecycle_id: lifecycle.lifecycle_id.clone(),
+        sequence: 1,
+        recorders: commands.into_values().collect(),
+    };
+    prepare_owner_restore(snapshot, &batch)
+}
+
+// Only restoration interprets these fields as instructions to spawn actors.
+// Keep the read-only lookup compatible with losslessly preserved extensions.
+fn validate_controller_headers(candidate: &DecodedImportCandidate) -> Result<()> {
+    for controller in candidate.recorders().iter().filter(|record| {
+        record.decision().retained && is_name(record.class_units(), super::CONTROLLER_RECORDER)
+    }) {
+        let index = controller.source_index();
+        crate::native_import::c001_source::validate_wrapper(
+            candidate
+                .recorder_bytes(index)
+                .context("missing controller wrapper")?,
+            index,
+        )?;
+        let (component, _) = controller
+            .typing()
+            .lossless()
+            .with_context(|| format!("controller recorder {index} requires lossless typing"))?;
+        for field in &component.tree.properties {
+            let category = if super::ControllerAssignment::from_name(&field.name).is_some() {
+                "assignment"
+            } else if is_name(&field.name, "PlayerRecorderVersion") {
+                "version"
+            } else if is_name(&field.name, "PlayerCharacterID") {
+                let Value::TaggedStruct { tree, .. } = &field.value else {
+                    anyhow::bail!("controller recorder {index} identity structure");
+                };
+                for (ordinal, inner) in tree.properties.iter().enumerate() {
+                    ensure!(
+                        header_valid(&inner.header, inner.kind),
+                        "controller recorder {index} identity field {ordinal} header"
+                    );
+                }
+                "identity"
+            } else {
+                continue;
+            };
+            ensure!(
+                header_valid(&field.header, field.kind),
+                "controller recorder {index} {category} header"
+            );
+        }
+    }
+    Ok(())
+}
+
+fn target_command(
+    candidate: &DecodedImportCandidate,
+    actor: &DecodedRecorder,
+    binding: &Binding,
+    slot: &crate::native_lifecycle::SlotDeclaration,
+) -> Result<RestoreRecorder> {
+    use crate::native_import::c001_source::{
+        C001SourceProfile, canonical_source_string, source_owner, validate_wrapper,
+    };
+    let index = actor.source_index();
+    ensure!(
+        slot.initial_presence == Presence::Absent
+            && slot.recorder_kind == RecorderKind::SpatialStateV1
+            && slot.spawn_component == SpawnComponent::DeclaredKind,
+        "controller target requires an absent spatial slot with a declared component"
+    );
+    ensure!(
+        is_inert_c001_class(actor.class_units())
+            && candidate
+                .recorder_class_encoding(index)
+                .is_some_and(|bytes| canonical_source_string(bytes, actor.class_units()))
+            && !actor.decision().reset_rocket_spawn
+            && !actor.decision().physics_dynamic_tree,
+        "unsupported controller target class or restore decision"
+    );
+    ensure!(
+        actor
+            .typing()
+            .lossless()
+            .is_some_and(|(_, summary)| summary.uninterpreted == 0),
+        "unsupported controller target fields"
+    );
+    validate_wrapper(
+        candidate
+            .recorder_bytes(index)
+            .context("missing target wrapper")?,
+        index,
+    )?;
+    let source = source_owner(
+        candidate
+            .recorder_binary_data(index)
+            .context("missing target component")?,
+        index,
+        C001SourceProfile::AuthoredOwnersV1,
+    )?;
+    ensure!(
+        source.effective_policy() == OwnerResolvePolicy::RespawnOnly
+            && source.guid == binding.guid
+            && source.object_name == binding.object_name
+            && source.actor_class == binding.class,
+        "controller target source mismatch"
+    );
+    Ok(RestoreRecorder {
+        guid: source.guid,
+        kind: RecorderKind::SpatialStateV1,
+        target_placement: binding.placement.clone(),
+        owner_name: source.object_name,
+        policy: ResolvePolicy::RespawnOnly,
+        source: RecorderSource::Detached {
+            expected_prior_binding: None,
+        },
+        create_if_missing: false,
+        expected_presence: Presence::Absent,
+        expected_incarnation: 0,
+        transform: source.transform,
+        variables: vec![],
+    })
+}
+
+fn controller_lifecycle<'a>(
+    snapshot: &'a WorldSnapshot,
+    expected_lifecycle_id: &str,
+) -> Result<&'a LifecycleSnapshot> {
+    ensure!(
+        snapshot.schema_version == SNAPSHOT_SCHEMA_LIFECYCLE,
+        "controller targets require schema 7"
+    );
+    snapshot.validate()?;
+    let lifecycle = snapshot
+        .native_lifecycle
+        .as_ref()
+        .context("missing lifecycle")?;
+    ensure!(
+        lifecycle.lifecycle_id == expected_lifecycle_id,
+        "lifecycle identity mismatch"
+    );
+    Ok(lifecycle)
+}
+
+fn controller_source(
+    snapshot: &WorldSnapshot,
+    expected_payload_sha256: [u8; 32],
+) -> Result<DecodedImportCandidate> {
+    let source = snapshot
+        .preserved_prospect
+        .as_ref()
+        .context("missing preserved prospect")?;
+    ensure!(
+        source.payload_sha256() == expected_payload_sha256,
+        "prospect identity mismatch"
+    );
+    DecodedImportCandidate::from_preserved(Arc::clone(source))
+}
+
+enum RespawnTarget<'a> {
+    Omitted,
+    Unassigned,
+    Actor {
+        actor: &'a DecodedRecorder,
+        binding: &'a Binding,
+        rank: usize,
+    },
+}
+
+struct RespawnLinks<'a, T> {
+    players: PreparedPlayerRecords<'a>,
+    links: Vec<ControllerLinks<T>>,
+}
+
+fn map_respawn_targets<'a, T>(
+    candidate: &'a DecodedImportCandidate,
+    lifecycle: &LifecycleSnapshot,
+    catalog: &ContentCatalog,
+    roles: &[(&str, ControllerTargetRole)],
+    mut map: impl FnMut(RespawnTarget<'_>) -> Result<T>,
+) -> Result<RespawnLinks<'a, T>> {
+    let native = catalog
+        .native_world
+        .as_deref()
+        .context("missing native catalog")?;
+    let bindings = catalog
+        .world
+        .as_ref()
+        .and_then(|world| {
+            world.native_owner_bindings(&candidate.root_references().prospect_map_name)
+        })
+        .context("missing owner bindings for source map")?;
+    ensure!(
+        bindings.catalog_id == native.identity()
+            && bindings.catalog_id == lifecycle.definition.native_catalog_id
+            && bindings.map == lifecycle.definition.map
+            && bindings.prepare.is_none(),
+        "incompatible controller target mapping"
+    );
+    let classes = target_roles(native, roles)?;
+    let claims = owner_claims(candidate, bindings)?;
+    // Detached restore searches absent slots too, so an explicit placement
+    // cannot disambiguate a repeated name. Names fold ASCII case (F-663,
+    // historical).
+    let mut names = BTreeMap::new();
+    for (rank, slot) in lifecycle.definition.slots.iter().enumerate() {
+        names
+            .entry(super::fold_case(&slot.owner_name))
+            .and_modify(|rank| *rank = None)
+            .or_insert(Some(rank));
+    }
+
+    let players = candidate.prepare_players()?;
+    let links = controller_links(candidate, &players, |saved, role| {
+        let actor = match saved {
+            SavedControllerTarget::Omitted => return map(RespawnTarget::Omitted),
+            SavedControllerTarget::Unassigned => return map(RespawnTarget::Unassigned),
+            SavedControllerTarget::Actor(actor) => actor,
+        };
+        let binding = claims.respawn_binding(actor)?;
+        ensure!(
+            classes.get(binding.native_class.as_str()) == Some(&role),
+            "controller target role mismatch"
+        );
+        let rank = native
+            .placement_rank(&bindings.map, &binding.native_class, &binding.placement)
+            .context("unknown controller target placement")?;
+        ensure!(
+            names.get(&super::fold_case(&binding.object_name)) == Some(&Some(rank)),
+            "missing or ambiguous controller target owner name"
+        );
+        map(RespawnTarget::Actor {
+            actor,
+            binding,
+            rank,
+        })
+    })?;
+    Ok(RespawnLinks { players, links })
+}
+
 fn controller_links<'a, T>(
     candidate: &'a DecodedImportCandidate,
     players: &PreparedPlayerRecords<'_>,
-    bind: impl Fn(SavedControllerTarget<'a>, ControllerTargetRole) -> Result<T>,
+    mut bind: impl FnMut(SavedControllerTarget<'a>, ControllerTargetRole) -> Result<T>,
 ) -> Result<Vec<ControllerLinks<T>>> {
     // Generic planning allows repeated observations of one owner. For a
     // controller link require a unique source ordinal, including direct
@@ -475,15 +973,20 @@ fn controller_links<'a, T>(
         .iter()
         .filter(|r| r.decision().retained)
     {
-        let (component, _) = recorder.typing().lossless().context("untyped recorder")?;
-        if let Some(guid) = owner_guid(&component.tree)? {
+        let (component, _) = recorder
+            .typing()
+            .lossless()
+            .with_context(|| format!("untyped recorder {}", recorder.source_index()))?;
+        if let Some(guid) = owner_guid(&component.tree)
+            .with_context(|| format!("recorder {} owner.guid", recorder.source_index()))?
+        {
             observations
                 .entry(guid)
                 .and_modify(|actor| *actor = None)
                 .or_insert(Some(recorder));
         }
     }
-    let resolve = |uid, role| {
+    let mut resolve = |uid, role| {
         // Historical C025 stitching skips zero (F-648, F-650). Keep omission
         // distinct and refuse any nonzero value without a verified target.
         let Some(uid) = uid else {
@@ -507,9 +1010,12 @@ fn controller_links<'a, T>(
             dropship_spawn: resolve(
                 saved.dropship_spawn_uid,
                 ControllerTargetRole::DropshipSpawn,
-            )?,
-            dropship: resolve(saved.dropship_uid, ControllerTargetRole::Dropship)?,
-            gravestone: resolve(saved.gravestone_uid, ControllerTargetRole::Gravestone)?,
+            )
+            .with_context(|| format!("controller recorder {index} dropship_spawn"))?,
+            dropship: resolve(saved.dropship_uid, ControllerTargetRole::Dropship)
+                .with_context(|| format!("controller recorder {index} dropship"))?,
+            gravestone: resolve(saved.gravestone_uid, ControllerTargetRole::Gravestone)
+                .with_context(|| format!("controller recorder {index} gravestone"))?,
         });
     }
     Ok(links)
@@ -702,50 +1208,64 @@ fn conflicting_keys<'a>(
     Ok((path, guid))
 }
 
-pub(super) fn assess(
-    candidate: &DecodedImportCandidate,
-    bindings: Option<&NativeOwnerBindings>,
-    catalog: Option<&CompiledNativeCatalog>,
-    blockers: &mut Vec<ImportBlocker>,
-    issues: &mut IssueCollector,
-) -> Result<NativeOwnerTargetPlan> {
-    use ImportIssueCategory::{
-        ConflictingNativeOwnerIdentity, ConflictingNativeOwnerPlacement,
-        InvalidNativeOwnerIdentity, MissingNativeOwnerBinding, UnresolvedNativeOwnerTarget,
-        UnsupportedNativeOwnerPolicy,
-    };
+struct OwnerClaims<'a> {
+    bindings: &'a NativeOwnerBindings,
+    paths: BTreeMap<&'a [u16], Option<SourceIdentity<'a>>>,
+    guids: BTreeMap<i32, Option<SourceIdentity<'a>>>,
+    placements: BTreeMap<&'a str, Option<SourceIdentity<'a>>>,
+    actors: Vec<(&'a DecodedRecorder, Option<IdentityFields<'a>>)>,
+}
 
-    let actors = || {
-        candidate.recorders().iter().filter(|recorder| {
-            recorder.decision().retained && recorder.defaults().is_some_and(|d| d.is_actor_recorder)
-        })
-    };
-    let mut plan = NativeOwnerTargetPlan {
-        catalog_id: catalog.map(|catalog| catalog.identity().to_owned()),
-        ..NativeOwnerTargetPlan::default()
-    };
-    let context = match (bindings, catalog) {
-        (None, _) => Err(ImportIssueCategory::MissingNativeOwnerMapBinding),
-        (_, None) => Err(ImportIssueCategory::MissingNativeOwnerCatalog),
-        (Some(bindings), Some(catalog)) if bindings.catalog_id != catalog.identity() => {
-            Err(ImportIssueCategory::NativeOwnerCatalogMismatch)
-        }
-        (Some(bindings), Some(catalog)) => catalog
-            .map_index(&bindings.map)
-            .map(|index| (bindings, catalog, index))
-            .ok_or(ImportIssueCategory::UnresolvedNativeOwnerMap),
-    };
-    let (bindings, catalog, map_index) = match context {
-        Ok(context) => context,
-        Err(category) => {
-            plan.unresolved_recorders = actors().count();
-            blockers.push(ImportBlocker::NativeOwnerTargetContext);
-            issues.push(None, "owner.native_context", category);
-            return Ok(plan);
-        }
-    };
-    plan.native_map_index = Some(map_index);
+impl<'a> OwnerClaims<'a> {
+    fn respawn_binding(&self, actor: &DecodedRecorder) -> Result<&'a Binding> {
+        let decision = actor.decision();
+        ensure!(
+            decision.owner_resolve_policy == OwnerResolvePolicy::RespawnOnly,
+            "expected respawn-only owner policy"
+        );
+        ensure!(
+            !decision.skip_default_owner_resolution,
+            "owner skips default resolution"
+        );
+        ensure!(!decision.requires_stitching, "owner requires stitching");
+        let i = self
+            .actors
+            .binary_search_by_key(&actor.source_index(), |(r, _)| r.source_index())
+            .map_err(|_| anyhow::anyhow!("missing controller target recorder"))?;
+        let identity = self.actors[i]
+            .1
+            .and_then(IdentityFields::exact)
+            .context("incomplete controller target identity")?;
+        self.binding(identity)
+            .map_err(|issue| anyhow::anyhow!("controller target binding rejected: {issue:?}"))
+    }
 
+    fn binding(&self, identity: SourceIdentity<'_>) -> Result<&'a Binding, ImportIssueCategory> {
+        use ImportIssueCategory::{
+            ConflictingNativeOwnerIdentity, ConflictingNativeOwnerPlacement,
+            MissingNativeOwnerBinding,
+        };
+        if self.paths.get(identity.path) != Some(&Some(identity))
+            || self.guids.get(&identity.guid) != Some(&Some(identity))
+        {
+            return Err(ConflictingNativeOwnerIdentity);
+        }
+        let binding = self
+            .bindings
+            .owners
+            .get(identity.path)
+            .ok_or(MissingNativeOwnerBinding)?;
+        if self.placements.get(binding.placement.as_str()) != Some(&Some(identity)) {
+            return Err(ConflictingNativeOwnerPlacement);
+        }
+        Ok(binding)
+    }
+}
+
+fn owner_claims<'a>(
+    candidate: &'a DecodedImportCandidate,
+    bindings: &'a NativeOwnerBindings,
+) -> Result<OwnerClaims<'a>> {
     let (mut paths, mut guids, mut placements) =
         (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
     for (path, binding) in &bindings.owners {
@@ -793,7 +1313,59 @@ pub(super) fn assess(
         }
     }
 
-    for (recorder, fields) in observations {
+    Ok(OwnerClaims {
+        bindings,
+        paths,
+        guids,
+        placements,
+        actors: observations,
+    })
+}
+
+pub(super) fn assess(
+    candidate: &DecodedImportCandidate,
+    bindings: Option<&NativeOwnerBindings>,
+    catalog: Option<&CompiledNativeCatalog>,
+    blockers: &mut Vec<ImportBlocker>,
+    issues: &mut IssueCollector,
+) -> Result<NativeOwnerTargetPlan> {
+    use ImportIssueCategory::{
+        InvalidNativeOwnerIdentity, UnresolvedNativeOwnerTarget, UnsupportedNativeOwnerPolicy,
+    };
+
+    let actors = || {
+        candidate.recorders().iter().filter(|recorder| {
+            recorder.decision().retained && recorder.defaults().is_some_and(|d| d.is_actor_recorder)
+        })
+    };
+    let mut plan = NativeOwnerTargetPlan {
+        catalog_id: catalog.map(|catalog| catalog.identity().to_owned()),
+        ..NativeOwnerTargetPlan::default()
+    };
+    let context = match (bindings, catalog) {
+        (None, _) => Err(ImportIssueCategory::MissingNativeOwnerMapBinding),
+        (_, None) => Err(ImportIssueCategory::MissingNativeOwnerCatalog),
+        (Some(bindings), Some(catalog)) if bindings.catalog_id != catalog.identity() => {
+            Err(ImportIssueCategory::NativeOwnerCatalogMismatch)
+        }
+        (Some(bindings), Some(catalog)) => catalog
+            .map_index(&bindings.map)
+            .map(|index| (bindings, catalog, index))
+            .ok_or(ImportIssueCategory::UnresolvedNativeOwnerMap),
+    };
+    let (bindings, catalog, map_index) = match context {
+        Ok(context) => context,
+        Err(category) => {
+            plan.unresolved_recorders = actors().count();
+            blockers.push(ImportBlocker::NativeOwnerTargetContext);
+            issues.push(None, "owner.native_context", category);
+            return Ok(plan);
+        }
+    };
+    plan.native_map_index = Some(map_index);
+
+    let claims = owner_claims(candidate, bindings)?;
+    for (recorder, fields) in &claims.actors {
         let Some(identity) = fields.and_then(IdentityFields::exact) else {
             plan.unresolved_recorders += 1;
             if let Some(fields) = fields {
@@ -820,16 +1392,7 @@ pub(super) fn assess(
             ("owner.requires_stitching", decision.requires_stitching),
         ];
         let resolve = || {
-            if paths[identity.path].is_none() || guids[&identity.guid].is_none() {
-                return Err(ConflictingNativeOwnerIdentity);
-            }
-            let binding = bindings
-                .owners
-                .get(identity.path)
-                .ok_or(MissingNativeOwnerBinding)?;
-            if placements[binding.placement.as_str()].is_none() {
-                return Err(ConflictingNativeOwnerPlacement);
-            }
+            let binding = claims.binding(identity)?;
             if unsupported.iter().any(|&(_, blocked)| blocked) {
                 return Err(UnsupportedNativeOwnerPolicy);
             }

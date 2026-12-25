@@ -93,7 +93,58 @@ In priority order.
    REL-3.1.1 pins public server build 27435261 and identifies client build
    27435392 from public branch metadata (M-2416, M-2417, M-2418). Its tags,
    row widths and selected class identities match 27305548 (F-1544, F-1545).
-   Rebuild installed catalogs for this pin.
+   For this pin the native installer rebuilt the row catalog, and the hosted
+   Olympus preflight passed with the second Olympus reading (F-1402) as its
+   only spawn point.
+   In an isolated loopback run an authored peer received its pawn there and
+   got the movement release after acknowledging its record. No server was
+   hosted and no stock client connected (F-1556).
+   On loopback, two authored clients decoded each other's actor opens,
+   movement and closes with `remote_player_pawns` (F-1561; default off), and
+   one decoded the other's changed vitals (F-1564). After a save and restart,
+   two scripted clients rejoined in reverse order. Each recovered its own ID
+   and vitals and saw the other at its corrected position. The latest save
+   matched both player records (F-1569). In a separate rehearsal, the
+   server transferred an item between two scripted players and saved
+   both bags. After restart the players rejoined in reverse order and
+   each recovered their own bag.
+   The recipient consumed the saved item and received the rest of the
+   stack. Each client saw its own updated count and weight. The latest
+   save matched the inventory and transfer totals after each shutdown
+   (F-1572, F-1574).
+   In a separate rehearsal both scripted clients saw the server move an
+   authored cart for the first player. After restart and reverse rejoin,
+   both saw the saved cart and each recovered their own bag. The second
+   player then moved the cart through the server and consumed water.
+   The latest save matched the cart, players and inventories after both
+   shutdowns (F-1577). The test installed the replication plugins itself.
+   The same rehearsal now uses the server's startup path. Both peers
+   saw the saved cart and a fixed bench after restart. Changing the
+   bench's movement permission prevented reopening the store. Offline
+   startup refused a missing object without replacing the manifest and
+   rejected an oversized object export before creating state (F-1583, N-109).
+   Offline startup also refused an object package that conflicted with
+   the map. A Rust host could not drop the declaration from a prepared
+   store on restart (F-1584, F-1585, N-110, N-111).
+   With authored boxes around the cart and bench, the server refused
+   to move the cart onto or through the bench before and after reverse
+   rejoin. Both scripted peers saw the permitted moves. Changed bounds
+   and a saved collision each stopped offline startup without replacing
+   the manifest (F-1596). Stock-client placement remains open (CP-040).
+   After reverse rejoin, a bench blocked a scripted player's reach to
+   the cart even though the cart had a clear path. A sidestep cleared
+   the pickup. The server refused a placement behind the bench, then
+   both peers saw a permitted move and the new position persisted
+   (F-1602, N-124).
+   Offline startup rejected a box covering a configured spawn point,
+   including a point that rounded onto a cart face in the opening packet.
+   The server refused to move the cart onto the point and kept the
+   previous snapshot. Capture and restart also rejected an obstructed
+   point (F-1604, N-125). With bounds enabled, session preparation
+   now rejects a replacement lab with different spawn points
+   (F-1605, N-126). Pawn and terrain clearance remain open.
+   The server still needs to accept the interaction from stock clients
+   and let both players resume play in a shared region (CP-037).
    For the 3.1.0 offline entry case, the native publisher rebuilt the row catalog
    from a verified copy of build 27305548. In an isolated filesystem and
    network namespace without the package or checkout, the generator reproduced
@@ -395,6 +446,32 @@ In priority order.
    respawn-only resolution and had a finite saved transform. None skipped
    default resolution or required stitching. The lookup establishes
    no gameplay role, ownership or native placement (F-1533).
+   After an authored schema-7 world reopened, two controllers resolved
+   the same spawn and one resolved a ship. Replacing the ship returned
+   its new incarnation. A restore that omitted the ship withheld all
+   controller links even though the earlier binding remained. The lookup
+   checked caller-declared roles and mappings. It did not establish
+   which source produced the restore commands or who owns the actors
+   (F-1535).
+   In an authored schema-7 fixture, the first restore now reads the
+   assigned actors’ poses from the preserved prospect. After reopening,
+   two controllers shared one spawn and the second also resolved a ship.
+   An invalid final pose or an extended header on a member field or
+   controller assignment withheld the batch (F-1570, F-1571, N-107).
+   The fixture uses caller-declared roles and native coordinates.
+   After another authored world reopened, an offline lookup matched
+   three characters to their saved controllers, including two players
+   on the same slot. Using the right account with a different slot
+   returned no links. Missing or ambiguous pairs and a different encoding
+   of the same payload withheld the whole batch (F-1575, F-1576).
+   After an item transfer, an offline test reopened the inventory
+   checkpoint and restored world separately. Both players still shared
+   a spawn. Only the sender kept the ship assignment, and the recipient
+   held the transferred stack. The lookup returned no links for a
+   different map in the same catalog or for the same map name in a
+   different catalog (F-1580, F-1582).
+   Mapping official saves, verifying ownership and continuing play with
+   stock clients remain open (CP-038).
    On 40 authored saves with two retained characters sharing an identity,
    a test compared checkpoint preparation with native pawn restore for
    health, oxygen, water and food. Values matched on 23 saves under
@@ -916,8 +993,27 @@ In priority order.
    zero health and omitted inherited zero health. An authored batch of
    683 characters reached the 4,096 issue limit with two more counted
    as omitted (N-096, F-1509).
-   The caller still supplies the keys and baselines. Live import of the
-   combined player and bag state remains open.
+   In an offline rehearsal, two authored characters started with equal
+   quantities in different slots. After a split transfer, both characters
+   and their bags reopened together in a native schema 16 store. The
+   characters activated in reverse order. The recipient consumed one
+   transferred item and the next generation retained the edited stacks
+   and transfer totals (F-1588, N-114).
+   Using the offline server configuration, the same rehearsal staged
+   both players, their bags and an authored cart together. Two separate
+   server processes reopened the store before and after the inventory
+   edit without the replay directory (F-1592). A mismatched food limit
+   stopped staging and identified the player and field (F-1593).
+   In memory, two assigned bags retained different starting quantities
+   after a split transfer. Schema 16 still refused to store those bags
+   (F-1599). In an offline schema 17 rehearsal, two characters started
+   with eight and seven units of ore. The first sent two to the second.
+   After restart and reverse activation, the second consumed one unit
+   and sent three back. A second restart restored nine and five units
+   respectively and retained both starting counts (F-1606).
+   The caller supplied the keys and baselines. Live import remains open.
+   Verify ownership, linked contents and all retained fields through
+   continued play after restart on supported saves (CP-039).
    Stock-client qualification remains open.
 4. Network bounds F-841/F-975/F-1015/F-1016; restore F-973/F-978 to F-993/F-1054 to F-1056/F-1063/F-1064/F-1066; ticks F-995 to F-1000. Entry F-1185; failed leave F-1186. F-1197 conditional leave codec retains inherited-layout/old-trace limits. F-1188 adds default-off private leave/restart checks; client proof remains open. F-1265 compares both entry paths through the first record ACK. Authored REL-3.0.38 food consumption is qualified by F-1311. Leave/rejoin need a codec bound for the current 3.1.1 profile. F-1280 covers 3.0.37 only; Begin limit F-1209; membership F-1171. F-1177 active; preserved-world hosting refuses; U-069/U-070/U-076 open.
 5. Replication replay/scheduling F-762/F-761, lifecycle/costs F-938/F-952. Authored speed stats accompany stock-client locomotion F-1185; authoritative motion/physics, collision, audio and stat UI remain unqualified (U-025/U-080). Corrections: layout F-1204, codec F-1205. REL-3.0.38 authored spawn placement reaches both controller and pawn opens, with invalid points refused before admission (F-1316). The authored checkpoint path persists an accepted location, withholds pre-correction moves, applies one correction and accepts a later replacement (F-1318). An authored pawn-channel field reaches the production receive path and its bounded diagnostic metadata survives client close and server shutdown (F-1319). These findings cover native placement, checkpoint and parser accounting. Inventory-action field semantics and stock-client behavior remain open. Protocol: REF-001; [configuration](runbooks/native-server.md#network-sessions-experimental).
@@ -926,6 +1022,14 @@ In priority order.
    checkpoint. It now receives no acknowledgement and leaves the checkpoint
    intact. After a late reply, schemas 14, 15 and 16 reopened with the
    original revision and position (N-059, F-1424).
+   Authoritative movement now shares one 500 cm jitter allowance across
+   reports. In a scripted two-player rehearsal, the server acknowledged
+   the last of three reports in a packet but refused its position. Both
+   before and after restart, the previous position governed cart reach
+   and was saved at shutdown (N-116, F-1591). Checkpoint saving and
+   remote player updates each enforced the same limit independently
+   of the movement bridge (N-118, F-1594). Pawn collision and stock-client
+   movement remain unverified.
 6. Reliability F-1029/F-1030/F-872/F-873/F-875/F-833/F-932/M-1055/F-877. REL-3.0.38 authored durability covers corrupt-generation recovery F-1302, worker-termination recovery F-1303, SIGKILL recovery F-1304, and 24 alternating termination cycles across a 10,000-entity campaign F-1306. Matched-tick synthetic runs add native evidence F-1305. The first paced 72-hour synthetic hold failed its zero-miss target with six misses. It verified the final snapshot and met the numeric tick targets. Retained RSS grew 1.78%, below the 5% bound, with an unexplained upward trend of 6.04 KiB/hour (F-1326). The three-run heavy stability gate, physical power loss U-035, and matched ICARUS performance proof F-871 remain open.
    In an authored native recovery test, a transient missing position left the
    active peer and published manifest intact. The next periodic save committed

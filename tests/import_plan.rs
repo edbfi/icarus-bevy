@@ -300,9 +300,13 @@ fn recorder_with_transform(class: &str, body: &Body, transform: Option<Vec<u8>>)
 }
 
 fn recorder_bytes(class: &str, bytes: &[u8]) -> Vec<u8> {
+    recorder_with_class_header(class, bytes, &[0])
+}
+
+fn recorder_with_class_header(class: &str, bytes: &[u8], header: &[u8]) -> Vec<u8> {
     let count = i32::try_from(bytes.len()).unwrap().to_le_bytes();
     [
-        tag("ComponentClassName", "StrProperty", &[0], &fstring(class)),
+        tag("ComponentClassName", "StrProperty", header, &fstring(class)),
         tag(
             "BinaryData",
             "ArrayProperty",
@@ -3086,14 +3090,21 @@ fn candidate_check_conflicts_with_every_inspection_selector_and_stage_name() {
     assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
 }
 
-fn player_check_save(last_health: Vec<u8>) -> Vec<u8> {
-    let members = [3, 5].map(|slot| {
+fn player_check_members(user_header: &[u8]) -> Vec<u8> {
+    player_check_members_for(user_header, [(LINK_PLAYER, 3), (LINK_PLAYER, 5)])
+}
+
+fn player_check_members_for<const N: usize>(
+    user_header: &[u8],
+    roster: [(&str, i32); N],
+) -> Vec<u8> {
+    let members = roster.map(|(user, slot)| {
         struct_element(&[
-            tag("UserID", "StrProperty", &[0], &fstring(LINK_PLAYER)),
+            tag("UserID", "StrProperty", user_header, &fstring(user)),
             int_tag("ChrSlot", slot),
         ])
     });
-    let info = struct_element(&[
+    struct_element(&[
         tag(
             "ProspectID",
             "StrProperty",
@@ -3101,17 +3112,31 @@ fn player_check_save(last_health: Vec<u8>) -> Vec<u8> {
             &fstring("PrivateProspect"),
         ),
         struct_array("AssociatedMembers", "AssociatedMemberInfo", &members),
-    ]);
-    let player = |slot| {
-        struct_tag(
-            "PlayerCharacterID",
-            "PlayerCharacterID",
-            &struct_element(&[
-                tag("PlayerID", "StrProperty", &[0], &fstring(LINK_PLAYER)),
-                int_tag("ChrSlot", slot),
-            ]),
-        )
-    };
+    ])
+}
+
+fn player_check_id(slot: i32) -> Vec<u8> {
+    player_check_id_with_header(slot, &[0])
+}
+
+fn player_check_id_with_header(slot: i32, player_header: &[u8]) -> Vec<u8> {
+    player_check_id_for(LINK_PLAYER, slot, player_header)
+}
+
+fn player_check_id_for(user: &str, slot: i32, player_header: &[u8]) -> Vec<u8> {
+    struct_tag(
+        "PlayerCharacterID",
+        "PlayerCharacterID",
+        &struct_element(&[
+            tag("PlayerID", "StrProperty", player_header, &fstring(user)),
+            int_tag("ChrSlot", slot),
+        ]),
+    )
+}
+
+fn player_check_save(last_health: Vec<u8>) -> Vec<u8> {
+    let info = player_check_members(&[0]);
+    let player = player_check_id;
     let controller = |slot| {
         let mut fields = vec![player(slot), int_tag("PlayerRecorderVersion", 1)];
         match slot {
@@ -3178,43 +3203,44 @@ fn player_ordinals(
         .collect()
 }
 
+fn roster_record(controller: bool, id: &[u16], slot: i32) -> Vec<u8> {
+    let mut encoded = (-i32::try_from(id.len() + 1).unwrap())
+        .to_le_bytes()
+        .to_vec();
+    encoded.extend(id.iter().flat_map(|u| u.to_le_bytes()));
+    encoded.extend([0, 0]);
+    let player = struct_tag(
+        "PlayerCharacterID",
+        "PlayerCharacterID",
+        &struct_element(&[
+            tag("PlayerID", "StrProperty", &[0], &encoded),
+            int_tag("ChrSlot", slot),
+        ]),
+    );
+    if controller {
+        recorder_fields(
+            "/Script/Icarus.PlayerRecorderComponent",
+            &[player, int_tag("PlayerRecorderVersion", 1)],
+        )
+    } else {
+        recorder_fields(
+            CHARACTER,
+            &[player, int_tag("PlayerStateRecorderVersion", 1)],
+        )
+    }
+}
+
 #[test]
 fn player_roster_keeps_repeats_and_unmatched_saved_identities() {
-    let record = |controller, id: &[u16], slot| {
-        let mut encoded = (-i32::try_from(id.len() + 1).unwrap())
-            .to_le_bytes()
-            .to_vec();
-        encoded.extend(id.iter().flat_map(|u| u.to_le_bytes()));
-        encoded.extend([0, 0]);
-        let player = struct_tag(
-            "PlayerCharacterID",
-            "PlayerCharacterID",
-            &struct_element(&[
-                tag("PlayerID", "StrProperty", &[0], &encoded),
-                int_tag("ChrSlot", slot),
-            ]),
-        );
-        if controller {
-            recorder_fields(
-                "/Script/Icarus.PlayerRecorderComponent",
-                &[player, int_tag("PlayerRecorderVersion", 1)],
-            )
-        } else {
-            recorder_fields(
-                CHARACTER,
-                &[player, int_tag("PlayerStateRecorderVersion", 1)],
-            )
-        }
-    };
     // An inactive prospect permits unmatched records through staging.
     let records = [
-        record(false, &units("Éa"), 1),
-        record(true, &units("éa"), 1),
-        record(false, &[0xd800], 1),
-        record(true, &units("ÉA"), 1),
-        record(true, &units("Éa"), 1),
-        record(true, &[0xd801], 1),
-        record(false, &[], -1),
+        roster_record(false, &units("Éa"), 1),
+        roster_record(true, &units("éa"), 1),
+        roster_record(false, &[0xd800], 1),
+        roster_record(true, &units("ÉA"), 1),
+        roster_record(true, &units("Éa"), 1),
+        roster_record(true, &[0xd801], 1),
+        roster_record(false, &[], -1),
     ];
     let bytes = envelope_with_prospect_info(2, &records, &end(), None, None);
     let candidate = DecodedImportCandidate::decode(&bytes[..]).unwrap();
@@ -3391,24 +3417,15 @@ fn player_assignments_require_the_exact_source_ordinals_slots_and_distinct_keys(
     assert!(accepts(digest, &[a, b]));
 }
 
-#[test]
-fn prepared_vitals_survive_store_reopen_and_only_the_active_player_consumes_food() {
+fn offline_player_config(root: &Path) -> icarus_bevy::config::ServerConfig {
     use icarus_bevy::{
         authored_world_bootstrap::AuthoredWorldBootstrap,
         config::{NetworkConfig, PlayerPersistenceConfig, ServerConfig},
         gameplay_profile::{FreshPlayerValues, fresh_player_profile_from_catalog},
-        import_candidate::{CharacterPlacement, PlayerAssignment, PreparedPlayerRecords},
-        native_player_runtime::{ConsumptionRates, PlayerRegistry, consume_player_vitals},
-        native_players::PlayerKey,
         network,
-        persistence::SnapshotStore,
-        simulation::{SNAPSHOT_SCHEMA_PLAYERS, WorldSnapshot, build_app, capture},
     };
 
-    // Use the offline runner's real player context. Only authored row
-    // identities and gameplay remain when the child processes start.
-    let dir = TempDir::new().unwrap();
-    let state = dir.path().join("state");
+    let state = root.join("state");
     let profile = row_profile();
     pak_writer::install_rows_without_pak(&state, &pak_writer::fresh_join_pak(), &profile.pin)
         .unwrap();
@@ -3420,9 +3437,9 @@ fn prepared_vitals_survive_store_reopen_and_only_the_active_player_consumes_food
         },
     )
     .unwrap();
-    let gameplay = dir.path().join("gameplay.json");
+    let gameplay = root.join("gameplay.json");
     fs::write(&gameplay, serde_json::to_vec(&recipe).unwrap()).unwrap();
-    let config = ServerConfig {
+    ServerConfig {
         data_dir: state,
         network: NetworkConfig {
             enabled: false,
@@ -3444,7 +3461,24 @@ fn prepared_vitals_survive_store_reopen_and_only_the_active_player_consumes_food
             ..Default::default()
         },
         ..Default::default()
+    }
+}
+
+#[test]
+fn prepared_vitals_survive_store_reopen_and_only_the_active_player_consumes_food() {
+    use icarus_bevy::{
+        import_candidate::{CharacterPlacement, PlayerAssignment, PreparedPlayerRecords},
+        native_player_runtime::{ConsumptionRates, PlayerRegistry, consume_player_vitals},
+        native_players::PlayerKey,
+        network,
+        persistence::SnapshotStore,
+        simulation::{SNAPSHOT_SCHEMA_PLAYERS, WorldSnapshot, build_app, capture},
     };
+
+    // Use the offline runner's real player context. Only authored row
+    // identities and gameplay remain when the child processes start.
+    let dir = TempDir::new().unwrap();
+    let config = offline_player_config(dir.path());
     let path = dir.path().join("server.toml");
     fs::write(&path, toml::to_string(&config).unwrap()).unwrap();
     let (session, prepared) = network::prepare_cli_run_in_data_dir(

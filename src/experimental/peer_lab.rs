@@ -223,6 +223,8 @@ pub use located::{
     RELOCATION_RELEASE_HOLD, RELOCATION_RESEND_INTERVAL, RELOCATION_TIMEOUT,
     RELOCATION_TOLERANCE_CM, SavedLocationCounts,
 };
+mod remote_players;
+pub use remote_players::{REMOTE_MOVEMENT_INTERVAL, REMOTE_VITALS_INTERVAL, RemotePlayerCounts};
 mod pawn_receive;
 use pawn_receive::{
     MoveOutcomes, PawnSubobjectMapping, observe_pawn_bunch, observe_pawn_transport_drop,
@@ -777,6 +779,9 @@ pub struct PeerLabStats {
     /// Player inventory projection only (`SessionCounts::player_bag_projection`).
     #[serde(skip)]
     pub player_bag_projection: PlayerBagProjectionCounts,
+    /// Players shown to each other only (`SessionCounts::remote_players`).
+    #[serde(skip)]
+    pub remote_players: RemotePlayerCounts,
     /// Datagrams taken from the socket, including rejected ones.
     pub received: u64,
     /// Longer than the maximum datagram size (possibly kernel-truncated).
@@ -1264,6 +1269,9 @@ pub struct SessionCounts {
     /// Present only with [`PeerLab::enable_player_inventory_projection`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub player_bag_projection: Option<PlayerBagProjectionCounts>,
+    /// Present only with [`PeerLab::enable_remote_player_pawns`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_players: Option<RemotePlayerCounts>,
     /// False after [`PeerLab::stop_admission`].
     pub admitting: bool,
     /// Peers currently in the table, in any login state.
@@ -1951,10 +1959,10 @@ pub const MOVE_ACK_INTERVAL: Duration = Duration::from_millis(100);
 /// within this many centimetres of the origin (the engine's default half
 /// world extent), F-1128.
 pub const MOVE_WORLD_BOUND_CM: f64 = 1_048_576.0;
-/// Authored speed bound between two stored locations, centimetres per
-/// second of server arrival time, with [`MOVE_DISTANCE_SLACK_CM`] added for
-/// arrival jitter (F-1128).
+/// Authored speed bound in centimetres per second of server arrival time
+/// (F-1128). Moves used for simulation, saves or replication share one margin.
 pub const MOVE_MAX_SPEED_CM_PER_S: f64 = 5_000.0;
+/// Maximum unused distance allowance for arrival jitter, in centimetres.
 pub const MOVE_DISTANCE_SLACK_CM: f64 = 500.0;
 /// Shortest interval between two logged location refusals per connection.
 pub const MOVE_VIOLATION_LOG_INTERVAL: Duration = Duration::from_secs(10);
@@ -1977,6 +1985,17 @@ pub fn check_move_location(
     location: [f64; 3],
     now: Instant,
 ) -> std::result::Result<(), MoveLocationRefusal> {
+    remaining_move_slack(previous, location, now, MOVE_DISTANCE_SLACK_CM).map(drop)
+}
+
+/// Return the unused jitter margin after accepting this report.
+/// Only elapsed server time replenishes it, even within one bunch.
+fn remaining_move_slack(
+    previous: Option<([f64; 3], Instant)>,
+    location: [f64; 3],
+    now: Instant,
+    slack_cm: f64,
+) -> std::result::Result<f64, MoveLocationRefusal> {
     if !location.iter().all(|component| component.is_finite()) {
         return Err(MoveLocationRefusal::NotFinite);
     }
@@ -1994,11 +2013,13 @@ pub fn check_move_location(
             .map(|(from, to)| (to - from) * (to - from))
             .sum::<f64>()
             .sqrt();
-        if distance > MOVE_MAX_SPEED_CM_PER_S * elapsed + MOVE_DISTANCE_SLACK_CM {
+        let available = MOVE_MAX_SPEED_CM_PER_S * elapsed + slack_cm;
+        if distance > available {
             return Err(MoveLocationRefusal::TooFar);
         }
+        return Ok((available - distance).min(MOVE_DISTANCE_SLACK_CM));
     }
-    Ok(())
+    Ok(MOVE_DISTANCE_SLACK_CM)
 }
 
 /// One session's pawn moves ([`PeerLab::enable_pawn_move_acks`]): the
@@ -2015,6 +2036,9 @@ struct PawnMoves {
     deferred: bool,
     /// The last stored location (centimetres) and its arrival instant.
     location: Option<([f64; 3], Instant)>,
+    /// Unspent jitter allowance for simulation, saves or replication. A new anchor
+    /// or the acknowledgement-only path starts with the full margin.
+    remaining_slack_cm: Option<f64>,
     /// The server's own placement (a saved or configured source, F-1140)
     /// and when the pawn opened there: the starting point the first stored
     /// location is checked against. Unset for the default placement, which
@@ -2032,8 +2056,10 @@ struct PawnMoves {
     /// The live pawn's position descends from the stored checkpoint location
     /// (a new checkpoint, the pawn opened at it, or a relocation applied), so
     /// [`PeerLab::enable_checkpoint_saved_locations`] may save this session's
-    /// location. Set at the checkpoint's reservation; read by nothing else.
+    /// location. Shared object moves require the same eligibility.
     saves_location: bool,
+    /// The facing that came with `location`, in degrees.
+    yaw: Option<f32>,
 }
 
 /// One session's pawn move counters; counts and the movement mode only.
@@ -2771,7 +2797,7 @@ struct PeerEntry {
     checkpoint_enqueued_revision: Option<u64>,
     /// Last unwrapped reliable sequence of the latest admitted live checkpoint
     /// pawn update. Admission starts with an empty reliable queue. Clear on
-    /// channel release, since a reused index starts a fresh sequence space.
+    /// channel release: a reused index carries another actor.
     checkpoint_pawn_update_through: Option<NonZeroU32>,
     checkpoint_active: bool,
     /// This session's own connected-player record.
@@ -2909,6 +2935,10 @@ struct PeerEntry {
     /// from a channel index another actor might occupy.
     player_controller_channel: Option<u32>,
     player_state_channel: Option<u32>,
+    /// `bIsHost` as this player's own PlayerState open carried it.
+    player_state_is_host: bool,
+    /// The other players open on this connection, by their connection ID.
+    remote_players: BTreeMap<u32, remote_players::RemotePlayer>,
     initial_opens: Option<PendingInitialOpens>,
     initial_open_outcomes: InitialOpenOutcomes,
     /// Set only after this connection's tracker open was reliably queued.
@@ -3013,6 +3043,7 @@ fn receive_pawn_moves(
     codec: &RepLayoutCodec,
     now: Instant,
     connection: Option<u32>,
+    share_slack: bool,
 ) -> MoveOutcomes {
     use super::character_move::MOVEMENT_MODE_NONE;
     let malformed = |state: &mut PawnMoves, stats: &mut PeerLabStats| {
@@ -3053,11 +3084,17 @@ fn receive_pawn_moves(
         let location = packed.new.fields.location_cm();
         if state.relocation.is_some() {
             located::relocating_move(state, stats, location, now);
+            if state.relocation.is_none() {
+                state.yaw = Some(packed.new.fields.rotation.degrees()[1]);
+            }
             continue;
         }
-        match check_move_location(state.location.or(state.placement), location, now) {
-            Ok(()) => {
+        let slack = state.remaining_slack_cm.unwrap_or(MOVE_DISTANCE_SLACK_CM);
+        match remaining_move_slack(state.location.or(state.placement), location, now, slack) {
+            Ok(remaining) => {
+                state.remaining_slack_cm = share_slack.then_some(remaining);
                 state.location = Some((location, now));
+                state.yaw = Some(packed.new.fields.rotation.degrees()[1]);
                 state.counts.positions_accepted = state.counts.positions_accepted.saturating_add(1);
                 bump(&mut stats.pawn_move_positions_accepted);
             }
@@ -3746,9 +3783,13 @@ pub struct PeerLab {
     pawn_move_acks: bool,
     /// Opt-in bridge from accepted pawn moves to live Bevy player entities.
     authoritative_movement: bool,
+    /// Opt-in opens of each player on every other player's connection
+    /// ([`PeerLab::enable_remote_player_pawns`]).
+    remote_player_pawns: bool,
     /// Per-connection placement ([`PeerLab::enable_spawn_points`]); without
     /// points every connection keeps the controller plan's location.
     spawn: SpawnResolver,
+    spawn_points_pinned: bool,
     /// Opt-in level visibility dispatch and actor opens
     /// ([`PeerLab::enable_level_visibility_actors`]); `None` leaves field 82
     /// ignored.
@@ -3856,6 +3897,10 @@ impl PeerLab {
         ensure!(
             self.player_bag_projection.is_none(),
             "the private leave proof refuses the player inventory projection"
+        );
+        ensure!(
+            !self.remote_player_pawns,
+            "the private leave proof refuses remote player pawns"
         );
         // Its one-join budget never refills and removing its joined peer
         // before a reservation fails it (`remove_peer`), so a Begin limit
@@ -4800,7 +4845,9 @@ impl PeerLab {
             frozen_movement_release: None,
             pawn_move_acks: false,
             authoritative_movement: false,
+            remote_player_pawns: false,
             spawn: SpawnResolver::default(),
+            spawn_points_pinned: false,
             level_visibility: None,
             level_actor_holders: BTreeMap::new(),
             unreliable_actor_bunches: UnreliableActorBunchCounts::default(),
@@ -6190,6 +6237,9 @@ impl PeerLab {
                     }
                     entry.ack_pending = false;
                     if !temperature_due.is_empty() {
+                        if let Some(values) = &mut entry.pawn_character_state {
+                            values.extend(temperature_due.values());
+                        }
                         entry
                             .queued_pawn_temperature
                             .as_mut()
@@ -6536,6 +6586,10 @@ impl PeerLab {
                 .map(|modifier| (modifier.uid, modifier.remaining_tenths))
                 .collect();
             entry.restored_modifiers = restored.modifiers;
+            // Other players' opens carry what the owner's pawn now has.
+            if let Some(values) = &mut entry.pawn_character_state {
+                values.extend(restored.character_state);
+            }
             entry.restored_modifier_ticks.clear();
             Ok::<_, anyhow::Error>(Some((
                 datagrams,
@@ -6632,9 +6686,11 @@ impl PeerLab {
         }
         if let Some(connection) = entry.connection_id {
             // The pawn (actor, components, inventory and modifier subobjects)
-            // opens only on its owner's connection, and connection IDs are
-            // never reissued to a later Join (until the u32 counter wraps), so
-            // no live connection can name these identities again. Releasing
+            // is only opened, here or for other players, while its owner is
+            // connected, and connection IDs are never reissued to a later Join
+            // (until the u32 counter wraps). Another player's connection still
+            // has it open, but closes it by channel, so nothing names these
+            // identities again. Releasing
             // them bounds the cache by live sessions; GUIDs are not reused
             // (F-1083).
             self.guid_cache.forget_actor(pawn_key(connection));
@@ -7725,11 +7781,13 @@ impl PeerLab {
     /// bunch on the pawn channel, its open included, is ACKed (the client
     /// drops unreliable bunches on a channel it has not opened); it does not
     /// wait for the release itself, which the original's own acknowledgements
-    /// precede. A move without base and with a movement mode stores its
-    /// location as session state after [`check_move_location`] (F-1128);
-    /// nothing is ever corrected. Malformed moves are counted and skipped and
-    /// never close a session. Unqualified with a stock client. Needs the pawn
-    /// open; must be called before any peer exists.
+    /// precede. A move without a base and with a movement mode must pass
+    /// the world and speed checks in [`check_move_location`] (F-1128).
+    /// Authoritative movement, saved locations and remote pawns each
+    /// enable one shared jitter allowance per pawn across reports.
+    /// A refusal alone sends no correction. Malformed moves are counted
+    /// and skipped without closing the session. Needs the pawn
+    /// open before admission. Unqualified with a stock client.
     pub fn enable_pawn_move_acks(&mut self) -> Result<()> {
         ensure!(
             self.peers.is_empty() && self.peak_peers == 0,
@@ -7755,6 +7813,10 @@ impl PeerLab {
             !self.checkpoint_saved_locations && !self.checkpoint_location_correction,
             "saved checkpoint locations and location correction read pawn moves"
         );
+        ensure!(
+            !self.remote_player_pawns,
+            "remote player pawns follow pawn moves"
+        );
         self.pawn_move_acks = false;
         Ok(())
     }
@@ -7765,8 +7827,9 @@ impl PeerLab {
     }
 
     /// Enable the authored authoritative movement bridge before peers exist.
-    /// Accepted locations are applied to live Bevy entities by checkpoint epoch
-    /// during the poll boundary. The default acknowledgement path is unchanged.
+    /// Each peer shares one jitter allowance across moves. Only elapsed server
+    /// time replenishes it. Accepted locations are applied to live Bevy entities
+    /// by checkpoint epoch during the poll boundary.
     pub fn enable_authoritative_movement(&mut self) -> Result<()> {
         ensure!(
             self.peers.is_empty() && self.peak_peers == 0,
@@ -7798,6 +7861,7 @@ impl PeerLab {
     /// reconnects use saved pawn placement and consume no point. Controller and
     /// pawn locations can differ; client effects remain unqualified. Yaw is kept
     /// but unsent. Empty points use the plan location. Needs a controller plan.
+    /// Shared object bounds pin the points during session preparation.
     pub fn enable_spawn_points(&mut self, config: &SpawnConfig) -> Result<()> {
         ensure!(
             self.peers.is_empty() && self.peak_peers == 0,
@@ -7807,7 +7871,20 @@ impl PeerLab {
             config.is_empty() || self.player_controller_open.is_some(),
             "spawn points need the PlayerController open"
         );
+        ensure!(
+            !self.spawn_points_pinned || self.spawn.matches_config(config),
+            "shared object bounds pin the spawn points"
+        );
         self.spawn = SpawnResolver::new(config)?;
+        Ok(())
+    }
+
+    pub(crate) fn pin_spawn_points(&mut self, config: &SpawnConfig) -> Result<()> {
+        ensure!(
+            self.spawn.matches_config(config),
+            "spawn points differ from shared object clearance configuration"
+        );
+        self.spawn_points_pinned = true;
         Ok(())
     }
 
@@ -8086,6 +8163,9 @@ impl PeerLab {
                 .player_bag_projection
                 .as_ref()
                 .map(|_| self.stats.player_bag_projection),
+            remote_players: self
+                .remote_player_pawns
+                .then_some(self.stats.remote_players),
             admitting: self.admitting,
             active_peers: self.peers.len(),
             peers_created: self.stats.peers_created,
@@ -8831,6 +8911,8 @@ impl PeerLab {
                         connection_id: None,
                         player_controller_channel: None,
                         player_state_channel: None,
+                        player_state_is_host: false,
+                        remote_players: BTreeMap::new(),
                         initial_opens: None,
                         initial_open_outcomes: InitialOpenOutcomes::default(),
                         player_history_channel: None,
@@ -9063,6 +9145,12 @@ impl PeerLab {
                                 .stats
                                 .connected_player_record_creations_acked
                                 .saturating_add(settled_records as u64);
+                            // Both opens of another player settled here: its
+                            // finalised record may name them now.
+                            if entry.settle_remote_players() && self.connected_players.is_some() {
+                                entry.connected_players_pending = true;
+                                entry.connected_players_retry_ready = true;
+                            }
                             // Each level actor open settles once, when a
                             // positive ACK leaves its own channel reliably
                             // empty; NAKs are repaired by the reliable layer.
@@ -9100,6 +9188,10 @@ impl PeerLab {
                         incarnation_released = entry.retiring_incarnations.len() != retiring;
                         for channel in &summary.released_actor_channels {
                             entry.closing_legacy_actors.remove(channel);
+                            let exports = &mut entry.exports;
+                            entry
+                                .remote_players
+                                .retain(|_, remote| !remote.released(*channel, exports));
                             if self
                                 .pawn_open
                                 .as_ref()
@@ -9214,6 +9306,16 @@ impl PeerLab {
                                 }
                                 Some(false) => entry.frozen_release.deferred = false,
                                 None => {}
+                            }
+                        }
+                        for remote in entry.remote_players.values_mut() {
+                            for packet_id in &summary.acked {
+                                remote.acked(*packet_id);
+                            }
+                            for packet_id in &summary.naked {
+                                if remote.naked(*packet_id) {
+                                    bump(&mut self.stats.remote_players.movements_lost);
+                                }
                             }
                         }
                         // Losing any part loses the logical update. Only fields
@@ -9392,6 +9494,9 @@ impl PeerLab {
                                         &codec,
                                         now,
                                         entry.connection_id,
+                                        self.authoritative_movement
+                                            || self.checkpoint_saved_locations
+                                            || self.remote_player_pawns,
                                     ));
                                 }
                             }
@@ -10013,6 +10118,9 @@ impl PeerLab {
                 payload,
             )?;
             if let Some((slot, xp, name)) = character {
+                if self.remote_player_pawns {
+                    entry.profiles.character_values = values.clone();
+                }
                 entry.profiles.character_slot = Some(slot);
                 entry.profiles.character_xp = Some(xp);
                 entry.profiles.character_name = Some(name);
@@ -10316,14 +10424,13 @@ impl PeerLab {
     /// must not be sent there: Mode A sends only finalised records, and only
     /// once the controller, pawn and PlayerState the record references are
     /// open on the viewer's connection (S2 order; checked as
-    /// `complete_player_initialisation` checks its opens). The lab opens those
-    /// actors only on their owner's connection, so cross-connection records
-    /// are deferred until those actors are opened there; until then each
-    /// connection lists only its own record. A later open re-marks the
-    /// connection (`connected_player_actor_opened`). Were another player's
-    /// record to qualify, its controller reference would be null: [I]
-    /// controllers are relevant only to their owner, and the client gate
-    /// skips a null controller.
+    /// `complete_player_initialisation` checks its opens). A later open
+    /// re-marks the connection (`connected_player_actor_opened`). Another
+    /// player's record needs their pawn and PlayerState ACKed on the viewer's
+    /// connection ([`Self::enable_remote_player_pawns`]); without that option
+    /// each connection lists only its own record. Its controller reference is
+    /// null: [I] controllers are relevant only to their owner, and the client
+    /// gate skips a null controller.
     fn connected_player_for(
         &self,
         owner: &PeerEntry,
@@ -10349,15 +10456,20 @@ impl PeerLab {
         // admitted or merely open is not enough under loss. An abandoned
         // update never settles, so its record is never sent; its session is
         // closed instead (`close_abandoned_possessions`).
-        if self.controller_possession && !owner.record_prerequisites.settled() {
+        if same && self.controller_possession && !owner.record_prerequisites.settled() {
             return Ok(None);
         }
-        if !same
-            || !owner.profiles.completed
-            || !open(owner.player_controller_channel)
-            || !open(owner.player_state_channel)
-            || !open(pawn_channel)
-        {
+        let opened = if same {
+            open(owner.player_controller_channel)
+                && open(owner.player_state_channel)
+                && open(pawn_channel)
+        } else {
+            owner
+                .connection_id
+                .and_then(|connection| viewer.remote_players.get(&connection))
+                .is_some_and(|remote| remote.settled)
+        };
+        if !owner.profiles.completed || !opened {
             return Ok(None);
         }
         let (controller, player_state) = owner
@@ -11045,7 +11157,7 @@ impl PeerLab {
     /// Session channels the lab configures (controller, pawn, GameState,
     /// PlayerState, managers, quests): a level actor never takes one, even
     /// before its own open commits.
-    fn reserved_session_channels(&self) -> Vec<u32> {
+    pub(crate) fn reserved_session_channels(&self) -> Vec<u32> {
         [
             self.player_controller_open
                 .as_ref()
@@ -12412,6 +12524,7 @@ impl PeerLab {
         // first client move is checked against it, not against nothing.
         if placement.source != PlacementSource::Default {
             entry.pawn_moves.location = None;
+            entry.pawn_moves.remaining_slack_cm = None;
             entry.pawn_moves.placement = Some((placement.location.map(f64::from), Instant::now()));
         }
         entry.controller_startup_pawn_guid = cache.actor_guid(state.key).ok();
@@ -12600,6 +12713,7 @@ impl PeerLab {
             }
         };
         entry.player_state_channel = Some(plan.channel_index);
+        entry.player_state_is_host = is_host;
         commit_exports(&mut exports, &sent);
         entry.exports = exports;
         entry.ack_pending = false;
@@ -13016,6 +13130,7 @@ impl PeerLab {
         self.retry_connected_player_records();
         self.retry_frozen_movement_release();
         self.retry_pawn_move_acks(Instant::now());
+        self.replicate_remote_players(Instant::now());
         self.retry_pending_player_history();
         if self.checkpoint_initial_vitals.is_none() {
             // The bag projection requires checkpoints: no bag failure here.

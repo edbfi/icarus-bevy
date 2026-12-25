@@ -73,6 +73,8 @@ pub const SNAPSHOT_SCHEMA_PLAYERS: u32 = 14;
 /// Opt-in independently authored player inventory, fresh stores only.
 pub const SNAPSHOT_SCHEMA_PLAYER_INVENTORY: u32 = 15;
 pub const SNAPSHOT_SCHEMA_PLAYER_TRANSFERS: u32 = 16;
+/// Transfer bags with a separately retained starting balance for every player.
+pub const SNAPSHOT_SCHEMA_PLAYER_ASSIGNMENTS: u32 = 17;
 
 /// Stable domain identity, independent of Bevy's runtime entity allocation.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -224,6 +226,7 @@ impl<'de> Deserialize<'de> for WorldSnapshot {
             SNAPSHOT_SCHEMA_PLAYERS
                 | SNAPSHOT_SCHEMA_PLAYER_INVENTORY
                 | SNAPSHOT_SCHEMA_PLAYER_TRANSFERS
+                | SNAPSHOT_SCHEMA_PLAYER_ASSIGNMENTS
         ) && fields.native_players.is_some()
         {
             return Err(serde::de::Error::custom(
@@ -285,6 +288,7 @@ impl WorldSnapshot {
             SNAPSHOT_SCHEMA_PLAYERS
                 | SNAPSHOT_SCHEMA_PLAYER_INVENTORY
                 | SNAPSHOT_SCHEMA_PLAYER_TRANSFERS
+                | SNAPSHOT_SCHEMA_PLAYER_ASSIGNMENTS
         ) {
             match (&self.player_inventory, self.schema_version) {
                 (Some(inventory), schema) if inventory.mode().snapshot_schema() == schema => {
@@ -675,6 +679,9 @@ pub(crate) struct PlayerInventoryBinding {
 #[derive(Resource, Clone)]
 pub struct SnapshotMode {
     native: bool,
+    shared_objects: Arc<[crate::config::SharedObjectConfig]>,
+    shared_object_bounds: Arc<[crate::config::SharedObjectBounds]>,
+    spawn_points: Arc<[crate::spawn_placement::SpawnPoint]>,
     players: Option<crate::native_players::PlayerContext>,
     player_inventory: Option<PlayerInventoryBinding>,
     player_inventory_activation: Option<Arc<()>>,
@@ -683,6 +690,26 @@ pub struct SnapshotMode {
     lifecycle_activation: Option<NativeLifecycleContext>,
     preserved: Option<Arc<PreservedSection>>,
     imported: Option<Arc<C001InertImportMetadataV1>>,
+}
+
+pub(crate) fn check_shared_declaration(
+    world: &World,
+    network: &crate::config::NetworkConfig,
+) -> Result<()> {
+    let mode = world.get_resource::<SnapshotMode>();
+    if !network.shared_object_bounds.is_empty() {
+        ensure!(
+            network.spawn.points == mode.map_or(&[][..], |m| m.spawn_points.as_ref()),
+            "network.spawn differs from capture configuration"
+        );
+    }
+    ensure!(
+        network.shared_objects == mode.map_or(&[][..], |m| m.shared_objects.as_ref())
+            && network.shared_object_bounds
+                == mode.map_or(&[][..], |m| m.shared_object_bounds.as_ref()),
+        "shared objects or bounds differ from capture configuration"
+    );
+    Ok(())
 }
 
 pub(crate) fn lifecycle_activation(world: &World) -> Result<Option<&NativeLifecycleContext>> {
@@ -928,6 +955,13 @@ pub enum SimulationSet {
 pub fn build_app(config: &ServerConfig, snapshot: &WorldSnapshot) -> Result<App> {
     config.validate()?;
     snapshot.validate()?;
+    crate::network::shared_objects::validate_context(
+        snapshot
+            .native_players
+            .as_ref()
+            .map(|players| players.context()),
+        &config.network,
+    )?;
     let imported = snapshot
         .native_import
         .as_ref()
@@ -940,6 +974,9 @@ pub fn build_app(config: &ServerConfig, snapshot: &WorldSnapshot) -> Result<App>
         })
         .insert_resource(SnapshotMode {
             native: snapshot.native_world.is_some(),
+            shared_objects: config.network.shared_objects.clone().into(),
+            shared_object_bounds: config.network.shared_object_bounds.clone().into(),
+            spawn_points: config.network.spawn.points.as_slice().into(),
             players: snapshot
                 .native_players
                 .as_ref()
@@ -1044,6 +1081,9 @@ pub fn build_app(config: &ServerConfig, snapshot: &WorldSnapshot) -> Result<App>
     }
     for entity in &snapshot.entities {
         app.world_mut().spawn((entity.id, entity.position));
+    }
+    if !config.network.shared_objects.is_empty() {
+        crate::network::shared_objects::resolve(app.world_mut(), &config.network)?;
     }
     if matches!(
         snapshot.schema_version,
@@ -1400,5 +1440,39 @@ pub fn capture(world: &mut World) -> Result<WorldSnapshot> {
         }
         return Err(IncompleteDomainEntity { id: first.0 }.into());
     }
+    validate_shared_positions(world, &snapshot, None)?;
     Ok(snapshot)
+}
+
+/// Keep the same capture contract during a move, autosave and final save,
+/// including after network teardown has removed the replication components.
+pub(crate) fn validate_shared_positions(
+    world: &World,
+    snapshot: &WorldSnapshot,
+    motion: Option<crate::network::shared_objects::ObjectMotion>,
+) -> Result<()> {
+    let mode = world
+        .get_resource::<SnapshotMode>()
+        .context("missing snapshot mode")?;
+    let mut positions = Vec::with_capacity(mode.shared_object_bounds.len());
+    for (index, object) in mode.shared_objects.iter().enumerate() {
+        let at = snapshot
+            .entities
+            .binary_search_by_key(&object.id, |entity| entity.id.0)
+            .map_err(|_| anyhow::anyhow!("network.shared_objects[{index}] missing from capture"))?;
+        crate::network::shared_objects::validate_position(
+            index,
+            object,
+            snapshot.entities[at].position,
+        )?;
+        if !mode.shared_object_bounds.is_empty() {
+            positions.push(snapshot.entities[at].position);
+        }
+    }
+    crate::network::shared_objects::check_bounds(
+        &mode.shared_object_bounds,
+        &positions,
+        &mode.spawn_points,
+        motion,
+    )
 }

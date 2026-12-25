@@ -662,7 +662,10 @@ fn strict_corruption_recipe_matching_and_future_format_refuse() {
         match field {
             "section" => v["player_inventory"]["format"] = json!(3),
             "recipe" => v["player_inventory"]["recipe"]["format"] = json!(3),
-            _ => v["schema_version"] = json!(17),
+            _ => {
+                v["schema_version"] =
+                    json!(icarus_bevy::simulation::SNAPSHOT_SCHEMA_PLAYER_ASSIGNMENTS + 1)
+            }
         }
         replace_current(dir.path(), &v);
         let store = SnapshotStore::open_existing(dir.path()).unwrap();

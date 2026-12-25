@@ -213,6 +213,14 @@ impl ConnectionExports {
     pub fn received_nak(&mut self, packet_id: u32) {
         self.status.retain(|_, status| *status != Some(packet_id));
     }
+
+    /// Stop tracking GUIDs of an actor that is closed for good here: dynamic
+    /// GUIDs are never reused, so nothing names them again.
+    pub(crate) fn forget(&mut self, guids: &[u32]) {
+        for guid in guids {
+            self.status.remove(guid);
+        }
+    }
 }
 
 /// GUIDs assigned while composing a PlayerController open.
@@ -1104,26 +1112,80 @@ pub fn compose_player_state_open(
     state: &PlayerStateOpenState,
     order: super::archive::ByteOrder,
 ) -> Result<ComposedActorOpen> {
+    let owner = Some(state.owner);
+    let published = BTreeMap::new();
+    let channel = plan.channel_index;
+    compose_player_state_open_for(
+        cache, exports, plan, state, owner, published, channel, order,
+    )
+}
+
+/// [`compose_player_state_open`] for another player's connection, on
+/// `channel_index`: without the Owner reference, whose PlayerController is
+/// never open there, and with `published`, the values its owner's connection
+/// has received since (none of them has an audience condition, F-1557).
+/// `state.owner` is ignored.
+pub fn compose_remote_player_state_open(
+    cache: &mut NetGuidCache,
+    exports: &mut ConnectionExports,
+    plan: &PlayerStateOpenPlan,
+    state: &PlayerStateOpenState,
+    published: BTreeMap<u32, RepValue>,
+    channel_index: u32,
+    order: super::archive::ByteOrder,
+) -> Result<ComposedActorOpen> {
+    compose_player_state_open_for(
+        cache,
+        exports,
+        plan,
+        state,
+        None,
+        published,
+        channel_index,
+        order,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compose_player_state_open_for(
+    cache: &mut NetGuidCache,
+    exports: &mut ConnectionExports,
+    plan: &PlayerStateOpenPlan,
+    state: &PlayerStateOpenState,
+    owner: Option<u32>,
+    published: BTreeMap<u32, RepValue>,
+    channel_index: u32,
+    order: super::archive::ByteOrder,
+) -> Result<ComposedActorOpen> {
     use super::rep_layout::RepLayoutLimits;
+    let mut values = BTreeMap::from([
+        (PS_HANDLE_REMOTE_ROLE, RepValue::Byte(PS_REMOTE_ROLE)),
+        (PS_HANDLE_ROLE, RepValue::Byte(PS_ROLE)),
+        (PS_HANDLE_PLAYER_ID, RepValue::Int(state.player_id)),
+        (
+            PS_HANDLE_UNIQUE_ID,
+            RepValue::UniqueNetId(state.unique_id.clone()),
+        ),
+        (
+            PS_HANDLE_PLAYER_NAME,
+            RepValue::Str(state.player_name.clone()),
+        ),
+        (PS_HANDLE_IS_HOST, RepValue::Bool(state.is_host)),
+    ]);
+    if let Some(owner) = owner {
+        values.insert(PS_HANDLE_OWNER, RepValue::Object(NetGuidRef::plain(owner)));
+    }
+    for (handle, value) in published {
+        ensure!(
+            values.insert(handle, value).is_none(),
+            "PlayerState handle {handle} is written by the open itself"
+        );
+    }
     let stream = PropertyStream {
-        entries: vec![
-            entry(PS_HANDLE_REMOTE_ROLE, RepValue::Byte(PS_REMOTE_ROLE)),
-            entry(
-                PS_HANDLE_OWNER,
-                RepValue::Object(NetGuidRef::plain(state.owner)),
-            ),
-            entry(PS_HANDLE_ROLE, RepValue::Byte(PS_ROLE)),
-            entry(PS_HANDLE_PLAYER_ID, RepValue::Int(state.player_id)),
-            entry(
-                PS_HANDLE_UNIQUE_ID,
-                RepValue::UniqueNetId(state.unique_id.clone()),
-            ),
-            entry(
-                PS_HANDLE_PLAYER_NAME,
-                RepValue::Str(state.player_name.clone()),
-            ),
-            entry(PS_HANDLE_IS_HOST, RepValue::Bool(state.is_host)),
-        ],
+        entries: values
+            .into_iter()
+            .map(|(handle, value)| entry(handle, value))
+            .collect(),
         terminator_checksum: None,
     };
     let rep_codec = RepLayoutCodec {
@@ -1148,7 +1210,7 @@ pub fn compose_player_state_open(
         cache,
         exports,
         &spec,
-        plan.channel_index,
+        channel_index,
         plan.engine_net_version,
         order,
     )

@@ -13,8 +13,8 @@ pub use crate::native_inventory::{
     PlayerBagV1, PlayerBagV2, PlayerConsumableV2, PlayerInventoryOwnerV1, PlayerInventoryRecipe,
     PlayerInventoryRecipeV1, PlayerInventoryRecipeV2, PlayerInventoryRevisionPairV1,
     PlayerInventorySnapshot, PlayerInventorySnapshotV1, PlayerInventorySnapshotV2,
-    PlayerInventoryTransferRequestV1, PlayerOverflowDestinationV1, PlayerSlotEndpointV1,
-    PlayerStackEndpointV1, PlayerStarterItemV1,
+    PlayerInventorySnapshotV3, PlayerInventoryTransferRequestV1, PlayerOverflowDestinationV1,
+    PlayerSlotEndpointV1, PlayerStackEndpointV1, PlayerStarterItemV1, PlayerStartingTotals,
 };
 use crate::{
     native_inventory::*, native_lifecycle::OwnerHandle, native_players::PlayerSnapshot,
@@ -34,12 +34,14 @@ use std::{
 pub enum PlayerInventoryMode {
     LocalV1,
     TransfersV2,
+    AssignmentsV3,
 }
 impl PlayerInventoryMode {
     pub const fn snapshot_schema(self) -> u32 {
         match self {
-            Self::LocalV1 => 15,
-            Self::TransfersV2 => 16,
+            Self::LocalV1 => crate::simulation::SNAPSHOT_SCHEMA_PLAYER_INVENTORY,
+            Self::TransfersV2 => crate::simulation::SNAPSHOT_SCHEMA_PLAYER_TRANSFERS,
+            Self::AssignmentsV3 => crate::simulation::SNAPSHOT_SCHEMA_PLAYER_ASSIGNMENTS,
         }
     }
 }
@@ -54,30 +56,35 @@ impl PlayerInventorySnapshot {
         match self {
             Self::V1(_) => PlayerInventoryMode::LocalV1,
             Self::V2(_) => PlayerInventoryMode::TransfersV2,
+            Self::V3(_) => PlayerInventoryMode::AssignmentsV3,
         }
     }
     pub fn recipe_id(&self) -> &str {
         match self {
             Self::V1(v) => &v.recipe_id,
             Self::V2(v) => &v.recipe_id,
+            Self::V3(v) => &v.transfers.recipe_id,
         }
     }
     pub fn recipe(&self) -> &PlayerInventoryRecipe {
         match self {
             Self::V1(v) => &v.recipe,
             Self::V2(v) => &v.recipe,
+            Self::V3(v) => &v.transfers.recipe,
         }
     }
     pub fn revision(&self) -> u64 {
         match self {
             Self::V1(v) => v.revision,
             Self::V2(v) => v.revision,
+            Self::V3(v) => v.transfers.revision,
         }
     }
     pub fn next_stack_id(&self) -> u64 {
         match self {
             Self::V1(v) => v.next_stack_id,
             Self::V2(v) => v.next_stack_id,
+            Self::V3(v) => v.transfers.next_stack_id,
         }
     }
     pub fn as_v1(&self) -> Option<&PlayerInventorySnapshotV1> {
@@ -104,6 +111,26 @@ impl PlayerInventorySnapshot {
             _ => None,
         }
     }
+    pub fn as_v3(&self) -> Option<&PlayerInventorySnapshotV3> {
+        match self {
+            Self::V3(v) => Some(v),
+            _ => None,
+        }
+    }
+    fn transfers(&self) -> Option<&PlayerInventorySnapshotV2> {
+        match self {
+            Self::V1(_) => None,
+            Self::V2(v) => Some(v),
+            Self::V3(v) => Some(&v.transfers),
+        }
+    }
+    fn transfers_mut(&mut self) -> Option<&mut PlayerInventorySnapshotV2> {
+        match self {
+            Self::V1(_) => None,
+            Self::V2(v) => Some(v),
+            Self::V3(v) => Some(&mut v.transfers),
+        }
+    }
     pub fn bag(&self, id: u64) -> Option<PlayerBagRef<'_>> {
         match self {
             Self::V1(v) => v.bag(id).map(|b| PlayerBagRef {
@@ -112,7 +139,7 @@ impl PlayerInventorySnapshot {
                 consumed: &b.consumed,
                 inventories: &b.inventories,
             }),
-            Self::V2(v) => v.bag(id).map(|b| PlayerBagRef {
+            _ => self.transfers()?.bag(id).map(|b| PlayerBagRef {
                 owner: b.owner,
                 revision: b.revision,
                 consumed: &b.consumed,
@@ -124,12 +151,14 @@ impl PlayerInventorySnapshot {
         match self {
             Self::V1(v) => v.validate(players),
             Self::V2(v) => v.validate(players),
+            Self::V3(v) => v.validate(players),
         }
     }
     pub(crate) fn issue(&self, id: u64) -> Result<Self> {
         match self {
             Self::V1(v) => Ok(v.issue(id)?.into()),
             Self::V2(v) => Ok(v.issue(id)?.into()),
+            Self::V3(v) => Ok(v.issue(id)?.into()),
         }
     }
     fn prepare_local(
@@ -138,7 +167,10 @@ impl PlayerInventorySnapshot {
     ) -> Result<(InventoryStateSnapshotV1, InventoryActionOutcomeV1)> {
         match self {
             Self::V1(v) => v.prepare_local(request),
-            Self::V2(v) => v.prepare_local(request),
+            Self::V2(v) => v.prepare_local(request, &v.baseline),
+            Self::V3(v) => v
+                .transfers
+                .prepare_local(request, &v.owner_baseline(request.player_id)?),
         }
     }
 }
@@ -247,6 +279,15 @@ impl CompiledPlayerInventoryRecipe {
             bags: vec![],
         }
     }
+    pub(crate) fn empty_v3(&self) -> PlayerInventorySnapshotV3 {
+        PlayerInventorySnapshotV3 {
+            transfers: PlayerInventorySnapshotV2 {
+                format: 3,
+                ..self.empty_v2()
+            },
+            starting: Vec::new(),
+        }
+    }
     pub fn empty(&self) -> PlayerInventorySnapshotV1 {
         PlayerInventorySnapshotV1 {
             format: 1,
@@ -339,6 +380,16 @@ fn handle(id: u64) -> OwnerHandle {
         incarnation: 1,
     }
 }
+impl PlayerInventoryRecipe {
+    pub(crate) fn minimum_next_stack_id(&self, bags: usize) -> Result<u64> {
+        self.starter()
+            .len()
+            .checked_mul(bags)
+            .and_then(|n| u64::try_from(n).ok())
+            .and_then(|n| n.checked_add(1))
+            .context("player inventory allocator exhausted")
+    }
+}
 fn starters(recipe: &PlayerInventoryRecipe, id: u64) -> InitialInventoryItemsV1 {
     InitialInventoryItemsV1 {
         items: recipe
@@ -392,16 +443,8 @@ impl PlayerInventorySnapshotV1 {
             self.bags.len() == records.len(),
             "player inventory coverage invalid"
         );
-        let issued = self
-            .recipe
-            .starter()
-            .len()
-            .checked_mul(self.bags.len())
-            .and_then(|n| u64::try_from(n).ok())
-            .and_then(|n| n.checked_add(1))
-            .context("player inventory allocator exhausted")?;
         ensure!(
-            self.next_stack_id >= issued,
+            self.next_stack_id >= self.recipe.minimum_next_stack_id(self.bags.len())?,
             "player inventory allocator precedes issuance"
         );
         let mut seen = BTreeSet::new();
@@ -750,8 +793,9 @@ fn prepare_generation(
             snapshot.schema_version,
             crate::simulation::SNAPSHOT_SCHEMA_PLAYER_INVENTORY
                 | crate::simulation::SNAPSHOT_SCHEMA_PLAYER_TRANSFERS
+                | crate::simulation::SNAPSHOT_SCHEMA_PLAYER_ASSIGNMENTS
         ),
-        "player inventory requires schema 15 or 16"
+        "player inventory requires schema 15, 16 or 17"
     );
     let record = snapshot
         .native_players
@@ -824,7 +868,10 @@ fn prepare_generation(
                 bag.consumed = inventory.consumed;
                 bag.inventories = inventories;
             }
-            PlayerInventorySnapshot::V2(section) => {
+            _ => {
+                let section = section
+                    .transfers_mut()
+                    .context("player inventory missing")?;
                 section.revision = section
                     .revision
                     .checked_add(1)
@@ -902,7 +949,7 @@ fn prepare_use(
     Ok(checkpoint)
 }
 
-fn dense_consumed(
+fn dense_totals(
     baseline: &InventoryInitialTotalsV1,
     rows: &[ItemTotalV1],
 ) -> Result<Vec<ItemTotalV1>> {
@@ -925,40 +972,154 @@ fn local_v2(
         contract_id: section.recipe_id.clone(),
         revision: bag.revision,
         next_stack_id: section.next_stack_id,
-        consumed: dense_consumed(&section.baseline, &bag.consumed)?,
+        consumed: dense_totals(&section.baseline, &bag.consumed)?,
         owners: vec![OwnerInventoriesV1 {
             owner: handle(bag.owner.player_id),
             inventories: bag.inventories.clone(),
         }],
     })
 }
+/// A verified, in-memory transfer projection. Each owner's starting counts
+/// come from the saved character, independently of the fresh-player recipe.
+/// Offline staging stores this projection in schema 17. Schema 16 requires
+/// a shared starting balance.
+pub struct PreparedAssignedBags {
+    transfers: PlayerInventorySnapshotV2,
+    starting: Vec<PlayerStartingTotals>,
+}
+
+impl std::fmt::Debug for PreparedAssignedBags {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PreparedAssignedBags")
+            .finish_non_exhaustive()
+    }
+}
+
+impl PreparedAssignedBags {
+    pub(crate) fn into_section(mut self) -> PlayerInventorySnapshotV3 {
+        self.transfers.format = 3;
+        PlayerInventorySnapshotV3 {
+            transfers: self.transfers,
+            starting: self.starting,
+        }
+    }
+    pub(crate) fn prepare(
+        transfers: PlayerInventorySnapshotV2,
+        starting: Vec<PlayerStartingTotals>,
+        players: &PlayerSnapshot,
+        mut budget: Budget,
+    ) -> Result<Self> {
+        budget.assigned_validation(&transfers)?;
+        transfers.validate_bags(players, Some(&starting), 2)?;
+        Ok(Self {
+            transfers,
+            starting,
+        })
+    }
+
+    /// Bags in owner order, paired with their positive counts before any
+    /// replayed transfers. A missing item started at zero.
+    pub fn bags(&self) -> impl ExactSizeIterator<Item = (&PlayerBagV2, &[ItemTotalV1])> {
+        self.transfers
+            .bags
+            .iter()
+            .zip(self.starting.iter().map(|row| row.items.as_slice()))
+    }
+
+    pub fn next_stack_id(&self) -> u64 {
+        self.transfers.next_stack_id
+    }
+}
+
+impl PlayerInventorySnapshotV3 {
+    pub fn validate(&self, players: &PlayerSnapshot) -> Result<()> {
+        player_inventory_v3_charge(self, 8)?;
+        let section = &self.transfers;
+        validate_retained_recipe_parts(&section.recipe, &section.recipe_id, &section.baseline)?;
+        section.validate_bags(players, Some(&self.starting), 3)
+    }
+
+    pub(crate) fn owner_baseline(&self, id: u64) -> Result<InventoryInitialTotalsV1> {
+        let index = self
+            .starting
+            .binary_search_by_key(&id, |row| row.owner.player_id)
+            .map_err(|_| anyhow::anyhow!("starting inventory owner missing"))?;
+        let row = &self.starting[index];
+        ensure!(
+            row.owner.incarnation == 1,
+            "starting inventory owner mismatch"
+        );
+        Ok(InventoryInitialTotalsV1 {
+            items: dense_totals(&self.transfers.baseline, &row.items)?,
+        })
+    }
+
+    fn issue(&self, id: u64) -> Result<Self> {
+        player_inventory_v3_charge(self, 8)?;
+        let transfers = self
+            .transfers
+            .issue_from(id, player_inventory_v3_bytes(self)?)?;
+        let mut starting = self.starting.clone();
+        starting
+            .try_reserve_exact(1)
+            .context("player inventory allocation limit")?;
+        // Only a new character receives the starter recipe. Never fill gaps
+        // in a returning character's saved counts.
+        let index = starting.partition_point(|row| row.owner.player_id < id);
+        starting.insert(
+            index,
+            PlayerStartingTotals {
+                owner: PlayerInventoryOwnerV1 {
+                    player_id: id,
+                    incarnation: 1,
+                },
+                items: transfers
+                    .baseline
+                    .items
+                    .iter()
+                    .filter(|row| row.count > 0)
+                    .cloned()
+                    .collect(),
+            },
+        );
+        let next = Self {
+            transfers,
+            starting,
+        };
+        player_inventory_v3_charge(&next, 8)?;
+        Ok(next)
+    }
+}
+
 impl PlayerInventorySnapshotV2 {
     pub fn bag(&self, id: u64) -> Option<&PlayerBagV2> {
         self.bags.iter().find(|b| b.owner.player_id == id)
     }
     pub fn validate(&self, players: &PlayerSnapshot) -> Result<()> {
         player_inventory_v2_charge(self, 8)?;
+        validate_retained_recipe_parts(&self.recipe, &self.recipe_id, &self.baseline)?;
+        self.validate_bags(players, None, 2)
+    }
+
+    fn validate_bags(
+        &self,
+        players: &PlayerSnapshot,
+        starting: Option<&[PlayerStartingTotals]>,
+        format: u32,
+    ) -> Result<()> {
         players.validate()?;
         ensure!(
-            self.format == 2 && self.revision > 0 && self.next_stack_id > 0,
+            self.format == format && self.revision > 0 && self.next_stack_id > 0,
             "player inventory header invalid"
         );
-        validate_retained_recipe_parts(&self.recipe, &self.recipe_id, &self.baseline)?;
         ensure!(
             self.bags.len() == players.records.len()
+                && starting.is_none_or(|rows| rows.len() == self.bags.len())
                 && self.bags.windows(2).all(|r| r[0].owner < r[1].owner),
             "player inventory coverage invalid"
         );
-        let issued = self
-            .recipe
-            .starter()
-            .len()
-            .checked_mul(self.bags.len())
-            .and_then(|n| u64::try_from(n).ok())
-            .and_then(|n| n.checked_add(1))
-            .context("player inventory allocator exhausted")?;
         ensure!(
-            self.next_stack_id >= issued,
+            self.next_stack_id >= self.recipe.minimum_next_stack_id(self.bags.len())?,
             "player inventory allocator precedes issuance"
         );
         let contracts = CompiledInventoryContractsV1::player_bound(
@@ -970,7 +1131,7 @@ impl PlayerInventorySnapshotV2 {
         let mut sent = vec![0u128; received.len()];
         let mut stacks = BTreeSet::new();
         let mut instances = 0usize;
-        for bag in &self.bags {
+        for (index, bag) in self.bags.iter().enumerate() {
             ensure!(
                 bag.owner.incarnation == 1
                     && bag.revision > 0
@@ -994,10 +1155,21 @@ impl PlayerInventorySnapshotV2 {
                 }
             }
             let contract = contracts.for_owner(DomainId(bag.owner.player_id))?;
+            let saved;
+            let baseline = if let Some(rows) = starting {
+                let row = &rows[index];
+                ensure!(row.owner == bag.owner, "starting inventory owner mismatch");
+                saved = InventoryInitialTotalsV1 {
+                    items: dense_totals(&self.baseline, &row.items)?,
+                };
+                &saved
+            } else {
+                &self.baseline
+            };
             validate_player_inventory_state_v2(
                 &contract,
                 &local_v2(self, bag)?,
-                &self.baseline,
+                baseline,
                 &InventoryLiveOwnersV1 {
                     owners: vec![handle(bag.owner.player_id)],
                 },
@@ -1030,6 +1202,11 @@ impl PlayerInventorySnapshotV2 {
     }
     fn issue(&self, id: u64) -> Result<Self> {
         player_inventory_v2_charge(self, 8)?;
+        let next = self.issue_from(id, player_inventory_v2_bytes(self)?)?;
+        player_inventory_v2_charge(&next, 8)?;
+        Ok(next)
+    }
+    fn issue_from(&self, id: u64, retained: usize) -> Result<Self> {
         ensure!(
             self.bag(id).is_none() && self.bags.len() < 4096,
             "player inventory issuance conflict"
@@ -1045,7 +1222,7 @@ impl PlayerInventorySnapshotV2 {
                 owners: vec![handle(id)],
             },
             &starters(&self.recipe, id),
-            player_inventory_v2_bytes(self)?
+            retained
                 .checked_mul(8)
                 .context("player inventory allocation limit")?,
             self.next_stack_id,
@@ -1081,14 +1258,14 @@ impl PlayerInventorySnapshotV2 {
                 .inventories,
         });
         next.bags.sort_by_key(|b| b.owner);
-        player_inventory_v2_charge(&next, 8)?;
         Ok(next)
     }
     fn prepare_local(
         &self,
         request: &PlayerInventoryRequestV1,
+        baseline: &InventoryInitialTotalsV1,
     ) -> Result<(InventoryStateSnapshotV1, InventoryActionOutcomeV1)> {
-        player_inventory_v2_charge(self, 8)?;
+        // The complete section was validated before selecting this bag.
         player_action_bounds(request)?;
         let bag = self
             .bag(request.player_id)
@@ -1106,7 +1283,7 @@ impl PlayerInventorySnapshotV2 {
         let prepared = prepare_player_inventory_action_v2(
             &contracts,
             &local_v2(self, bag)?,
-            &self.baseline,
+            baseline,
             &InventoryLiveOwnersV1 {
                 owners: vec![handle(request.player_id)],
             },
@@ -1191,14 +1368,18 @@ fn prepare_transfer_with_reserve(
     player_action_bounds(request)?;
     snapshot.validate()?;
     ensure!(
-        snapshot.schema_version == crate::simulation::SNAPSHOT_SCHEMA_PLAYER_TRANSFERS,
-        "player inventory transfer requires schema 16"
+        matches!(
+            snapshot.schema_version,
+            crate::simulation::SNAPSHOT_SCHEMA_PLAYER_TRANSFERS
+                | crate::simulation::SNAPSHOT_SCHEMA_PLAYER_ASSIGNMENTS
+        ),
+        "player inventory transfer requires schema 16 or 17"
     );
     let section = snapshot
         .player_inventory
         .as_ref()
-        .and_then(PlayerInventorySnapshot::as_v2)
-        .context("player inventory transfer requires section 2")?;
+        .and_then(PlayerInventorySnapshot::transfers)
+        .context("player inventory transfer requires section 2 or 3")?;
     let source = request.source.owner;
     let dest = request.destination.owner;
     ensure!(
@@ -1352,7 +1533,7 @@ fn prepare_transfer_with_reserve(
     let section = next
         .player_inventory
         .as_mut()
-        .and_then(PlayerInventorySnapshot::as_v2_mut)
+        .and_then(PlayerInventorySnapshot::transfers_mut)
         .expect("validated section");
     if section.bags[sb]
         .sent
@@ -1517,8 +1698,7 @@ pub(crate) mod transfer_staging_tests {
         }
     }
 
-    #[test]
-    fn boundary_each_transfer_reserve_refusal_preserves_input_then_succeeds() {
+    fn two_player_snapshot() -> WorldSnapshot {
         let inventory = |key: &str, slots| InventoryDefinitionV1 {
             key: key.into(),
             initial_slots: slots,
@@ -1531,7 +1711,7 @@ pub(crate) mod transfer_staging_tests {
             force_add_when_zero: false,
             overflow_limit: 0,
         };
-        let snapshot = fixture(
+        fixture(
             PlayerInventoryRecipeV1 {
                 format: 1,
                 items: vec![ItemDefinitionV1 {
@@ -1547,7 +1727,118 @@ pub(crate) mod transfer_staging_tests {
                 }],
             },
             2,
+        )
+    }
+
+    #[test]
+    fn assigned_bags_require_matching_owners_and_individual_balances() {
+        let snapshot = two_player_snapshot();
+        let section = snapshot.player_inventory.as_ref().unwrap().as_v2().unwrap();
+        let players = snapshot.native_players.as_ref().unwrap();
+        let prepare = |starting| {
+            PreparedAssignedBags::prepare(section.clone(), starting, players, Budget::default())
+        };
+        let starting = || {
+            section
+                .bags
+                .iter()
+                .map(|bag| PlayerStartingTotals {
+                    owner: bag.owner,
+                    items: section.baseline.items.clone(),
+                })
+                .collect::<Vec<_>>()
+        };
+        prepare(starting()).unwrap();
+
+        // Keep the batch total unchanged while moving one unit between owners.
+        let mut shifted = starting();
+        shifted[0].items[0].count -= 1;
+        shifted[1].items[0].count += 1;
+        assert_eq!(
+            prepare(shifted).unwrap_err().to_string(),
+            "inventory conservation mismatch"
         );
+
+        let mut swapped = starting();
+        swapped.swap(0, 1);
+        assert_eq!(
+            prepare(swapped).unwrap_err().to_string(),
+            "starting inventory owner mismatch"
+        );
+    }
+
+    #[test]
+    fn assigned_issuance_keeps_empty_starts_and_checks_the_retained_recipe() {
+        let mut snapshot = two_player_snapshot();
+        let players = snapshot.native_players.as_ref().unwrap();
+        let mut transfers = snapshot
+            .player_inventory
+            .take()
+            .unwrap()
+            .as_v2()
+            .unwrap()
+            .clone();
+        transfers.bags[0].inventories[0].slots[0] = None;
+        let starting = transfers
+            .bags
+            .iter()
+            .enumerate()
+            .map(|(index, bag)| PlayerStartingTotals {
+                owner: bag.owner,
+                items: if index == 0 {
+                    Vec::new()
+                } else {
+                    transfers.baseline.items.clone()
+                },
+            })
+            .collect();
+        let assigned =
+            PreparedAssignedBags::prepare(transfers, starting, players, Budget::default())
+                .unwrap()
+                .into_section();
+        assigned.validate(players).unwrap();
+        let mut corrupt = assigned.clone();
+        corrupt.transfers.baseline.items[0].count += 1;
+        assert_eq!(
+            corrupt.validate(players).unwrap_err().to_string(),
+            "player inventory immutable baseline mismatch"
+        );
+        corrupt = assigned.clone();
+        corrupt.starting.swap(0, 1);
+        assert_eq!(
+            corrupt.validate(players).unwrap_err().to_string(),
+            "starting inventory owner mismatch"
+        );
+
+        snapshot.schema_version = crate::simulation::SNAPSHOT_SCHEMA_PLAYER_ASSIGNMENTS;
+        snapshot.player_inventory = Some(assigned.clone().into());
+        let mut app =
+            crate::simulation::build_app(&crate::config::ServerConfig::default(), &snapshot)
+                .unwrap();
+        let world = app.world_mut();
+        world
+            .resource_mut::<PlayerRegistry>()
+            .reserve(key(3), 3, checkpoint())
+            .unwrap();
+        let new = crate::native_player_runtime::activate_player(world, 3).unwrap();
+        assert!(new.is_new);
+        let after = crate::simulation::capture(world).unwrap();
+        let section = after.player_inventory.as_ref().unwrap().as_v3().unwrap();
+        assert_eq!(&section.starting[..2], assigned.starting);
+        assert_eq!(&section.transfers.bags[..2], assigned.transfers.bags);
+        assert_eq!(section.starting[2].items, assigned.transfers.baseline.items);
+        assert_eq!(
+            section.transfers.bag(new.player_id).unwrap().inventories[0].slots[0]
+                .as_ref()
+                .unwrap()
+                .count,
+            2
+        );
+    }
+
+    #[test]
+    fn boundary_each_transfer_reserve_refusal_preserves_input_then_succeeds() {
+        let snapshot = two_player_snapshot();
         snapshot.validate().unwrap();
         let before = serde_json::to_vec(&snapshot).unwrap();
         let req = request(&snapshot);

@@ -314,7 +314,7 @@ fn string(value: &str) -> Result<()> {
     Ok(())
 }
 
-fn path_part(value: &str) -> bool {
+pub(crate) fn path_part(value: &str) -> bool {
     !value.is_empty()
         && value != "."
         && value != ".."
@@ -603,7 +603,7 @@ struct NativeProxy(DomainId);
 #[derive(SystemSet, Clone, Debug, Hash, PartialEq, Eq)]
 pub struct NativeReplicationSet;
 
-fn ensure_uninstalled(world: &World) -> Result<()> {
+pub(crate) fn ensure_uninstalled(world: &World) -> Result<()> {
     ensure!(
         !world.contains_resource::<ActiveReplication>()
             && !world.contains_resource::<SessionReplication>()
@@ -775,14 +775,16 @@ pub fn prepare(
     })
 }
 
-fn validate_open(
+/// Also report the largest initial export payload in bits, before any
+/// connection has acknowledged the paths.
+pub(crate) fn validate_open(
     id: DomainId,
     position: [f32; 3],
     motion: Option<NetMotion>,
     archetype: &NetArchetype,
     flags: Option<NetActorFlags>,
     session: &SessionReplication,
-) -> Result<()> {
+) -> Result<usize> {
     let movement = archetype
         .replicate_movement
         .then(|| {
@@ -796,6 +798,7 @@ fn validate_open(
         .map_err(|_| anyhow::anyhow!("native replication movement invalid"))?;
     let block = world_actor_state_block(session.engine_net_version, movement, flags)
         .map_err(|_| anyhow::anyhow!("native replication state block invalid"))?;
+    let mut export_bits = 0;
     for order in [ByteOrder::Little, ByteOrder::Big] {
         let mut cache = NetGuidCache::new();
         let mut exports = ConnectionExports::new();
@@ -808,7 +811,7 @@ fn validate_open(
             velocity: motion.map(|m| m.linear_velocity),
             blocks: vec![block.clone()],
         };
-        compose_actor_open(
+        let open = compose_actor_open(
             &mut cache,
             &mut exports,
             &spec,
@@ -817,8 +820,11 @@ fn validate_open(
             order,
         )
         .map_err(|_| anyhow::anyhow!("native replication composed open invalid"))?;
+        if let Some(payload) = open.exports {
+            export_bits = export_bits.max(payload.bit_len());
+        }
     }
-    Ok(())
+    Ok(export_bits)
 }
 
 struct Projection {

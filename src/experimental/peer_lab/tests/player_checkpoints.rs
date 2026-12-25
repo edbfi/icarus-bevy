@@ -2978,19 +2978,21 @@ fn saved_location_is_the_last_accepted_move_and_never_a_refused_or_based_one() {
             withheld: 0
         })
     );
-    // A disconnect between passes keeps the last saved location; teardown
-    // of the network owner flushes the latest first.
-    move_now(
-        &mut lab,
-        &join._socket,
-        &mut join._client,
-        Some(authored_move(6.5, [150.0, 200.0, 300.0], Some(1))),
-        later + Duration::from_secs(1),
-    );
+    // Saving alone shares the margin. After an idle gap the first move
+    // leaves 500 cm for the queue. Teardown must ignore the extra 1 cm.
+    for (timestamp, x) in [(6.5, 150.0), (6.6, 650.0), (6.7, 651.0)] {
+        move_now(
+            &mut lab,
+            &join._socket,
+            &mut join._client,
+            Some(authored_move(timestamp, [x, 200.0, 300.0], Some(1))),
+            later + Duration::from_secs(1),
+        );
+    }
     world.insert_resource(lab);
     crate::network::teardown(&mut world);
     let torn = stored(&world);
-    assert_eq!(torn.checkpoint.location_cm, [150.0, 200.0, 300.0]);
+    assert_eq!(torn.checkpoint.location_cm, [650.0, 200.0, 300.0]);
     assert_eq!(torn.revision, saved.revision + 1);
     assert!(
         world

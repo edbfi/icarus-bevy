@@ -563,7 +563,12 @@ pub(super) fn endpoint(
     }
 }
 
-fn slot_endpoint(app: &App, player_id: u64, inventory: &str, slot: u16) -> PlayerSlotEndpointV1 {
+pub(super) fn slot_endpoint(
+    app: &App,
+    player_id: u64,
+    inventory: &str,
+    slot: u16,
+) -> PlayerSlotEndpointV1 {
     PlayerSlotEndpointV1 {
         owner: app
             .world()
@@ -576,7 +581,7 @@ fn slot_endpoint(app: &App, player_id: u64, inventory: &str, slot: u16) -> Playe
     }
 }
 
-fn revisions(app: &App, player_id: u64) -> PlayerInventoryRevisionPairV1 {
+pub(super) fn revisions(app: &App, player_id: u64) -> PlayerInventoryRevisionPairV1 {
     let registry = app.world().resource::<PlayerRegistry>();
     PlayerInventoryRevisionPairV1 {
         expected_player_revision: registry

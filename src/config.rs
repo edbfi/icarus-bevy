@@ -53,6 +53,29 @@ pub const MAX_BEGIN_TIMEOUT_SECONDS: u64 = 3_600;
 /// Largest accepted `network.server_frozen_movement_release_delay_ms` (10 minutes).
 pub const MAX_FROZEN_MOVEMENT_RELEASE_DELAY_MS: u64 = 600_000;
 
+/// One independently authored foundation object in a checkpoint world.
+/// Only its domain ID and position persist. The player context pins the
+/// declaration, including permission to move it through a server action.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SharedObjectConfig {
+    pub id: u64,
+    pub position_cm: [i32; 3],
+    pub archetype: String,
+    pub package: String,
+    pub checksum: u32,
+    #[serde(default)]
+    pub movable: bool,
+}
+
+/// An authored, axis-aligned box centred on the shared object's live position.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SharedObjectBounds {
+    pub id: u64,
+    pub half_extents_cm: [u32; 3],
+}
+
 /// EXPERIMENTAL opt-in UDP session layer (`[network]`), built from the
 /// loopback peer lab. It demonstrates no ICARUS compatibility and runs no
 /// gameplay; disabled by default.
@@ -63,11 +86,20 @@ pub struct NetworkConfig {
     /// unqualified with stock clients; absence retains the ordinary path.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub player_persistence: Option<PlayerPersistenceConfig>,
-    /// Independently authored schema-15 recipe; fresh stores only.
+    /// Experimental foundation objects ordered by increasing domain ID.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub shared_objects: Vec<SharedObjectConfig>,
+    /// Optional object collision. When enabled, cover every shared ID in order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub shared_object_bounds: Vec<SharedObjectBounds>,
+    /// Independently authored inventory recipe for fresh stores (schemas 15–17).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub player_inventory: Option<PathBuf>,
     #[serde(skip_serializing_if = "is_false")]
     pub player_inventory_transfers: bool,
+    /// Schema 17 retains a starting balance for each assigned character.
+    #[serde(skip_serializing_if = "is_false")]
+    pub player_inventory_assignments: bool,
     /// EXPERIMENTAL, default absent; requires `player_persistence` and
     /// `player_inventory`. An independently authored JSON binding of every
     /// recipe inventory and item key to data.pak row identities (no values).
@@ -242,6 +274,13 @@ pub struct NetworkConfig {
     /// into the native world snapshot. Unqualified with a stock client.
     #[serde(default, skip_serializing_if = "is_false")]
     pub authoritative_movement: bool,
+    /// EXPERIMENTAL, default false; requires `pawn_move_acks`. Each joined
+    /// player's PlayerState and pawn are opened on every other joined player's
+    /// connection, follow the owner's accepted locations and close when the
+    /// owner leaves (F-1557). Other players' inventories are never sent.
+    /// Unqualified with a stock client.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub remote_player_pawns: bool,
     /// RESERVED, must stay `false`: level visibility actors (dispatching a
     /// client's field-82 level visibility reports, F-1052, and opening each
     /// newly visible level's actors) are a visibility effect that
@@ -268,8 +307,11 @@ impl Default for NetworkConfig {
     fn default() -> Self {
         Self {
             player_persistence: None,
+            shared_objects: Vec::new(),
+            shared_object_bounds: Vec::new(),
             player_inventory: None,
             player_inventory_transfers: false,
+            player_inventory_assignments: false,
             player_inventory_projection: None,
             authored_controller_leave: false,
             player_consumption: None,
@@ -299,6 +341,7 @@ impl Default for NetworkConfig {
             server_frozen_movement_release_delay_ms: 0,
             pawn_move_acks: false,
             authoritative_movement: false,
+            remote_player_pawns: false,
             level_visibility_actors: false,
             spawn: crate::spawn_placement::SpawnConfig::default(),
         }
@@ -351,6 +394,7 @@ pub const LEVEL_VISIBILITY_ACTORS_GATED: &str = "network.level_visibility_actors
 
 impl NetworkConfig {
     pub fn validate(&self) -> Result<()> {
+        crate::network::shared_objects::validate(self)?;
         ensure!(
             !self.installed_row_catalog || self.data_pak.is_none(),
             "network.installed_row_catalog conflicts with network.data_pak"
@@ -386,6 +430,10 @@ impl NetworkConfig {
             !self.authoritative_movement || self.pawn_move_acks,
             "network.authoritative_movement requires network.pawn_move_acks"
         );
+        ensure!(
+            !self.remote_player_pawns || self.pawn_move_acks,
+            "network.remote_player_pawns requires network.pawn_move_acks"
+        );
         if let Some(damage) = self.player_depletion_damage {
             damage.validate()?;
             ensure!(
@@ -408,6 +456,10 @@ impl NetworkConfig {
             !self.player_inventory_transfers
                 || (self.player_inventory.is_some() && self.player_persistence.is_some()),
             "network.player_inventory_transfers requires inventory and player persistence"
+        );
+        ensure!(
+            !self.player_inventory_assignments || self.player_inventory_transfers,
+            "network.player_inventory_assignments requires network.player_inventory_transfers"
         );
         ensure!(
             self.player_inventory_projection.is_none()
@@ -1120,5 +1172,23 @@ mod authoritative_movement_config_tests {
         let written = toml::to_string(&network).unwrap();
         assert!(written.contains("authoritative_movement = true"));
         assert_eq!(toml::from_str::<NetworkConfig>(&written).unwrap(), network);
+    }
+
+    #[test]
+    fn remote_player_pawns_are_default_off_and_require_move_decoding() {
+        let mut network = NetworkConfig::default();
+        assert!(!network.remote_player_pawns);
+        assert!(
+            !toml::to_string(&network)
+                .unwrap()
+                .contains("remote_player_pawns")
+        );
+        network.remote_player_pawns = true;
+        assert_eq!(
+            network.validate().unwrap_err().to_string(),
+            "network.remote_player_pawns requires network.pawn_move_acks"
+        );
+        network.pawn_move_acks = true;
+        assert!(network.validate().is_ok());
     }
 }

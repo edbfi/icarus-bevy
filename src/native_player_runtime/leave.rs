@@ -136,6 +136,17 @@ fn inventory_pin(
                     declaration,
                 })))
             }
+            PlayerInventorySnapshot::V3(v) => {
+                crate::native_inventory::player_inventory_v3_charge(v, 8)
+                    .map_err(|_| PlayerError::Limit)?;
+                Ok(PlayerInventoryPin::V2(Box::new(PlayerInventoryPinV2 {
+                    recipe_id: v.transfers.recipe_id.clone(),
+                    baseline: v.owner_baseline(id).map_err(|_| PlayerError::Missing)?,
+                    bag: v.transfers.bag(id).ok_or(PlayerError::Missing)?.clone(),
+                    mode: PlayerInventoryMode::AssignmentsV3,
+                    declaration,
+                })))
+            }
         })
         .transpose()
 }

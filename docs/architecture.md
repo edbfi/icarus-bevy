@@ -116,7 +116,9 @@ actor/lifecycle/inventory composition refuse before Steam/sockets. Disabled
 checkpoints cannot load/downgrade player stores. Retired release-bound schema 13
 refuses load/migration/writes: move its state directory aside. Optional
 [player bags](runbooks/authored-survival.md#player-inventory) select fresh schema
-15 (local) or 16 (transfers), preserving context/release binding.
+15 (local), 16 (transfers with a shared starting balance) or 17 (transfers
+with a starting balance per player). All three keep the player context
+and release provenance.
 
 Configure release/catalog, independent gameplay and `network.authored_world`.
 Declare stable `prospect_id`, `map_url`, `prospect_row` and `difficulty` in
@@ -130,8 +132,10 @@ passwords/tickets/names are excluded. Survival omission keeps schema-14 bytes;
 enabled rates bind SHA-256 of
 `serde_json::to_vec(("authored_player_rules_v1", declaration, rates, actual_tick_hz))`.
 Transfers wrap the base digest with
-`("authored_player_inventory_transfers_v1", true, 16_u32, 2_u32, base_digest)`;
-false keeps it exact. Clock binds authored_world (F-1183; authored only).
+`("authored_player_inventory_transfers_v1", true, schema, format, base_digest)`.
+The two unsigned 32-bit values are (16, 2) for the shared starting balance
+and (17, 3) for individual balances. Disabling transfers preserves the
+base digest. Clock binds authored_world (F-1183, authored only).
 Release build/version/checksum record provenance at `player_store_reopened`,
 never compared. [Operations](runbooks/authored-survival.md).
 
