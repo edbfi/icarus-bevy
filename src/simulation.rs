@@ -1449,7 +1449,7 @@ pub fn capture(world: &mut World) -> Result<WorldSnapshot> {
 pub(crate) fn validate_shared_positions(
     world: &World,
     snapshot: &WorldSnapshot,
-    motion: Option<crate::network::shared_objects::ObjectMotion>,
+    motion: Option<crate::network::shared_objects::ObjectMotion<'_>>,
 ) -> Result<()> {
     let mode = world
         .get_resource::<SnapshotMode>()

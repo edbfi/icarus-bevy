@@ -202,11 +202,15 @@ impl PeerLab {
     /// The player's own join is over: only then is their UID final, and only
     /// then do they show to, or see, anyone.
     pub(super) fn remote_ready(&self, entry: &PeerEntry) -> bool {
+        entry.controller_leave.is_none() && self.joined_pawn(entry)
+    }
+
+    /// A staged leave stops replication before the pawn departs.
+    pub(super) fn joined_pawn(&self, entry: &PeerEntry) -> bool {
         entry.connection_id.is_some()
             && entry.admission.state == ClientLoginState::Joined
             && entry.profiles.finalised
             && entry.pending_pawn_restore.is_none()
-            && entry.controller_leave.is_none()
             && entry
                 .initial_opens
                 .as_ref()
