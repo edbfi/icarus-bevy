@@ -125,6 +125,50 @@ shutdown. The returning pawn receives its saved vitals before the player
 record, applies one location correction and persists a later move (F-1423).
 F-1336 records the earlier 3.0.39 rehearsal.
 
+### Recovering a blocked return
+
+With shared object bounds, the server refuses a saved opening if either
+its resolved position or the point in the opening packet touches a box.
+For an early pawn it checks the raised correction target instead, when
+one is due. The server refuses a blocked target before reservation. A
+pending opening is checked again before retry (N-138). The server leaves the
+checkpoint in place so the operator can investigate without replacing
+the player's saved position.
+
+Check `sessions.checkpoint_returns_blocked` for these refusals. An
+unavailable live layout can also prevent the server from establishing
+clearance. Once a correction has been sent, a reported landing within
+tolerance must clear the boxes at both reported and simulation precision.
+A blocked report counts toward `sessions.checkpoint_relocation.landings_blocked`
+and `moves_held`. The player can report a clear landing while the
+correction is still pending.
+
+Ordinary walking can still end inside a box. A fixed object can therefore
+block every attempt to return, even after restart. For a movable object,
+a Rust host can call `move_shared_object` for another eligible player
+within reach. There is no client command for this. To test temporary
+access on a copy of the store, follow these steps.
+
+1. Stop the server and back up the store and configuration. Keep the world,
+   spawn list, object declarations and bounds unchanged. Use this procedure
+   only when all possible configured spawns are clear and distinct from
+   the saved position. The default opening has no clearance guarantee.
+2. Keep player persistence enabled. In `[network]`, set `pawn_move_acks = true`,
+   `checkpoint_pawn_before_identity = true`,
+   `checkpoint_location_correction = false` and
+   `checkpoint_saved_locations = false`. These settings affect everyone.
+3. Restart on the copy. Check that the player enters at the configured
+   opening and `sessions.checkpoint_locations_unapplied` increases.
+   They can walk but cannot use that walk to move shared objects or replace
+   the saved position. Vitals and other state can still change.
+4. Stop the test server. Keep the test copy separate. Do not promote its
+   changes to the live store. Keep the original backup. Restore the normal
+   settings and verify the return on a fresh copy after the obstruction clears.
+   Resume from the original store only once the same checks pass there.
+   If a fixed obstruction persists or there is no suitable spawn, test an
+   earlier verified backup with a clear return. Account for progress since
+   that backup before any rollback.
+
 ## Moving a shared object
 
 For a fresh player store, declare up to 32 public foundation objects in
@@ -176,6 +220,8 @@ packet must clear the box. A point on a face counts as blocked. Startup,
 capture and restart check the layout. A move checks its destination
 against these points and may pass through a point on the way. This check
 excludes saved player locations and the default opening (F-1604, N-125).
+The server checks [returning players](#recovering-a-blocked-return)
+against the live layout separately.
 
 Before upgrading a store that uses bounds, back it up and test startup
 on a copy. If a saved object blocks a spawn point, keep the original
@@ -236,14 +282,17 @@ freely. A player can step around the obstruction and try again after
 the server accepts the new position
 (F-1602, N-124).
 
-The moving box must clear each fully joined player's position along its
-straight path, including the mover's position.
+The moving box must clear each player's position along its straight
+path, including the mover's. This protection starts when the server
+reserves the player's checkpoint, before activation. An early pawn
+waiting for its checkpoint has no such protection yet.
 Until the first accepted move, the server checks both the resolved
 opening position and the point encoded in the pawn's opening packet.
 Rounding to tenths of a centimetre can put one point on a moving face
 while the other clears it (F-1643, N-136).
-It then uses the last accepted position, even for a walk
-withheld from the save. While a correction is pending, the server also
+After a move, both the accepted position and its single-precision
+simulation coordinates count, even for a walk withheld from the save
+(F-1644, N-137). While a correction is pending, the server also
 reserves its target. A pawn still counts during a staged leave until
 departure. Neither a pending correction nor a staged leave permits the
 player to move an object (F-1616, N-132).
