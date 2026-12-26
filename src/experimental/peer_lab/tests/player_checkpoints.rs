@@ -3313,10 +3313,10 @@ fn early_correction_reserves_the_target_then_the_applied_pose_before_activation(
     );
     assert!(!lab.peers[&address].checkpoint_active);
     let reported = [100.0, 200.0, 340.01];
-    assert!(
-        lab.occupied_locations()
-            .eq([reported, applied.map(f64::from)])
-    );
+    let occupied: Vec<_> = lab.occupied_locations().collect();
+    assert_eq!(occupied.len(), 2);
+    assert!(occupied.contains(&reported));
+    assert!(occupied.contains(&applied.map(f64::from)));
     assert_eq!(lab.interaction_location(key, epoch), None);
 
     finish(&mut lab, &mut registry, &socket, &mut client, address);

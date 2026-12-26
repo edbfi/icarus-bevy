@@ -96,8 +96,10 @@ pub struct CheckpointRelocationCounts {
     /// Given up (attempts, time or an error); also counted in
     /// `checkpoint_locations_unapplied`.
     pub failed: u64,
-    /// World moves received while pending, neither stored nor checked.
+    /// World moves withheld while a correction was pending.
     pub moves_held: u64,
+    /// Held moves within tolerance that failed the landing clearance check.
+    pub landings_blocked: u64,
     /// Relocations pending now.
     pub pending: usize,
     /// Frozen-movement releases due now but held for a pending relocation.
@@ -197,9 +199,13 @@ pub(super) fn relocating_move(
         && !relocation.expired(now)
         && check_move_location(None, location, now).is_ok()
         && distance <= RELOCATION_TOLERANCE_CM
-        // The reported hundredths and the live Bevy position must both clear.
-        && policy.clears(&[location, location.map(|v| f64::from(v as f32))])
     {
+        // The reported hundredths and the live Bevy position must both clear.
+        if !policy.clears(&[location, location.map(|v| f64::from(v as f32))]) {
+            bump(&mut stats.checkpoint_relocation.landings_blocked);
+            bump(&mut stats.checkpoint_relocation.moves_held);
+            return;
+        }
         state.relocation = None;
         // The pawn now stands at the stored location: saving may resume.
         state.saves_location = true;
@@ -331,8 +337,8 @@ impl PeerLab {
         let Some(opening) = early else {
             return policy.clears_opening(stored);
         };
-        // The early pawn already opened at a configured point. Only an
-        // enabled correction moves it, and that target is sent as raw floats.
+        // The early pawn has already opened. Only an enabled correction
+        // moves it here, and that target is sent as raw floats.
         !self.checkpoint_location_correction
             || stored == opening.location
             || saved_location_target(stored)
