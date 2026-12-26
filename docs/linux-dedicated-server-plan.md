@@ -107,13 +107,18 @@ In priority order.
    A scripted peer received its pawn at the configured position and got
    the movement release only after acknowledging its player record (F-1614).
 
+   In a hosted loopback test a scripted peer decoded the authored Workshop
+   map in Welcome and its level in the pawn open, both before and after
+   restart. Each boot counted one Welcome matching the configured map.
+   A different map and a failed send added no matches (F-1617).
+
    For the [protected entry trial](runbooks/protected-native-entry.md),
-   verify the server and the owner's installed client. Compare the listing
-   and selected prospect with the world the client loads. CP-042 also needs
-   evidence of the Welcome destination for that session, which the current
-   status counters cannot supply. Check footing and stats before walking
-   (CP-041). Qualify authenticated entry and movement before testing leave
-   or rejoin (U-038).
+   verify the server and the owner's installed client. Check the final
+   peer and Welcome counts against the configured map. Compare the listing
+   and selected prospect with the world the client loads. A successful send
+   leaves client receipt and arrival unverified (CP-042). Check footing and
+   stats before walking (CP-041). Qualify authenticated entry and movement
+   before testing leave or rejoin (U-038).
 
    On REL-3.1.1 the native installer rebuilt the row catalog, and the hosted
    Olympus preflight passed with the second Olympus reading (F-1402) as its
