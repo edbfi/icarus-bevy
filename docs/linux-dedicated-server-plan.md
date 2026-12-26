@@ -185,6 +185,11 @@ In priority order.
    the cart through the other player's unsaved position even when both
    ends of the path were clear. The snapshot stayed unchanged. The cart
    could still move clear of a player already inside it (F-1620, N-135).
+   Before the second scripted player's first move, the cart could sweep
+   through the rounded opening point while clearing the configured point.
+   The updated server refused that move without changing the snapshot. A
+   separate reload test on a 3.0.32 fixture checked both the restored
+   and transmitted positions (F-1643, N-136).
    These checks use player positions. Pawn volumes, terrain clearance
    and matched stock-client behavior remain open (CP-043).
    The server still needs to accept the interaction from stock clients
