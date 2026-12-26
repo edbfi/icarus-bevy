@@ -62,10 +62,16 @@ until their case is deliberately retired.
 3. Apply [cleanup approval](storage.md#cleanup-approval) to all removals,
    including retirement. Before deleting anything else in `work/`, check it against
    `python3 -m tools.memory protected-paths`, grep it in `docs/` and
-   `.agents/`, and skip paths named by active evidence. Only the documented
-   fixity and [install retention](storage.md#server-installs) procedures
-   may release evidence coverage for cleanup. Every removal by the tool
-   is logged in `work/.gc/log.jsonl`.
+   `.agents/`, and skip paths named by active evidence.
+   - During the active ICARUS goal, only the documented fixity and
+     [install retention](storage.md#server-installs) procedures may change
+     evidence coverage for cleanup (F-1634).
+   - Outside that goal, for independently justified retirement, retire every
+     covering active record first (`memory revise M-N --set status=retired
+     --note ...`). After merge and memory sync, recheck protected paths and
+     references before deleting any approved bytes.
+
+Every removal by the tool is logged in `work/.gc/log.jsonl`.
 
 ## Never
 

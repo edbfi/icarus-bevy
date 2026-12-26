@@ -144,6 +144,8 @@ entry requires a separate connected run (U-038).
 Exit/deadline attempts teardown/final save.
 [Connected-run gates](../gates.md#before-any-original-server-or-client-run) apply,
 including the limits on public passwordless listings and temporary exposure.
+Outside the active ICARUS goal, obtain the owner's word before each public
+passwordless launch.
 
 Presence/listing/empty saves: F-1171/F-1004/F-1170. CM IDs omitted from logs/Debug/A2S.
 [Stall limits](controller-receive.md): F-1181/F-1184; populated saves unqualified (U-038).

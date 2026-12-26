@@ -53,23 +53,26 @@ approval, including outside the active goal.
 1. Inventory the exact manifest locally. Check ownership, reproduction or
    retirement basis, references, protected paths, leases, live users,
    retention and settle windows. Changes require new review.
-2. Complete required acceptance and memory sync first. Only the documented
-   [fixity transition](work.md#routines) and F-1297 install retention may
-   change evidence coverage for cleanup. Never narrow a manifest or retire
-   evidence merely to make a path eligible. Preserve originals, the full client,
-   required installs, private data, provenance, Hindsight state, backups,
-   protected paths, unregistered checkouts and unfinished or others' work.
+2. Complete required acceptance and memory sync first. Never narrow a
+   manifest or retire evidence merely to make a path eligible. Follow the
+   [work rules](work.md#routines) for fixity and deliberate retirement and
+   the [server install procedure](#server-installs) for F-1297 reductions.
+   Preserve originals, the full client, required installs, private data,
+   evidence, provenance, Hindsight state, ledgers, backups, frozen history,
+   protected paths, unregistered checkouts, unrelated host data and services,
+   unfinished work and other agents' files.
 3. Recheck all guards immediately before removal. Skip held, changed or
    ambiguous items. Run `work_gc.py --prune` only if its fresh eligible set
    equals the reviewed and approved list. Otherwise remove only individually rechecked
    unchanged approved paths. Verify the result and remeasure storage.
 
 Only for the [active ICARUS goal](../../CLAUDE.md#active-icarus-goal),
-the owner's conditional grant (F-1632 to F-1636) covers eligible project
+the owner's conditional grant (F-1632 to F-1636) covers eligible project-owned
 scratch, retired cases, redundant outputs, caches, logs, build targets and
-install retention. It requires an independent agent's local review of
-the exact proposal without exposing private data, plus all checks above.
-Bind the applicable live grant,
+install retention. During this goal only the documented [fixity transition](work.md#routines)
+and F-1297 install retention may change evidence coverage for cleanup (F-1634).
+Require an independent agent's local review of the exact proposal without
+exposing private data, plus all checks above. Bind the applicable live grant,
 reviewed manifest and digest to the receipt. Never infer approval from a
 previous review of different paths.
 

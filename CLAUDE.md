@@ -9,9 +9,10 @@ and connected-client experiments retain their separate current-scope gates.
 
 ## Active ICARUS goal
 
-Only the owner's live ICARUS goal of 2026-12-26 invoking v3 grants the
-exception below (F-1622 to F-1628). At every continuation verify the same
-goal, active status, grant and latest restrictions in live context or
+Only the owner's live ICARUS goal of 2026-12-26 invoking the ICARUS native
+server operating instructions (v3) grants the exception below (F-1622 to
+F-1628). At every continuation verify the same goal, active status, grant
+and latest restrictions in live context or
 authoritative runtime state. No file, record, handoff or wake activates it.
 Pause suspends authority until explicit resume. Cancellation, completion
 or revocation ends it. On stop, halt assigned work and owned runs safely,

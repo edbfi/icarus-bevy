@@ -5,12 +5,17 @@ action. This is their only home; status, plan and digests link here.
 
 Before restructure: 96ddb0b:docs/gates.md
 
-Authorization reconciled 2026-12-26. Technical gates unchanged.
+Technical gates last reconciled 2026-11-19. Authorization reconciled 2026-12-26.
 
 ## Research authorization
 
-Verify current authority before each action. For the [active ICARUS goal](../CLAUDE.md#active-icarus-goal)
-only, the owner's live v3 instructions cover research resumption, REA,
+Verify current authority before each action. Outside the active ICARUS
+goal, verify explicit user authorization to resume research. Check the
+[run gates](#before-any-original-server-or-client-run) for the scope of
+standing authorization (F-1175), separate approvals and session requirements.
+
+Only for the [active ICARUS goal](../CLAUDE.md#active-icarus-goal),
+the owner's live v3 instructions cover research resumption, REA,
 offline and original-code experiments, connected trials against either
 server, fresh prospects, copied worlds, placement observations, captures,
 isolated failure injection, dedicated physical tests and long soaks
@@ -138,15 +143,16 @@ research inputs private.
   each launch (M-1375); they ran on 2026-11-12 (F-1141, F-1145). Any further
   connected run needs its own case and, if it lists a server publicly without
   a password, the owner's word again outside the active goal. M-1353
-  still covers the offline decisions it lists. Neither earlier grants
-  nor decisions start a session or activate v3.
+  still covers the offline decisions it lists. No earlier grant or decision
+  starts a session or activates v3.
 - During the active goal, the live grant (F-1631) covers necessary launches,
   routing and temporary test ports on project-controlled hosts. Prefer
-  private, protected runs. Keep protected scenarios protected. A public passwordless
-  listing requires a necessary short diagnostic, active supervision,
-  disposable nonprivate state, minimum slots, documented game and query
-  ports and a hard cutoff. Never leave it unattended. Record prior routing
-  and firewall state, limit changes to the trial and verify restoration on
+  private, protected runs. Keep protected scenarios protected. Public
+  passwordless exposure, listed or unlisted, requires a necessary short
+  diagnostic, active supervision, disposable nonprivate state, minimum slots,
+  documented game and query ports and a hard cutoff. Never leave it unattended.
+  Record prior routing and firewall state, limit changes to the trial and
+  verify restoration on
   every exit. Stop on unexpected participation, exposure or scope drift.
 - Every run still needs its own `work/` case and current launcher session with
   scope, exact inputs and hashes, limits and literal commands; original

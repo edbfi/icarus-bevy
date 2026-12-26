@@ -145,7 +145,9 @@ Supersession is acyclic.
 4. A PR that adds or revises a `decision` finding or changes `docs/gates.md` normally
    goes to the owner after filing. Only for the [active ICARUS goal](../../CLAUDE.md#active-icarus-goal),
    the lead may decide and merge it, including the PR recording this grant
-   (F-1626, F-1637 to F-1641). Quote only verbatim owner instructions in
+   (F-1626, F-1637 to F-1641). The grant permits no weakening of M0–M6,
+   thresholds, independence, input parity, proof, privacy, security, retention
+   or resource limits (F-1638). Quote only verbatim owner instructions in
    decisions. Document agent choices separately with rationale and evidence.
    Run council before filing and repeat after substantive changes. Require
    independent clearance, all checks, branch protection and Ready on the

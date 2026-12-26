@@ -187,7 +187,7 @@ class CheckTests(Repository):
         self.assertTrue(report.notices[0].startswith("docs/gates.md changes"))
         self.assertTrue(report.notices[1].startswith("F-404: adds or revises a decision finding"))
         for notice in report.notices:
-            self.assertIn("report it to the owner unless the lead verifies the active ICARUS v3 grant", notice)
+            self.assertIn("Always file the PR. Report it to the owner unless the lead verifies the active ICARUS v3 grant", notice)
             self.assertIn("independent review", notice)
 
     def test_salvage_check_is_off_until_cut_over(self) -> None:

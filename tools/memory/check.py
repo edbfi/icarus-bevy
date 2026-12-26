@@ -38,7 +38,7 @@ REQUIRE_JOURNAL = True
 LEGACY_DIRS = ("docs/ledgers", "evidence", "evidence-catalog")
 GATES = "docs/gates.md"
 MERGE_NOTICE = (
-    "file the PR and report it to the owner unless the lead verifies the active ICARUS v3 grant "
+    "Always file the PR. Report it to the owner unless the lead verifies the active ICARUS v3 grant "
     "and meets independent review and merge requirements in .agents/rules/memory.md"
 )
 CITATION_ROOTS = ("src", "tests", "examples", "tools", "config", "docs", "CLAUDE.md", "AGENTS.md", ".agents/rules")
