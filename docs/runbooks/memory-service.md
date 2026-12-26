@@ -52,7 +52,7 @@ then run `memory check --bank` to compare the live bank with the journal.
 If the extension update fails, the service is already running. Correct the
 reported database problem and rerun `memory service install`.
 After verification, report the superseded PostgreSQL directory under
-`work/hindsight-runtime/pg0-install/` for owner-approved cleanup.
+`work/hindsight-runtime/pg0-install/` for [cleanup review](../../.agents/rules/storage.md#cleanup-approval). Preserve Hindsight state and backups.
 
 Ranking is fused (semantic, keyword, graph, temporal); the cross-encoder
 reranker is off by default. `memory service install --reranker N` turns it on

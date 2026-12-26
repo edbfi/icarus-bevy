@@ -43,13 +43,39 @@ case states with their owners rather than closing them by age. At milestones,
 review aggregate retained growth. Preserve required binaries as well as their
 hashes: a digest alone cannot restore an artifact.
 
+## Cleanup approval
+
 Cleanup requires a reviewed exact-path proposal with estimated allocated
 bytes, reproduction justification, evidence checks, ownership and liveness.
-Obtain user approval before deletion; recheck all guards at execution time.
-Never run a broad prune when approval covers only a subset of its candidates.
-Do not narrow evidence manifests merely to make cleanup possible; reducing a
-server build under [server installs](#server-installs) is the one
-owner-sanctioned exception.
+Obtain user approval before deletion. These safeguards apply with every
+approval, including outside the active goal.
+
+1. Inventory the exact manifest locally. Check ownership, reproduction or
+   retirement basis, references, protected paths, leases, live users,
+   retention and settle windows. Changes require new review.
+2. Complete required acceptance and memory sync first. Only the documented
+   [fixity transition](work.md#routines) and F-1297 install retention may
+   change evidence coverage for cleanup. Never narrow a manifest or retire
+   evidence merely to make a path eligible. Preserve originals, the full client,
+   required installs, private data, provenance, Hindsight state, backups,
+   protected paths, unregistered checkouts and unfinished or others' work.
+3. Recheck all guards immediately before removal. Skip held, changed or
+   ambiguous items. Run `work_gc.py --prune` only if its fresh eligible set
+   equals the reviewed and approved list. Otherwise remove only individually rechecked
+   unchanged approved paths. Verify the result and remeasure storage.
+
+Only for the [active ICARUS goal](../../CLAUDE.md#active-icarus-goal),
+the owner's conditional grant (F-1632 to F-1636) covers eligible project
+scratch, retired cases, redundant outputs, caches, logs, build targets and
+install retention. It requires an independent agent's local review of
+the exact proposal without exposing private data, plus all checks above.
+Bind the applicable live grant,
+reviewed manifest and digest to the receipt. Never infer approval from a
+previous review of different paths.
+
+Use the [Cargo procedure](../../docs/runbooks/cargo-builds.md#target-ownership)
+for build targets. Routine disposal of owned temporary build scratch and
+verified Git closeout follow their respective procedures.
 
 Keep host log retention separate from research retention. Log rotation must
 name exact logs and retention limits; never treat application databases,
@@ -88,7 +114,7 @@ it fails, take these steps in order:
    directory to remove with its allocated bytes, the totals in `summary.json`,
    and for each build to reduce `kept-<build>-<tree>.sha256`, the sha256
    manifest of its kept files (paths relative to the repository root).
-2. Obtain the owner's approval of that exact `rows.tsv`.
+2. Obtain approval for that exact `rows.tsv` under [cleanup approval](#cleanup-approval).
 3. Record each kept manifest: `python3 -m tools.memory evidence add
    work/<case>/proposal/kept-<build>-<tree>.sha256 --kind manifest --label
    ...`.
@@ -104,7 +130,7 @@ it fails, take these steps in order:
    supersession is accepted, `memory protected-paths` still lists the old
    record's files and `apply` skips them.
 6. `python3 tools/install_retention.py apply --manifest
-   work/<case>/proposal/rows.tsv --authorization "<the approval>"`. Each row
+   work/<case>/proposal/rows.tsv --authorization "<approval source and reviewed rows.tsv digest>"`. Each row
    is rechecked immediately before removal: protected paths, running
    processes, the 6-hour settle window, allocated size within 5%, still
    proposed, never a kept file or an excluded root. A failed recheck skips the

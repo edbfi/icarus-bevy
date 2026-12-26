@@ -143,7 +143,7 @@ entry requires a separate connected run (U-038).
 `seconds`: 1–86400; bounded auth requests/queues; no compressed/preserved worlds.
 Exit/deadline attempts teardown/final save.
 [Connected-run gates](../gates.md#before-any-original-server-or-client-run) apply,
-including the owner's word before public passwordless listing.
+including the limits on public passwordless listings and temporary exposure.
 
 Presence/listing/empty saves: F-1171/F-1004/F-1170. CM IDs omitted from logs/Debug/A2S.
 [Stall limits](controller-receive.md): F-1181/F-1184; populated saves unqualified (U-038).

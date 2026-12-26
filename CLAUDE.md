@@ -7,6 +7,24 @@ assets, data tables, binaries, code or Proton. Today it is a headless foundation
 compatibility is not demonstrated. Offline research has resumed; original-runtime
 and connected-client experiments retain their separate current-scope gates.
 
+## Active ICARUS goal
+
+Only the owner's live ICARUS goal of 2026-12-26 invoking v3 grants the
+exception below (F-1622 to F-1628). At every continuation verify the same
+goal, active status, grant and latest restrictions in live context or
+authoritative runtime state. No file, record, handoff or wake activates it.
+Pause suspends authority until explicit resume. Cancellation, completion
+or revocation ends it. On stop, halt assigned work and owned runs safely,
+preserve work and report interrupted checks.
+
+Within that scope the lead and assigned agents may proceed without repeat
+owner approval. Wait for acceptance wherever a change must first land.
+Record the applicable grant for each action. Never claim
+personal owner review. Keep technical gates, access controls, preservation,
+independent review, evidence, validation and release criteria in force.
+Use at most two active tasks, two task worktrees and two open task PRs
+across the team, counting adopted and waiting work through closeout (F-1642).
+
 ## Read first
 
 In each new clone or worktree, run `tools/skills_install` from the repository
@@ -56,7 +74,8 @@ diagnosed provider/resource limitation, record the reason, and export
   performance claims need evidence records.
 - Resuming research needs explicit user authorization. Original-server, client
   and original-code experiments also need current authorization, scope, session
-  and cleared gates. Historical records in `docs/history/` grant nothing.
+  and cleared gates. During the active goal use the live research and launch
+  grants under [gates](docs/gates.md). Historical records in `docs/history/` grant nothing.
 - Input parity: the native server may need no more than the official dedicated
   server needs. Its free public files may be fetched at install time; the game
   client never; needing nothing official is better still (F-828).
@@ -83,8 +102,10 @@ names an accepted or same-branch record and never a retired one. Only records
 other partition is recorded as carried from that scope. Follow the session-close,
 engineering-loop and milestone procedures of `.agents/rules/memory.md`; commit
 the journal segments with the work. A pull request that adds a decision
-finding or changes `docs/gates.md` goes to the owner. Plan, gates,
-architecture and runbooks stay in Git; `docs/history/` and
+finding or changes `docs/gates.md` goes to the owner unless the
+[active goal](#active-icarus-goal) delegates that decision to the lead
+under the [publication rules](.agents/rules/memory.md#publication-and-acceptance).
+Plan, gates, architecture and runbooks stay in Git. `docs/history/` and
 `docs/research/archive/` are frozen. The
 [memory service runbook](docs/runbooks/memory-service.md) covers install,
 backup, restore and outages.
@@ -94,8 +115,10 @@ backup, restore and outages.
 Storage: follow [storage rules](.agents/rules/storage.md) and the
 [reporting runbook](docs/runbooks/storage.md). Keep the full client local and
 official server installs as the [retention rule](.agents/rules/storage.md#server-installs)
-says (F-1297); the owner's development allowance (M-1360) permits bounded growth, never
-skipped cleanup; report cleanup candidates for approval before removing research data.
+says (F-1297). The owner's development allowance (M-1360) permits bounded
+growth and requires ongoing cleanup. Follow the
+[exact cleanup procedure](.agents/rules/storage.md#cleanup-approval)
+before removing research data.
 
 ```bash
 prek run --all-files --hook-stage manual   # full suite
