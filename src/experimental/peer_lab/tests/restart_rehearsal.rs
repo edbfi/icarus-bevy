@@ -3610,10 +3610,15 @@ fn current_release_restores_a_shared_object_after_reverse_rejoin() {
                 authored_move(timestamp, beyond, Some(MOVEMENT_MODE_WALKING)),
             ],
         );
+        let other_position = [x + 100., y + 40., z];
         if server.reopened {
             players[0].exchange(
                 &mut server,
-                &[authored_move(timestamp, SPAWN, Some(MOVEMENT_MODE_WALKING))],
+                &[authored_move(
+                    timestamp,
+                    other_position,
+                    Some(MOVEMENT_MODE_WALKING),
+                )],
             );
         }
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -3627,7 +3632,7 @@ fn current_release_restores_a_shared_object_after_reverse_rejoin() {
         }
         if server.reopened {
             let moves = &server.lab().peers[&players[0].address].pawn_moves;
-            assert_eq!(moves.location.unwrap().0, SPAWN.map(f64::from));
+            assert_eq!(moves.location.unwrap().0, other_position.map(f64::from));
             assert!(!moves.saves_location);
         }
         let epoch = epochs[actor];
@@ -3685,8 +3690,8 @@ fn current_release_restores_a_shared_object_after_reverse_rejoin() {
         assert!(move_shared_object(world, key, epoch, &wrong_player).is_err());
         assert_eq!(capture(world).unwrap(), before);
         // The other player has either never moved or walked after an
-        // unapplied restore. The cart and destination are both within
-        // reach of spawn, but neither session has a saveable location.
+        // unapplied restore. The cart and destination are within reach
+        // from spawn or the later walk, but neither position permits a move.
         let other = 1 - actor;
         let unlocated = SharedObjectMove {
             destination: Position(SPAWN),
@@ -3788,7 +3793,27 @@ fn current_release_restores_a_shared_object_after_reverse_rejoin() {
             // this alternate destination passes through the bench.
             blocked_reach(server.app.world_mut(), Position([x - 70., y + 88., z]));
         }
+        // The mover touches the cart's near face. After restart the other
+        // player also occupies a distinct point despite the unsaved walk.
+        let on_other = server.reopened.then_some(Position(other_position));
         let world = server.app.world_mut();
+        let on_mover = Position([walk[0] + 12., walk[1], z]);
+        for destination in on_other.into_iter().chain([on_mover]) {
+            let before = capture(world).unwrap();
+            let blocked = SharedObjectMove {
+                destination,
+                ..request
+            };
+            assert_eq!(
+                move_shared_object(world, key, epoch, &blocked)
+                    .unwrap_err()
+                    .to_string(),
+                "network.shared_object_bounds[0] blocks a live player position"
+            );
+            assert_eq!(capture(world).unwrap(), before);
+        }
+        // The first mover stands 10 cm from the cart centre, inside its
+        // 12 cm half-width. Moving the cart clear must still succeed.
         move_shared_object(world, key, epoch, &request).unwrap();
         let moved = capture(world).unwrap();
         let stale = SharedObjectMove {

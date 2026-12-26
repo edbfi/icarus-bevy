@@ -196,9 +196,8 @@ enum Offer {
     Save(LocationSave),
 }
 
-/// The common live-location eligibility for an authenticated, joined session
-/// with an active checkpoint, accepted location, and matching character slot.
-fn eligible_location(entry: &PeerEntry) -> Option<(u64, [f64; 3], i32)> {
+/// Authenticated, joined session with an active checkpoint and matching slot.
+fn eligible_checkpoint(entry: &PeerEntry) -> Option<(u64, i32)> {
     if !(entry.auth_accepted
         && entry.auth_request.is_some()
         && entry.admission.state == ClientLoginState::Joined
@@ -206,12 +205,16 @@ fn eligible_location(entry: &PeerEntry) -> Option<(u64, [f64; 3], i32)> {
     {
         return None;
     }
-    let (location_cm, _) = entry.pawn_moves.location?;
     let slot = entry.profiles.character_slot?;
     if entry.character_slot != Some(slot) {
         return None;
     }
-    Some((entry.checkpoint_epoch?, location_cm, slot))
+    Some((entry.checkpoint_epoch?, slot))
+}
+
+fn eligible_location(entry: &PeerEntry) -> Option<(u64, [f64; 3], i32)> {
+    let (epoch, slot) = eligible_checkpoint(entry)?;
+    Some((epoch, entry.pawn_moves.location?.0, slot))
 }
 
 /// The save one session offers, withheld unless its pawn's position descends
@@ -289,6 +292,24 @@ impl PeerLab {
             return None;
         };
         (save.key == key && self.remote_ready(entry)).then_some(save.location_cm)
+    }
+
+    /// Reserve the live pawn's opening until its first accepted move, even
+    /// if that move cannot be saved. Protect both ends of a pending correction.
+    /// Neither a correction target nor a staged leave grants interaction rights.
+    pub(crate) fn occupied_locations(&self) -> impl Iterator<Item = [f64; 3]> + '_ {
+        self.peers
+            .values()
+            .filter(|entry| self.joined_pawn(entry) && eligible_checkpoint(entry).is_some())
+            .flat_map(|entry| {
+                let moves = &entry.pawn_moves;
+                let at = moves
+                    .location
+                    .map(|(at, _)| at)
+                    .or_else(|| entry.placement.map(|p| p.location.map(f64::from)));
+                let target = moves.relocation.map(|r| r.target.map(f64::from));
+                at.into_iter().chain(target)
+            })
     }
 
     /// Apply accepted session locations to live server-owned Bevy entities.

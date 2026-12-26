@@ -726,6 +726,7 @@ fn health_checkpoint_survives_reload_and_reconnect_does_not_rotate_spawn() {
         )
     );
     finish(&mut lab, &mut registry, &socket, &mut client, address);
+    assert!(lab.occupied_locations().eq([checkpoint.location_cm]));
     let (other_socket, other, mut other_client, _) = peer(&mut lab, 3, ACCOUNT + 1, true);
     identify(&mut lab, &other_socket, &mut other_client, other, 3, 3);
     lab.bridge_player_checkpoints(&mut registry);
