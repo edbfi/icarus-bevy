@@ -1288,8 +1288,8 @@ pub struct SessionCounts {
     pub joined: usize,
     /// Welcome replies sent since bind.
     pub welcomes_sent: u64,
-    /// With hosting, successful Welcome sends whose outgoing map URL
-    /// exactly matched the configured map. No assertion of client receipt.
+    /// With hosting, successful initial UDP sends of a Welcome whose map URL
+    /// matched the configured map. Excludes retransmissions and cannot prove receipt.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hosted_welcome_map_matches: Option<u64>,
     /// Join / SplitJoin requests that passed admission since bind.
