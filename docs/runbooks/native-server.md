@@ -1167,7 +1167,7 @@ poses. A verified link identifies a fixed placement and leaves owner
 incarnation, subclass restore, and publication unresolved.
 
 With a verified native map and catalog, each nonzero controller assignment
-must identify exactly one retained actor (F-1532). A direct recorder can
+must identify exactly one retained actor (F-1532, F-1618). A direct recorder can
 dispute an ID but cannot supply the target. An unreadable retained recorder
 or malformed actor ID prevents proving uniqueness for any assignment.
 The `unresolved_controller_targets` blocker counts affected fields. Look for
