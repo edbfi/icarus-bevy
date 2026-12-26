@@ -198,16 +198,20 @@ mod tests {
                 &[],
                 Some(ObjectMotion {
                     id: DomainId(1),
-                    start: Position([-10., 0., 0.]),
-                    player_cm: [-10., 0., 0.],
+                    start: Position([-1., 0., 0.]),
+                    player_cm: [-1., 0., 0.],
                     occupants: &mut std::iter::once(point),
                 }),
             )
             .is_ok()
         };
-        assert!(!clear([0., 2., 3.]));
-        assert!(clear([0., 2. + 1e-8, 3.]));
-        assert!(clear([-10., 0., 0.])); // An existing overlap can clear.
+        assert!(!clear([4., 2., 3.]));
+        assert!(clear([4., 2. + 1e-8, 3.]));
+
+        // The leading face starts at zero. Subtracting the centre would
+        // round the second point onto that face and exempt it as well.
+        assert!(clear([0., 0., 0.]));
+        assert!(!clear([1e-17, 0., 0.]));
 
         // X exit and Y entry coincide exactly. Independent rounding can
         // put the exit just before entry and miss this corner contact.
