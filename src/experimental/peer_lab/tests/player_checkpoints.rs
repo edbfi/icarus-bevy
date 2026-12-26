@@ -631,7 +631,8 @@ fn health_checkpoint_survives_reload_and_reconnect_does_not_rotate_spawn() {
     checkpoint.vitals.oxygen = 35;
     checkpoint.vitals.water = 34;
     checkpoint.vitals.food = 33;
-    checkpoint.location_cm = [700.0, 800.0, 900.0];
+    // The saved X is 1/32 cm beyond the X sent in the pawn opening.
+    checkpoint.location_cm = [700.03125, 800.0, 900.0];
     registry.edit(key, before.revision, checkpoint).unwrap();
     lab.bridge_player_checkpoints(&mut registry);
     let update = deliver_bunches(&mut lab, &socket, &mut client, |_| true);
@@ -718,15 +719,21 @@ fn health_checkpoint_survives_reload_and_reconnect_does_not_rotate_spawn() {
         &actor_codec(17, ByteOrder::Little),
     )
     .unwrap();
-    assert_eq!(
-        spawn.dynamic.unwrap().location,
-        Some(
-            crate::experimental::session_open::quantize_spawn_vector([700.0, 800.0, 900.0])
-                .unwrap()
-        )
-    );
+    let opening = spawn
+        .dynamic
+        .unwrap()
+        .location
+        .unwrap()
+        .decode()
+        .map(f64::from);
+    assert_eq!(opening, [700.0, 800.0, 900.0]);
+    assert!(!lab.peers[&address].checkpoint_active);
+    assert!(lab.occupied_locations().any(|at| at == opening));
     finish(&mut lab, &mut registry, &socket, &mut client, address);
-    assert!(lab.occupied_locations().eq([checkpoint.location_cm]));
+    assert!(
+        lab.occupied_locations()
+            .eq([checkpoint.location_cm, opening])
+    );
     let (other_socket, other, mut other_client, _) = peer(&mut lab, 3, ACCOUNT + 1, true);
     identify(&mut lab, &other_socket, &mut other_client, other, 3, 3);
     lab.bridge_player_checkpoints(&mut registry);

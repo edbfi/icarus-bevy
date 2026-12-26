@@ -33,6 +33,7 @@
 use super::super::character_move::{
     MOVEMENT_MODE_FALLING, MoveCorrection, compose_move_correction_block, move_response_codec,
 };
+use super::super::session_open::quantize_spawn_vector;
 use super::*;
 use crate::native_player_runtime::{LocationSave, LocationSaveOutcome, save_player_locations};
 use crate::spawn_placement::saved_location_target;
@@ -168,7 +169,7 @@ impl MovePolicy<'_> {
 
     pub(super) fn clears_opening(self, point: [f32; 3]) -> bool {
         !self.bounds_required
-            || super::super::session_open::quantize_spawn_vector(point).is_ok_and(|packed| {
+            || quantize_spawn_vector(point).is_ok_and(|packed| {
                 self.clears(&[point.map(f64::from), packed.decode().map(f64::from)])
             })
     }
@@ -365,8 +366,9 @@ impl PeerLab {
         (save.key == key && self.remote_ready(entry)).then_some(save.location_cm)
     }
 
-    /// Reserve the live pawn's opening until its first accepted move, even
-    /// if that move cannot be saved. Protect both ends of a pending correction.
+    /// Reserve the resolved and transmitted opening points until the first
+    /// accepted move, then its position even if it cannot be saved.
+    /// Protect both ends of a pending correction.
     /// Neither a correction target nor a staged leave grants interaction rights.
     pub(crate) fn occupied_locations(&self) -> impl Iterator<Item = [f64; 3]> + '_ {
         self.peers
@@ -376,10 +378,17 @@ impl PeerLab {
             .filter(|entry| entry.checkpoint_epoch.is_some())
             .flat_map(|entry| {
                 let moves = &entry.pawn_moves;
+                let opening = entry.placement.filter(|_| moves.location.is_none());
+                // Reserve the encoded point even before the pawn opens.
+                // Rounding to tenths can put it on a face the raw point clears.
+                let packed = opening.and_then(|p| {
+                    let point = quantize_spawn_vector(p.location).ok()?.decode();
+                    (point != p.location).then(|| point.map(f64::from))
+                });
                 let at = moves
                     .location
                     .map(|(at, _)| at)
-                    .or_else(|| entry.placement.map(|p| p.location.map(f64::from)));
+                    .or_else(|| opening.map(|p| p.location.map(f64::from)));
                 // At large coordinates a hundredth can disappear when the
                 // accepted position becomes a Bevy transform on a box face.
                 let live = moves.location.and_then(|(point, _)| {
@@ -387,7 +396,7 @@ impl PeerLab {
                     (projected != point).then_some(projected)
                 });
                 let target = moves.relocation.map(|r| r.target.map(f64::from));
-                at.into_iter().chain(live).chain(target)
+                at.into_iter().chain(packed).chain(live).chain(target)
             })
     }
 
