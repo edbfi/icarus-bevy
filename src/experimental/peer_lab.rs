@@ -4337,6 +4337,9 @@ impl PeerLab {
 
     /// Bounded synchronous bridge, sequenced after packet/auth polling and
     /// before simulation/capture. Registry ownership outlives the lab.
+    /// With shared object bounds, use the installed world systems. This
+    /// registry-only path cannot verify saved openings or correction targets
+    /// against live positions and refuses returns that require those checks.
     pub fn bridge_player_checkpoints(&mut self, registry: &mut PlayerRegistry) {
         self.bridge_checkpoints(registry, self.move_policy(None));
     }

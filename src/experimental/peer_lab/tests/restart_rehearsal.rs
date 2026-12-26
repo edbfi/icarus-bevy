@@ -3207,9 +3207,15 @@ fn check_current_release_checkpoint_return(bench_gap_cm: Option<i32>) {
             &mut recovery,
             &[authored_move(20.0, step, Some(MOVEMENT_MODE_WALKING))],
         );
-        player.until(&mut recovery, limit, "accepted recovery walk", |seen, _| {
+        player.until(&mut recovery, limit, "recovery walk ACK", |seen, _| {
             seen.acks().last() == Some(&20.0)
         });
+        assert!(
+            recovery
+                .lab()
+                .occupied_locations()
+                .eq([step.map(f64::from)])
+        );
         let recovered = recovery.shutdown();
         assert_eq!(recovered.save_failures, 0);
         assert_eq!(
