@@ -295,6 +295,29 @@ fn controller_links_require_unique_observed_owners_of_the_declared_role() {
         matches!(b.dropship, SavedControllerTarget::Actor(r) if std::ptr::eq(r, &moving.recorders()[4]))
     );
 
+    let check = |ship, extra, (field, ordinals): (&str, &[usize])| {
+        let unresolved = candidate(ship, extra);
+        assert!(prepare_controller_links(&unresolved, &catalog, &roles).is_err());
+        assert!(prepare_saved_controller_links(&unresolved).is_err());
+        let plan = plan_decoded_import(&unresolved, &catalog).unwrap();
+        assert!(!plan.importable);
+        let report = serde_json::to_value(plan).unwrap();
+        for &ordinal in ordinals {
+            assert_eq!(
+                issue_fields(&report, ordinal, "unresolved_controller_target"),
+                [field]
+            );
+        }
+        report
+    };
+    let ship = ("controller.dropship", &[3][..]);
+    check(-1, actor(), ship);
+    check(902, recorder_fields(NO_RECORDER, &second()), ship);
+    check(902, controller(second()), ship);
+
+    let spawn = ("controller.dropship_spawn", &[0, 3][..]);
+    check(0, recorder_fields(ACTOR, &first()), spawn);
+    check(0, controller(first()), spawn);
     // Ignoring a mistyped claim would make the spawn look unique.
     let malformed = controller(vec![tag(
         "IcarusActorGUID",
@@ -302,33 +325,8 @@ fn controller_links_require_unique_observed_owners_of_the_declared_role() {
         &[0],
         &701u32.to_le_bytes(),
     )]);
-    for (ship, extra) in [
-        (-1, actor()),
-        (902, recorder_fields(NO_RECORDER, &second())),
-        (902, controller(second())), // Only a direct recorder claims the ship.
-        (0, recorder_fields(ACTOR, &first())),
-        (0, controller(first())), // Direct recorder with the same owner identity.
-        (0, malformed),
-    ] {
-        let unresolved = candidate(ship, extra);
-        assert!(prepare_controller_links(&unresolved, &catalog, &roles).is_err());
-        assert!(prepare_saved_controller_links(&unresolved).is_err());
-        let plan = plan_decoded_import(&unresolved, &catalog).unwrap();
-        assert!(!plan.importable);
-        let report = serde_json::to_value(plan).unwrap();
-        let category = "unresolved_controller_target";
-        if ship == 0 {
-            // Both controllers reference the disputed spawn.
-            for ordinal in [0, 3] {
-                assert_eq!(
-                    issue_fields(&report, ordinal, category),
-                    ["controller.dropship_spawn"]
-                );
-            }
-        } else {
-            assert_eq!(issue_fields(&report, 3, category), ["controller.dropship"]);
-        }
-    }
+    let report = check(0, malformed, spawn);
+    assert_eq!(invalid_owner_fields(&report, 4), ["owner.guid"]);
 }
 
 #[test]

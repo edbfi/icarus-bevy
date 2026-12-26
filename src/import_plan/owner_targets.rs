@@ -1330,6 +1330,24 @@ fn owner_claims<'a>(
     })
 }
 
+// Untyped recorders and malformed actor identities have their own diagnostics.
+// Direct recorders have no placement, but a mistyped ID can still block lookup.
+fn report_invalid_direct_guids(candidate: &DecodedImportCandidate, issues: &mut IssueCollector) {
+    for recorder in candidate.recorders() {
+        if recorder.decision().retained
+            && !recorder.defaults().is_some_and(|d| d.is_actor_recorder)
+            && let Some((component, _)) = recorder.typing().lossless()
+            && owner_guid(&component.tree).is_err()
+        {
+            issues.push(
+                Some(recorder.source_index()),
+                "owner.guid",
+                ImportIssueCategory::InvalidNativeOwnerIdentity,
+            );
+        }
+    }
+}
+
 fn assess_controller_targets(
     candidate: &DecodedImportCandidate,
     blockers: &mut Vec<ImportBlocker>,
@@ -1356,7 +1374,10 @@ fn assess_controller_targets(
                 continue;
             }
             // A malformed claim anywhere prevents proving uniqueness (F-1532).
-            let lookup = targets.get_or_insert_with(|| controller_targets(candidate));
+            let lookup = targets.get_or_insert_with(|| {
+                controller_targets(candidate)
+                    .inspect_err(|_| report_invalid_direct_guids(candidate, issues))
+            });
             if lookup.as_ref().is_ok_and(|target| target(uid).is_some()) {
                 continue;
             }
