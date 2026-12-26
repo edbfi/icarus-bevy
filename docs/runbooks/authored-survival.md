@@ -127,16 +127,20 @@ F-1336 records the earlier 3.0.39 rehearsal.
 
 ### Recovering a blocked return
 
-With shared object bounds, the server refuses a saved opening if either
-its resolved position or the point in the opening packet touches a box.
-For an early pawn it checks the raised correction target instead, when
-one is due. The server refuses a blocked target before reservation. A
-pending opening is checked again before retry (N-138). The server leaves the
-checkpoint in place so the operator can investigate without replacing
-the player's saved position.
+With shared object bounds, a pawn that opens after identity must clear
+each box at both its resolved position and the point in the opening
+packet. The server checks before reservation and on retry (N-138).
+This includes a new player's default opening even when the send queue
+is full. A refusal counts in `sessions.profile_players_failed`.
+Only returning players also count in `sessions.checkpoint_returns_blocked`.
 
-Check `sessions.checkpoint_returns_blocked` for these refusals. An
-unavailable live layout can also prevent the server from establishing
+When an early pawn needs a correction, both the saved point at simulation
+precision and the raised target must clear the boxes before reservation.
+The pawn can answer the correction while still falling. A bench at the
+saved point blocks the return even if the target above it is clear
+(F-1649, N-139, N-140). The server keeps the player's checkpoint intact.
+
+An unavailable live layout can also prevent the server from establishing
 clearance. Once a correction has been sent, a reported landing within
 tolerance must clear the boxes at both reported and simulation precision.
 A blocked report counts toward `sessions.checkpoint_relocation.landings_blocked`
@@ -152,7 +156,7 @@ access on a copy of the store, follow these steps.
 1. Stop the server and back up the store and configuration. Keep the world,
    spawn list, object declarations and bounds unchanged. Use this procedure
    only when all possible configured spawns are clear and distinct from
-   the saved position. The default opening has no clearance guarantee.
+   the saved position. An early pawn can still open at an obstructed default point.
 2. Keep player persistence enabled. In `[network]`, set `pawn_move_acks = true`,
    `checkpoint_pawn_before_identity = true`,
    `checkpoint_location_correction = false` and
@@ -293,7 +297,9 @@ while the other clears it (F-1643, N-136).
 After a move, both the accepted position and its single-precision
 simulation coordinates count, even for a walk withheld from the save
 (F-1644, N-137). While a correction is pending, the server also
-reserves its target. A pawn still counts during a staged leave until
+reserves its raised target and the saved point below it. This protection
+ends on the first accepted correction reply, which can arrive before
+the player reaches the ground. A pawn still counts during a staged leave until
 departure. Neither a pending correction nor a staged leave permits the
 player to move an object (F-1616, N-132).
 

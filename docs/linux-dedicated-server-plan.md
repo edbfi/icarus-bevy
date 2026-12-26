@@ -194,7 +194,10 @@ In priority order.
    raised correction target. The server refused the return and kept
    the save. With correction and location saves disabled, the player
    entered at a clear configured spawn and walked without replacing
-   the saved position (F-1644, N-137).
+   the saved position (F-1644, N-137). A bench on the saved point
+   also blocked return when the raised target was clear. With identity
+   first, an obstructed default opening for a new player was refused
+   before reservation with or without a full send queue (F-1649, N-139, N-140).
    Check ordinary walking into a box and a cart crossing an early
    pawn's position before checkpoint reservation. Verify both
    positions and subsequent saves after a refused move.

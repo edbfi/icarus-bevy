@@ -293,8 +293,10 @@ before the final position is saved (F-1414).
 `moves_held`, `landings_blocked` and gauges `pending`, `releases_held`.
 `landings_blocked` counts held reports within tolerance that failed
 clearance. With shared object bounds and checkpoints,
-`checkpoint_returns_blocked` counts refused returns at a saved opening
-or a raised target. See [recovery](authored-survival.md#recovering-a-blocked-return).
+`checkpoint_returns_blocked` counts refused returns at a saved opening,
+a raised target or the saved point below it. A blocked first opening
+after identity counts in `profile_players_failed` even for new players.
+See [recovery](authored-survival.md#recovering-a-blocked-return).
 These counters cannot establish what the client applied.
 `level_visibility` (probe-enabled, gated): `levels_visible`,
 `levels_with_actors`, `opens_{pending,awaiting_ack,settled,refused_waiting}`,
