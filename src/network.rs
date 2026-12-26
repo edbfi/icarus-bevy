@@ -2544,11 +2544,7 @@ pub fn drain_player_bridge(world: &mut World) {
         && world.contains_resource::<crate::native_player_runtime::PlayerRegistry>()
     {
         world.resource_scope(|world, mut lab: bevy::prelude::Mut<PeerLab>| {
-            {
-                let mut registry =
-                    world.resource_mut::<crate::native_player_runtime::PlayerRegistry>();
-                lab.bridge_player_checkpoints(&mut registry);
-            }
+            lab.bridge_world_checkpoints(world);
             let failed = crate::native_player_runtime::drain_inventory_activations(world);
             lab.finish_inventory_activations(
                 world.resource::<crate::native_player_runtime::PlayerRegistry>(),

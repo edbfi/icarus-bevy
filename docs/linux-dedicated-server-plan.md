@@ -190,6 +190,21 @@ In priority order.
    The updated server refused that move without changing the snapshot. A
    separate reload test on a 3.0.32 fixture checked both the restored
    and transmitted positions (F-1643, N-136).
+   In the 3.1.2 rehearsal a fixed bench blocked a returning player's
+   raised correction target. The server refused the return and kept
+   the save. With correction and location saves disabled, the player
+   entered at a clear configured spawn and walked without replacing
+   the saved position (F-1644, N-137). A bench on the saved point
+   also blocked return when the raised target was clear. With identity
+   first, an obstructed default opening for a new player was refused
+   before reservation with or without a full send queue (F-1649, N-139, N-140).
+   A bench between the clear endpoints blocked the return too. The
+   cart path check rejected a crossing while correction was pending
+   and allowed it after a clear reply above the path (F-1650, N-141).
+   Check ordinary walking into a box, a fall after a correction reply
+   (including another move in the same packet) and a cart crossing an early
+   pawn's position before checkpoint reservation. Verify both
+   positions and subsequent saves after a refused move.
    These checks use player positions. Pawn volumes, terrain clearance
    and matched stock-client behavior remain open (CP-043).
    The server still needs to accept the interaction from stock clients

@@ -16,6 +16,7 @@ use super::*;
 use crate::{
     native_player_runtime::PlayerRegistry,
     native_players::{PlayerCheckpoint, PlayerContext, PlayerKey, PlayerSnapshot},
+    network::shared_objects::VerticalSpan,
     persistence::SnapshotStore,
     simulation::{SNAPSHOT_SCHEMA_PLAYERS, WorldSnapshot},
     spawn_placement::{SpawnConfig, SpawnPoint},
@@ -727,10 +728,15 @@ fn health_checkpoint_survives_reload_and_reconnect_does_not_rotate_spawn() {
         .decode()
         .map(f64::from);
     assert_eq!(opening, [700.0, 800.0, 900.0]);
+    assert!(!lab.peers[&address].checkpoint_active);
+    assert!(
+        lab.occupied_spans()
+            .any(|at| at == VerticalSpan::point(opening))
+    );
     finish(&mut lab, &mut registry, &socket, &mut client, address);
     assert!(
-        lab.occupied_locations()
-            .eq([checkpoint.location_cm, opening])
+        lab.occupied_spans()
+            .eq([checkpoint.location_cm, opening].map(VerticalSpan::point))
     );
     let (other_socket, other, mut other_client, _) = peer(&mut lab, 3, ACCOUNT + 1, true);
     identify(&mut lab, &other_socket, &mut other_client, other, 3, 3);
@@ -3266,6 +3272,97 @@ fn rejoin_is_corrected_once_in_answer_to_the_first_move_then_applied() {
     assert_eq!((counts.pending, counts.releases_held), (0, 0));
 }
 
+#[test]
+fn early_correction_reserves_the_target_then_the_applied_pose_before_activation() {
+    use super::move_acks::authored_move;
+
+    let (mut lab, mut registry) = (current_stock_lab(true), registry());
+    lab.enable_authoritative_movement().unwrap();
+    let first = stock_join(&mut lab, &mut registry, 1, 32);
+    lab.remove_peer(first.address);
+    lab.bridge_player_checkpoints(&mut registry);
+
+    // Return at the second spawn. Withhold initialisation and friends until
+    // after the pawn answers the correction back to the first spawn.
+    let (socket, address, mut client, _) = peer(&mut lab, 2, ACCOUNT, true);
+    identify(&mut lab, &socket, &mut client, address, 3, 3);
+    lab.bridge_player_checkpoints(&mut registry);
+    deliver_bunches(&mut lab, &socket, &mut client, |_| true);
+    let key = PlayerKey::new(ACCOUNT, 3).unwrap();
+    let epoch = lab.peers[&address].checkpoint_epoch.unwrap();
+    let opening = [400.0, 500.0, 600.0];
+    let target = [100.0, 200.0, 350.0];
+    assert!(!lab.peers[&address].checkpoint_active);
+    assert!(lab.occupied_spans().eq([
+        VerticalSpan::point(opening.map(f64::from)),
+        VerticalSpan::correction([100.0, 200.0, 300.0], target[2]),
+    ]));
+    assert_eq!(lab.interaction_location(key, epoch), None);
+
+    let start = Instant::now();
+    let reply = move_now(
+        &mut lab,
+        &socket,
+        &mut client,
+        Some(authored_move(2.5, opening, Some(1))),
+        start,
+    );
+    let responses = move_responses(&lab, &reply);
+    let [MoveResponse::Correction(correction)] = responses.as_slice() else {
+        panic!("one correction before activation");
+    };
+    assert_eq!(correction.location, target);
+
+    // A cart crosses the middle of the drop. Neither end of the cart's
+    // path touches it, and both correction endpoints clear the entire sweep.
+    let cross = |lab: &PeerLab| {
+        use crate::config::SharedObjectBounds;
+        use crate::network::shared_objects::{ObjectMotion, check_bounds};
+        use crate::simulation::{DomainId, Position};
+        check_bounds(
+            &[SharedObjectBounds {
+                id: 42,
+                half_extents_cm: [12, 8, 7],
+            }],
+            &[Position([140., 200., 325.])],
+            &[],
+            Some(ObjectMotion {
+                id: DomainId(42),
+                start: Position([60., 200., 325.]),
+                player_cm: [60., 240., 325.],
+                occupants: &mut lab.occupied_spans(),
+            }),
+        )
+    };
+    assert!(
+        cross(&lab)
+            .unwrap_err()
+            .to_string()
+            .contains("blocks a live player position")
+    );
+
+    // Both the reported hundredths and the Bevy position replace the target.
+    let applied = [100.0, 200.0, 340.01];
+    move_now(
+        &mut lab,
+        &socket,
+        &mut client,
+        Some(authored_move(2.7, applied, Some(3))),
+        start + Duration::from_millis(300),
+    );
+    assert!(!lab.peers[&address].checkpoint_active);
+    let reported = [100.0, 200.0, 340.01];
+    let occupied: Vec<_> = lab.occupied_spans().collect();
+    assert_eq!(occupied.len(), 2);
+    assert!(occupied.contains(&VerticalSpan::point(reported)));
+    assert!(occupied.contains(&VerticalSpan::point(applied.map(f64::from))));
+    cross(&lab).unwrap();
+    assert_eq!(lab.interaction_location(key, epoch), None);
+
+    finish(&mut lab, &mut registry, &socket, &mut client, address);
+    assert_eq!(lab.interaction_location(key, epoch), Some(reported));
+}
+
 /// The pinned REL-3.1.2 profile carries the authored checkpoint location
 /// through a reconnect. An unapplied returning location remains authoritative
 /// until the client reports the correction target, and only then can a later
@@ -3578,7 +3675,10 @@ fn a_relocation_without_an_answer_gives_up_at_its_time_bound() {
     assert_eq!(move_responses(&lab, &first).len(), 1);
     lab.retry_pawn_move_acks(since + RELOCATION_TIMEOUT - Duration::from_millis(1));
     assert!(lab.peers[&join.address].pawn_moves.relocation.is_some());
+    let drop_span = VerticalSpan::correction([5000., 5000., 600.], 650.);
+    assert!(lab.occupied_spans().any(|span| span == drop_span));
     lab.retry_pawn_move_acks(since + RELOCATION_TIMEOUT);
+    assert!(!lab.occupied_spans().any(|span| span == drop_span));
     assert_eq!(lab.peers[&join.address].pawn_moves.relocation, None);
     assert_eq!(lab.stats.checkpoint_relocation.failed, 1);
     assert_eq!(lab.stats.checkpoint_locations_unapplied, 1);

@@ -24,9 +24,10 @@
 //! stored location raised by the saved-location clearance (F-1139), zero
 //! velocity and mode Falling, and nothing else, as the original's placement
 //! correction (F-1134, F-1132; layout F-1204). While it is pending no move is
-//! acknowledged as good, stored or speed-checked; a world move near the target
-//! applies it, and a bounded number of lost corrections or a bounded time
-//! gives it up, counted, leaving the pawn where its client reports it. The
+//! acknowledged as good, stored or speed-checked. A world move near the target
+//! applies it only if the reported and simulation positions clear all declared
+//! boxes. A bounded number of lost corrections or a bounded time gives it up,
+//! counted, leaving the pawn where its client reports it. The
 //! frozen-movement release waits for it, at most [`RELOCATION_RELEASE_HOLD`]
 //! past its due time (F-1134: correction first, unfreeze after). Unqualified
 //! with a stock client.
@@ -36,6 +37,7 @@ use super::super::character_move::{
 use super::super::session_open::quantize_spawn_vector;
 use super::*;
 use crate::native_player_runtime::{LocationSave, LocationSaveOutcome, save_player_locations};
+use crate::network::shared_objects::VerticalSpan;
 use crate::spawn_placement::saved_location_target;
 
 /// Lab-wide interval between authored periodic location saves. A timeout or
@@ -92,13 +94,15 @@ pub struct CheckpointRelocationCounts {
     /// relocation up).
     pub correction_errors: u64,
     /// A client move within [`RELOCATION_TOLERANCE_CM`] of the target
-    /// arrived after a correction and before the relocation deadline.
+    /// cleared the declared boxes after a correction and before the deadline.
     pub applied: u64,
     /// Given up (attempts, time or an error); also counted in
     /// `checkpoint_locations_unapplied`.
     pub failed: u64,
-    /// World moves received while pending, neither stored nor checked.
+    /// World moves withheld while a correction was pending.
     pub moves_held: u64,
+    /// Held moves within tolerance that failed the landing clearance check.
+    pub landings_blocked: u64,
     /// Relocations pending now.
     pub pending: usize,
     /// Frozen-movement releases due now but held for a pending relocation.
@@ -108,6 +112,8 @@ pub struct CheckpointRelocationCounts {
 /// One session's pending relocation; fixed size, dropped with the session.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Relocation {
+    /// Reserve the original landing point even when the target is mid-air.
+    stored: [f32; 3],
     /// The stored location raised by the saved-location clearance (F-1139).
     pub(super) target: [f32; 3],
     /// When the checkpoint was bound and the relocation became pending.
@@ -120,8 +126,9 @@ pub(super) struct Relocation {
 }
 
 impl Relocation {
-    pub(super) fn pending(target: [f32; 3], since: Instant) -> Self {
+    pub(super) fn pending(stored: [f32; 3], target: [f32; 3], since: Instant) -> Self {
         Self {
+            stored,
             target,
             since,
             due: false,
@@ -148,16 +155,46 @@ pub(super) fn release_held(entry: &PeerEntry, now: Instant) -> bool {
         && Relocation::holds_release(entry.frozen_release.due_at, now)
 }
 
+/// Borrow the live layout only for the current receive or reservation pass.
+/// A lab with pinned bounds cannot establish clearance without its world.
+#[derive(Clone, Copy)]
+pub(super) struct MovePolicy<'w> {
+    pub(super) share_slack: bool,
+    bounds_required: bool,
+    world: Option<&'w bevy::prelude::World>,
+}
+
+impl MovePolicy<'_> {
+    fn clears(self, spans: &[VerticalSpan]) -> bool {
+        !self.bounds_required
+            || self.world.is_some_and(|world| {
+                crate::network::shared_objects::clears_player_spans(world, spans)
+            })
+    }
+
+    pub(super) fn clears_opening(self, point: [f32; 3]) -> bool {
+        !self.bounds_required
+            || quantize_spawn_vector(point).is_ok_and(|packed| {
+                self.clears(
+                    &[point.map(f64::from), packed.decode().map(f64::from)]
+                        .map(VerticalSpan::point),
+                )
+            })
+    }
+}
+
 /// A world move can apply a pending relocation after a correction is sent
 /// and before the deadline. The reported location must pass the world checks
-/// and be within [`RELOCATION_TOLERANCE_CM`] of the target. F-1128's bounds
-/// resume from that location. Other pending moves are held without storing
+/// and be within [`RELOCATION_TOLERANCE_CM`] of the target. Both the reported
+/// point and its simulation coordinates must clear the declared boxes.
+/// F-1128's bounds resume there. Other pending moves are held without storing
 /// them or checking the speed of the jump to the target.
 pub(super) fn relocating_move(
     state: &mut PawnMoves,
     stats: &mut PeerLabStats,
     location: [f64; 3],
     now: Instant,
+    policy: MovePolicy<'_>,
 ) {
     let Some(relocation) = state.relocation else {
         return;
@@ -173,8 +210,16 @@ pub(super) fn relocating_move(
         && check_move_location(None, location, now).is_ok()
         && distance <= RELOCATION_TOLERANCE_CM
     {
+        // The reported hundredths and the live Bevy position must both clear.
+        if !policy
+            .clears(&[location, location.map(|v| f64::from(v as f32))].map(VerticalSpan::point))
+        {
+            bump(&mut stats.checkpoint_relocation.landings_blocked);
+            bump(&mut stats.checkpoint_relocation.moves_held);
+            return;
+        }
         state.relocation = None;
-        // The pawn now stands at the stored location: saving may resume.
+        // The pawn reached the correction tolerance, possibly still falling.
         state.saves_location = true;
         state.location = Some((location, now));
         state.remaining_slack_cm = None;
@@ -275,6 +320,33 @@ impl ClosedLocation {
 }
 
 impl PeerLab {
+    pub(super) fn move_policy<'w>(
+        &self,
+        world: Option<&'w bevy::prelude::World>,
+    ) -> MovePolicy<'w> {
+        MovePolicy {
+            share_slack: self.authoritative_movement
+                || self.checkpoint_saved_locations
+                || self.remote_player_pawns,
+            bounds_required: self.spawn_points_pinned,
+            world,
+        }
+    }
+
+    pub(super) fn clears_correction(
+        &self,
+        policy: MovePolicy<'_>,
+        stored: [f32; 3],
+        opening: Placement,
+    ) -> bool {
+        // The reply can apply the correction while the pawn is still falling.
+        // Check the full drop now, before normal movement resumes.
+        !self.checkpoint_location_correction
+            || stored == opening.location
+            || saved_location_target(stored)
+                .is_none_or(|target| policy.clears(&[VerticalSpan::correction(stored, target[2])]))
+    }
+
     /// The caller has just reconciled authentication. Require a completed
     /// join and an accepted move eligible for checkpoint capture, including
     /// any required correction. Never fall back to a spawn or stored pose.
@@ -297,16 +369,18 @@ impl PeerLab {
 
     /// Reserve the resolved and transmitted opening points until the first
     /// accepted move, then its position even if it cannot be saved.
-    /// Protect both ends of a pending correction.
+    /// Protect the vertical drop from the raised target while pending.
     /// Neither a correction target nor a staged leave grants interaction rights.
-    pub(crate) fn occupied_locations(&self) -> impl Iterator<Item = [f64; 3]> + '_ {
+    pub(crate) fn occupied_spans(&self) -> impl Iterator<Item = VerticalSpan> + '_ {
         self.peers
             .values()
-            .filter(|entry| self.joined_pawn(entry) && eligible_checkpoint(entry).is_some())
+            // Reserve the pawn's points as soon as the checkpoint is bound.
+            // Activation still gates interaction and saving separately.
+            .filter(|entry| entry.checkpoint_epoch.is_some())
             .flat_map(|entry| {
                 let moves = &entry.pawn_moves;
                 let opening = entry.placement.filter(|_| moves.location.is_none());
-                // A joined pawn has already encoded this immutable placement.
+                // Reserve the encoded point even before the pawn opens.
                 // Rounding to tenths can put it on a face the raw point clears.
                 let packed = opening.and_then(|p| {
                     let point = quantize_spawn_vector(p.location).ok()?.decode();
@@ -316,8 +390,20 @@ impl PeerLab {
                     .location
                     .map(|(at, _)| at)
                     .or_else(|| opening.map(|p| p.location.map(f64::from)));
-                let target = moves.relocation.map(|r| r.target.map(f64::from));
-                at.into_iter().chain(packed).chain(target)
+                // At large coordinates a hundredth can disappear when the
+                // accepted position becomes a Bevy transform on a box face.
+                let live = moves.location.and_then(|(point, _)| {
+                    let projected = point.map(|v| f64::from(v as f32));
+                    (projected != point).then_some(projected)
+                });
+                let pending = moves
+                    .relocation
+                    .map(|r| VerticalSpan::correction(r.stored, r.target[2]));
+                at.into_iter()
+                    .chain(packed)
+                    .chain(live)
+                    .map(VerticalSpan::point)
+                    .chain(pending)
             })
     }
 
@@ -612,7 +698,7 @@ impl PeerLab {
         match target {
             Some(target) => {
                 bump(&mut self.stats.checkpoint_relocation.started);
-                Some(Relocation::pending(target, now))
+                Some(Relocation::pending(stored, target, now))
             }
             None => {
                 bump(&mut self.stats.checkpoint_locations_unapplied);
