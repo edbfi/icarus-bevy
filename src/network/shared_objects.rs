@@ -1,7 +1,7 @@
 //! Public foundation objects on an authored player store. The snapshot owns
 //! positions. The pinned declaration owns the wire identities and permissions.
 mod bounds;
-pub(crate) use bounds::{ObjectMotion, check_bounds};
+pub(crate) use bounds::{ObjectMotion, VerticalSpan, check_bounds};
 
 use anyhow::{Context, Result, ensure};
 use bevy::{
@@ -340,18 +340,18 @@ struct ActiveObjects(Vec<Entity>);
 
 /// Called only for a session requiring bounds. A movable object may have
 /// changed position since the player last left the world.
-pub(crate) fn clears_player_points(world: &World, points: &[[f64; 3]]) -> bool {
+pub(crate) fn clears_player_spans(world: &World, spans: &[VerticalSpan]) -> bool {
     let Some((objects, shapes)) = crate::simulation::shared_object_declaration(world) else {
         return false;
     };
-    clears_declared_objects(world, objects, shapes, points)
+    clears_declared_objects(world, objects, shapes, spans)
 }
 
 fn clears_declared_objects(
     world: &World,
     objects: &[SharedObjectConfig],
     shapes: &[SharedObjectBounds],
-    points: &[[f64; 3]],
+    spans: &[VerticalSpan],
 ) -> bool {
     let (Some(active), Some(filters)) = (
         world.get_resource::<ActiveObjects>(),
@@ -362,11 +362,8 @@ fn clears_declared_objects(
     if shapes.is_empty()
         || shapes.len() != objects.len()
         || shapes.len() != active.0.len()
-        || points.is_empty()
-        || !points
-            .iter()
-            .flatten()
-            .all(|v| v.abs() <= MOVE_WORLD_BOUND_CM)
+        || spans.is_empty()
+        || !spans.iter().all(|span| span.in_world())
     {
         return false;
     }
@@ -388,9 +385,7 @@ fn clears_declared_objects(
             && !filters.disabling_ids().any(|id| live.contains_id(id))
             && validate_position(i, object, position).is_ok()
             && bounds::validate_box(i, shape, position).is_ok()
-            && points
-                .iter()
-                .all(|&point| bounds::clears_point(shape, position, point))
+            && spans.iter().all(|span| span.clears(shape, position))
     })
 }
 
@@ -582,7 +577,12 @@ mod tests {
             .id();
         world.insert_resource(ActiveObjects(vec![entity]));
         let clear = |world: &World, x| {
-            clears_declared_objects(world, objects, &shapes, &[[50., 40., 100.], [x, 40., 100.]])
+            clears_declared_objects(
+                world,
+                objects,
+                &shapes,
+                &[[50., 40., 100.], [x, 40., 100.]].map(VerticalSpan::point),
+            )
         };
         assert!(clear(&world, 15.));
         world.entity_mut(entity).insert(Position([10., 40., 100.]));

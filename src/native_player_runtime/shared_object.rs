@@ -21,7 +21,8 @@ pub struct MovableObject;
 /// placement. For declared boxes the server checks the object's path
 /// and the player's reach to both centres against other declared boxes.
 /// From checkpoint reservation, the path must clear each pawn's opening
-/// or last accepted position and any pending correction target.
+/// or last accepted position and the full vertical drop from any pending
+/// correction target to its saved point.
 /// Points already touching or inside the box must clear by the destination.
 /// The caller still checks pawn volumes, terrain and other obstacles.
 #[derive(Clone, Copy)]
@@ -114,7 +115,7 @@ pub fn move_shared_object(
             occupants: &mut world
                 .get_resource::<PeerLab>()
                 .context("missing peer lab")?
-                .occupied_locations(),
+                .occupied_spans(),
         }),
     )?;
     SnapshotStore::preflight(&generation)?;

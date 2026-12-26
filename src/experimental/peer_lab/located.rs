@@ -37,6 +37,7 @@ use super::super::character_move::{
 use super::super::session_open::quantize_spawn_vector;
 use super::*;
 use crate::native_player_runtime::{LocationSave, LocationSaveOutcome, save_player_locations};
+use crate::network::shared_objects::VerticalSpan;
 use crate::spawn_placement::saved_location_target;
 
 /// Lab-wide interval between authored periodic location saves. A timeout or
@@ -164,17 +165,20 @@ pub(super) struct MovePolicy<'w> {
 }
 
 impl MovePolicy<'_> {
-    fn clears(self, points: &[[f64; 3]]) -> bool {
+    fn clears(self, spans: &[VerticalSpan]) -> bool {
         !self.bounds_required
             || self.world.is_some_and(|world| {
-                crate::network::shared_objects::clears_player_points(world, points)
+                crate::network::shared_objects::clears_player_spans(world, spans)
             })
     }
 
     pub(super) fn clears_opening(self, point: [f32; 3]) -> bool {
         !self.bounds_required
             || quantize_spawn_vector(point).is_ok_and(|packed| {
-                self.clears(&[point.map(f64::from), packed.decode().map(f64::from)])
+                self.clears(
+                    &[point.map(f64::from), packed.decode().map(f64::from)]
+                        .map(VerticalSpan::point),
+                )
             })
     }
 }
@@ -207,7 +211,9 @@ pub(super) fn relocating_move(
         && distance <= RELOCATION_TOLERANCE_CM
     {
         // The reported hundredths and the live Bevy position must both clear.
-        if !policy.clears(&[location, location.map(|v| f64::from(v as f32))]) {
+        if !policy
+            .clears(&[location, location.map(|v| f64::from(v as f32))].map(VerticalSpan::point))
+        {
             bump(&mut stats.checkpoint_relocation.landings_blocked);
             bump(&mut stats.checkpoint_relocation.moves_held);
             return;
@@ -334,11 +340,11 @@ impl PeerLab {
         opening: Placement,
     ) -> bool {
         // The reply can apply the correction while the pawn is still falling.
-        // Check the point below it now, before normal movement resumes.
+        // Check the full drop now, before normal movement resumes.
         !self.checkpoint_location_correction
             || stored == opening.location
             || saved_location_target(stored)
-                .is_none_or(|target| policy.clears(&[stored, target].map(|p| p.map(f64::from))))
+                .is_none_or(|target| policy.clears(&[VerticalSpan::correction(stored, target[2])]))
     }
 
     /// The caller has just reconciled authentication. Require a completed
@@ -363,9 +369,9 @@ impl PeerLab {
 
     /// Reserve the resolved and transmitted opening points until the first
     /// accepted move, then its position even if it cannot be saved.
-    /// Protect the raised target and its saved landing point while pending.
+    /// Protect the vertical drop from the raised target while pending.
     /// Neither a correction target nor a staged leave grants interaction rights.
-    pub(crate) fn occupied_locations(&self) -> impl Iterator<Item = [f64; 3]> + '_ {
+    pub(crate) fn occupied_spans(&self) -> impl Iterator<Item = VerticalSpan> + '_ {
         self.peers
             .values()
             // Reserve the pawn's points as soon as the checkpoint is bound.
@@ -392,9 +398,12 @@ impl PeerLab {
                 });
                 let pending = moves
                     .relocation
-                    .into_iter()
-                    .flat_map(|r| [r.stored, r.target].map(|point| point.map(f64::from)));
-                at.into_iter().chain(packed).chain(live).chain(pending)
+                    .map(|r| VerticalSpan::correction(r.stored, r.target[2]));
+                at.into_iter()
+                    .chain(packed)
+                    .chain(live)
+                    .map(VerticalSpan::point)
+                    .chain(pending)
             })
     }
 

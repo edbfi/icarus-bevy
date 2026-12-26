@@ -5,11 +5,59 @@ use super::{DomainId, MOVE_WORLD_BOUND_CM, Position, SharedObjectBounds};
 use crate::{experimental::session_open::quantize_spawn_vector, spawn_placement::SpawnPoint};
 use anyhow::{Result, ensure};
 
+/// A player point, or the closed vertical drop of a pending correction.
+/// Keep both heights intact. A midpoint and radius could round a gap away.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct VerticalSpan {
+    base: [f64; 3],
+    top_z: f64,
+}
+
+impl VerticalSpan {
+    pub(crate) fn point(base: [f64; 3]) -> Self {
+        Self {
+            base,
+            top_z: base[2],
+        }
+    }
+
+    pub(crate) fn correction(stored: [f32; 3], target_z: f32) -> Self {
+        Self {
+            base: stored.map(f64::from),
+            top_z: f64::from(target_z),
+        }
+    }
+
+    pub(super) fn in_world(self) -> bool {
+        self.base.iter().all(|v| v.abs() <= MOVE_WORLD_BOUND_CM)
+            && self.base[2] <= self.top_z
+            && self.top_z <= MOVE_WORLD_BOUND_CM
+    }
+
+    fn upper(self, axis: usize) -> f64 {
+        if axis == 2 {
+            self.top_z
+        } else {
+            self.base[axis]
+        }
+    }
+
+    pub(super) fn clears(self, shape: &SharedObjectBounds, center: Position) -> bool {
+        (0..3).any(|axis| {
+            // Compare with exact whole-centimetre faces. Subtracting the
+            // centre first could round a narrow gap into an overlap.
+            let origin = f64::from(center.0[axis]);
+            let extent = f64::from(shape.half_extents_cm[axis]);
+            self.upper(axis) < origin - extent || self.base[axis] > origin + extent
+        })
+    }
+}
+
 pub(crate) struct ObjectMotion<'a> {
     pub id: DomainId,
     pub start: Position,
     pub player_cm: [f64; 3],
-    pub occupants: &'a mut dyn Iterator<Item = [f64; 3]>,
+    pub occupants: &'a mut dyn Iterator<Item = VerticalSpan>,
 }
 
 pub(super) fn validate_box(i: usize, shape: &SharedObjectBounds, position: Position) -> Result<()> {
@@ -62,7 +110,7 @@ pub(crate) fn check_bounds(
                             point,
                             motion.player_cm,
                             [0; 3],
-                            positions[j].0.map(f64::from),
+                            VerticalSpan::point(positions[j].0.map(f64::from)),
                             obstacle.half_extents_cm,
                         ),
                         "network.shared_object_bounds[{j}] blocks shared object reach"
@@ -86,8 +134,8 @@ pub(crate) fn check_bounds(
         let packed = quantize_spawn_vector(location)?.decode();
         for (i, (shape, center)) in bounds.iter().zip(positions).enumerate() {
             ensure!(
-                clears_point(shape, *center, location.map(f64::from))
-                    && clears_point(shape, *center, packed.map(f64::from)),
+                VerticalSpan::point(location.map(f64::from)).clears(shape, *center)
+                    && VerticalSpan::point(packed.map(f64::from)).clears(shape, *center),
                 "network.shared_object_bounds[{i}] blocks network.spawn.points[{j}]"
             );
         }
@@ -98,11 +146,11 @@ pub(crate) fn check_bounds(
         let end = positions[i].0.map(f64::from);
         for location in motion.occupants {
             // A straight move can exit an existing overlap only once.
-            // Every other point must stay clear throughout the move.
-            let clear = if clears_point(shape, motion.start, location) {
+            // A pending drop starts clear by construction and must stay clear.
+            let clear = if location.clears(shape, motion.start) {
                 !intersects(motion.start, end, shape.half_extents_cm, location, [0; 3])
             } else {
-                clears_point(shape, positions[i], location)
+                location.base[2] == location.top_z && location.clears(shape, positions[i])
             };
             ensure!(
                 clear,
@@ -111,16 +159,6 @@ pub(crate) fn check_bounds(
         }
     }
     Ok(())
-}
-
-pub(super) fn clears_point(shape: &SharedObjectBounds, center: Position, point: [f64; 3]) -> bool {
-    (0..3).any(|axis| {
-        // Compare with exact whole-centimetre faces. Subtracting the centre
-        // from the player point could round a narrow gap into an overlap.
-        let origin = f64::from(center.0[axis]);
-        let extent = f64::from(shape.half_extents_cm[axis]);
-        point[axis] < origin - extent || point[axis] > origin + extent
-    })
 }
 
 fn check_pair(
@@ -135,7 +173,7 @@ fn check_pair(
             start,
             positions[i].0.map(f64::from),
             bounds[i].half_extents_cm,
-            positions[j].0.map(f64::from),
+            VerticalSpan::point(positions[j].0.map(f64::from)),
             bounds[j].half_extents_cm,
         ),
         "network.shared_object_bounds[{i}] contacts network.shared_object_bounds[{j}]"
@@ -145,12 +183,12 @@ fn check_pair(
 
 // Intersect the closed segment [0, 1] with the obstacle expanded by the
 // moving box's half extents. Reach moves a point against a box. Player
-// clearance moves a box against a point. Keep player coordinates in f64.
+// clearance moves a box against a point or drop. Keep player coordinates in f64.
 fn intersects(
     start: Position,
     end: [f64; 3],
     half_extents: [u32; 3],
-    center: [f64; 3],
+    obstacle: VerticalSpan,
     obstacle_half_extents: [u32; 3],
 ) -> bool {
     let mut enter = 0.0_f64;
@@ -159,15 +197,15 @@ fn intersects(
         let radius = f64::from(half_extents[axis]) + f64::from(obstacle_half_extents[axis]);
         let origin = f64::from(start.0[axis]);
         let travel = end[axis] - origin;
-        let low = center[axis] - (origin + radius);
-        let high = center[axis] - (origin - radius);
+        let low = obstacle.base[axis] - (origin + radius);
+        let high = obstacle.upper(axis) - (origin - radius);
         if travel == 0.0 {
             if low > 0.0 || high < 0.0 {
                 return false;
             }
             continue;
         }
-        // For a player point, the moving faces and travel are exact integers
+        // For a player span, the moving faces and travel are exact integers
         // but the two differences can round in opposite directions at a
         // corner. Bound them outwards before division (also for negative travel).
         let (low, high) = if obstacle_half_extents == [0; 3] {
@@ -205,7 +243,7 @@ mod tests {
                     id: DomainId(1),
                     start: Position([-1., 0., 0.]),
                     player_cm: [-1., 0., 0.],
-                    occupants: &mut std::iter::once(point),
+                    occupants: &mut std::iter::once(VerticalSpan::point(point)),
                 }),
             )
             .is_ok()
@@ -225,7 +263,7 @@ mod tests {
                 Position([9., -17., 0.]),
                 [18., 10., 0.],
                 [12, 8, 7],
-                [-0.98, y, 0.],
+                VerticalSpan::point([-0.98, y, 0.]),
                 [0; 3],
             )
         };

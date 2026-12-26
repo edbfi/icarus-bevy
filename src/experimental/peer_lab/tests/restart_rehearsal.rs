@@ -3125,6 +3125,11 @@ fn current_release_checks_the_saved_point_below_the_raised_target() {
 }
 
 #[test]
+fn current_release_checks_the_drop_between_clear_checkpoint_endpoints() {
+    check_current_release_checkpoint_return(ReturnBench::BetweenEndpoints);
+}
+
+#[test]
 fn current_release_checks_the_reported_landing_within_correction_tolerance() {
     check_current_release_checkpoint_return(ReturnBench::AboveTarget);
 }
@@ -3133,6 +3138,7 @@ fn current_release_checks_the_reported_landing_within_correction_tolerance() {
 enum ReturnBench {
     Absent,
     AtSavedPoint,
+    BetweenEndpoints,
     TouchesTarget,
     AboveTarget,
 }
@@ -3143,6 +3149,7 @@ fn check_current_release_checkpoint_return(bench: ReturnBench) {
     let bench_z = match bench {
         ReturnBench::Absent => None,
         ReturnBench::AtSavedPoint => Some(300),
+        ReturnBench::BetweenEndpoints => Some(325),
         ReturnBench::TouchesTarget => Some(358),
         ReturnBench::AboveTarget => Some(359),
     };
@@ -3228,7 +3235,7 @@ fn check_current_release_checkpoint_return(bench: ReturnBench) {
     );
     if matches!(
         bench,
-        ReturnBench::AtSavedPoint | ReturnBench::TouchesTarget
+        ReturnBench::AtSavedPoint | ReturnBench::BetweenEndpoints | ReturnBench::TouchesTarget
     ) {
         let epoch = server.lab().next_checkpoint_epoch;
         let mut returning = StockClient::connect(&mut server, &inputs, ACCOUNT, true);
@@ -3271,8 +3278,8 @@ fn check_current_release_checkpoint_return(bench: ReturnBench) {
         assert!(
             recovery
                 .lab()
-                .occupied_locations()
-                .eq([step.map(f64::from)])
+                .occupied_spans()
+                .eq([VerticalSpan::point(step.map(f64::from))])
         );
         let recovered = recovery.shutdown();
         assert_eq!(recovered.save_failures, 0);
@@ -3366,8 +3373,8 @@ fn check_current_release_checkpoint_return(bench: ReturnBench) {
     assert!(
         server
             .lab()
-            .occupied_locations()
-            .eq([landing.map(f64::from)])
+            .occupied_spans()
+            .eq([VerticalSpan::point(landing.map(f64::from))])
     );
     let later = [target[0] + 100.0, target[1], target[2]];
     client.exchange(
