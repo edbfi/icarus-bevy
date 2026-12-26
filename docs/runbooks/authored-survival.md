@@ -247,7 +247,7 @@ player to move an object (F-1616, N-132).
 
 Touching a player point even at an edge or corner blocks the move.
 The path check rounds outward, so a gap at the limit of floating-point
-precision can also block the move.
+precision can also block the move (F-1620, N-135).
 If the box already contains or touches a point, the server permits the
 move only if the destination clears that point (F-1609, N-130, F-1615).
 This exception applies separately to each point. The host still needs
