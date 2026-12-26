@@ -1121,7 +1121,7 @@ fn a_pending_relocation_answers_with_corrections_and_suspends_acknowledgements()
     lab.checkpoint_location_correction = true;
     let target = [90_000.0, 0.0, 150.0];
     lab.peers.get_mut(&address).unwrap().pawn_moves.relocation =
-        Some(Relocation::pending(target, at(50)));
+        Some(Relocation::pending([90_000.0, 0.0, 100.0], target, at(50)));
     let (channel, engine) = pawn(&lab);
     let codec = move_response_codec(engine, ByteOrder::Little);
     let responses =

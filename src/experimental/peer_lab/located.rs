@@ -24,9 +24,10 @@
 //! stored location raised by the saved-location clearance (F-1139), zero
 //! velocity and mode Falling, and nothing else, as the original's placement
 //! correction (F-1134, F-1132; layout F-1204). While it is pending no move is
-//! acknowledged as good, stored or speed-checked; a world move near the target
-//! applies it, and a bounded number of lost corrections or a bounded time
-//! gives it up, counted, leaving the pawn where its client reports it. The
+//! acknowledged as good, stored or speed-checked. A world move near the target
+//! applies it only if the reported and simulation positions clear all declared
+//! boxes. A bounded number of lost corrections or a bounded time gives it up,
+//! counted, leaving the pawn where its client reports it. The
 //! frozen-movement release waits for it, at most [`RELOCATION_RELEASE_HOLD`]
 //! past its due time (F-1134: correction first, unfreeze after). Unqualified
 //! with a stock client.
@@ -92,7 +93,7 @@ pub struct CheckpointRelocationCounts {
     /// relocation up).
     pub correction_errors: u64,
     /// A client move within [`RELOCATION_TOLERANCE_CM`] of the target
-    /// arrived after a correction and before the relocation deadline.
+    /// cleared the declared boxes after a correction and before the deadline.
     pub applied: u64,
     /// Given up (attempts, time or an error); also counted in
     /// `checkpoint_locations_unapplied`.
@@ -110,6 +111,8 @@ pub struct CheckpointRelocationCounts {
 /// One session's pending relocation; fixed size, dropped with the session.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Relocation {
+    /// Reserve the original landing point even when the target is mid-air.
+    stored: [f32; 3],
     /// The stored location raised by the saved-location clearance (F-1139).
     pub(super) target: [f32; 3],
     /// When the checkpoint was bound and the relocation became pending.
@@ -122,8 +125,9 @@ pub(super) struct Relocation {
 }
 
 impl Relocation {
-    pub(super) fn pending(target: [f32; 3], since: Instant) -> Self {
+    pub(super) fn pending(stored: [f32; 3], target: [f32; 3], since: Instant) -> Self {
         Self {
+            stored,
             target,
             since,
             due: false,
@@ -177,8 +181,9 @@ impl MovePolicy<'_> {
 
 /// A world move can apply a pending relocation after a correction is sent
 /// and before the deadline. The reported location must pass the world checks
-/// and be within [`RELOCATION_TOLERANCE_CM`] of the target. F-1128's bounds
-/// resume from that location. Other pending moves are held without storing
+/// and be within [`RELOCATION_TOLERANCE_CM`] of the target. Both the reported
+/// point and its simulation coordinates must clear the declared boxes.
+/// F-1128's bounds resume there. Other pending moves are held without storing
 /// them or checking the speed of the jump to the target.
 pub(super) fn relocating_move(
     state: &mut PawnMoves,
@@ -208,7 +213,7 @@ pub(super) fn relocating_move(
             return;
         }
         state.relocation = None;
-        // The pawn now stands at the stored location: saving may resume.
+        // The pawn reached the correction tolerance, possibly still falling.
         state.saves_location = true;
         state.location = Some((location, now));
         state.remaining_slack_cm = None;
@@ -322,28 +327,18 @@ impl PeerLab {
         }
     }
 
-    pub(super) fn clears_return(
+    pub(super) fn clears_correction(
         &self,
         policy: MovePolicy<'_>,
-        registry: &PlayerRegistry,
-        key: PlayerKey,
-        early: Option<Placement>,
+        stored: [f32; 3],
+        opening: Placement,
     ) -> bool {
-        if !policy.bounds_required {
-            return true;
-        }
-        let Some(stored) = registry.stored_location(key) else {
-            return true;
-        };
-        let Some(opening) = early else {
-            return policy.clears_opening(stored);
-        };
-        // The early pawn has already opened. Only an enabled correction
-        // moves it here, and that target is sent as raw floats.
+        // The reply can apply the correction while the pawn is still falling.
+        // Check the point below it now, before normal movement resumes.
         !self.checkpoint_location_correction
             || stored == opening.location
             || saved_location_target(stored)
-                .is_none_or(|target| policy.clears(&[target.map(f64::from)]))
+                .is_none_or(|target| policy.clears(&[stored, target].map(|p| p.map(f64::from))))
     }
 
     /// The caller has just reconciled authentication. Require a completed
@@ -368,7 +363,7 @@ impl PeerLab {
 
     /// Reserve the resolved and transmitted opening points until the first
     /// accepted move, then its position even if it cannot be saved.
-    /// Protect both ends of a pending correction.
+    /// Protect the raised target and its saved landing point while pending.
     /// Neither a correction target nor a staged leave grants interaction rights.
     pub(crate) fn occupied_locations(&self) -> impl Iterator<Item = [f64; 3]> + '_ {
         self.peers
@@ -395,8 +390,11 @@ impl PeerLab {
                     let projected = point.map(|v| f64::from(v as f32));
                     (projected != point).then_some(projected)
                 });
-                let target = moves.relocation.map(|r| r.target.map(f64::from));
-                at.into_iter().chain(packed).chain(live).chain(target)
+                let pending = moves
+                    .relocation
+                    .into_iter()
+                    .flat_map(|r| [r.stored, r.target].map(|point| point.map(f64::from)));
+                at.into_iter().chain(packed).chain(live).chain(pending)
             })
     }
 
@@ -691,7 +689,7 @@ impl PeerLab {
         match target {
             Some(target) => {
                 bump(&mut self.stats.checkpoint_relocation.started);
-                Some(Relocation::pending(target, now))
+                Some(Relocation::pending(stored, target, now))
             }
             None => {
                 bump(&mut self.stats.checkpoint_locations_unapplied);

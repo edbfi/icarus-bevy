@@ -769,7 +769,7 @@ pub struct PeerLabStats {
     /// differs from the place their pawn already opened. Neither is moved.
     #[serde(skip)]
     pub checkpoint_locations_unapplied: u64,
-    /// Saved openings or correction targets whose clearance could not be verified.
+    /// Returns blocked at a saved opening, landing point or correction target.
     #[serde(skip)]
     pub checkpoint_returns_blocked: u64,
     /// Saved locations only (`SessionCounts::checkpoint_saved_locations`).
@@ -1263,7 +1263,7 @@ pub struct SessionCounts {
     /// players whose stored location was left unapplied to their live pawn.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub checkpoint_locations_unapplied: Option<u64>,
-    /// With declared bounds, profile exchanges refused for checkpoint clearance.
+    /// With declared bounds, returns refused for checkpoint clearance.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub checkpoint_returns_blocked: Option<u64>,
     /// Present only with [`PeerLab::enable_checkpoint_saved_locations`].
@@ -4430,19 +4430,6 @@ impl PeerLab {
                 } else {
                     None
                 };
-                // Reserving consumes an epoch and supersedes a deferred close.
-                // Refuse an obstructed return before either can change.
-                if !self.clears_return(policy, registry, key, early_placement) {
-                    bump(&mut self.stats.checkpoint_returns_blocked);
-                    self.fail_profile_exchange(address);
-                    continue;
-                }
-                let Some(next) = self.next_checkpoint_epoch.checked_add(1) else {
-                    self.fail_profile_exchange(address);
-                    continue;
-                };
-                let epoch = self.next_checkpoint_epoch;
-                self.next_checkpoint_epoch = next;
                 let Some(plan) = self.player_controller_open.as_ref() else {
                     continue;
                 };
@@ -4453,6 +4440,34 @@ impl PeerLab {
                         (resolution.placement, Some(resolution))
                     }
                 };
+                // Check the actual gated opening before allocating an epoch or
+                // committing a spawn, even if the send ring can drain now.
+                // An early pawn already opened and may need a correction.
+                if self.spawn_points_pinned {
+                    let stored = registry.stored_location(key);
+                    let clear = match (early_placement, stored) {
+                        (None, point) => {
+                            policy.clears_opening(point.unwrap_or(reserved_at.location))
+                        }
+                        (Some(opening), Some(point)) => {
+                            self.clears_correction(policy, point, opening)
+                        }
+                        (Some(_), None) => true,
+                    };
+                    if !clear {
+                        if stored.is_some() {
+                            bump(&mut self.stats.checkpoint_returns_blocked);
+                        }
+                        self.fail_profile_exchange(address);
+                        continue;
+                    }
+                }
+                let Some(next) = self.next_checkpoint_epoch.checked_add(1) else {
+                    self.fail_profile_exchange(address);
+                    continue;
+                };
+                let epoch = self.next_checkpoint_epoch;
+                self.next_checkpoint_epoch = next;
                 let initial = PlayerCheckpoint {
                     location_cm: reserved_at.location.map(f64::from),
                     vitals: initial_vitals,

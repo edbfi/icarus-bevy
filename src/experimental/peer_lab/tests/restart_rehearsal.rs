@@ -2998,6 +2998,74 @@ fn current_release_checks_the_rounded_saved_opening_before_reservation() {
     }
 }
 
+/// Stop at the first reservation attempt, optionally holding the pawn open
+/// behind a full send ring.
+fn reserve_gated_pawn(server: &mut Server, inputs: &Inputs, full_ring: bool) -> StockClient {
+    let mut client = StockClient::connect(server, inputs, ACCOUNT, false);
+    let address = client.address;
+    client.until(server, Duration::from_secs(5), "controller", |seen, _| {
+        seen.controller.is_some()
+    });
+    server
+        .app
+        .insert_resource(TimeUpdateStrategy::FixedTimesteps(0));
+    let field = begin_player_initialisation_field(SLOT, &client.codec).unwrap();
+    client.queue_rpc(BlockTarget::Actor, &field, CONTROLLER_FIELD_BOUND);
+    client.seen.begin_sent = true;
+    client.until(
+        server,
+        Duration::from_secs(5),
+        "character slot before reservation",
+        |_, server| {
+            server.lab().peers[&address]
+                .profiles
+                .character_slot
+                .is_some()
+        },
+    );
+    if full_ring {
+        fill_ring(
+            &mut server.app.world_mut().resource_mut::<PeerLab>(),
+            address,
+        );
+    }
+    server
+        .app
+        .insert_resource(TimeUpdateStrategy::FixedTimesteps(1));
+    server.step();
+    client
+}
+
+#[test]
+fn current_release_checks_a_fresh_default_opening_before_reservation() {
+    let release = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
+    let inputs = Inputs::with_release(false, None, &release, &[]);
+    for full_ring in [false, true] {
+        let mut config = Server::resolve_config(&inputs.config);
+        config.network.checkpoint_location_correction = false;
+        config.network.checkpoint_saved_locations = false;
+        config.network.checkpoint_pawn_before_identity = false;
+        config.network.spawn.points.clear();
+        add_fixed_bench(&mut config);
+        config.network.shared_objects[0].position_cm = network::SPAWN_LOCATION.map(|v| v as i32);
+        let mut server = Server::start_config(config, None, SnapshotMode::InMemory);
+        let epoch = server.lab().next_checkpoint_epoch;
+        let client = reserve_gated_pawn(&mut server, &inputs, full_ring);
+        assert!(
+            !server.lab().peers.contains_key(&client.address),
+            "full ring: {full_ring}"
+        );
+        assert_eq!(server.sessions().profile_players_failed, 1);
+        assert_eq!(server.sessions().checkpoint_returns_blocked, Some(0));
+        assert_eq!(server.sessions().pawn_spawns_default, 0);
+        assert_eq!(server.sessions().pawn_opens_sent, 0);
+        assert_eq!(server.lab().next_checkpoint_epoch, epoch);
+        assert!(server.registry().active_epochs().is_empty());
+        assert_eq!(server.registry().snapshot().len(), 0);
+        network::teardown(server.app.world_mut());
+    }
+}
+
 #[test]
 fn current_release_releases_a_blocked_pending_opening_without_a_tick() {
     let release = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
@@ -3008,40 +3076,8 @@ fn current_release_releases_a_blocked_pending_opening_without_a_tick() {
     config.network.checkpoint_saved_locations = false;
     add_fixed_bench(&mut config);
     let mut server = Server::start_config(config, Some(37), SnapshotMode::InMemory);
-    let mut client = StockClient::connect(&mut server, &inputs, ACCOUNT, false);
+    let client = reserve_gated_pawn(&mut server, &inputs, true);
     let address = client.address;
-    client.until(
-        &mut server,
-        Duration::from_secs(5),
-        "controller",
-        |seen, _| seen.controller.is_some(),
-    );
-    server
-        .app
-        .insert_resource(TimeUpdateStrategy::FixedTimesteps(0));
-    let field = begin_player_initialisation_field(SLOT, &client.codec).unwrap();
-    client.queue_rpc(BlockTarget::Actor, &field, CONTROLLER_FIELD_BOUND);
-    client.seen.begin_sent = true;
-    client.until(
-        &mut server,
-        Duration::from_secs(5),
-        "character slot before reservation",
-        |_, server| {
-            server.lab().peers[&address]
-                .profiles
-                .character_slot
-                .is_some()
-        },
-    );
-    // Hold the pawn opening behind a full send ring during reservation.
-    fill_ring(
-        &mut server.app.world_mut().resource_mut::<PeerLab>(),
-        address,
-    );
-    server
-        .app
-        .insert_resource(TimeUpdateStrategy::FixedTimesteps(1));
-    server.step();
     let pending = &server.lab().peers[&address];
     let epoch = pending.checkpoint_epoch.unwrap();
     assert!(pending.checkpoint_enqueued_revision.is_none());
@@ -3075,20 +3111,41 @@ fn current_release_releases_a_blocked_pending_opening_without_a_tick() {
 /// hosted restart using the ordinary shutdown path.
 #[test]
 fn current_release_checkpoint_restores_after_restart_and_rejoin() {
-    check_current_release_checkpoint_return(None);
+    check_current_release_checkpoint_return(ReturnBench::Absent);
 }
 
 #[test]
 fn current_release_checks_the_raised_checkpoint_before_reserving_a_returning_player() {
-    check_current_release_checkpoint_return(Some(0));
+    check_current_release_checkpoint_return(ReturnBench::TouchesTarget);
+}
+
+#[test]
+fn current_release_checks_the_saved_point_below_the_raised_target() {
+    check_current_release_checkpoint_return(ReturnBench::AtSavedPoint);
 }
 
 #[test]
 fn current_release_checks_the_reported_landing_within_correction_tolerance() {
-    check_current_release_checkpoint_return(Some(1));
+    check_current_release_checkpoint_return(ReturnBench::AboveTarget);
 }
 
-fn check_current_release_checkpoint_return(bench_gap_cm: Option<i32>) {
+#[derive(Clone, Copy)]
+enum ReturnBench {
+    Absent,
+    AtSavedPoint,
+    TouchesTarget,
+    AboveTarget,
+}
+
+fn check_current_release_checkpoint_return(bench: ReturnBench) {
+    // The walk ends at z=300, the correction is at z=350 and the bench
+    // extends 8 cm below its centre.
+    let bench_z = match bench {
+        ReturnBench::Absent => None,
+        ReturnBench::AtSavedPoint => Some(300),
+        ReturnBench::TouchesTarget => Some(358),
+        ReturnBench::AboveTarget => Some(359),
+    };
     let release = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
     let inputs = Inputs::with_release(false, None, &release, &[]);
     assert_eq!(inputs.network_version, 1_206_370_309, "REL-3.1.2");
@@ -3100,11 +3157,9 @@ fn check_current_release_checkpoint_return(bench_gap_cm: Option<i32>) {
         let mut config = Server::resolve_config(&inputs.config);
         config.network.checkpoint_location_correction = restore_location;
         config.network.checkpoint_saved_locations = restore_location;
-        if let Some(gap) = bench_gap_cm {
-            // The walk ends at (1750, -2000, 300). The bench clears the walk.
-            // Its lower face touches the raised target or clears it by 1 cm.
+        if let Some(z) = bench_z {
             add_fixed_bench(&mut config);
-            config.network.shared_objects[0].position_cm = [1750, -2000, 358 + gap];
+            config.network.shared_objects[0].position_cm = [1750, -2000, z];
         }
         Server::start_config(config, None, SnapshotMode::Durable)
     };
@@ -3169,9 +3224,12 @@ fn check_current_release_checkpoint_return(bench_gap_cm: Option<i32>) {
     assert_eq!(server.sessions().hosted_welcome_map_matches, Some(0));
     assert_eq!(
         server.sessions().checkpoint_returns_blocked,
-        bench_gap_cm.map(|_| 0)
+        bench_z.map(|_| 0)
     );
-    if bench_gap_cm == Some(0) {
+    if matches!(
+        bench,
+        ReturnBench::AtSavedPoint | ReturnBench::TouchesTarget
+    ) {
         let epoch = server.lab().next_checkpoint_epoch;
         let mut returning = StockClient::connect(&mut server, &inputs, ACCOUNT, true);
         let address = returning.address;
@@ -3268,7 +3326,7 @@ fn check_current_release_checkpoint_return(bench_gap_cm: Option<i32>) {
     assert_eq!(correction.location, target);
 
     let held = server.sessions().checkpoint_relocation.unwrap().moves_held;
-    let refused = if bench_gap_cm.is_some() {
+    let refused = if bench_z.is_some() {
         // Within tolerance, but exactly on the lower face of the bench.
         authored_move(
             50.1,
@@ -3295,7 +3353,7 @@ fn check_current_release_checkpoint_return(bench_gap_cm: Option<i32>) {
 
     // Same distance from the target as the blocked report, on the clear side.
     let mut landing = target;
-    if bench_gap_cm.is_some() {
+    if bench_z.is_some() {
         landing[2] -= 1.;
     }
     client.exchange(
@@ -3304,10 +3362,7 @@ fn check_current_release_checkpoint_return(bench_gap_cm: Option<i32>) {
     );
     let relocation = server.sessions().checkpoint_relocation.unwrap();
     assert_eq!((relocation.applied, relocation.pending), (1, 0));
-    assert_eq!(
-        relocation.landings_blocked,
-        u64::from(bench_gap_cm.is_some())
-    );
+    assert_eq!(relocation.landings_blocked, u64::from(bench_z.is_some()));
     assert!(
         server
             .lab()

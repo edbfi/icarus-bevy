@@ -3289,7 +3289,7 @@ fn early_correction_reserves_the_target_then_the_applied_pose_before_activation(
     let opening = [400.0, 500.0, 600.0];
     let target = [100.0, 200.0, 350.0];
     assert!(!lab.peers[&address].checkpoint_active);
-    for expected in [opening, target] {
+    for expected in [opening, [100.0, 200.0, 300.0], target] {
         let expected = expected.map(f64::from);
         assert!(lab.occupied_locations().any(|at| at == expected));
     }
