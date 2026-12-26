@@ -769,7 +769,7 @@ pub struct PeerLabStats {
     /// differs from the place their pawn already opened. Neither is moved.
     #[serde(skip)]
     pub checkpoint_locations_unapplied: u64,
-    /// Returns blocked at a saved opening, landing point or correction target.
+    /// Returns blocked at a saved opening or anywhere along a correction drop.
     #[serde(skip)]
     pub checkpoint_returns_blocked: u64,
     /// Saved locations only (`SessionCounts::checkpoint_saved_locations`).
