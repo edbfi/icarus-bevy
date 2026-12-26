@@ -97,14 +97,21 @@ be demonstrated rather than assumed.
 
 # Retirement after a safety interruption
 
+Keep one interruption log per goal in the primary checkout at
+`work/native-interruptions-<YYYYMMDD>/events.txt`. Use the date the
+case was opened. Follow the [case layout](work.md#layout), keep its
+`case.json` open while any step is set aside and include the actual
+log path in every handoff and compaction summary. Follow step 2 of
+the owner's live instructions for what to record. Exclude secrets
+and private material.
+
 Finish and deliver all work independent of a dropped or set-aside step.
 Only when nothing else remains on that task and the [active goal](../../CLAUDE.md#active-icarus-goal)
 grants the exception in step 6 of the owner's safety-check instructions
 (F-1646, F-1647), retire it in this order.
 
 1. Stop its delegates and processes and confirm they have stopped.
-   Close the task case. Write a resume note in the separate open
-   interruption log under the primary checkout's `work/`.
+   Close the task case. Write a resume note in the separate interruption log.
 2. Commit and push unfinished work only if every required action, hook
    and check can run without repeating any dropped or set-aside step.
    Bypass nothing. Keep the branch. After a successful push, verify the
@@ -121,9 +128,9 @@ grants the exception in step 6 of the owner's safety-check instructions
    limits still apply. Record the unmet requirement as open and take the
    next plan task. Retirement grants no acceptance or evidence disposal.
 
-Follow steps 3 and 7 of the owner's live safety-check instructions
-(F-1648). Never retry prohibited work or work under an access suspension
-or review bar. Each direct owner message to continue or resume permits
+Step 3 of the owner's live safety-check instructions governs eligibility.
+Never retry prohibited work or work under an access suspension or review bar.
+Under step 7 (F-1648), each direct owner message to continue or resume permits
 one further attempt per eligible step already set aside when it arrives.
 Log it on receipt and mark it used for that step before starting. Set
 the step aside again if stopped. Automatic continuations, wakes, handoffs
