@@ -631,7 +631,7 @@ fn health_checkpoint_survives_reload_and_reconnect_does_not_rotate_spawn() {
     checkpoint.vitals.oxygen = 35;
     checkpoint.vitals.water = 34;
     checkpoint.vitals.food = 33;
-    // The checkpoint clears a box ending at X = 700, but the pawn opens on its face.
+    // The saved X is 1/32 cm beyond the X sent in the pawn opening.
     checkpoint.location_cm = [700.03125, 800.0, 900.0];
     registry.edit(key, before.revision, checkpoint).unwrap();
     lab.bridge_player_checkpoints(&mut registry);
