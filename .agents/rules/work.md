@@ -33,9 +33,9 @@ until their case is deliberately retired.
 
 ## Routines
 
-1. Session close: set the case's `case.json` state to `closed`, record what
-   records will cite as evidence (`memory.md`, Session close), stop the case's
-   processes and run `python3 tools/work_gc.py` to see what it left behind.
+1. At session close, stop the case's processes, set its `case.json` state to
+   `closed`, record what will be cited as evidence (`memory.md`, Session close)
+   and run `python3 tools/work_gc.py` to see what it left behind.
 2. Milestone: save `python3 -B tools/work_gc.py --json` inside an owned case
    and submit its eligible paths for [exact-path approval](storage.md#cleanup-approval)
    (F-1293). Run `python3 tools/work_gc.py --prune` only when the fresh

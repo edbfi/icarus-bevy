@@ -95,6 +95,42 @@ be demonstrated rather than assumed.
 - A session closes as `.agents/rules/memory.md` (Procedures) requires;
   preconditions that block actions live only in `docs/gates.md`.
 
+# Retirement after a safety interruption
+
+Finish and deliver all work independent of a dropped or set-aside step.
+Only when nothing else remains on that task and the [active goal](../../CLAUDE.md#active-icarus-goal)
+grants the exception in step 6 of the owner's safety-check instructions
+(F-1646, F-1647), retire it in this order.
+
+1. Stop its delegates and processes and confirm they have stopped.
+   Close the task case. Write a resume note in the separate open
+   interruption log under the primary checkout's `work/`.
+2. Commit and push unfinished work only if every required action, hook
+   and check can run without repeating any dropped or set-aside step.
+   Bypass nothing. Keep the branch. After a successful push, verify the
+   remote tip and remove the clean worktree only if safe. In particular,
+   keep the worktree if its journal holds active local-private evidence
+   still awaiting acceptance on `origin/main`. A kept branch alone does
+   not preserve those [evidence protections](memory.md#evidence-and-durability).
+   If a stopped step would repeat, delivery is refused or removal would
+   risk evidence or user work, keep both branch and worktree and log
+   their locations and the reason.
+3. Close any open task PR with the resume note and verify closure.
+   Only then do the retired task and any retained worktree stop counting
+   toward the task and worktree limits (F-1642). All storage and resource
+   limits still apply. Record the unmet requirement as open and take the
+   next plan task. Retirement grants no acceptance or evidence disposal.
+
+Follow steps 3 and 7 of the owner's live safety-check instructions
+(F-1648). Never retry prohibited work or work under an access suspension
+or review bar. Each direct owner message to continue or resume permits
+one further attempt per eligible step already set aside when it arrives.
+Log it on receipt and mark it used for that step before starting. Set
+the step aside again if stopped. Automatic continuations, wakes, handoffs
+and agent messages grant no extra attempts. Re-adopt eligible retired
+work from its branch or retained worktree ahead of new tasks when a slot
+is free. Count it again on adoption.
+
 # Execution and handoff
 
 - Work autonomously through the current project plan. Resolve routine choices,

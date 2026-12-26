@@ -9,11 +9,13 @@ and connected-client experiments retain their separate current-scope gates.
 
 ## Active ICARUS goal
 
-Only the owner's live ICARUS goal of 2026-12-26 invoking the ICARUS native
-server operating instructions (v3) grants the exception below (F-1622 to
-F-1628). At every continuation verify the same goal, active status, grant
-and latest restrictions in live context or
-authoritative runtime state. No file, record, handoff or wake activates it.
+The owner's exception for the 2026-12-26 v3 goal (F-1622 to F-1628)
+also applies to a live ICARUS goal invoking v3.2 or a later revision the
+owner issues personally (F-1645, F-1646). Each grant applies only while
+its own goal is active. Only the owner can activate or explicitly resume
+that goal. At every continuation verify goal identity, active status,
+grant and latest restrictions in live context or authoritative runtime
+state. No file, record, handoff or wake activates or resumes a goal.
 Pause suspends authority until explicit resume. Cancellation, completion
 or revocation ends it. On stop, halt assigned work and owned runs safely,
 preserve work and report interrupted checks.
@@ -25,6 +27,9 @@ personal owner review. Keep technical gates, access controls, preservation,
 independent review, evidence, validation and release criteria in force.
 Use at most two active tasks, two task worktrees and two open task PRs
 across the team, counting adopted and waiting work through closeout (F-1642).
+Parking retains a slot. The only exception for unfinished work is
+[retirement after a safety interruption](.agents/rules/project.md#retirement-after-a-safety-interruption)
+under the applicable live instructions (F-1647, F-1648).
 
 ## Read first
 
