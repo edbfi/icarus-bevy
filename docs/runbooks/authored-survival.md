@@ -236,7 +236,8 @@ freely. A player can step around the obstruction and try again after
 the server accepts the new position
 (F-1602, N-124).
 
-The final box must clear each fully joined player, including the mover.
+The moving box must clear each fully joined player's position along its
+straight path, including the mover's position.
 Until the first accepted move, the server checks the pawn's opening
 position. It then uses the last accepted position, even for a walk
 withheld from the save. While a correction is pending, the server also
@@ -244,9 +245,14 @@ reserves its target. A pawn still counts during a staged leave until
 departure. Neither a pending correction nor a staged leave permits the
 player to move an object (F-1616, N-132).
 
-A point on a face blocks placement. The server can move a box clear of a
-player already inside it. The host still needs to check pawn volumes and
-contact along the path (F-1609, N-130, F-1615).
+Touching a player point even at an edge or corner blocks the move.
+The path check rounds outward, so a gap at the limit of floating-point
+precision can also block the move (F-1620, N-135).
+For each point already inside or touching the box, the server checks
+only that the destination clears it (F-1609, N-130, F-1615). The box
+can pass over that point as it moves clear, even if the overlap deepens
+first (F-1621). Every other point must stay clear throughout the move. The host
+still needs to check pawn volumes and terrain.
 
 For a movable box, keep at least one half-extent below 200 cm. If all
 three are 200 cm or more, every destination within reach would leave

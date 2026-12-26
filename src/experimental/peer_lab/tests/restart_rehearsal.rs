@@ -3803,10 +3803,14 @@ fn current_release_restores_a_shared_object_after_reverse_rejoin() {
         }
         // The mover touches the cart's near face. After restart the other
         // player also occupies a distinct point despite the unsaved walk.
-        let on_other = server.reopened.then_some(Position(other_position));
+        // From (0, 150) to (150, -15) relative to spawn, the cart
+        // crosses the other player at (100, 40) with both endpoints clear.
+        let other_contacts = server
+            .reopened
+            .then_some([Position(other_position), Position([x + 150., y - 15., z])]);
         let world = server.app.world_mut();
         let on_mover = Position([walk[0] + 12., walk[1], z]);
-        for destination in on_other.into_iter().chain([on_mover]) {
+        for destination in other_contacts.into_iter().flatten().chain([on_mover]) {
             let before = capture(world).unwrap();
             let blocked = SharedObjectMove {
                 destination,

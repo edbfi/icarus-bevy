@@ -181,8 +181,12 @@ In priority order.
    the server counted the pawn's opening position before its first move,
    both endpoints of a pending correction and the live position during
    a staged leave (F-1616, N-132). Leave on 3.1.2 remains unqualified.
-   Pawn volume, contact along the path and terrain clearance remain open
-   (CP-043).
+   After restart and reverse rejoin, the server also refused to move
+   the cart through the other player's unsaved position even when both
+   ends of the path were clear. The snapshot stayed unchanged. The cart
+   could still move clear of a player already inside it (F-1620, N-135).
+   These checks use player positions. Pawn volumes, terrain clearance
+   and matched stock-client behavior remain open (CP-043).
    The server still needs to accept the interaction from stock clients
    and let both players resume play in a shared region (CP-037).
    For the 3.1.0 offline entry case, the native publisher rebuilt the row catalog
