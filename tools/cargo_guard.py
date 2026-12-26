@@ -70,8 +70,8 @@ Contracts and limitations:
   disagree; the guard runs its own tree's tools, so the ledger is always there.
   A sum above the budget refuses: nothing built, nothing cleaned. The message
   lists non-empty targets largest first with branch, size and newest write; only
-  the own target gets the retire command, every other target "report to the
-  owner for exact-path approval". Others stay report-only for cleanup: the guard
+  the own target gets the retire command. Registered targets refer to the
+  ownership procedure. Unregistered checkouts stay protected. The guard
   never cleans, or tells a session to clean, another checkout's target. Unknowns
   fail closed, as unknown evidence does: a walk past 30 seconds, an unreadable
   target entry or an unsearchable parent directory refuses the build. Retire,
@@ -609,7 +609,12 @@ def budget_refusal(info: Identity, census: HostCensus, budget: int, now: float) 
             continue
         written = datetime.fromtimestamp(item.census.newest, UTC).strftime("%Y-%m-%d %H:%M UTC")
         kind = "this checkout" if item.own else "registered worktree" if item.registered else "unregistered checkout"
-        action = f"retire it: {retire_command(info)}" if item.own else "report to the owner for exact-path approval"
+        if item.own:
+            action = f"retire it: {retire_command(info)}"
+        elif item.registered:
+            action = "report to the owner for exact-path approval or verify active v3 transfer under docs/runbooks/cargo-builds.md"
+        else:
+            action = "preserve unregistered checkout and report to the owner"
         lines.append(f"  {size_text(item.census.allocated)}  {item.path}  [{kind}; {checkout_head(item.checkout)}; "
                      + f"newest write {written}, {age_text(now - item.census.newest)}]  {action}")
     return "\n".join(lines)

@@ -214,7 +214,9 @@ git clone -q . "$RESTORE_CHECK" && rsync -a "$ICARUS_EVIDENCE_BACKUP/" "$RESTORE
 means unreadable input (named on stderr): treat the backup as incomplete. In
 the restore check `verify` resolves paths against the clone; `unavailable` or
 `mismatched` names what the backup lacks. Back up after every session adding
-evidence; retire a record before deleting its bytes.
+evidence. Before deleting any bytes, follow the [evidence retirement and
+cleanup rules](../../.agents/rules/work.md#routines), including the limits
+during the active ICARUS goal.
 
 ## Reference environments
 

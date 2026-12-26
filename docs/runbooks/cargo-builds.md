@@ -28,8 +28,8 @@ checkout's, every registered worktree's and every unregistered checkout's (the
 storage ledger's rule). A local build is refused, with nothing built or
 cleaned, while the sum is above it or cannot be measured. The refusal lists
 each non-empty target largest first with branch, size and newest write. Retire
-your own target with the command it prints; report every other target to the
-owner for exact-path approval and never clean it yourself. `--inventory` prints
+your own target with the command it prints. Follow [target ownership](#target-ownership)
+for other checkouts. `--inventory` prints
 the sum and the budget. Retirement, adoption, `--hold-target` and the CI policy
 are not subject to it. Disk refusals state the free bytes and the requirement.
 Cleanup never removes a path `python3 -m tools.memory protected-paths` lists
@@ -37,3 +37,14 @@ Cleanup never removes a path `python3 -m tools.memory protected-paths` lists
 target. Contracts: [guard contracts](../../tools/cargo_guard.py).
 
 Local measurements: M-1184.
+
+## Target ownership
+
+By default report other targets to the owner for exact-path approval. Preserve
+unregistered checkouts. Only during the [active ICARUS goal](../../CLAUDE.md#active-icarus-goal)
+may the lead adopt an idle, relinquished cache of another registered project
+checkout under F-1635. Verify documented release or transfer. Follow
+[cleanup approval](../../.agents/rules/storage.md#cleanup-approval) for
+the exact path, including independent review, protection and lease checks.
+Run inventory, any required adoption and retirement only with that checkout's
+own guard. Preserve the checkout and source.

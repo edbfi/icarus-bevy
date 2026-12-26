@@ -1,6 +1,7 @@
 # Connected scenarios
 
-[Gates](../gates.md), F-1175. User plays; empty servers pause.
+Check [current authority](../gates.md#research-authorization) for each session.
+See F-1175 for standing scope. The user plays. Empty servers pause.
 Synthetic: time only (F-895).
 
 For the independent server, see the [protected native entry trial](protected-native-entry.md).
@@ -28,8 +29,8 @@ For the independent server, see the [protected native entry trial](protected-nat
    [retention steps](../../.agents/rules/storage.md#server-installs).
 2. `tools/run_reference_connected.py`: case `network_profile.mode: connected`;
    session scope `reference-connected`, install/executable/hash, `save_input`
-   and `save_input_sha256` for a case-local `<prospect>.json` or a separately
-   approved [fresh prospect](#fresh-prospect), `scenario_id`, `shutdown_if_not_joined_seconds`,
+   and `save_input_sha256` for a case-local `<prospect>.json` or an explicitly
+   authorized [fresh prospect](#fresh-prospect), `scenario_id`, `shutdown_if_not_joined_seconds`,
    `shutdown_if_empty_seconds`, `max_players`, observation 60–2700 s,
    timeout +120 s, `max_runs` ≤4, session window.
 3. Launcher copies Linux `steamclient.so` to `.steam/sdk32`/`sdk64` (F-687),
@@ -56,9 +57,10 @@ For the independent server, see the [protected native entry trial](protected-nat
 
 Start with existing offline evidence for the two standing spots in the
 REL-3.0.39 Olympus trial (F-1402, M-1994 to M-1996, M-1999, U-038).
-If more in-game observations are
-needed, obtain separate current authorization and follow the
-[connected-run gates](../gates.md#before-any-original-server-or-client-run).
+For further observations, obtain separate current authorization and follow
+the [connected-run gates](../gates.md#before-any-original-server-or-client-run).
+Only during the active goal does the live v3 grant (F-1629) supply this
+authorization. Bind it to the observation in a fresh session.
 The owner confirmed loading Olympus and running on the ground on the official
 server. They pasted the readings into a report-issue box to take screenshots
 through GeForce NOW (F-1490). The owner reports using the game's built-in copy
@@ -113,7 +115,9 @@ pin move (U-038).
 ### Fresh prospect
 
 Use the connected-run gate and a current case-specific grant that explicitly
-covers creating the named prospect. Select `--reference-input M-<digits>`
+covers creating the named prospect. Only during the active goal may the lead
+instead bind the live v3 grant (F-1629) to this named prospect in the case.
+Select `--reference-input M-<digits>`
 for the accepted pin on `origin/main`, and include the accepted `release` in
 the session and scope intake bindings. Replace both save input fields in the
 session with `create_prospect` and set `max_players` to `1`.

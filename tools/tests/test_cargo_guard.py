@@ -1032,8 +1032,9 @@ with g.build_lock(i) as b:
         self.assertTrue(own.endswith(f"retire it: cd {self.root} && python3 tools/cargo_guard.py --retire-target"))
         self.assertIn(f"{orphan / 'target'}  [unregistered checkout; HEAD unknown; {written}]", unregistered)
         self.assertIn(f"{other / 'target'}  [registered worktree; branch feat/other; {written}]", registered)
+        self.assertTrue(unregistered.endswith("preserve unregistered checkout and report to the owner"))
+        self.assertTrue(registered.endswith("report to the owner for exact-path approval or verify active v3 transfer under docs/runbooks/cargo-builds.md"))
         for line in (unregistered, registered):
-            self.assertTrue(line.endswith("report to the owner for exact-path approval"))
             self.assertNotIn("--retire-target", line)
         self.assertNotIn("report to the owner", own)
 
