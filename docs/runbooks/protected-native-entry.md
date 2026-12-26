@@ -398,13 +398,16 @@ receipt, and the owner’s observation with client build.
 
 For CP-042, record the listing name and time privately. Compare the owner's
 listing and in-world reports with `network.hosting.map_url`, `prospect_id`
-and `prospect_row` in the verified configuration. For a single successful
-entry, require both `sessions.welcomes_sent` and
-`sessions.hosted_welcome_map_matches` to be one in the final report, with
-no socket errors. The second count compares the map URL supplied to the
-encoder with the configured hosting URL when the UDP send succeeds.
-It omits the URL and excludes transport retransmissions. A missing count,
-extra send or mismatch leaves the comparison open.
+and `prospect_row` in the verified configuration. Read the `stopped` record
+in `server.stderr.log` after shutdown. The live monitor shows only periodic
+`status` records and can miss later sends or errors. For a single successful
+entry, require `sessions.welcomes_sent` and `sessions.hosted_welcome_map_matches`
+to be one and `sessions.io_errors` to be zero. A missing record or count,
+extra send, mismatch or socket error leaves the comparison open.
+
+`hosted_welcome_map_matches` counts successful UDP sends whose Welcome
+map URL matched the configured hosting URL at encoding time. It omits
+the URL and excludes transport retransmissions.
 
 Record the Welcome URL separately only if the case includes an authorized
 observation of that message for this connection. Otherwise mark the URL

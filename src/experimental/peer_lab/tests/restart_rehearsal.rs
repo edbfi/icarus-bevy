@@ -2999,6 +2999,8 @@ fn current_release_checkpoint_restores_after_restart_and_rejoin() {
     assert_eq!(stopped.record["sessions"]["closed_by_shutdown"], 1);
     assert_eq!(stopped.record["sessions"]["welcomes_sent"], 1);
     assert_eq!(stopped.record["sessions"]["hosted_welcome_map_matches"], 1);
+    assert_eq!(stopped.record["sessions"]["io_errors"], 0);
+    assert!(!stopped.record.to_string().contains(HOSTED_MAP_URL));
     assert_eq!(
         stopped.players.written_under().unwrap().build_id,
         27_490_109

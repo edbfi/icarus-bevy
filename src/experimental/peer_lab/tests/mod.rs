@@ -9,8 +9,8 @@ fn hosted_welcome_map_matches_exclude_mismatches_and_socket_errors() {
     .unwrap();
     let status = |lab: &PeerLab| serde_json::to_value(lab.session_counts()).unwrap();
     assert!(status(&lab).get("hosted_welcome_map_matches").is_none());
-    let map = "/Authored/Maps/PrivateWorkshop";
-    lab.set_authored_map_url(map.into()).unwrap();
+    lab.set_authored_map_url("/Authored/Maps/Workshop".into())
+        .unwrap();
     lab.attach_listener(SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, 0), None)
         .unwrap();
     let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -39,7 +39,6 @@ fn hosted_welcome_map_matches_exclude_mismatches_and_socket_errors() {
     assert_eq!(counts["io_errors"], 1);
     assert_eq!(counts["welcomes_sent"], 1);
     assert_eq!(counts["hosted_welcome_map_matches"], 0);
-    assert!(!counts.to_string().contains("PrivateWorkshop"));
 }
 
 #[test]
