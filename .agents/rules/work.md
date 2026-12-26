@@ -37,10 +37,10 @@ until their case is deliberately retired.
    records will cite as evidence (`memory.md`, Session close), stop the case's
    processes and run `python3 tools/work_gc.py` to see what it left behind.
 2. Milestone: save `python3 -B tools/work_gc.py --json` inside an owned case
-   and submit its eligible paths to the owner as an exact-path proposal
-   ([storage rules](storage.md)). Run `python3 tools/work_gc.py --prune` only
-   when the owner's approval covers every path a fresh scan lists as eligible;
-   otherwise remove only the approved paths, each by exact path (F-1293).
+   and submit its eligible paths for [exact-path approval](storage.md#cleanup-approval)
+   (F-1293). Run `python3 tools/work_gc.py --prune` only when the fresh
+   eligible set matches the reviewed and approved list exactly. Otherwise recheck each
+   unchanged approved path individually before removal.
    `python3 tools/work_gc.py --check` fails while eligible scratch remains.
    Review the reported signals:
    - scratch held by an evidence record naming a whole directory: write the
@@ -59,11 +59,19 @@ until their case is deliberately retired.
      protected path covers, such a file mentions, or a guard holds;
      cases cited by `docs/history/` or `docs/research/archive/` stay;
    - loose top-level files: move them into their case, or retire them.
-3. Before deleting anything else in `work/`, check it against
+3. Apply [cleanup approval](storage.md#cleanup-approval) to all removals,
+   including retirement. Before deleting anything else in `work/`, check it against
    `python3 -m tools.memory protected-paths`, grep it in `docs/` and
-   `.agents/`, and retire every active evidence record that names it first
-   (`memory revise M-N --set status=retired --note ...`). Every removal by the
-   tool is logged in `work/.gc/log.jsonl`.
+   `.agents/`, and skip paths named by active evidence.
+   - During the active ICARUS goal, only the documented fixity and
+     [install retention](storage.md#server-installs) procedures may change
+     evidence coverage for cleanup (F-1634).
+   - Outside that goal, for independently justified retirement, retire every
+     covering active record first (`memory revise M-N --set status=retired
+     --note ...`). After merge and memory sync, recheck protected paths and
+     references before deleting any approved bytes.
+
+Every removal by the tool is logged in `work/.gc/log.jsonl`.
 
 ## Never
 

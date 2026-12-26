@@ -70,7 +70,8 @@ in the case.
 
 ## Kept-build intake
 
-For a new offline case under F-1175, choose the reference install by the
+For a new offline case, verify [current authority](../gates.md#research-authorization)
+and choose the reference install by the
 evidence record of a kept build's complete sha256 manifest:
 `--reference-input M-<digits>`. Under the install
 retention decision (F-1297) complete installs are kept only for the pinned

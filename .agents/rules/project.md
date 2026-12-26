@@ -142,8 +142,9 @@ be demonstrated rather than assumed.
   The provisional own-target cap is 16 GiB (owner storage allowance,
   [storage](storage.md)); retain the local 30 GiB disk floor and two jobs.
   Local builds are refused while all Cargo targets on the host, unregistered
-  checkouts included, sum to more than 24 GiB (F-1298); retire only your own
-  target and report every other one to the owner for exact-path approval.
+  checkouts included, sum to more than 24 GiB (F-1298). Retire only your own
+  target. Report other targets to the owner unless the [documented transfer
+  procedure](../../docs/runbooks/cargo-builds.md#target-ownership) applies.
   Preserve profile/debug/incremental settings.
 - Shared Cargo targets can reuse another checkout's executable despite a fresh
   event naming the current manifest (M-1069). Force the library and selected
