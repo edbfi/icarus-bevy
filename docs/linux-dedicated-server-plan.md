@@ -482,6 +482,12 @@ In priority order.
    a unique retained actor without a native catalog. On authored inputs,
    it distinguished omission from zero and found a respawn-only ship
    that the fixed placement path refused (F-1532).
+   With a verified native map and catalog, the planner now flags each
+   nonzero controller assignment without a unique retained actor. On
+   authored saves, two controllers could share one spawn. A disputed
+   spawn flagged both controllers. The dry run and refused write reported
+   the same two unresolved fields after 4,096 dropped records and left the
+   inputs and destination unchanged (F-1618, N-133).
    In each historical 3.0.39 Olympus store, the seven spawn assignments
    and seven ship assignments led to 14 distinct actors. Each used
    respawn-only resolution and had a finite saved transform. None skipped
@@ -512,7 +518,7 @@ In priority order.
    different map in the same catalog or for the same map name in a
    different catalog (F-1580, F-1582).
    Mapping official saves, verifying ownership and continuing play with
-   stock clients remain open (CP-038).
+   stock clients remain open (CP-038 for 3.1.1, CP-044 for 3.1.2).
    On 40 authored saves with two retained characters sharing an identity,
    a test compared checkpoint preparation with native pawn restore for
    health, oxygen, water and food. Values matched on 23 saves under

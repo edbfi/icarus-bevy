@@ -543,6 +543,8 @@ pub enum ImportBlocker {
     UnexpectedRecorderRowFieldTypes { fields: usize },
     /// C025 assignments with a tag other than `IntProperty`.
     UnexpectedControllerFieldTypes { fields: usize },
+    /// Nonzero saved assignments without a unique retained actor.
+    UnresolvedControllerTargets { fields: usize },
     /// Present character fields that the native restore reader cannot read.
     UnexpectedCharacterFieldTypes { fields: usize },
     /// Retained player characters without a positive saved actor ID.
@@ -600,6 +602,7 @@ pub enum ImportIssueCategory {
     ConflictingRecorderRowTable,
     UnexpectedRecorderRowFieldType,
     UnexpectedControllerFieldType,
+    UnresolvedControllerTarget,
     UnexpectedCharacterFieldType,
     InvalidCharacterActorGuid,
     InvalidCharacterInventoryId,
@@ -2069,6 +2072,14 @@ pub fn actor_transform(tree: &TypedTree) -> Option<[f32; 10]> {
     Some(out)
 }
 
+fn controller_field(field: ControllerAssignment) -> &'static str {
+    match field {
+        ControllerAssignment::DropshipSpawn => "controller.dropship_spawn",
+        ControllerAssignment::Dropship => "controller.dropship",
+        ControllerAssignment::Gravestone => "controller.gravestone",
+    }
+}
+
 /// References with the role of the nearest enclosing property.
 #[derive(Default)]
 struct References {
@@ -2116,11 +2127,8 @@ impl References {
                 && let Some(field) = ControllerAssignment::from_name(&property.name)
             {
                 if property.kind != TagKind::Int {
-                    self.unexpected_controller_fields.push(match field {
-                        ControllerAssignment::DropshipSpawn => "controller.dropship_spawn",
-                        ControllerAssignment::Dropship => "controller.dropship",
-                        ControllerAssignment::Gravestone => "controller.gravestone",
-                    });
+                    self.unexpected_controller_fields
+                        .push(controller_field(field));
                 }
                 continue;
             }

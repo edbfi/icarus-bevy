@@ -959,11 +959,9 @@ fn map_respawn_targets<'a, T>(
     Ok(RespawnLinks { players, links })
 }
 
-fn controller_links<'a, T>(
+fn controller_targets<'a>(
     candidate: &'a DecodedImportCandidate,
-    players: &PreparedPlayerRecords<'_>,
-    mut bind: impl FnMut(SavedControllerTarget<'a>, ControllerTargetRole) -> Result<T>,
-) -> Result<Vec<ControllerLinks<T>>> {
+) -> Result<impl Fn(i32) -> Option<&'a DecodedRecorder>> {
     // Generic planning allows repeated observations of one owner. For a
     // controller link require a unique source ordinal, including direct
     // recorders in the ambiguity check even though they have no placement.
@@ -986,6 +984,21 @@ fn controller_links<'a, T>(
                 .or_insert(Some(recorder));
         }
     }
+    Ok(move |uid| {
+        observations
+            .get(&uid)
+            .copied()
+            .flatten()
+            .filter(|r| r.defaults().is_some_and(|d| d.is_actor_recorder))
+    })
+}
+
+fn controller_links<'a, T>(
+    candidate: &'a DecodedImportCandidate,
+    players: &PreparedPlayerRecords<'_>,
+    mut bind: impl FnMut(SavedControllerTarget<'a>, ControllerTargetRole) -> Result<T>,
+) -> Result<Vec<ControllerLinks<T>>> {
+    let target = controller_targets(candidate)?;
     let mut resolve = |uid, role| {
         // Historical C025 stitching skips zero (F-648, F-650). Keep omission
         // distinct and refuse any nonzero value without a verified target.
@@ -995,12 +1008,7 @@ fn controller_links<'a, T>(
         if uid == 0 {
             return bind(SavedControllerTarget::Unassigned, role);
         }
-        let actor = observations
-            .get(&uid)
-            .copied()
-            .flatten()
-            .filter(|r| r.defaults().is_some_and(|d| d.is_actor_recorder))
-            .context("missing or ambiguous controller target")?;
+        let actor = target(uid).context("missing or ambiguous controller target")?;
         bind(SavedControllerTarget::Actor(actor), role)
     };
     let mut links = Vec::with_capacity(players.controllers().len());
@@ -1322,6 +1330,70 @@ fn owner_claims<'a>(
     })
 }
 
+// Untyped recorders and malformed actor identities have their own diagnostics.
+// Direct recorders have no placement, but a mistyped ID can still block lookup.
+fn report_invalid_direct_guids(candidate: &DecodedImportCandidate, issues: &mut IssueCollector) {
+    for recorder in candidate.recorders() {
+        if recorder.decision().retained
+            && !recorder.defaults().is_some_and(|d| d.is_actor_recorder)
+            && let Some((component, _)) = recorder.typing().lossless()
+            && owner_guid(&component.tree).is_err()
+        {
+            issues.push(
+                Some(recorder.source_index()),
+                "owner.guid",
+                ImportIssueCategory::InvalidNativeOwnerIdentity,
+            );
+        }
+    }
+}
+
+fn assess_controller_targets(
+    candidate: &DecodedImportCandidate,
+    blockers: &mut Vec<ImportBlocker>,
+    issues: &mut IssueCollector,
+) {
+    let mut targets = None;
+    let mut fields = 0;
+    for recorder in candidate
+        .recorders()
+        .iter()
+        .filter(|r| r.decision().retained && is_name(r.class_units(), super::CONTROLLER_RECORDER))
+    {
+        let Some((component, _)) = recorder.typing().lossless() else {
+            continue;
+        };
+        for property in &component.tree.properties {
+            let Some(field) = super::ControllerAssignment::from_name(&property.name) else {
+                continue;
+            };
+            let Value::Scalar(Scalar::Int(uid)) = property.value else {
+                continue; // The general planner reports type and decoding failures.
+            };
+            if uid == 0 {
+                continue;
+            }
+            // A malformed claim anywhere prevents proving uniqueness (F-1532).
+            let lookup = targets.get_or_insert_with(|| {
+                controller_targets(candidate)
+                    .inspect_err(|_| report_invalid_direct_guids(candidate, issues))
+            });
+            if lookup.as_ref().is_ok_and(|target| target(uid).is_some()) {
+                continue;
+            }
+            fields += 1;
+            issues.push(
+                Some(recorder.source_index()),
+                super::controller_field(field),
+                ImportIssueCategory::UnresolvedControllerTarget,
+            );
+        }
+    }
+    if fields != 0 {
+        blockers.push(ImportBlocker::UnresolvedControllerTargets { fields });
+    }
+}
+
 pub(super) fn assess(
     candidate: &DecodedImportCandidate,
     bindings: Option<&NativeOwnerBindings>,
@@ -1364,6 +1436,7 @@ pub(super) fn assess(
     };
     plan.native_map_index = Some(map_index);
 
+    assess_controller_targets(candidate, blockers, issues);
     let claims = owner_claims(candidate, bindings)?;
     for (recorder, fields) in &claims.actors {
         let Some(identity) = fields.and_then(IdentityFields::exact) else {
