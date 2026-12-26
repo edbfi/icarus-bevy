@@ -53,13 +53,19 @@ pub(crate) fn check_bounds(
             if i != j {
                 for point in [motion.start, positions[i]] {
                     ensure!(
-                        !intersects(point, motion.player_cm, [0; 3], positions[j], obstacle),
+                        !intersects(
+                            point,
+                            motion.player_cm,
+                            [0; 3],
+                            positions[j].0.map(f64::from),
+                            obstacle.half_extents_cm,
+                        ),
                         "network.shared_object_bounds[{j}] blocks shared object reach"
                     );
                 }
             }
         }
-        Some((i, motion.occupants))
+        Some((i, motion))
     } else {
         for (i, &position) in positions.iter().enumerate() {
             for j in 0..i {
@@ -82,11 +88,19 @@ pub(crate) fn check_bounds(
         }
     }
     // Report a blocked spawn consistently even while a pawn occupies it.
-    // A player may already be inside the box. Allow moving it clear.
-    if let Some((i, occupants)) = moved {
-        for location in occupants {
+    if let Some((i, motion)) = moved {
+        let shape = &bounds[i];
+        let end = positions[i].0.map(f64::from);
+        for location in motion.occupants {
+            // A straight move can exit an existing overlap only once.
+            // Every other point must stay clear throughout the move.
+            let clear = if clears_point(shape, motion.start, location) {
+                !intersects(motion.start, end, shape.half_extents_cm, location, [0; 3])
+            } else {
+                clears_point(shape, positions[i], location)
+            };
             ensure!(
-                clears_point(&bounds[i], positions[i], location),
+                clear,
                 "network.shared_object_bounds[{i}] blocks a live player position"
             );
         }
@@ -96,7 +110,11 @@ pub(crate) fn check_bounds(
 
 fn clears_point(shape: &SharedObjectBounds, center: Position, point: [f64; 3]) -> bool {
     (0..3).any(|axis| {
-        (point[axis] - f64::from(center.0[axis])).abs() > f64::from(shape.half_extents_cm[axis])
+        // Compare with exact whole-centimetre faces. Subtracting the centre
+        // from the player point could round a narrow gap into an overlap.
+        let origin = f64::from(center.0[axis]);
+        let extent = f64::from(shape.half_extents_cm[axis]);
+        point[axis] < origin - extent || point[axis] > origin + extent
     })
 }
 
@@ -112,8 +130,8 @@ fn check_pair(
             start,
             positions[i].0.map(f64::from),
             bounds[i].half_extents_cm,
-            positions[j],
-            &bounds[j],
+            positions[j].0.map(f64::from),
+            bounds[j].half_extents_cm,
         ),
         "network.shared_object_bounds[{i}] contacts network.shared_object_bounds[{j}]"
     );
@@ -121,29 +139,39 @@ fn check_pair(
 }
 
 // Intersect the closed segment [0, 1] with the obstacle expanded by the
-// moving box's half extents. For reach, use the unexpanded obstacle and
-// the player's accepted coordinates at their original precision.
+// moving box's half extents. Reach moves a point against a box. Player
+// clearance moves a box against a point. Keep player coordinates in f64.
 fn intersects(
     start: Position,
     end: [f64; 3],
     half_extents: [u32; 3],
-    center: Position,
-    obstacle: &SharedObjectBounds,
+    center: [f64; 3],
+    obstacle_half_extents: [u32; 3],
 ) -> bool {
     let mut enter = 0.0_f64;
     let mut leave = 1.0_f64;
     for axis in 0..3 {
-        let radius = f64::from(half_extents[axis]) + f64::from(obstacle.half_extents_cm[axis]);
-        let offset = f64::from(start.0[axis]) - f64::from(center.0[axis]);
-        let travel = end[axis] - f64::from(start.0[axis]);
+        let radius = f64::from(half_extents[axis]) + f64::from(obstacle_half_extents[axis]);
+        let origin = f64::from(start.0[axis]);
+        let travel = end[axis] - origin;
+        let low = center[axis] - (origin + radius);
+        let high = center[axis] - (origin - radius);
         if travel == 0.0 {
-            if offset.abs() > radius {
+            if low > 0.0 || high < 0.0 {
                 return false;
             }
             continue;
         }
-        let a = (-radius - offset) / travel;
-        let b = (radius - offset) / travel;
+        // For a player point, the moving faces and travel are exact integers
+        // but the two differences can round in opposite directions at a
+        // corner. Bound them outwards before division (also for negative travel).
+        let (low, high) = if obstacle_half_extents == [0; 3] {
+            (low.next_down(), high.next_up())
+        } else {
+            (low, high)
+        };
+        let a = low / travel;
+        let b = high / travel;
         enter = enter.max(a.min(b));
         leave = leave.min(a.max(b));
         if enter > leave {
@@ -156,6 +184,45 @@ fn intersects(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn moving_box_checks_player_points_along_the_path() {
+        let shape = SharedObjectBounds {
+            id: 1,
+            half_extents_cm: [1, 2, 3],
+        };
+        let clear = |point| {
+            check_bounds(
+                std::slice::from_ref(&shape),
+                &[Position([10., 0., 0.])],
+                &[],
+                Some(ObjectMotion {
+                    id: DomainId(1),
+                    start: Position([-10., 0., 0.]),
+                    player_cm: [-10., 0., 0.],
+                    occupants: &mut std::iter::once(point),
+                }),
+            )
+            .is_ok()
+        };
+        assert!(!clear([0., 2., 3.]));
+        assert!(clear([0., 2. + 1e-8, 3.]));
+        assert!(clear([-10., 0., 0.])); // An existing overlap can clear.
+
+        // X exit and Y entry coincide exactly. Independent rounding can
+        // put the exit just before entry and miss this corner contact.
+        let grazes = |y| {
+            intersects(
+                Position([9., -17., 0.]),
+                [18., 10., 0.],
+                [12, 8, 7],
+                [-0.98, y, 0.],
+                [0; 3],
+            )
+        };
+        assert!(grazes(-2.94));
+        assert!(!grazes(-2.94 + 1e-8));
+    }
 
     #[test]
     fn reach_preserves_fractional_clearance_and_blocks_face_contact() {
