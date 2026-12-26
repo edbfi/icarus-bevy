@@ -53,6 +53,17 @@ impl VerticalSpan {
     }
 }
 
+/// Only decoded hundredths can have lost precision. Openings and Bevy
+/// positions are exact f32 values. A hundredth not exactly representable
+/// in f32 is at least 1/25 of an f32 step away, well beyond f64 rounding.
+fn player_coordinate(value: f64) -> (f64, f64) {
+    if f64::from(value as f32) == value {
+        (value, value)
+    } else {
+        (value.next_down(), value.next_up())
+    }
+}
+
 /// A player's walk or reach between validated points against one closed box.
 /// Both endpoints and the intervening segment must clear.
 pub(super) fn clears_player_path(
@@ -86,14 +97,18 @@ pub(super) fn clears_player_path(
             return true;
         }
 
-        // Both the distance to a face and the travel can round. Bound the
-        // entry time down and exit time up to keep corner contacts closed.
-        let travel = to - from;
+        // Decoding hundredths into f64 can shift a path off a corner.
+        // Raising both endpoints bounds the whole line above, so it
+        // enters no later. Lowering both bounds it below for the exit.
+        // Round the differences outwards too. Whole-centimetre faces
+        // compare exactly with hundredths throughout the world bound.
+        let (from_low, from_high) = player_coordinate(from);
+        let (to_low, to_high) = player_coordinate(to);
         if from < low {
-            enter = enter.max((low - from).next_down() / travel.next_up());
+            enter = enter.max((low - from_high).next_down() / (to_high - from_high).next_up());
         }
         if to > high {
-            leave = leave.min((high - from).next_up() / travel.next_down());
+            leave = leave.min((high - from_low).next_up() / (to_low - from_low).next_down());
         }
         if enter > leave {
             return true;
@@ -151,16 +166,15 @@ pub(crate) fn check_bounds(
         }
         // The swept object can clear an obstacle that still blocks the
         // player's straight reach to its pickup or placement point.
+        let reported = motion.player_cm;
+        let projected = reported.map(|v| f64::from(v as f32));
         for (j, obstacle) in bounds.iter().enumerate() {
             if i != j {
                 for point in [motion.start, positions[i]] {
+                    let center = point.0.map(f64::from);
                     ensure!(
-                        clears_player_path(
-                            obstacle,
-                            positions[j],
-                            point.0.map(f64::from),
-                            motion.player_cm
-                        ),
+                        clears_player_path(obstacle, positions[j], center, reported)
+                            && clears_player_path(obstacle, positions[j], center, projected),
                         "network.shared_object_bounds[{j}] blocks shared object reach"
                     );
                 }
@@ -253,11 +267,13 @@ fn intersects(
             }
             continue;
         }
-        // For a player span, the moving faces and travel are exact integers
-        // but the two differences can round in opposite directions at a
-        // corner. Bound them outwards before division (also for negative travel).
+        // The faces and travel are exact integers. Enclose the player's
+        // decoded hundredths and the differences before division.
         let (low, high) = if obstacle_half_extents == [0; 3] {
-            (low.next_down(), high.next_up())
+            (
+                (player_coordinate(obstacle.base[axis]).0 - (origin + radius)).next_down(),
+                (player_coordinate(obstacle.upper(axis)).1 - (origin - radius)).next_up(),
+            )
         } else {
             (low, high)
         };
@@ -296,6 +312,82 @@ mod tests {
             assert_eq!(clears_player_path(&shape, center, start, end), clear);
             assert_eq!(clears_player_path(&shape, center, end, start), clear);
         }
+    }
+
+    #[test]
+    fn player_path_includes_the_corner_before_hundredths_are_decoded() {
+        let shape = SharedObjectBounds {
+            id: 1,
+            half_extents_cm: [1; 3],
+        };
+        // The exact line y = x + 32 touches (0, 32). Rounding 32.02
+        // and 0.02 to f64 shifts the line just outside the corner.
+        let center = Position([1., 31., 0.]);
+        let start = [-3., 29., 0.];
+        for (y, clear) in [(32.02, false), (32.03, true)] {
+            let end = [0.02, y, 0.];
+            assert_eq!(clears_player_path(&shape, center, start, end), clear);
+            assert_eq!(clears_player_path(&shape, center, end, start), clear);
+        }
+    }
+
+    #[test]
+    fn moving_box_corner_includes_exact_player_hundredths() {
+        // At t = 193/200 the moving corner is (999.93, 1024.93).
+        for (y, contact) in [(1024.93, true), (1024.94, false)] {
+            let player = VerticalSpan::point([999.93, y, 0.]);
+            let a = Position([999., 1022., 0.]);
+            let b = Position([1001., 1024., 0.]);
+            for (start, end) in [(a, b), (b, a)] {
+                assert_eq!(
+                    intersects(start, end.0.map(f64::from), [1; 3], player, [0; 3]),
+                    contact
+                );
+            }
+        }
+        // A raw f32 opening needs no decoding margin. The corner leaves
+        // Y at 1/32, just before it reaches the player's X coordinate.
+        let opening = VerticalSpan::point([2.0_f64.powi(-29), 262_144.031_25, 0.]);
+        let a = Position([-2., 262_145., 0.]);
+        let b = Position([30., 262_146., 0.]);
+        for (start, end) in [(a, b), (b, a)] {
+            assert!(!intersects(
+                start,
+                end.0.map(f64::from),
+                [1; 3],
+                opening,
+                [0; 3]
+            ));
+        }
+    }
+
+    #[test]
+    fn pickup_checks_reported_and_simulation_paths() {
+        let bounds = [1, 2].map(|id| SharedObjectBounds {
+            id,
+            half_extents_cm: [1; 3],
+        });
+        let pickup = |x| {
+            check_bounds(
+                &bounds,
+                &[
+                    Position([1_000_001., 0., 0.]),
+                    Position([999_999., -10., 0.]),
+                ],
+                &[],
+                Some(ObjectMotion {
+                    id: DomainId(2),
+                    start: Position([1_000_000., -10., 0.]),
+                    player_cm: [x, 10., 0.],
+                    occupants: &mut std::iter::empty(),
+                }),
+            )
+        };
+        assert_eq!(
+            pickup(999_999.99).unwrap_err().to_string(),
+            "network.shared_object_bounds[0] blocks shared object reach"
+        );
+        pickup(999_999.95).unwrap();
     }
 
     #[test]
@@ -378,7 +470,7 @@ mod tests {
             id,
             half_extents_cm: [1; 3],
         });
-        let pickup = |y| {
+        let pickup = |x, y| {
             check_bounds(
                 &bounds,
                 &[Position([1., -1., 0.]), Position([-3., -6., 0.])],
@@ -386,17 +478,20 @@ mod tests {
                 Some(ObjectMotion {
                     id: DomainId(2),
                     start: Position([-2., -6., 0.]),
-                    player_cm: [0.26, y, 0.],
+                    player_cm: [x, y, 0.],
                     occupants: &mut std::iter::empty(),
                 }),
             )
         };
         // The pickup line y = 3x touches the bench at (0, 0).
-        assert_eq!(
-            pickup(0.78).unwrap_err().to_string(),
-            "network.shared_object_bounds[0] blocks shared object reach"
-        );
-        pickup(0.79).unwrap();
+        // At x = 0.22 only the reported path touches.
+        for (x, y) in [(0.26, 0.78), (0.22, 0.66)] {
+            assert_eq!(
+                pickup(x, y).unwrap_err().to_string(),
+                "network.shared_object_bounds[0] blocks shared object reach"
+            );
+            pickup(x, y + 0.01).unwrap();
+        }
     }
 
     #[test]
@@ -419,8 +514,14 @@ mod tests {
             )
             .is_ok()
         };
-        // These player coordinates would round to the same f32.
-        assert!(clear(-1.0 - 1e-8));
+        // Raw reach distinguishes even points that project to one f32.
+        // The complete pickup also requires the projected path to clear.
+        let raw = |x| clears_player_path(&bounds[0], Position([0.; 3]), [-5., 0., 0.], [x, 0., 0.]);
+        assert!(raw(-1.0 - 1e-8));
+        assert!(!raw(-1.0));
+        assert!(!raw(-1.0 + 1e-8));
+        assert!(clear(-1.01));
+        assert!(!clear(-1.0 - 1e-8));
         assert!(!clear(-1.0));
         assert!(!clear(-1.0 + 1e-8));
     }

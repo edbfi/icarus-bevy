@@ -213,10 +213,12 @@ impl MovePolicy<'_> {
         // The first step also has a raw distance anchor and a rounded
         // start in the pawn packet. Either path can touch a box alone.
         let raw = point.map(f64::from);
+        let transmitted = packed.decode().map(f64::from);
         clears_player_paths(
             world,
             &[
-                (packed.decode().map(f64::from), end),
+                (transmitted, end),
+                (transmitted, projected(end)),
                 (raw, end),
                 (raw, projected(end)),
             ],

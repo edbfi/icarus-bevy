@@ -37,11 +37,20 @@ fn write_quantized(writer: &mut BitWriter, value: [f32; 3], packing: VectorPacki
 /// zero acceleration, `location`, a yaw-only rotation, no flags, base or
 /// bone, `mode` when given), no pending or old move and the final bit.
 pub(super) fn authored_move(timestamp: f32, location: [f32; 3], mode: Option<u8>) -> Payload {
+    authored_move_with_yaw(timestamp, location, mode, 0x4000)
+}
+
+pub(super) fn authored_move_with_yaw(
+    timestamp: f32,
+    location: [f32; 3],
+    mode: Option<u8>,
+    yaw: u16,
+) -> Payload {
     let mut data = BitWriter::new();
     data.write_u32(timestamp.to_bits());
     write_quantized(&mut data, [0.0; 3], VectorPacking::NetQuantize10);
     write_quantized(&mut data, location, VectorPacking::NetQuantize100);
-    for axis in [None, Some(0x4000_u32), None] {
+    for axis in [None, Some(u32::from(yaw)), None] {
         data.write_bit(axis.is_some());
         if let Some(value) = axis {
             data.write_bits(value, 16);

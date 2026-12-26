@@ -32,7 +32,9 @@ use std::{
 use bevy::{prelude::App, time::TimeUpdateStrategy};
 
 use super::super::lossy_join::frozen_release;
-use super::super::move_acks::{authored_move, move_bunch_payload, unreliable_bunch};
+use super::super::move_acks::{
+    authored_move, authored_move_with_yaw, move_bunch_payload, unreliable_bunch,
+};
 use super::bag_projection_tests::{
     BagDelta, bag_deltas_in, endpoint, revisions, slot_endpoint, slot_properties,
 };
@@ -3774,6 +3776,15 @@ fn current_release_checks_the_first_walk_from_both_opening_positions() {
     // The packed start and the raw start can each expose a crossing.
     // At the origin only the raw-to-reported path grazes the corner.
     for (opening, packed_x, bench, end) in [
+        // Only the line from the packed start to the f32 end hits (0, 32).
+        (
+            Some([-3.03125, 31.7]),
+            -3.,
+            [8, 20, 300],
+            [0.10, 32.01, 300.],
+        ),
+        // Exact hundredths touch (0, 32), both floating-point paths miss.
+        (Some([-3., 29.]), -3., [8, 20, 300], [0.02, 32.02, 300.]),
         (
             Some([1008.03125, -2000.]),
             1008.,
@@ -4265,11 +4276,17 @@ fn current_release_restores_a_shared_object_after_reverse_rejoin() {
             (2, 1)
         );
         let accepted = (moves.location, moves.remaining_slack_cm, moves.yaw);
+        assert_eq!(moves.yaw, Some(90.));
         // A short step with clear endpoints crosses the cart or bench.
         // The receipt must not change the last accepted move or its budget.
         players[actor].exchange(
             &mut server,
-            &[authored_move(10.5, through, Some(MOVEMENT_MODE_WALKING))],
+            &[authored_move_with_yaw(
+                10.5,
+                through,
+                Some(MOVEMENT_MODE_WALKING),
+                0x8000,
+            )],
         );
         players[actor].until(
             &mut server,
