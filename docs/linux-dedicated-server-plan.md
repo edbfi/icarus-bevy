@@ -198,7 +198,11 @@ In priority order.
    also blocked return when the raised target was clear. With identity
    first, an obstructed default opening for a new player was refused
    before reservation with or without a full send queue (F-1649, N-139, N-140).
-   Check ordinary walking into a box and a cart crossing an early
+   A bench between the clear endpoints blocked the return too. The
+   cart path check rejected a crossing while correction was pending
+   and allowed it after a clear reply above the path (F-1650, N-141).
+   Check ordinary walking into a box, a fall after a correction reply
+   (including another move in the same packet) and a cart crossing an early
    pawn's position before checkpoint reservation. Verify both
    positions and subsequent saves after a refused move.
    These checks use player positions. Pawn volumes, terrain clearance

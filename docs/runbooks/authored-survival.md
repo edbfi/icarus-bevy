@@ -130,15 +130,18 @@ F-1336 records the earlier 3.0.39 rehearsal.
 With shared object bounds, a pawn that opens after identity must clear
 each box at both its resolved position and the point in the opening
 packet. The server checks before reservation and on retry (N-138).
-This includes a new player's default opening even when the send queue
-is full. A refusal counts in `sessions.profile_players_failed`.
+A new player's default opening gets the same check with or without a full
+send queue (F-1649, N-140). A refusal counts in `sessions.profile_players_failed`.
 Only returning players also count in `sessions.checkpoint_returns_blocked`.
+Choose clear configured spawn points before creating the store. A fixed
+box over the default point can block all new players in this mode, and
+the store pins the spawn list even when it is empty.
 
-When an early pawn needs a correction, both the saved point at simulation
-precision and the raised target must clear the boxes before reservation.
-The pawn can answer the correction while still falling. A bench at the
-saved point blocks the return even if the target above it is clear
-(F-1649, N-139, N-140). The server keeps the player's checkpoint intact.
+When an early pawn needs a correction, the server checks the entire
+vertical line from the saved point at simulation precision to the raised
+target before reservation. A bench touching either end or anywhere
+between them blocks the return (F-1649, N-139, F-1650, N-141).
+The server keeps the player's checkpoint intact.
 
 An unavailable live layout can also prevent the server from establishing
 clearance. Once a correction has been sent, a reported landing within
@@ -297,10 +300,11 @@ while the other clears it (F-1643, N-136).
 After a move, both the accepted position and its single-precision
 simulation coordinates count, even for a walk withheld from the save
 (F-1644, N-137). While a correction is pending, the server also
-reserves its raised target and the saved point below it. This protection
-ends on the first accepted correction reply, which can arrive before
-the player reaches the ground. A pawn still counts during a staged leave until
-departure. Neither a pending correction nor a staged leave permits the
+keeps the entire vertical line between the saved point and the raised
+target clear of moving boxes. This reservation ends when the correction
+fails or a reply is accepted. A reply can arrive while the player is still
+falling. A pawn still counts during a staged leave until departure.
+Neither a pending correction nor a staged leave permits the
 player to move an object (F-1616, N-132).
 
 Touching a player point even at an edge or corner blocks the move.
