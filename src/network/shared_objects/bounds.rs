@@ -12,6 +12,17 @@ pub(crate) struct ObjectMotion<'a> {
     pub occupants: &'a mut dyn Iterator<Item = [f64; 3]>,
 }
 
+pub(super) fn validate_box(i: usize, shape: &SharedObjectBounds, position: Position) -> Result<()> {
+    for (axis, extent) in shape.half_extents_cm.into_iter().enumerate() {
+        ensure!(
+            extent > 0
+                && f64::from(position.0[axis]).abs() + f64::from(extent) <= MOVE_WORLD_BOUND_CM,
+            "network.shared_object_bounds[{i}].half_extents_cm[{axis}] empty or outside world"
+        );
+    }
+    Ok(())
+}
+
 pub(crate) fn check_bounds(
     bounds: &[SharedObjectBounds],
     positions: &[Position],
@@ -26,13 +37,7 @@ pub(crate) fn check_bounds(
         "network.shared_object_bounds missing positions"
     );
     for (i, (shape, position)) in bounds.iter().zip(positions).enumerate() {
-        for (axis, extent) in shape.half_extents_cm.into_iter().enumerate() {
-            ensure!(
-                extent > 0
-                    && f64::from(position.0[axis]).abs() + f64::from(extent) <= MOVE_WORLD_BOUND_CM,
-                "network.shared_object_bounds[{i}].half_extents_cm[{axis}] empty or outside world"
-            );
-        }
+        validate_box(i, shape, *position)?;
     }
 
     // Capture already checked the starting layout. Only the moving box can
@@ -108,7 +113,7 @@ pub(crate) fn check_bounds(
     Ok(())
 }
 
-fn clears_point(shape: &SharedObjectBounds, center: Position, point: [f64; 3]) -> bool {
+pub(super) fn clears_point(shape: &SharedObjectBounds, center: Position, point: [f64; 3]) -> bool {
     (0..3).any(|axis| {
         // Compare with exact whole-centimetre faces. Subtracting the centre
         // from the player point could round a narrow gap into an overlap.

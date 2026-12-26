@@ -12,7 +12,7 @@ use bevy::prelude::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    config::ServerConfig,
+    config::{ServerConfig, SharedObjectBounds, SharedObjectConfig},
     metrics::LatencyHistogram,
     native_c001_inventory_owners::C001InventoryOwnerImportMetadataV1,
     native_c001_owners::C001OwnerImportMetadataV1,
@@ -679,8 +679,8 @@ pub(crate) struct PlayerInventoryBinding {
 #[derive(Resource, Clone)]
 pub struct SnapshotMode {
     native: bool,
-    shared_objects: Arc<[crate::config::SharedObjectConfig]>,
-    shared_object_bounds: Arc<[crate::config::SharedObjectBounds]>,
+    shared_objects: Arc<[SharedObjectConfig]>,
+    shared_object_bounds: Arc<[SharedObjectBounds]>,
     spawn_points: Arc<[crate::spawn_placement::SpawnPoint]>,
     players: Option<crate::native_players::PlayerContext>,
     player_inventory: Option<PlayerInventoryBinding>,
@@ -690,6 +690,13 @@ pub struct SnapshotMode {
     lifecycle_activation: Option<NativeLifecycleContext>,
     preserved: Option<Arc<PreservedSection>>,
     imported: Option<Arc<C001InertImportMetadataV1>>,
+}
+
+pub(crate) fn shared_object_declaration(
+    world: &World,
+) -> Option<(&[SharedObjectConfig], &[SharedObjectBounds])> {
+    let mode = world.get_resource::<SnapshotMode>()?;
+    Some((&mode.shared_objects, &mode.shared_object_bounds))
 }
 
 pub(crate) fn check_shared_declaration(

@@ -290,8 +290,12 @@ teardown). An incomplete inventory capture can count a refusal on each pass
 before the final position is saved (F-1414).
 `checkpoint_relocation` (F-1207): `started`,
 `corrections_{sent,deferred}`, `correction_errors`, `applied`, `failed`,
-`moves_held`; gauges `pending`, `releases_held`. Neither shows that a client
-applied a correction.
+`moves_held`, `landings_blocked` and gauges `pending`, `releases_held`.
+`landings_blocked` counts held reports within tolerance that failed
+clearance. With shared object bounds and checkpoints,
+`checkpoint_returns_blocked` counts refused returns at a saved opening
+or a raised target. See [recovery](authored-survival.md#recovering-a-blocked-return).
+These counters cannot establish what the client applied.
 `level_visibility` (probe-enabled, gated): `levels_visible`,
 `levels_with_actors`, `opens_{pending,awaiting_ack,settled,refused_waiting}`,
 `channels_held`, `channel_budget_remaining` (cap 128, 64 kept free). Counters
