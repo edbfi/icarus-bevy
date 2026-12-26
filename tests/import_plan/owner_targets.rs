@@ -295,6 +295,29 @@ fn controller_links_require_unique_observed_owners_of_the_declared_role() {
         matches!(b.dropship, SavedControllerTarget::Actor(r) if std::ptr::eq(r, &moving.recorders()[4]))
     );
 
+    let check = |ship, extra, (field, ordinals): (&str, &[usize])| {
+        let unresolved = candidate(ship, extra);
+        assert!(prepare_controller_links(&unresolved, &catalog, &roles).is_err());
+        assert!(prepare_saved_controller_links(&unresolved).is_err());
+        let plan = plan_decoded_import(&unresolved, &catalog).unwrap();
+        assert!(!plan.importable);
+        let report = serde_json::to_value(plan).unwrap();
+        for &ordinal in ordinals {
+            assert_eq!(
+                issue_fields(&report, ordinal, "unresolved_controller_target"),
+                [field]
+            );
+        }
+        report
+    };
+    let ship = ("controller.dropship", &[3][..]);
+    check(-1, actor(), ship);
+    check(902, recorder_fields(NO_RECORDER, &second()), ship);
+    check(902, controller(second()), ship);
+
+    let spawn = ("controller.dropship_spawn", &[0, 3][..]);
+    check(0, recorder_fields(ACTOR, &first()), spawn);
+    check(0, controller(first()), spawn);
     // Ignoring a mistyped claim would make the spawn look unique.
     let malformed = controller(vec![tag(
         "IcarusActorGUID",
@@ -302,23 +325,37 @@ fn controller_links_require_unique_observed_owners_of_the_declared_role() {
         &[0],
         &701u32.to_le_bytes(),
     )]);
-    assert!(prepare_saved_controller_links(&candidate(0, malformed)).is_err());
+    let report = check(0, malformed, spawn);
+    assert_eq!(invalid_owner_fields(&report, 4), ["owner.guid"]);
+}
 
-    for unresolved in [
-        candidate(-1, actor()),
-        candidate(902, recorder_fields(NO_RECORDER, &second())),
-        candidate(902, controller(second())), // Only a direct recorder claims the ship.
-        candidate(0, recorder_fields(ACTOR, &first())),
-        candidate(0, controller(first())), // Direct recorder with the same owner identity.
-    ] {
-        assert!(
-            plan_decoded_import(&unresolved, &catalog)
-                .unwrap()
-                .importable
-        );
-        assert!(prepare_controller_links(&unresolved, &catalog, &roles).is_err());
-        assert!(prepare_saved_controller_links(&unresolved).is_err());
-    }
+#[test]
+fn native_plan_reports_unresolved_controller_fields_before_dropped_notices() {
+    let fixture = Fixture::new();
+    let native = CompiledNativeCatalog::parse(NATIVE).unwrap();
+    let catalog = content(native.identity());
+    let mut records = vec![recorder_fields(NO_RECORDER, &[]); MAX_IMPORT_ISSUES];
+    records.push(controller(vec![
+        int_tag("AssignedDropshipUID", 0),
+        int_tag("AssignedGravestoneUID", 902),
+        int_tag("AssignedDropshipSpawnUID", 701),
+    ]));
+    let source = envelope_with_prospect_info(2, &records, &end(), None, Some(MAP));
+    let report = fixture.plan(&source, &catalog, Some(NATIVE));
+    assert_eq!(report["importable"], false);
+    assert_eq!(
+        report["blockers"],
+        json!([{"blocker": "unresolved_controller_targets", "fields": 2}])
+    );
+    assert_eq!(
+        issue_fields(&report, MAX_IMPORT_ISSUES, "unresolved_controller_target"),
+        ["controller.gravestone", "controller.dropship_spawn"]
+    );
+    assert_eq!(report["issues"]["omitted"], 2);
+    let refused = fixture.run(&source, &catalog, Some(NATIVE), false);
+    assert!(!refused.status.success());
+    let fatal: Value = serde_json::from_slice(&refused.stderr).unwrap();
+    assert_eq!(fatal["issues"], report["issues"]);
 }
 
 #[test]
