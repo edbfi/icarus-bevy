@@ -1171,7 +1171,7 @@ must identify exactly one retained actor (F-1532, F-1618). A direct recorder can
 dispute an ID but cannot supply the target. An unreadable retained recorder
 or malformed actor ID prevents proving uniqueness for any assignment.
 If a direct recorder's malformed ID blocks lookup, the report also marks
-`owner.guid` at that recorder's original index.
+`owner.guid` at that recorder's original index (F-1619, N-134).
 The `unresolved_controller_targets` blocker counts affected fields. Look for
 `unresolved_controller_target` at the controller's original recorder index
 under `controller.dropship_spawn`, `controller.dropship` or
