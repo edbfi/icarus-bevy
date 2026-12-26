@@ -83,6 +83,15 @@ impl PlayerRegistry {
     pub fn snapshot(&self) -> PlayerSnapshot {
         self.snapshot.clone()
     }
+
+    /// Read the committed return point without attaching a session or
+    /// superseding a deferred save from the previous connection.
+    pub(crate) fn stored_location(&self, key: PlayerKey) -> Option<[f32; 3]> {
+        self.snapshot
+            .projection(key)
+            .map(|p| p.checkpoint.location_cm.map(|v| v as f32))
+    }
+
     pub fn new_with_inventory(
         snapshot: PlayerSnapshot,
         expected: &PlayerContext,

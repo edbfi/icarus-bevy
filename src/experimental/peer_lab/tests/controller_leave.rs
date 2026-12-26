@@ -1571,7 +1571,11 @@ fn located_leave_saves_the_last_accepted_location_before_its_cutoff() {
         assert_eq!(f.lab.stats.pawn_move_positions_rejected, 1);
         assert_eq!(f.lab.stats.pawn_move_positions_skipped, 1);
         f.send(Request::Normal(Some(kind)));
-        assert!(f.lab.occupied_locations().eq([[130.0, 200.0, 300.0]]));
+        assert!(
+            f.lab
+                .occupied_spans()
+                .eq([VerticalSpan::point([130.0, 200.0, 300.0])])
+        );
         f.bridge();
         assert_eq!(f.phase(), Some(LeavePhase::Pending));
         let status = f.registry().leave_status(key, f.epoch).unwrap();
@@ -1582,8 +1586,8 @@ fn located_leave_saves_the_last_accepted_location_before_its_cutoff() {
         assert_eq!(pinned.checkpoint.location_cm, [130.0, 200.0, 300.0]);
         assert!(
             f.lab
-                .occupied_locations()
-                .eq([pinned.checkpoint.location_cm])
+                .occupied_spans()
+                .eq([VerticalSpan::point(pinned.checkpoint.location_cm)])
         );
         assert_eq!(pinned.checkpoint.vitals, before.checkpoint.vitals);
         assert_eq!(
@@ -1639,7 +1643,7 @@ fn located_leave_saves_the_last_accepted_location_before_its_cutoff() {
         assert_eq!(f.completions(&repair), vec![kind as u32]);
         f.bridge();
         assert!(!f.lab.peers.contains_key(&f.address));
-        assert!(f.lab.occupied_locations().next().is_none());
+        assert!(f.lab.occupied_spans().next().is_none());
         assert_eq!(f.phase(), None);
         let counts = f.registry().leave_counts();
         assert_eq!(
@@ -1784,11 +1788,10 @@ fn a_leave_never_saves_over_an_unapplied_stored_location() {
         assert_eq!(entry.pawn_moves.relocation.is_some(), correct);
         assert!(!entry.pawn_moves.saves_location);
         if correct {
-            assert!(
-                f.lab
-                    .occupied_locations()
-                    .eq([[100.0, 200.0, 300.0], [5000.0, 5000.0, 650.0],])
-            );
+            assert!(f.lab.occupied_spans().eq([
+                VerticalSpan::point([100.0, 200.0, 300.0]),
+                VerticalSpan::correction(stored.map(|v| v as f32), 650.0)
+            ]));
         }
         let before = f.registry().snapshot();
         assert_eq!(
