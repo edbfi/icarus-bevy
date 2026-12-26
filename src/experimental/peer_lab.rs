@@ -3047,7 +3047,7 @@ fn receive_pawn_moves(
     codec: &RepLayoutCodec,
     now: Instant,
     connection: Option<u32>,
-    share_slack: bool,
+    policy: located::MovePolicy<'_>,
 ) -> MoveOutcomes {
     use super::character_move::MOVEMENT_MODE_NONE;
     let malformed = |state: &mut PawnMoves, stats: &mut PeerLabStats| {
@@ -3087,7 +3087,7 @@ fn receive_pawn_moves(
         }
         let location = packed.new.fields.location_cm();
         if state.relocation.is_some() {
-            located::relocating_move(state, stats, location, now);
+            located::relocating_move(state, stats, location, now, policy);
             if state.relocation.is_none() {
                 state.yaw = Some(packed.new.fields.rotation.degrees()[1]);
             }
@@ -3096,7 +3096,7 @@ fn receive_pawn_moves(
         let slack = state.remaining_slack_cm.unwrap_or(MOVE_DISTANCE_SLACK_CM);
         match remaining_move_slack(state.location.or(state.placement), location, now, slack) {
             Ok(remaining) => {
-                state.remaining_slack_cm = share_slack.then_some(remaining);
+                state.remaining_slack_cm = policy.share_slack.then_some(remaining);
                 state.location = Some((location, now));
                 state.yaw = Some(packed.new.fields.rotation.degrees()[1]);
                 state.counts.positions_accepted = state.counts.positions_accepted.saturating_add(1);
@@ -4332,6 +4332,24 @@ impl PeerLab {
     /// Bounded synchronous bridge, sequenced after packet/auth polling and
     /// before simulation/capture. Registry ownership outlives the lab.
     pub fn bridge_player_checkpoints(&mut self, registry: &mut PlayerRegistry) {
+        self.bridge_checkpoints(registry, self.move_policy(None));
+    }
+
+    pub(crate) fn bridge_world_checkpoints(&mut self, world: &mut bevy::prelude::World) {
+        if self.spawn_points_pinned {
+            world.resource_scope(|world, mut registry: bevy::prelude::Mut<PlayerRegistry>| {
+                self.bridge_checkpoints(&mut registry, self.move_policy(Some(world)));
+            });
+        } else {
+            self.bridge_player_checkpoints(&mut world.resource_mut::<PlayerRegistry>());
+        }
+    }
+
+    fn bridge_checkpoints(
+        &mut self,
+        registry: &mut PlayerRegistry,
+        policy: located::MovePolicy<'_>,
+    ) {
         if !self.private_proof_ready() {
             return;
         }
@@ -4343,7 +4361,7 @@ impl PeerLab {
         if !self.private_proof_ready() {
             return;
         }
-        self.refresh_checkpoint_projections(registry);
+        self.refresh_projections(registry, policy, false);
         let live: BTreeSet<u64> = self
             .peers
             .values()
@@ -4403,6 +4421,12 @@ impl PeerLab {
                 } else {
                     None
                 };
+                // Reserving consumes an epoch and supersedes a deferred close.
+                // Refuse an obstructed return before either can change.
+                if !self.clears_return(policy, registry, key, early_placement) {
+                    self.fail_profile_exchange(address);
+                    continue;
+                }
                 let Some(next) = self.next_checkpoint_epoch.checked_add(1) else {
                     self.fail_profile_exchange(address);
                     continue;
@@ -4565,10 +4589,23 @@ impl PeerLab {
         }
     }
 
+    #[cfg(test)]
     fn refresh_checkpoint_projections(&mut self, registry: &PlayerRegistry) {
+        self.refresh_projections(registry, self.move_policy(None), false);
+    }
+
+    fn refresh_projections(
+        &mut self,
+        registry: &PlayerRegistry,
+        policy: located::MovePolicy<'_>,
+        pending_only: bool,
+    ) {
         let early = self.checkpoint_early_pawn;
         let mut stale = Vec::new();
         for (address, entry) in &mut self.peers {
+            if pending_only && (early || entry.checkpoint_enqueued_revision.is_some()) {
+                continue;
+            }
             let Some(epoch) = entry.checkpoint_epoch else {
                 continue;
             };
@@ -4586,8 +4623,12 @@ impl PeerLab {
                     && entry.checkpoint_enqueued_revision.is_none()
                     && let Some(placement) = &mut entry.placement
                 {
-                    placement.location =
-                        projection.checkpoint.location_cm.map(|value| value as f32);
+                    let location = projection.checkpoint.location_cm.map(|value| value as f32);
+                    if !policy.clears_opening(location) {
+                        stale.push(*address);
+                        continue;
+                    }
+                    placement.location = location;
                 }
                 entry.checkpoint_projection = Some(projection);
             } else {
@@ -8953,7 +8994,18 @@ impl PeerLab {
         true
     }
 
+    #[cfg(test)]
     fn data(&mut self, address: SocketAddrV4, length: usize, now: Instant) {
+        self.data_with_policy(address, length, now, self.move_policy(None));
+    }
+
+    fn data_with_policy(
+        &mut self,
+        address: SocketAddrV4,
+        length: usize,
+        now: Instant,
+        policy: located::MovePolicy<'_>,
+    ) {
         if !self.private_proof_ready() {
             return;
         }
@@ -9504,9 +9556,7 @@ impl PeerLab {
                                         &codec,
                                         now,
                                         entry.connection_id,
-                                        self.authoritative_movement
-                                            || self.checkpoint_saved_locations
-                                            || self.remote_player_pawns,
+                                        policy,
                                     ));
                                 }
                             }
@@ -13063,10 +13113,14 @@ impl PeerLab {
     /// updates. The [`PeerLabPlugin`] retries staged checkpoint vitals between
     /// the input and flush passes.
     pub fn poll(&mut self) {
-        self.poll_with_checkpoint_retry(None);
+        self.poll_with_checkpoint_retry(None, self.move_policy(None));
     }
 
-    fn poll_with_checkpoint_retry(&mut self, registry: Option<&PlayerRegistry>) {
+    fn poll_with_checkpoint_retry(
+        &mut self,
+        registry: Option<&PlayerRegistry>,
+        policy: located::MovePolicy<'_>,
+    ) {
         // The scheduled bridge consumes these before the next receive pass.
         // A transport-only caller may skip that bridge.
         self.closed_locations.clear();
@@ -13123,7 +13177,7 @@ impl PeerLab {
             if authentication {
                 self.receive_authentication(address, length);
             } else {
-                self.data(address, length, now);
+                self.data_with_policy(address, length, now, policy);
             }
         }
         if !self.private_proof_ready() {
@@ -13409,10 +13463,16 @@ pub(crate) fn poll_peer_lab(world: &mut bevy::prelude::World) {
             lab.shutdown();
             return;
         }
-        if !consuming && let Some(registry) = world.get_resource::<PlayerRegistry>() {
-            lab.refresh_checkpoint_projections(registry);
+        let policy = lab.move_policy(Some(world));
+        // A transport retry can open a reserved pawn even on a frame with
+        // no fixed tick. Refresh that placement before polling, leaving
+        // active survival projections to the fixed-step bridge.
+        if (!consuming || lab.spawn_points_pinned)
+            && let Some(registry) = world.get_resource::<PlayerRegistry>()
+        {
+            lab.refresh_projections(registry, policy, consuming);
         }
-        lab.poll_with_checkpoint_retry(world.get_resource::<PlayerRegistry>());
+        lab.poll_with_checkpoint_retry(world.get_resource::<PlayerRegistry>(), policy);
         // Saved locations (default off) precede the leave bridge, so a leave
         // staged in this poll is cut off with the location it carries.
         if lab.checkpoint_saved_locations {
@@ -13430,10 +13490,7 @@ pub(crate) fn poll_peer_lab(world: &mut bevy::prelude::World) {
             && lab.checkpoint_initial_vitals.is_some()
             && world.contains_resource::<PlayerRegistry>()
         {
-            {
-                let mut registry = world.resource_mut::<PlayerRegistry>();
-                lab.bridge_player_checkpoints(&mut registry);
-            }
+            lab.bridge_world_checkpoints(world);
             let failed = crate::native_player_runtime::drain_inventory_activations(world);
             lab.finish_inventory_activations(world.resource::<PlayerRegistry>(), &failed);
         }

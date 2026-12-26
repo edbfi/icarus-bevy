@@ -3261,6 +3261,68 @@ fn rejoin_is_corrected_once_in_answer_to_the_first_move_then_applied() {
     assert_eq!((counts.pending, counts.releases_held), (0, 0));
 }
 
+#[test]
+fn early_correction_reserves_the_target_then_the_applied_pose_before_activation() {
+    use super::move_acks::authored_move;
+
+    let (mut lab, mut registry) = (current_stock_lab(true), registry());
+    lab.enable_authoritative_movement().unwrap();
+    let first = stock_join(&mut lab, &mut registry, 1, 32);
+    lab.remove_peer(first.address);
+    lab.bridge_player_checkpoints(&mut registry);
+
+    // Return at the second spawn. Withhold initialisation and friends until
+    // after the pawn answers the correction back to the first spawn.
+    let (socket, address, mut client, _) = peer(&mut lab, 2, ACCOUNT, true);
+    identify(&mut lab, &socket, &mut client, address, 3, 3);
+    lab.bridge_player_checkpoints(&mut registry);
+    deliver_bunches(&mut lab, &socket, &mut client, |_| true);
+    let key = PlayerKey::new(ACCOUNT, 3).unwrap();
+    let epoch = lab.peers[&address].checkpoint_epoch.unwrap();
+    let opening = [400.0, 500.0, 600.0];
+    let target = [100.0, 200.0, 350.0];
+    assert!(!lab.peers[&address].checkpoint_active);
+    for expected in [opening, target] {
+        let expected = expected.map(f64::from);
+        assert!(lab.occupied_locations().any(|at| at == expected));
+    }
+    assert_eq!(lab.interaction_location(key, epoch), None);
+
+    let start = Instant::now();
+    let reply = move_now(
+        &mut lab,
+        &socket,
+        &mut client,
+        Some(authored_move(2.5, opening, Some(1))),
+        start,
+    );
+    let responses = move_responses(&lab, &reply);
+    let [MoveResponse::Correction(correction)] = responses.as_slice() else {
+        panic!("one correction before activation");
+    };
+    assert_eq!(correction.location, target);
+
+    // Both the reported hundredths and the Bevy position replace the target.
+    let applied = [100.0, 200.0, 340.01];
+    move_now(
+        &mut lab,
+        &socket,
+        &mut client,
+        Some(authored_move(2.7, applied, Some(3))),
+        start + Duration::from_millis(300),
+    );
+    assert!(!lab.peers[&address].checkpoint_active);
+    let reported = [100.0, 200.0, 340.01];
+    assert!(
+        lab.occupied_locations()
+            .eq([reported, applied.map(f64::from)])
+    );
+    assert_eq!(lab.interaction_location(key, epoch), None);
+
+    finish(&mut lab, &mut registry, &socket, &mut client, address);
+    assert_eq!(lab.interaction_location(key, epoch), Some(reported));
+}
+
 /// The pinned REL-3.1.2 profile carries the authored checkpoint location
 /// through a reconnect. An unapplied returning location remains authoritative
 /// until the client reports the correction target, and only then can a later

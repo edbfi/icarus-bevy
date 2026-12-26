@@ -2946,10 +2946,72 @@ fn check_orderly_close(inventory_transfers: Option<bool>) {
     server.shutdown();
 }
 
+#[test]
+fn current_release_checks_the_rounded_saved_opening_before_reservation() {
+    let release = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
+    let inputs = Inputs::with_release(false, None, &release, &[]);
+    let key = PlayerKey::new(ACCOUNT, SLOT).unwrap();
+    let limit = Duration::from_secs(5);
+    // Both positions clear the bench. Only the second rounds onto its face.
+    for (y, blocked) in [(-1952.1, false), (-1952.01, true)] {
+        let mut config = entry_close_config(&inputs);
+        config.network.checkpoint_pawn_before_identity = false;
+        add_fixed_bench(&mut config);
+        config.validate().unwrap();
+        let mut server = Server::start_config(config, Some(37), SnapshotMode::InMemory);
+        let saved = server.stored(key).unwrap();
+        let mut checkpoint = saved.checkpoint;
+        checkpoint.location_cm[1] = y;
+        let before = server
+            .app
+            .world_mut()
+            .resource_mut::<PlayerRegistry>()
+            .edit(key, saved.revision, checkpoint)
+            .unwrap();
+        let epoch = server.lab().next_checkpoint_epoch;
+        let mut client = StockClient::connect(&mut server, &inputs, ACCOUNT, false);
+        let address = client.address;
+        // This scripted peer supplies identity before the pawn opens.
+        client.until(&mut server, limit, "controller", |seen, _| {
+            seen.controller.is_some()
+        });
+        let field = begin_player_initialisation_field(SLOT, &client.codec).unwrap();
+        client.queue_rpc(BlockTarget::Actor, &field, CONTROLLER_FIELD_BOUND);
+        client.seen.begin_sent = true;
+        client.until(&mut server, limit, "saved opening", |seen, server| {
+            seen.pawn.is_some() || !server.lab().peers.contains_key(&address)
+        });
+        assert_eq!(server.stored(key), Some(before));
+        if blocked {
+            assert!(client.seen.pawn.is_none());
+            assert_eq!(server.sessions().profile_players_failed, 1);
+            assert_eq!(server.lab().next_checkpoint_epoch, epoch);
+            assert!(server.registry().active_epochs().is_empty());
+        } else {
+            assert_eq!(client.seen.pawn_location.unwrap().decode()[1], y as f32);
+        }
+        network::teardown(server.app.world_mut());
+    }
+}
+
 /// The current release restores a committed native checkpoint after a
 /// hosted restart using the ordinary shutdown path.
 #[test]
 fn current_release_checkpoint_restores_after_restart_and_rejoin() {
+    check_current_release_checkpoint_return(None);
+}
+
+#[test]
+fn current_release_checks_the_raised_checkpoint_before_reserving_a_returning_player() {
+    check_current_release_checkpoint_return(Some(0));
+}
+
+#[test]
+fn current_release_checks_the_reported_landing_within_correction_tolerance() {
+    check_current_release_checkpoint_return(Some(1));
+}
+
+fn check_current_release_checkpoint_return(bench_gap_cm: Option<i32>) {
     let release = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
     let inputs = Inputs::with_release(false, None, &release, &[]);
     assert_eq!(inputs.network_version, 1_206_370_309, "REL-3.1.2");
@@ -2957,7 +3019,17 @@ fn current_release_checkpoint_restores_after_restart_and_rejoin() {
     let key = PlayerKey::new(ACCOUNT, SLOT).unwrap();
     let limit = Duration::from_secs(5);
 
-    let mut server = Server::start(&inputs.config);
+    let start = || {
+        let mut config = Server::resolve_config(&inputs.config);
+        if let Some(gap) = bench_gap_cm {
+            // The walk ends at (1750, -2000, 300). The bench clears the walk.
+            // Its lower face touches the raised target or clears it by 1 cm.
+            add_fixed_bench(&mut config);
+            config.network.shared_objects[0].position_cm = [1750, -2000, 358 + gap];
+        }
+        Server::start_config(config, None, SnapshotMode::Durable)
+    };
+    let mut server = start();
     assert!(!server.reopened);
     assert_eq!(server.sessions().hosted_welcome_map_matches, Some(0));
     let data_dir = server.config.data_dir.clone();
@@ -3012,10 +3084,31 @@ fn current_release_checkpoint_restores_after_restart_and_rejoin() {
     assert_eq!(saved.checkpoint.location_cm, location.map(f64::from));
     assert!(saved.revision > 1);
 
-    let mut server = Server::start(&inputs.config);
+    let mut server = start();
     assert!(server.reopened);
     assert_eq!(server.stored(key), Some(saved));
     assert_eq!(server.sessions().hosted_welcome_map_matches, Some(0));
+    if bench_gap_cm == Some(0) {
+        let epoch = server.lab().next_checkpoint_epoch;
+        let mut returning = StockClient::connect(&mut server, &inputs, ACCOUNT, true);
+        let address = returning.address;
+        returning.until(&mut server, limit, "the return decision", |seen, server| {
+            seen.own_record_packet.is_some() || !server.lab().peers.contains_key(&address)
+        });
+        let sessions = server.sessions();
+        assert_eq!(sessions.profile_players_failed, 1);
+        assert!(!server.lab().peers.contains_key(&address));
+        assert_eq!(server.lab().next_checkpoint_epoch, epoch);
+        assert!(server.registry().active_epochs().is_empty());
+        assert_eq!(sessions.checkpoint_relocation.unwrap().started, 0);
+        assert!(returning.seen.own_record_packet.is_none());
+        assert!(returning.seen.responses.is_empty());
+        assert_eq!(server.registry().snapshot(), stopped.players);
+        let after = server.shutdown();
+        assert_eq!(after.save_failures, 0);
+        assert_eq!(after.players, stopped.players);
+        return;
+    }
     let mut client = enter(&mut server, &inputs, Duration::from_secs(10));
     client.seen.assert_hosted_map();
     assert_eq!(server.sessions().hosted_welcome_map_matches, Some(1));
@@ -3055,14 +3148,21 @@ fn current_release_checkpoint_restores_after_restart_and_rejoin() {
     assert_eq!(correction.location, target);
 
     let held = server.sessions().checkpoint_relocation.unwrap().moves_held;
-    client.exchange(
-        &mut server,
-        &[authored_move(
+    let refused = if bench_gap_cm.is_some() {
+        // Within tolerance, but exactly on the lower face of the bench.
+        authored_move(
+            50.1,
+            [target[0], target[1], target[2] + 1.],
+            Some(MOVEMENT_MODE_FALLING),
+        )
+    } else {
+        authored_move(
             50.1,
             [SPAWN[0] + 20.0, SPAWN[1], SPAWN[2]],
             Some(MOVEMENT_MODE_WALKING),
-        )],
-    );
+        )
+    };
+    client.exchange(&mut server, &[refused]);
     assert_eq!(
         server.stored(key).unwrap().checkpoint.location_cm,
         saved.checkpoint.location_cm
@@ -3073,12 +3173,23 @@ fn current_release_checkpoint_restores_after_restart_and_rejoin() {
     );
     assert!(client.seen.acks().is_empty());
 
+    // Same distance from the target as the blocked report, on the clear side.
+    let mut landing = target;
+    if bench_gap_cm.is_some() {
+        landing[2] -= 1.;
+    }
     client.exchange(
         &mut server,
-        &[authored_move(50.2, target, Some(MOVEMENT_MODE_FALLING))],
+        &[authored_move(50.2, landing, Some(MOVEMENT_MODE_FALLING))],
     );
     let relocation = server.sessions().checkpoint_relocation.unwrap();
     assert_eq!((relocation.applied, relocation.pending), (1, 0));
+    assert!(
+        server
+            .lab()
+            .occupied_locations()
+            .eq([landing.map(f64::from)])
+    );
     let later = [target[0] + 100.0, target[1], target[2]];
     client.exchange(
         &mut server,

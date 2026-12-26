@@ -4,7 +4,10 @@ mod bounds;
 pub(crate) use bounds::{ObjectMotion, check_bounds};
 
 use anyhow::{Context, Result, ensure};
-use bevy::prelude::{App, Entity, Resource, World};
+use bevy::{
+    ecs::entity_disabling::DefaultQueryFilters,
+    prelude::{App, Entity, Resource, World},
+};
 use sha2::{Digest, Sha256};
 
 use super::{BoundNetwork, NetworkConfig};
@@ -335,6 +338,62 @@ pub(super) fn prepare(
 #[derive(Resource)]
 struct ActiveObjects(Vec<Entity>);
 
+/// Called only for a session requiring bounds. A movable object may have
+/// changed position since the player last left the world.
+pub(crate) fn clears_player_points(world: &World, points: &[[f64; 3]]) -> bool {
+    let Some((objects, shapes)) = crate::simulation::shared_object_declaration(world) else {
+        return false;
+    };
+    clears_declared_objects(world, objects, shapes, points)
+}
+
+fn clears_declared_objects(
+    world: &World,
+    objects: &[SharedObjectConfig],
+    shapes: &[SharedObjectBounds],
+    points: &[[f64; 3]],
+) -> bool {
+    let (Some(active), Some(filters)) = (
+        world.get_resource::<ActiveObjects>(),
+        world.get_resource::<DefaultQueryFilters>(),
+    ) else {
+        return false;
+    };
+    if shapes.is_empty()
+        || shapes.len() != objects.len()
+        || shapes.len() != active.0.len()
+        || points.is_empty()
+        || !points
+            .iter()
+            .flatten()
+            .all(|v| v.abs() <= MOVE_WORLD_BOUND_CM)
+    {
+        return false;
+    }
+    active.0.iter().enumerate().all(|(i, &entity)| {
+        let Ok(live) = world.get_entity(entity) else {
+            return false;
+        };
+        let Some(&position) = live.get::<Position>() else {
+            return false;
+        };
+        let object = &objects[i];
+        let shape = &shapes[i];
+        let id = DomainId(object.id);
+        shape.id == object.id
+            && live.get::<DomainId>() == Some(&id)
+            && live.get::<NetActor>().is_some_and(|actor| actor.id == id)
+            && live.contains::<MovableObject>() == object.movable
+            && !live.contains::<PlayerEpoch>()
+            && !filters.disabling_ids().any(|id| live.contains_id(id))
+            && validate_position(i, object, position).is_ok()
+            && bounds::validate_box(i, shape, position).is_ok()
+            && points
+                .iter()
+                .all(|&point| bounds::clears_point(shape, position, point))
+    })
+}
+
 impl Bindings {
     pub(super) fn install(self, app: &mut App) {
         let mut active = Vec::new();
@@ -501,6 +560,38 @@ mod tests {
         validate(&network).unwrap();
         network.player_persistence = None;
         assert!(validate(&network).is_err());
+    }
+
+    #[test]
+    fn landing_checks_the_live_box_and_requires_its_bound_entity() {
+        let mut network = network();
+        let objects = &mut network.shared_objects;
+        objects[0].movable = true;
+        let seed = record(&objects[0]);
+        let shapes = [SharedObjectBounds {
+            id: seed.id.0,
+            half_extents_cm: [5; 3],
+        }];
+        let mut world = World::new();
+        let actor = NetActor {
+            id: seed.id,
+            params: NetParameters::default(),
+        };
+        let entity = world
+            .spawn((seed.id, seed.position, actor, MovableObject))
+            .id();
+        world.insert_resource(ActiveObjects(vec![entity]));
+        let clear = |world: &World, x| {
+            clears_declared_objects(world, objects, &shapes, &[[50., 40., 100.], [x, 40., 100.]])
+        };
+        assert!(clear(&world, 15.));
+        world.entity_mut(entity).insert(Position([10., 40., 100.]));
+        assert!(!clear(&world, 15.));
+        assert!(clear(&world, 15. + 1e-8));
+        world.entity_mut(entity).insert(Disabled);
+        assert!(!clear(&world, 50.));
+        world.despawn(entity);
+        assert!(!clear(&world, 50.));
     }
 
     #[test]

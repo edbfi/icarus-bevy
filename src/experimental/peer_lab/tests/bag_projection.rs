@@ -940,7 +940,7 @@ fn bag_move_preserves_the_last_ack_slot_when_vitals_are_unchanged() {
         entry.peer.ack_packet().unwrap();
     }
     entry.ack_pending = true;
-    lab.poll_with_checkpoint_retry(Some(registry));
+    lab.poll_with_checkpoint_retry(Some(registry), lab.move_policy(None));
 
     let entry = &lab.peers[&session.address];
     assert!(!entry.ack_pending);
