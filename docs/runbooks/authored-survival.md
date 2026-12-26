@@ -251,7 +251,7 @@ precision can also block the move (F-1620, N-135).
 For each point already inside or touching the box, the server checks
 only that the destination clears it (F-1609, N-130, F-1615). The box
 can pass over that point as it moves clear, even if the overlap deepens
-first. Every other point must stay clear throughout the move. The host
+first (F-1621). Every other point must stay clear throughout the move. The host
 still needs to check pawn volumes and terrain.
 
 For a movable box, keep at least one half-extent below 200 cm. If all
