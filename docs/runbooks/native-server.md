@@ -991,7 +991,8 @@ Read-only unless stated. Nonblocking regular files (symlinks allowed, F-671).
   A wrong type counts under `unexpected_controller_field_types` with
   a `controller.*` issue at the original recorder index. Malformed scalar
   framing keeps its existing uninterpreted-value blocker. These fields
-  may be absent. The planner does not verify actor targets.
+  may be absent. Only the [native placement check](#verify-native-owner-placements)
+  also checks whether nonzero assignments identify a unique saved actor.
   For C026 characters the planner also checks the types of saved position,
   rotation, survival levels, health, respawn count, actor ID and the alive
   and loadout flags. Position requires a vector and rotation requires a
@@ -1164,6 +1165,16 @@ zero-based `native_map_index` identify the scope of the IDs. The map index uses
 the compiled catalog's exact key order. The report omits names, paths and
 poses. A verified link identifies a fixed placement and leaves owner
 incarnation, subclass restore, and publication unresolved.
+
+With a verified native map and catalog, each nonzero controller assignment
+must identify exactly one retained actor (F-1532). A direct recorder can
+dispute an ID but cannot supply the target. An unreadable retained recorder
+or malformed actor ID prevents proving uniqueness for any assignment.
+The `unresolved_controller_targets` blocker counts affected fields. Look for
+`unresolved_controller_target` at the controller's original recorder index
+under `controller.dropship_spawn`, `controller.dropship` or
+`controller.gravestone`. These issues share the 4,096-detail limit.
+Actor placement errors remain separate. The plan does not assign roles.
 
 Rust callers can use `prepare_controller_links` with that catalog and an
 explicit list of native class keys and roles. Each class can appear once.
