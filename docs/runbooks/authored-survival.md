@@ -238,8 +238,11 @@ the server accepts the new position
 
 The moving box must clear each fully joined player's position along its
 straight path, including the mover's position.
-Until the first accepted move, the server checks the pawn's opening
-position. It then uses the last accepted position, even for a walk
+Until the first accepted move, the server checks both the resolved
+opening position and the point encoded in the pawn's opening packet.
+Rounding to tenths of a centimetre can put one point on a moving face
+while the other clears it (F-1643, N-136).
+It then uses the last accepted position, even for a walk
 withheld from the save. While a correction is pending, the server also
 reserves its target. A pawn still counts during a staged leave until
 departure. Neither a pending correction nor a staged leave permits the

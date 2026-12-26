@@ -33,6 +33,7 @@
 use super::super::character_move::{
     MOVEMENT_MODE_FALLING, MoveCorrection, compose_move_correction_block, move_response_codec,
 };
+use super::super::session_open::quantize_spawn_vector;
 use super::*;
 use crate::native_player_runtime::{LocationSave, LocationSaveOutcome, save_player_locations};
 use crate::spawn_placement::saved_location_target;
@@ -294,8 +295,9 @@ impl PeerLab {
         (save.key == key && self.remote_ready(entry)).then_some(save.location_cm)
     }
 
-    /// Reserve the live pawn's opening until its first accepted move, even
-    /// if that move cannot be saved. Protect both ends of a pending correction.
+    /// Reserve the resolved and transmitted opening points until the first
+    /// accepted move, then its position even if it cannot be saved.
+    /// Protect both ends of a pending correction.
     /// Neither a correction target nor a staged leave grants interaction rights.
     pub(crate) fn occupied_locations(&self) -> impl Iterator<Item = [f64; 3]> + '_ {
         self.peers
@@ -303,12 +305,19 @@ impl PeerLab {
             .filter(|entry| self.joined_pawn(entry) && eligible_checkpoint(entry).is_some())
             .flat_map(|entry| {
                 let moves = &entry.pawn_moves;
+                let opening = entry.placement.filter(|_| moves.location.is_none());
+                // A joined pawn has already encoded this immutable placement.
+                // Rounding to tenths can put it on a face the raw point clears.
+                let packed = opening.and_then(|p| {
+                    let point = quantize_spawn_vector(p.location).ok()?.decode();
+                    (point != p.location).then(|| point.map(f64::from))
+                });
                 let at = moves
                     .location
                     .map(|(at, _)| at)
-                    .or_else(|| entry.placement.map(|p| p.location.map(f64::from)));
+                    .or_else(|| opening.map(|p| p.location.map(f64::from)));
                 let target = moves.relocation.map(|r| r.target.map(f64::from));
-                at.into_iter().chain(target)
+                at.into_iter().chain(packed).chain(target)
             })
     }
 

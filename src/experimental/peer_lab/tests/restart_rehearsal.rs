@@ -3535,6 +3535,9 @@ fn current_release_restores_a_shared_object_after_reverse_rejoin() {
     config.network.remote_player_pawns = true;
     config.network.player_inventory_transfers = true;
     config.network.authoritative_movement = true;
+    // The cart's Y face clears the raw opening by 1/32 cm, but touches
+    // the packed opening during a horizontal sweep across the spawn.
+    config.network.spawn.points[0].y += 8.03125;
     // The first player will walk after rejoining without a correction.
     // Its live movement must not authorize interactions in that state.
     config.network.checkpoint_location_correction = false;
@@ -3713,6 +3716,19 @@ fn current_release_restores_a_shared_object_after_reverse_rejoin() {
         );
         assert_eq!(capture(world).unwrap(), before);
         if !server.reopened {
+            // The second player has not moved. Both ends of the sweep
+            // clear the configured spawn and the mover starts inside.
+            let across_opening = SharedObjectMove {
+                destination: Position([x - 60., y, z]),
+                ..request
+            };
+            assert_eq!(
+                move_shared_object(world, key, epoch, &across_opening)
+                    .unwrap_err()
+                    .to_string(),
+                "network.shared_object_bounds[0] blocks a live player position"
+            );
+            assert_eq!(capture(world).unwrap(), before);
             // The cart clears the bench, but its edge would cover the
             // configured opening point for a joining player.
             let on_spawn = SharedObjectMove {
