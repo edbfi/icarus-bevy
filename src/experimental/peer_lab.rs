@@ -2051,8 +2051,8 @@ struct PawnMoves {
     remaining_slack_cm: Option<f64>,
     /// The server's own placement (a saved or configured source, F-1140)
     /// and when the pawn opened there: the starting point the first stored
-    /// location is checked against. Unset for the default placement, which
-    /// keeps the world check alone, as before.
+    /// location is speed-checked against. Unset for default placement.
+    /// Every opening still anchors clearance against declared boxes.
     placement: Option<([f64; 3], Instant)>,
     last_refusal_logged_at: Option<Instant>,
     counts: PawnMoveCounts,
@@ -3047,15 +3047,16 @@ fn count_placement(stats: &mut PeerLabStats, resolution: &Resolution) {
 /// anything else is counted malformed and skipped. Returns, for diagnostics
 /// only, which field-39 payloads were taken as moves.
 fn receive_pawn_moves(
-    state: &mut PawnMoves,
+    entry: &mut PeerEntry,
     stats: &mut PeerLabStats,
     bunch: &super::packet::Bunch,
     codec: &RepLayoutCodec,
     now: Instant,
-    connection: Option<u32>,
     policy: located::MovePolicy<'_>,
 ) -> MoveOutcomes {
     use super::character_move::MOVEMENT_MODE_NONE;
+    let connection = entry.connection_id;
+    let state = &mut entry.pawn_moves;
     let malformed = |state: &mut PawnMoves, stats: &mut PeerLabStats| {
         state.counts.malformed = state.counts.malformed.saturating_add(1);
         bump(&mut stats.pawn_moves_malformed);
@@ -3101,22 +3102,34 @@ fn receive_pawn_moves(
         }
         let slack = state.remaining_slack_cm.unwrap_or(MOVE_DISTANCE_SLACK_CM);
         match remaining_move_slack(state.location.or(state.placement), location, now, slack) {
-            Ok(remaining) => {
+            Ok(remaining)
+                if policy.clears_move(
+                    state.location.map(|(at, _)| at),
+                    entry.placement,
+                    location,
+                ) =>
+            {
                 state.remaining_slack_cm = policy.share_slack.then_some(remaining);
                 state.location = Some((location, now));
                 state.yaw = Some(packed.new.fields.rotation.degrees()[1]);
                 state.counts.positions_accepted = state.counts.positions_accepted.saturating_add(1);
                 bump(&mut stats.pawn_move_positions_accepted);
             }
-            Err(refusal) => {
+            refused => {
                 state.counts.positions_rejected = state.counts.positions_rejected.saturating_add(1);
                 bump(&mut stats.pawn_move_positions_rejected);
                 if state.last_refusal_logged_at.is_none_or(|at| {
                     now.saturating_duration_since(at) >= MOVE_VIOLATION_LOG_INTERVAL
                 }) {
                     state.last_refusal_logged_at = Some(now);
+                    let refusal = match refused {
+                        Ok(_) => "Obstructed",
+                        Err(MoveLocationRefusal::NotFinite) => "NotFinite",
+                        Err(MoveLocationRefusal::OutsideWorld) => "OutsideWorld",
+                        Err(MoveLocationRefusal::TooFar) => "TooFar",
+                    };
                     bevy::log::warn!(
-                        "connection {connection:?}: client pawn location refused ({refusal:?}); \
+                        "connection {connection:?}: client pawn location refused ({refusal}); \
                          the stored location is kept ({} refused so far)",
                         state.counts.positions_rejected
                     );
@@ -4449,10 +4462,14 @@ impl PeerLab {
                         (None, point) => {
                             policy.clears_opening(point.unwrap_or(reserved_at.location))
                         }
-                        (Some(opening), Some(point)) => {
-                            self.clears_correction(policy, point, opening)
+                        (Some(opening), saved) => {
+                            // Even a returning pawn needs a clear opening
+                            // if the correction times out.
+                            policy.clears_opening(opening.location)
+                                && saved.is_none_or(|point| {
+                                    self.clears_correction(policy, point, opening)
+                                })
                         }
-                        (Some(_), None) => true,
                     };
                     if !clear {
                         if stored.is_some() {
@@ -7860,6 +7877,7 @@ impl PeerLab {
     /// wait for the release itself, which the original's own acknowledgements
     /// precede. A move without a base and with a movement mode must pass
     /// the world and speed checks in [`check_move_location`] (F-1128).
+    /// With declared boxes the path must also clear their live positions.
     /// Authoritative movement, saved locations and remote pawns each
     /// enable one shared jitter allowance per pawn across reports.
     /// A refusal alone sends no correction. Malformed moves are counted
@@ -9583,12 +9601,11 @@ impl PeerLab {
                                     received.unreliable_actor_bunches().iter().filter(on_pawn)
                                 {
                                     move_outcomes.push(receive_pawn_moves(
-                                        &mut entry.pawn_moves,
+                                        entry,
                                         &mut self.stats,
                                         bunch,
                                         &codec,
                                         now,
-                                        entry.connection_id,
                                         policy,
                                     ));
                                 }

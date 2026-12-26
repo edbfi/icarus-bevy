@@ -347,11 +347,49 @@ pub(crate) fn clears_player_spans(world: &World, spans: &[VerticalSpan]) -> bool
     clears_declared_objects(world, objects, shapes, spans)
 }
 
+/// Every representation of a walk must clear the same live boxes.
+pub(crate) fn clears_player_paths(world: &World, paths: &[([f64; 3], [f64; 3])]) -> bool {
+    let Some((objects, shapes)) = crate::simulation::shared_object_declaration(world) else {
+        return false;
+    };
+    clears_declared_paths(world, objects, shapes, paths)
+}
+
 fn clears_declared_objects(
     world: &World,
     objects: &[SharedObjectConfig],
     shapes: &[SharedObjectBounds],
     spans: &[VerticalSpan],
+) -> bool {
+    !spans.is_empty()
+        && spans.iter().all(|span| span.in_world())
+        && all_live_boxes(world, objects, shapes, |shape, position| {
+            spans.iter().all(|span| span.clears(shape, position))
+        })
+}
+
+fn clears_declared_paths(
+    world: &World,
+    objects: &[SharedObjectConfig],
+    shapes: &[SharedObjectBounds],
+    paths: &[([f64; 3], [f64; 3])],
+) -> bool {
+    !paths.is_empty()
+        && paths.iter().all(|&(start, end)| {
+            VerticalSpan::point(start).in_world() && VerticalSpan::point(end).in_world()
+        })
+        && all_live_boxes(world, objects, shapes, |shape, position| {
+            paths
+                .iter()
+                .all(|&(start, end)| bounds::clears_player_path(shape, position, start, end))
+        })
+}
+
+fn all_live_boxes(
+    world: &World,
+    objects: &[SharedObjectConfig],
+    shapes: &[SharedObjectBounds],
+    clear: impl Fn(&SharedObjectBounds, Position) -> bool,
 ) -> bool {
     let (Some(active), Some(filters)) = (
         world.get_resource::<ActiveObjects>(),
@@ -359,12 +397,7 @@ fn clears_declared_objects(
     ) else {
         return false;
     };
-    if shapes.is_empty()
-        || shapes.len() != objects.len()
-        || shapes.len() != active.0.len()
-        || spans.is_empty()
-        || !spans.iter().all(|span| span.in_world())
-    {
+    if shapes.is_empty() || shapes.len() != objects.len() || shapes.len() != active.0.len() {
         return false;
     }
     active.0.iter().enumerate().all(|(i, &entity)| {
@@ -385,7 +418,7 @@ fn clears_declared_objects(
             && !filters.disabling_ids().any(|id| live.contains_id(id))
             && validate_position(i, object, position).is_ok()
             && bounds::validate_box(i, shape, position).is_ok()
-            && spans.iter().all(|span| span.clears(shape, position))
+            && clear(shape, position)
     })
 }
 
@@ -592,6 +625,60 @@ mod tests {
         assert!(!clear(&world, 50.));
         world.despawn(entity);
         assert!(!clear(&world, 50.));
+    }
+
+    #[test]
+    fn walking_checks_every_path_against_every_live_box() {
+        let mut objects = network().shared_objects;
+        objects.push(SharedObjectConfig {
+            id: 22,
+            position_cm: [20, 40, 100],
+            movable: true,
+            ..objects[0].clone()
+        });
+        let shapes = [21, 22].map(|id| SharedObjectBounds {
+            id,
+            half_extents_cm: [5; 3],
+        });
+        let mut world = World::new();
+        let entities = objects
+            .iter()
+            .map(|object| {
+                let seed = record(object);
+                let actor = NetActor {
+                    id: seed.id,
+                    params: NetParameters::default(),
+                };
+                world.spawn((seed.id, seed.position, actor)).id()
+            })
+            .collect::<Vec<_>>();
+        let cart = entities[1];
+        world.entity_mut(cart).insert(MovableObject);
+        world.insert_resource(ActiveObjects(entities));
+        let clear = |world: &World, paths: &[([f64; 3], [f64; 3])]| {
+            clears_declared_paths(world, &objects, &shapes, paths)
+        };
+        let walk = |x| ([x, 30., 100.], [x, 50., 100.]);
+        let gap = walk(35. + 1e-8);
+        let face = walk(35.);
+        assert!(clear(&world, &[gap, face]));
+        assert!(!clear(&world, &[walk(0.)]));
+        assert!(!clear(&world, &[walk(20.)]));
+        world.entity_mut(cart).insert(Position([30., 40., 100.]));
+        assert!(clear(&world, &[walk(20.), gap]));
+        assert!(!clear(&world, &[gap, face]));
+        assert!(!clear(&world, &[]));
+        assert!(clear(&world, &[walk(MOVE_WORLD_BOUND_CM)]));
+        for x in [f64::NAN, f64::INFINITY, -MOVE_WORLD_BOUND_CM - 1.] {
+            let invalid = [x, 30., 100.];
+            assert!(!clear(&world, &[gap, (invalid, gap.1)]));
+            assert!(!clear(&world, &[gap, (gap.0, invalid)]));
+        }
+        assert!(!clears_player_paths(&world, &[gap])); // no pinned declaration
+        world.entity_mut(cart).remove::<Position>();
+        assert!(!clear(&world, &[gap]));
+        world.resource_mut::<ActiveObjects>().0.pop();
+        assert!(!clear(&world, &[gap]));
     }
 
     #[test]

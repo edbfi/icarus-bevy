@@ -53,6 +53,55 @@ impl VerticalSpan {
     }
 }
 
+/// A player's walk or reach between validated points against one closed box.
+/// Both endpoints and the intervening segment must clear.
+pub(super) fn clears_player_path(
+    shape: &SharedObjectBounds,
+    center: Position,
+    start: [f64; 3],
+    end: [f64; 3],
+) -> bool {
+    if !VerticalSpan::point(start).clears(shape, center)
+        || !VerticalSpan::point(end).clears(shape, center)
+    {
+        return false;
+    }
+    let mut enter = 0.0_f64;
+    let mut leave = 1.0_f64;
+    for axis in 0..3 {
+        // Reflect decreasing coordinates so all distances below are positive
+        // or zero and the parameter still runs from start to end.
+        let origin = f64::from(center.0[axis]);
+        let (from, to, origin) = if start[axis] <= end[axis] {
+            (start[axis], end[axis], origin)
+        } else {
+            (-start[axis], -end[axis], -origin)
+        };
+        let extent = f64::from(shape.half_extents_cm[axis]);
+        let low = origin - extent;
+        let high = origin + extent;
+        // Compare exact faces first, preserving even tiny parallel gaps.
+        // A slab touched only at an endpoint is safe: both points clear.
+        if (from < low && to <= low) || (from >= high && to > high) {
+            return true;
+        }
+
+        // Both the distance to a face and the travel can round. Bound the
+        // entry time down and exit time up to keep corner contacts closed.
+        let travel = to - from;
+        if from < low {
+            enter = enter.max((low - from).next_down() / travel.next_up());
+        }
+        if to > high {
+            leave = leave.min((high - from).next_up() / travel.next_down());
+        }
+        if enter > leave {
+            return true;
+        }
+    }
+    false
+}
+
 pub(crate) struct ObjectMotion<'a> {
     pub id: DomainId,
     pub start: Position,
@@ -106,12 +155,11 @@ pub(crate) fn check_bounds(
             if i != j {
                 for point in [motion.start, positions[i]] {
                     ensure!(
-                        !intersects(
-                            point,
-                            motion.player_cm,
-                            [0; 3],
-                            VerticalSpan::point(positions[j].0.map(f64::from)),
-                            obstacle.half_extents_cm,
+                        clears_player_path(
+                            obstacle,
+                            positions[j],
+                            point.0.map(f64::from),
+                            motion.player_cm
                         ),
                         "network.shared_object_bounds[{j}] blocks shared object reach"
                     );
@@ -182,8 +230,8 @@ fn check_pair(
 }
 
 // Intersect the closed segment [0, 1] with the obstacle expanded by the
-// moving box's half extents. Reach moves a point against a box. Player
-// clearance moves a box against a point or drop. Keep player coordinates in f64.
+// moving box's half extents. The box moves against a static box, a player
+// point or a pending drop. Keep player coordinates in f64.
 fn intersects(
     start: Position,
     end: [f64; 3],
@@ -229,6 +277,58 @@ mod tests {
     use super::*;
 
     #[test]
+    fn player_path_keeps_fractional_corner_contacts_closed() {
+        let shape = SharedObjectBounds {
+            id: 1,
+            half_extents_cm: [1; 3],
+        };
+        let center = Position([4., 8., 0.]);
+        let above = 9.0_f64.next_up();
+        // Both endpoints satisfy y = 3x exactly in f64. Naive division puts
+        // X entry one representable step after Y exit at the corner (3, 9).
+        for (start, end, clear) in [
+            ([0.03, 0.09, 0.], [3.59, 10.77, 0.], false),
+            ([0.03, 0.10, 0.], [3.59, 10.78, 0.], true),
+            ([4., 8., -2.], [4., 8., 2.], false),
+            ([3., 9., -2.], [3., 9., 2.], false),
+            ([3., above, -2.], [3., above, 2.], true),
+        ] {
+            assert_eq!(clears_player_path(&shape, center, start, end), clear);
+            assert_eq!(clears_player_path(&shape, center, end, start), clear);
+        }
+    }
+
+    #[test]
+    fn player_path_requires_both_endpoints_clear() {
+        let shape = SharedObjectBounds {
+            id: 1,
+            half_extents_cm: [1; 3],
+        };
+        let center = Position([1., 0., 0.]);
+        let clear = |a, b| clears_player_path(&shape, center, [a, 0., 0.], [b, 0., 0.]);
+        assert!(!clear(0., 3.));
+        assert!(!clear(1., -1.));
+        assert!(!clear(-1e-17, 3.));
+        assert!(!clear(0., 2.));
+        assert!(!clear(1., 1.));
+        assert!(!clear(-1., 0.));
+        assert!(clear(-1., -1.));
+    }
+
+    #[test]
+    fn projected_player_path_can_touch_between_clear_endpoints() {
+        let shape = SharedObjectBounds {
+            id: 1,
+            half_extents_cm: [1; 3],
+        };
+        let center = Position([1_000_001., 0., 0.]);
+        let clear = |x| clears_player_path(&shape, center, [x, -2., 0.], [x, 2., 0.]);
+        let x = 999_999.99;
+        assert!(clear(x));
+        assert!(!clear(f64::from(x as f32)));
+    }
+
+    #[test]
     fn moving_box_checks_player_points_along_the_path() {
         let shape = SharedObjectBounds {
             id: 1,
@@ -254,6 +354,7 @@ mod tests {
         // The leading face starts at zero. Subtracting the centre would
         // round the second point onto that face and exempt it as well.
         assert!(clear([0., 0., 0.]));
+        assert!(clear([-1., 0., 0.]));
         assert!(!clear([1e-17, 0., 0.]));
 
         // X exit and Y entry coincide exactly. Independent rounding can
@@ -269,6 +370,33 @@ mod tests {
         };
         assert!(grazes(-2.94));
         assert!(!grazes(-2.94 + 1e-8));
+    }
+
+    #[test]
+    fn fractional_player_reach_cannot_graze_a_bench_corner() {
+        let bounds = [1, 2].map(|id| SharedObjectBounds {
+            id,
+            half_extents_cm: [1; 3],
+        });
+        let pickup = |y| {
+            check_bounds(
+                &bounds,
+                &[Position([1., -1., 0.]), Position([-3., -6., 0.])],
+                &[],
+                Some(ObjectMotion {
+                    id: DomainId(2),
+                    start: Position([-2., -6., 0.]),
+                    player_cm: [0.26, y, 0.],
+                    occupants: &mut std::iter::empty(),
+                }),
+            )
+        };
+        // The pickup line y = 3x touches the bench at (0, 0).
+        assert_eq!(
+            pickup(0.78).unwrap_err().to_string(),
+            "network.shared_object_bounds[0] blocks shared object reach"
+        );
+        pickup(0.79).unwrap();
     }
 
     #[test]
