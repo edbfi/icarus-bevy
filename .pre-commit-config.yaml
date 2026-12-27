@@ -59,7 +59,15 @@ repos:
       - id: skills-lock
         name: Validate project skill pins and ignore rules offline
         language: system
-        entry: uv run --isolated --no-project --managed-python python tools/skills_update.py --validate
+        entry: uv run --isolated --no-project python tools/skills_update.py --validate
+        # Use this env for every local uv/uvx hook. --managed-python conflicts with the preference.
+        env: &managed-python
+          UV_PYTHON: ""
+          UV_MANAGED_PYTHON: "0"
+          UV_NO_MANAGED_PYTHON: "0"
+          UV_PYTHON_PREFERENCE: only-managed
+          VIRTUAL_ENV: ""
+          CONDA_PREFIX: ""
         pass_filenames: false
         always_run: true
 
@@ -67,8 +75,9 @@ repos:
         name: Check just recipes and formatting
         language: system
         entry: >-
-          uv run --isolated --managed-python --no-project --python 3.15 --with just-bin==1.59.0
+          uv run --isolated --no-project --python 3.15 --with just-bin==1.59.0
           sh -ec 'just --list >/dev/null; just --fmt --check'
+        env: *managed-python
         files: ^justfile$
         pass_filenames: false
 
@@ -164,32 +173,37 @@ repos:
         files: ^(tests/.*|tools/check_test_harnesses\.cjs)$
       - id: python-typing-config
         name: Check Python typing policy
-        entry: uv run --isolated --no-project --managed-python python tools/typing_gate.py
+        entry: uv run --isolated --no-project python tools/typing_gate.py
+        env: *managed-python
         language: system
         pass_filenames: false
         files: (\.py$|(^|/)(pyproject\.toml|pyrightconfig\.json)$|^\.basedpyright/)
       - id: basedpyright
         name: Type-check authored Python (warnings are failures)
-        entry: uvx --managed-python --python 3.15 basedpyright@latest --warnings
+        entry: uvx --python 3.15 basedpyright@latest --warnings
+        env: *managed-python
         language: system
         pass_filenames: false
         files: (\.pyi?$|^pyproject\.toml$|^\.python-version$)
       - id: research-helper-tests
         name: Test authored research fixtures
-        entry: uv run --isolated --no-project --managed-python python -m unittest discover -s tools/tests -v
+        entry: uv run --isolated --no-project python -m unittest discover -s tools/tests -v
+        env: *managed-python
         language: system
         pass_filenames: false
         # The runbook too: tools/tests/test_memory_runbook_quotes.py pins the salvage text it quotes.
         files: ^(tools/.*\.py|docs/runbooks/memory-service\.md)$
       - id: memory-check
         name: Check the memory journal, citations and forks (memory check --ci)
-        entry: uv run --isolated --no-project --managed-python python -m tools.memory check --ci
+        entry: uv run --isolated --no-project python -m tools.memory check --ci
+        env: *managed-python
         language: system
         pass_filenames: false
         always_run: true
       - id: memory-verify-staged
         name: Verify the bytes of every evidence record in staged journal segments
-        entry: uv run --isolated --no-project --managed-python python -m tools.memory verify --staged
+        entry: uv run --isolated --no-project python -m tools.memory verify --staged
+        env: *managed-python
         language: system
         pass_filenames: false
         # Always: it reads the affected records from the index itself, and a commit that only deletes
@@ -198,7 +212,8 @@ repos:
         stages: [pre-commit]
       - id: docs-check
         name: Check links and document paths of the documents in Git
-        entry: uv run --isolated --no-project --managed-python python tools/docs_check.py
+        entry: uv run --isolated --no-project python tools/docs_check.py
+        env: *managed-python
         language: system
         pass_filenames: false
         files: (\.md$|^(src|tests|examples|tools|config|\.github|\.agents/rules)/|^CLAUDE\.md$)
@@ -210,13 +225,15 @@ repos:
         files: (\.rs$|(^|/)Cargo\.toml$|(^|/)(\.rustfmt|rustfmt)\.toml$)
       - id: cargo-clippy
         name: Lint Rust targets
-        entry: uv run --isolated --no-project --managed-python python tools/cargo_guard.py clippy --workspace --all-targets --locked -- -D warnings
+        entry: uv run --isolated --no-project python tools/cargo_guard.py clippy --workspace --all-targets --locked -- -D warnings
+        env: *managed-python
         language: system
         pass_filenames: false
         files: (\.rs$|(^|/)Cargo\.(toml|lock)$|^rust-toolchain(\.toml)?$|^\.cargo/.*\.toml$|^tools/cargo_guard\.py$)
       - id: cargo-test
         name: Test Rust targets
-        entry: uv run --isolated --no-project --managed-python python tools/cargo_guard.py test --workspace --all-targets --locked
+        entry: uv run --isolated --no-project python tools/cargo_guard.py test --workspace --all-targets --locked
+        env: *managed-python
         language: system
         pass_filenames: false
         files: (\.rs$|(^|/)Cargo\.(toml|lock)$|^rust-toolchain(\.toml)?$|^\.cargo/.*\.toml$|^tools/cargo_guard\.py$)
