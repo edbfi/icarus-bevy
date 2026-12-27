@@ -8,7 +8,7 @@ on:
   schedule: [{ cron: "22 5 * * 0" }]   # weekly main revalidation; minute unique per repo
 permissions: {}
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('{0}-pr-{1}', github.workflow, github.event.pull_request.number) || format('{0}-{1}', github.workflow, github.sha) }}
+  group: ${{ github.event_name == 'pull_request' && format('{0}-pr-{1}-{2}', github.workflow, github.event.pull_request.number, github.event.pull_request.head.sha) || format('{0}-{1}', github.workflow, github.sha) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   plan:
@@ -24,6 +24,9 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with: { version: latest-known, require-checksums: true, enable-cache: false }
+      - run: uv python install -- "$(cat .python-version)"
       - name: Collect the pull-request diff
         id: diff
         env:
@@ -48,7 +51,7 @@ jobs:
           DIFF_AVAILABLE: ${{ steps.diff.outputs.available }}
         run: |
           set -euo pipefail
-          python3 tools/ci_changes.py \
+          uv run --isolated --no-project --managed-python python tools/ci_changes.py \
             --event "$EVENT_NAME" \
             --changed-files "$RUNNER_TEMP/changed-files" \
             --diff-available "$DIFF_AVAILABLE" | tee "$RUNNER_TEMP/ci-decision"
@@ -66,24 +69,21 @@ jobs:
           persist-credentials: false
           # memory check --ci reads the journal at its merge base with origin/main.
           fetch-depth: 0
-      - name: Set up Python typing tools
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          python-version: "3.15.2"
-          activate-environment: true
-          no-project: true
-          enable-cache: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with: { version: latest-known, require-checksums: true, enable-cache: false }
+      - run: uv python install -- "$(cat .python-version)"
       - name: Check the memory journal against the pull request base
         if: github.event_name == 'pull_request'
         env:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 -m tools.memory check --ci --base "$PR_BASE"
+        run: uv run --isolated --no-project --managed-python python -m tools.memory check --ci --base "$PR_BASE"
       - name: Install pinned stable toolchain
         run: |
           set -euo pipefail
           channel="$(sed -n 's/^channel = "\([^"]*\)"$/\1/p' rust-toolchain.toml)"
           test -n "$channel"
           rustup toolchain install "$channel" --profile minimal --component rustfmt
+      - run: uv python install 3.15
       - uses: j178/prek-action@ffc18817213fd6a7359ef0c4a8f3bcbc1590bee2 # v3.1.2
         with:
           cache: true
@@ -102,13 +102,9 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 1
-      - name: Set up Python typing tools
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          python-version: "3.15.2"
-          activate-environment: true
-          no-project: true
-          enable-cache: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with: { version: latest-known, require-checksums: true, enable-cache: false }
+      - run: uv python install -- "$(cat .python-version)"
       - name: Install pinned stable toolchain
         run: |
           set -euo pipefail
@@ -122,6 +118,7 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
           key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
+      - run: uv python install 3.15
       - uses: j178/prek-action@ffc18817213fd6a7359ef0c4a8f3bcbc1590bee2 # v3.1.2
         with:
           cache: true
@@ -140,13 +137,9 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 1
-      - name: Set up Python typing tools
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          python-version: "3.15.2"
-          activate-environment: true
-          no-project: true
-          enable-cache: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with: { version: latest-known, require-checksums: true, enable-cache: false }
+      - run: uv python install -- "$(cat .python-version)"
       - name: Install pinned stable toolchain
         run: |
           set -euo pipefail
@@ -161,11 +154,11 @@ jobs:
             ~/.cargo/registry/cache
           key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
       - name: Build native release
-        run: python3 tools/cargo_guard.py build --release --locked
+        run: uv run --isolated --no-project --managed-python python tools/cargo_guard.py build --release --locked
       - name: Smoke test without game files
         run: |
-          python3 tools/cargo_guard.py --hold-target -- target/release/icarus-server check-config --config config/server.example.toml
-          python3 tools/cargo_guard.py --hold-target -- target/release/icarus-server run --data-dir work/ci-smoke --max-ticks 3
+          uv run --isolated --no-project --managed-python python tools/cargo_guard.py --hold-target -- target/release/icarus-server check-config --config config/server.example.toml
+          uv run --isolated --no-project --managed-python python tools/cargo_guard.py --hold-target -- target/release/icarus-server run --data-dir work/ci-smoke --max-ticks 3
 
   ci-ok:
     if: always()

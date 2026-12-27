@@ -60,6 +60,9 @@ through `python3 -m tools.memory` ([memory rules](.agents/rules/memory.md)).
 
 ## Contributing
 
+Install [uv](https://docs.astral.sh/uv/) for the local hooks and Python recipes.
+They use the managed interpreter pinned in `.python-version`.
+
 ```bash
 prek install
 prek run --all-files --hook-stage manual

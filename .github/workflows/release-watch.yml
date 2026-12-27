@@ -13,16 +13,15 @@ jobs:
   watch:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    permissions: { contents: read, issues: write }
+    permissions: { contents: read }
+    outputs:
+      result: ${{ steps.check.outputs.result }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          python-version: "3.15.2"
-          activate-environment: true
-          no-project: true
-          enable-cache: false
+        with: { version: latest-known, require-checksums: true, enable-cache: false }
+      - run: uv python install -- "$(cat .python-version)"
       - name: Install SteamCMD
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq lib32gcc-s1
@@ -32,44 +31,58 @@ jobs:
         id: check
         run: |
           set +e
-          python tools/release_watch.py check --steamcmd "$RUNNER_TEMP/steamcmd/steamcmd.sh" > result.json
+          uv run --isolated --no-project --managed-python python tools/release_watch.py check --steamcmd "$RUNNER_TEMP/steamcmd/steamcmd.sh" > result.json
           status=$?
           set -e
           cat result.json
           if [ "$status" -ne 0 ] && [ "$status" -ne 3 ]; then exit "$status"; fi
-          echo "behind=$([ "$status" -eq 3 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          jq -er '"result=" + tojson' result.json >> "$GITHUB_OUTPUT"
+
+  # SteamCMD and checkout run without issue access. The writer needs only the build IDs.
+  reconcile:
+    if: github.ref == 'refs/heads/main'
+    needs: watch
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: { issues: write }
+    steps:
       - name: Reconcile release issues
-        env: { GH_TOKEN: "${{ github.token }}" }
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RESULT: ${{ needs.watch.outputs.result }}
+        shell: bash
         run: |
-          pinned="$(python -c 'import json; print(json.load(open("result.json"))["pinned_build"])')"
-          live="$(python -c 'import json; print(json.load(open("result.json"))["live_build"])')"
-          behind="$(python -c 'import json; print("true" if json.load(open("result.json"))["behind"] else "false")')"
+          jq -en --argjson result "$RESULT" '
+            $result | keys == ["app_id", "behind", "live_build", "pinned_build"]
+            and .app_id == 2089300 and (.behind == (.live_build != .pinned_build))
+            and all(.pinned_build, .live_build; type == "number" and isfinite and (tostring | test("^[1-9][0-9]*$")))
+          ' >/dev/null
+          live="$(jq -r .live_build <<<"$RESULT")"
+          behind="$(jq -r .behind <<<"$RESULT")"
           prefix="Official release moved: build "
           gh issue list --state open --search "in:title \"$prefix\"" --json number,title |
-            python -c '
-          import json, re, subprocess, sys
-          pinned, live, behind = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3] == "true"
-          for issue in json.load(sys.stdin):
-              m = re.fullmatch(r"Official release moved: build ([0-9]+)", issue["title"])
-              if m is None:
-                  continue
-              build = int(m[1])
-              if not behind and build == pinned:
-                  reason = f"Closed automatically: config/release.toml is now pinned to build {pinned}."
-              elif build <= pinned and build != live:
-                  reason = f"Closed automatically: config/release.toml has moved to build {pinned}."
-              elif behind and build != live:
-                  reason = f"Closed automatically: superseded by live Steam public build {live}."
-              else:
-                  continue
-              subprocess.run(["gh", "issue", "close", str(issue["number"]), "--comment", reason], check=True)
-          ' "$pinned" "$live" "$behind"
+            jq -r --argjson result "$RESULT" '
+              $result.pinned_build as $pinned | $result.live_build as $live |
+              .[] | (.title | capture("^Official release moved: build (?<id>[0-9]+)$").id | tonumber) as $build |
+              (if ($result.behind | not) and $build == $pinned then
+                 "config/release.toml is now pinned to build \($pinned)."
+               elif $build <= $pinned and $build != $live then
+                 "config/release.toml has moved to build \($pinned)."
+               elif $result.behind and $build != $live then
+                 "superseded by live Steam public build \($live)."
+               else empty end) as $reason |
+              [.number, $reason] | @tsv
+            ' |
+            while IFS=$'\t' read -r number reason; do
+              gh issue close "$number" --comment "Closed automatically: $reason"
+            done
           if [ "$behind" = "true" ]; then
             title="Official release moved: build $live"
             {
               echo "Steam public build $live differs from config/release.toml:"
               echo
-              cat result.json
+              jq -c . <<<"$RESULT"
               echo
               echo "Fetch the build, run tools/release_watch.py pin --install DIR, then qualify the bump"
               echo "(docs/architecture.md, Release tracking)."
