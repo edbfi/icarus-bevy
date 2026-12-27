@@ -13,7 +13,7 @@ hooks-install:
 [no-exit-message]
 [positional-arguments]
 skills-update *args:
-    @python3 tools/skills_update.py "$@"
+    @uv run --isolated --no-project --managed-python python tools/skills_update.py "$@"
 
 # Restore locked project skills for Codex and Claude Code
 skills-install:
@@ -25,19 +25,19 @@ check: _require-linux
 
 # Check documentation links and structure
 docs-check:
-    python3 tools/docs_check.py
+    uv run --isolated --no-project --managed-python python tools/docs_check.py
 
 # Validate memory records offline
 memory-check:
-    python3 -m tools.memory check --ci
+    uv run --isolated --no-project --managed-python python -m tools.memory check --ci
 
 # Build the release server (Linux)
 build: _require-linux
-    python3 tools/cargo_guard.py build --release --locked
+    uv run --isolated --no-project --managed-python python tools/cargo_guard.py build --release --locked
 
 # Test the workspace and all targets (Linux)
 test: _require-linux
-    python3 tools/cargo_guard.py test --workspace --all-targets --locked
+    uv run --isolated --no-project --managed-python python tools/cargo_guard.py test --workspace --all-targets --locked
 
 _require-linux:
     @[[ "$(uname -s)" == Linux ]] || { echo "Guarded Rust commands require Linux." >&2; exit 1; }

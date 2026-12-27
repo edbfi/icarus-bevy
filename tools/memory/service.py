@@ -953,8 +953,8 @@ def primary_checkout_of(start: Path) -> Path:
 
 
 def backup_interpreter(environ: Mapping[str, str] | None = None) -> str:
-    """The Python 3 the backup timer runs: the first ``python3`` on PATH (as the hooks run it) that is not
-    in a virtual environment, else this one. A virtual environment's ``bin`` (``pyvenv.cfg`` beside it),
+    """The backup timer uses the first ``python3`` on PATH outside a virtual environment,
+    falling back to this interpreter. A virtual environment's ``bin`` (``pyvenv.cfg`` beside it),
     such as the checkout ``.venv`` that an interactive ``uv run python3`` alias puts first, is skipped:
     it belongs to one checkout."""
     env = os.environ if environ is None else environ
