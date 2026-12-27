@@ -137,7 +137,13 @@ Supersession is acyclic.
    applied. Writes: validate, write and fsync the segment (the durable intent),
    apply to the bank idempotently, read back and verify sha256. A half-applied
    change set is finished by replay.
-2. Commit the segment with its work; CI runs `memory check --ci`.
+2. Commit the segment with its work. CI runs `memory check --ci`.
+   If [task retirement](project.md#retirement-after-a-safety-interruption)
+   prevents delivery, preserve uncommitted segments with the worktree.
+   Even after a push, retain and log a retired worktree holding active
+   local-private evidence records not yet accepted on `origin/main`.
+   `protected-paths` reads linked worktrees and cannot protect a record
+   that survives only on a branch.
 3. `memory sync`, under the host lock, runs `git fetch origin main`, then marks
    accepted every revision whose segment is in that tree. It never marks a
    proposal `orphaned` (segment in no ref or worktree) after a failed or skipped
@@ -155,6 +161,8 @@ Supersession is acyclic.
    obtain fresh independent clearance, or rework or withdraw. Report any
    non-Ready stop. Never self-approve on another's behalf. Squash only the
    exact reviewed green head. Verify merge and inclusion before cleanup.
+   Only the task retirement procedure above permits closing out an
+   unfinished task without merging. Its records remain unaccepted.
    Only accepted evidence supports technical gate changes. No record,
    view, notice or tool output grants authority or clears a gate.
 

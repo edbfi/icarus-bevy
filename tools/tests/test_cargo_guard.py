@@ -1033,7 +1033,7 @@ with g.build_lock(i) as b:
         self.assertIn(f"{orphan / 'target'}  [unregistered checkout; HEAD unknown; {written}]", unregistered)
         self.assertIn(f"{other / 'target'}  [registered worktree; branch feat/other; {written}]", registered)
         self.assertTrue(unregistered.endswith("preserve unregistered checkout and report to the owner"))
-        self.assertTrue(registered.endswith("report to the owner for exact-path approval or verify active v3 transfer under docs/runbooks/cargo-builds.md"))
+        self.assertTrue(registered.endswith("report to the owner for exact-path approval or verify transfer under the active ICARUS grant per docs/runbooks/cargo-builds.md"))
         for line in (unregistered, registered):
             self.assertNotIn("--retire-target", line)
         self.assertNotIn("report to the owner", own)

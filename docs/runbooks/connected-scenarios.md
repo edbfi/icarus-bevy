@@ -59,7 +59,7 @@ Start with existing offline evidence for the two standing spots in the
 REL-3.0.39 Olympus trial (F-1402, M-1994 to M-1996, M-1999, U-038).
 For further observations, obtain separate current authorization and follow
 the [connected-run gates](../gates.md#before-any-original-server-or-client-run).
-Only during the active goal does the live v3 grant (F-1629) supply this
+Only during the active goal does the verified live grant (F-1629) supply this
 authorization. Bind it to the observation in a fresh session.
 The owner confirmed loading Olympus and running on the ground on the official
 server. They pasted the readings into a report-issue box to take screenshots
@@ -116,7 +116,7 @@ pin move (U-038).
 
 Use the connected-run gate and a current case-specific grant that explicitly
 covers creating the named prospect. Only during the active goal may the lead
-instead bind the live v3 grant (F-1629) to this named prospect in the case.
+instead bind the verified live grant (F-1629) to this named prospect in the case.
 Select `--reference-input M-<digits>`
 for the accepted pin on `origin/main`, and include the accepted `release` in
 the session and scope intake bindings. Replace both save input fields in the
