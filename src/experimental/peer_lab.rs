@@ -769,7 +769,8 @@ pub struct PeerLabStats {
     /// differs from the place their pawn already opened. Neither is moved.
     #[serde(skip)]
     pub checkpoint_locations_unapplied: u64,
-    /// Returns blocked at a saved opening or anywhere along a correction drop.
+    /// Known returns refused at an opening or along a correction drop.
+    /// Includes retries that could not check the live layout (F-1658).
     #[serde(skip)]
     pub checkpoint_returns_blocked: u64,
     /// Saved locations only (`SessionCounts::checkpoint_saved_locations`).
@@ -13196,7 +13197,8 @@ impl PeerLab {
     /// [`PACKETS_PER_UPDATE`] datagrams, then send pending ACKs and background
     /// updates. The [`PeerLabPlugin`] retries staged checkpoint vitals between
     /// the input and flush passes. Use the plugin for layouts with pinned
-    /// boxes. A direct poll has no world to verify a pending pawn opening.
+    /// boxes. Without the world, a direct poll refuses early controller
+    /// and pawn openings, including a reserved pawn on retry (N-148).
     pub fn poll(&mut self) {
         self.poll_with_checkpoint_retry(None, self.move_policy(None));
     }

@@ -132,8 +132,10 @@ each box at its resolved position and at the single-precision position
 decoded from the opening packet. The server checks before reservation
 and on retry (N-138). Use the installed Bevy systems for a server
 with declared bounds. A direct transport poll cannot check the live
-layout and refuses a pending pawn. The next registry bridge releases
-the reservation.
+layout. It refuses to open an early controller or a pawn. For a known
+returning player, a refused pawn retry counts as a blocked return even
+if the saved point is clear. The next registry update releases the
+reservation (F-1658, N-148).
 A new player's default opening gets the same check with or without a full
 send queue (F-1649, N-140). A refusal counts in `sessions.profile_players_failed`.
 Only returning players also count in `sessions.checkpoint_returns_blocked`.
@@ -145,10 +147,10 @@ With an early pawn, the controller and pawn share an opening before
 character selection. The server checks the live boxes before queuing
 each actor, including on a retry after the send queue drains. If the
 opening is blocked, the server drops the connection. The failure counts
-in `sessions.profile_players_failed` (F-1656, N-147). This does not undo the Join or
-recall a controller already queued. At reservation the server checks
-the opening again, even for a returning player who might stay there
-if a correction times out (F-1652, N-143).
+in `sessions.profile_players_failed` (F-1656, N-147). This does not undo
+the Join or recall a controller already queued. At reservation the
+server checks the opening again, even for a returning player who might
+stay there if a correction times out (F-1652, N-143).
 
 With no configured points, a box at the origin can therefore block
 every early pawn. With identity first, the controller's position is
@@ -157,16 +159,26 @@ After a valid move, a living player within reach can help a Rust
 host move a movable box away from the origin. The unoccupied origin
 can be blocked again (F-1657). Only configured points stay clear between joins.
 
-To try this on a copy, stop the server and back up the store and
-configuration. Keep persistence, the world, the spawn list and object
-declarations unchanged. In `[network]`, enable `authoritative_movement`
-and `pawn_move_acks`. Disable `checkpoint_pawn_before_identity`,
-`checkpoint_location_correction` and `checkpoint_saved_locations`.
-The host must call `move_shared_object` with a legal destination in
-reach. Verify a successful save, then restart the copy with the original
-settings and check entry. The in-memory rehearsal covers the move only.
-Keep the copy separate. This cannot move a fixed box or help if nobody
-can reach the obstruction from a clear saved position.
+Trying this requires an embedded Rust host and a peer that selects
+the saved character before its pawn opens. A peer that waits for the
+pawn before selecting cannot help. The in-memory rehearsal covers the
+move only (F-1657). It cannot move a fixed box or help if nobody can
+reach the obstruction from a clear saved position.
+
+1. Stop the server and back up the store and configuration. Work on
+   a separate copy. Keep persistence, the world, the spawn list and
+   object declarations unchanged.
+2. In `[network]`, enable `authoritative_movement` and `pawn_move_acks`.
+   Disable `checkpoint_pawn_before_identity`,
+   `checkpoint_location_correction` and `checkpoint_saved_locations`.
+3. After the helper joins and takes an accepted step, have the host
+   call [`move_shared_object`](#moving-a-shared-object) within reach.
+   Leave the default, saved openings and correction paths clear.
+   Once the helper walks away, a legal move can cover even their own
+   saved point. These settings keep that point unchanged.
+4. Verify a successful save. Restart the copy with the original
+   settings and check both new entry and returning players, including
+   the helper. Keep the copy separate from the live store.
 
 When an early pawn needs a correction, the server also checks the entire
 vertical line from the saved point at simulation precision to the raised

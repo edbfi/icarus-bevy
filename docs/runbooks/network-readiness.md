@@ -309,7 +309,9 @@ counts in `profile_players_failed` even for new players (F-1652, N-143).
 If a box blocks the early controller or pawn before character selection,
 only `profile_players_failed` of these two counters increases. The
 server has not yet matched the character to a stored checkpoint
-(F-1656, N-147).
+(F-1656, N-147). A direct transport poll has no live layout. If it
+refuses a returning player's pending pawn on retry, both counters
+increase even when the saved point is clear (F-1658, N-148).
 See [recovery](authored-survival.md#recovering-a-blocked-return).
 These counters cannot establish what the client applied.
 `level_visibility` (probe-enabled, gated): `levels_visible`,
