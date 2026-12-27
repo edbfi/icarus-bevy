@@ -60,8 +60,9 @@ repos:
         name: Validate project skill pins and ignore rules offline
         language: system
         entry: uv run --isolated --no-project python tools/skills_update.py --validate
-        # uv rejects managed flags alongside a preference. Active environments take precedence.
+        # Use this env for every local uv/uvx hook. --managed-python conflicts with the preference.
         env: &managed-python
+          UV_PYTHON: ""
           UV_MANAGED_PYTHON: "0"
           UV_NO_MANAGED_PYTHON: "0"
           UV_PYTHON_PREFERENCE: only-managed

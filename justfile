@@ -2,7 +2,7 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
 # Keep the caller's uv preferences and active environments out of these recipes.
-managed_python := 'env -u UV_PYTHON_PREFERENCE -u UV_MANAGED_PYTHON -u UV_NO_MANAGED_PYTHON -u VIRTUAL_ENV -u CONDA_PREFIX uv run --isolated --no-project --managed-python python'
+managed_python := 'env -u UV_PYTHON -u UV_PYTHON_PREFERENCE -u UV_MANAGED_PYTHON -u UV_NO_MANAGED_PYTHON -u VIRTUAL_ENV -u CONDA_PREFIX uv run --isolated --no-project --managed-python python'
 
 # List the recipes
 default:
