@@ -60,9 +60,9 @@ through `python3 -m tools.memory` ([memory rules](.agents/rules/memory.md)).
 
 ## Contributing
 
-Install [uv](https://docs.astral.sh/uv/) for the local hooks and Python recipes.
+Put [uv](https://docs.astral.sh/uv/) and prek 0.5.0 or later on your PATH.
 Project scripts use the managed interpreter pinned in `.python-version`.
-The basedpyright hook accepts any uv-managed Python 3.15 patch release.
+The basedpyright, privileged-jobs and just-check hooks accept any uv-managed Python 3.15 patch release.
 
 ```bash
 prek install
