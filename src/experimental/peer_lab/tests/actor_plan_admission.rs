@@ -497,6 +497,27 @@ fn manager_admission_bounds_the_whole_bunch_even_when_each_block_fits() {
     assert_eq!(snapshot(&lab), before);
 }
 
+/// Size the default controller on a fresh peer without advancing the live queue.
+pub(super) fn default_controller_packets(lab: &PeerLab, address: SocketAddrV4) -> usize {
+    let entry = &lab.peers[&address];
+    let plan = lab.player_controller_open.as_ref().unwrap();
+    let open = compose_player_controller_open_at(
+        &mut lab.guid_cache.clone(),
+        &mut entry.exports.clone(),
+        plan,
+        plan.spawn_location,
+        0,
+        ByteOrder::Little,
+    )
+    .unwrap();
+    LabPeer::from_cookie(&entry.cookie, *entry.peer.config())
+        .unwrap()
+        .reliable_actor_open_datagrams(&open.bunch, std::slice::from_ref(&open.exports))
+        .unwrap()
+        .datagrams
+        .len()
+}
+
 #[test]
 fn deferred_join_refuses_registration_without_changing_its_plan_then_resumes() {
     for configured in [false, true] {
@@ -556,23 +577,7 @@ fn deferred_join_refuses_registration_without_changing_its_plan_then_resumes() {
         // Also exercise a partially committed sequence: let exactly the
         // controller fit, leaving the GameState pending behind its live packets.
         let controller_packets = if configured {
-            let entry = &lab.peers[&address];
-            let plan = lab.player_controller_open.as_ref().unwrap();
-            let open = compose_player_controller_open_at(
-                &mut lab.guid_cache.clone(),
-                &mut ConnectionExports::new(),
-                plan,
-                plan.spawn_location,
-                0,
-                ByteOrder::Little,
-            )
-            .unwrap();
-            LabPeer::from_cookie(&entry.cookie, *entry.peer.config())
-                .unwrap()
-                .reliable_actor_open_datagrams(&open.bunch, std::slice::from_ref(&open.exports))
-                .unwrap()
-                .datagrams
-                .len()
+            default_controller_packets(&lab, address)
         } else {
             0
         };

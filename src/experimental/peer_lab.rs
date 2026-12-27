@@ -4567,7 +4567,7 @@ impl PeerLab {
                         pending.retry_ready = true;
                     }
                 }
-                self.continue_initial_opens(address);
+                self.continue_initial_opens(address, policy);
                 if !self.private_proof_ready() {
                     return;
                 }
@@ -9772,7 +9772,7 @@ impl PeerLab {
         for call in staged_calls {
             self.controller_call(address, call);
         }
-        self.answer(address, &messages);
+        self.answer_with_policy(address, &messages, policy);
         if acknowledge_queued_close {
             // Both packets may have arrived in this poll. Give the usual ACK
             // path a chance to report them before removing the peer.
@@ -11638,7 +11638,12 @@ impl PeerLab {
 
     /// Apply the reply policy (module docs) to delivered messages in order,
     /// stopping after a reply that closes the peer.
-    fn answer(&mut self, address: SocketAddrV4, messages: &[Decoded]) {
+    fn answer_with_policy(
+        &mut self,
+        address: SocketAddrV4,
+        messages: &[Decoded],
+        policy: located::MovePolicy<'_>,
+    ) {
         if !self.private_proof_ready() {
             return;
         }
@@ -11678,7 +11683,7 @@ impl PeerLab {
             let Some(reply) = self.reply_for(address, message) else {
                 continue;
             };
-            if !self.send_reply(address, &reply) || reply.closes() {
+            if !self.send_reply_with_policy(address, &reply, policy) || reply.closes() {
                 return;
             }
         }
@@ -11958,12 +11963,19 @@ impl PeerLab {
 
     /// Build and send one reply; a closing reply then removes the peer.
     /// Returns `false` when the peer is gone or the reply could not be built.
-    fn send_reply(&mut self, address: SocketAddrV4, reply: &Reply) -> bool {
+    fn send_reply_with_policy(
+        &mut self,
+        address: SocketAddrV4,
+        reply: &Reply,
+        policy: located::MovePolicy<'_>,
+    ) -> bool {
         if !self.private_proof_ready() {
             return false;
         }
         let message = match reply {
-            Reply::OpenPlayerController => return self.send_player_controller_open(address),
+            Reply::OpenPlayerController => {
+                return self.send_player_controller_open_with_policy(address, policy);
+            }
             Reply::Challenge => lab_challenge().map(|token| ControlMessage::Challenge { token }),
             Reply::Upgrade(version) => Ok(ControlMessage::Upgrade { version: *version }),
             Reply::Welcome { .. } => {
@@ -12086,7 +12098,11 @@ impl PeerLab {
 
     /// Start the bounded initial-open sequence once for this Join. Duplicate
     /// Join is rejected by admission; a committed controller is never reopened.
-    fn send_player_controller_open(&mut self, address: SocketAddrV4) -> bool {
+    fn send_player_controller_open_with_policy(
+        &mut self,
+        address: SocketAddrV4,
+        policy: located::MovePolicy<'_>,
+    ) -> bool {
         if !self.private_proof_ready() {
             return false;
         }
@@ -12144,7 +12160,7 @@ impl PeerLab {
             begin_slot: None,
             retry_ready: false,
         });
-        self.continue_initial_opens(address);
+        self.continue_initial_opens(address, policy);
         self.peers.get(&address).is_some_and(|entry| {
             entry.initial_opens.is_some() || entry.player_controller_channel.is_some()
         })
@@ -12242,7 +12258,7 @@ impl PeerLab {
         }
     }
 
-    fn retry_initial_opens(&mut self) {
+    fn retry_initial_opens_with_policy(&mut self, policy: located::MovePolicy<'_>) {
         let ready: Vec<_> = self
             .peers
             .iter_mut()
@@ -12253,11 +12269,11 @@ impl PeerLab {
             })
             .collect();
         for address in ready {
-            self.continue_initial_opens(address);
+            self.continue_initial_opens(address, policy);
         }
     }
 
-    fn continue_initial_opens(&mut self, address: SocketAddrV4) {
+    fn continue_initial_opens(&mut self, address: SocketAddrV4, policy: located::MovePolicy<'_>) {
         if !self.private_proof_ready() {
             return;
         }
@@ -12298,10 +12314,12 @@ impl PeerLab {
                 return;
             }
             let outcome = match stage {
-                InitialOpenStage::Controller => self.send_initial_controller_open(address),
+                InitialOpenStage::Controller => {
+                    self.send_initial_controller_open_with_policy(address, policy)
+                }
                 InitialOpenStage::Pawn => match guids {
                     Some((controller, player_state)) => {
-                        self.send_pawn_open(address, controller, player_state)
+                        self.send_pawn_open_with_policy(address, controller, player_state, policy)
                     }
                     None => InitialOpenOutcome::Failed,
                 },
@@ -12403,7 +12421,11 @@ impl PeerLab {
     /// Compose and send the joined peer's PlayerController open. GUIDs and
     /// export state are committed only once the datagram is built; a failure
     /// counts `player_controller_open_errors` and removes a failed peer.
-    fn send_initial_controller_open(&mut self, address: SocketAddrV4) -> InitialOpenOutcome {
+    fn send_initial_controller_open_with_policy(
+        &mut self,
+        address: SocketAddrV4,
+        policy: located::MovePolicy<'_>,
+    ) -> InitialOpenOutcome {
         let Some(plan) = &self.player_controller_open else {
             return InitialOpenOutcome::Failed;
         };
@@ -12425,6 +12447,12 @@ impl PeerLab {
                 (resolution.placement, Some(resolution))
             }
         };
+        // Early pawns use this point before character selection. Refuse
+        // before any reliable datagram or spawn is committed. A gated
+        // controller is provisional and may lead to a different saved point.
+        if self.checkpoint_early_pawn && !policy.clears_opening(placement.location) {
+            return InitialOpenOutcome::Failed;
+        }
         let mut cache = self.guid_cache.clone();
         let mut exports = entry.exports.clone();
         let sent = compose_player_controller_open_at(
@@ -12483,11 +12511,12 @@ impl PeerLab {
     /// Compose and send the player's pawn open (F-797) on its owner's
     /// connection, committing GUID and export state only once every datagram
     /// is built; a failure counts `pawn_open_errors`.
-    fn send_pawn_open(
+    fn send_pawn_open_with_policy(
         &mut self,
         address: SocketAddrV4,
         controller: u32,
         player_state: u32,
+        policy: located::MovePolicy<'_>,
     ) -> InitialOpenOutcome {
         if !self.private_proof_ready() {
             return InitialOpenOutcome::Failed;
@@ -12518,6 +12547,19 @@ impl PeerLab {
                 RepValue::Enum(u32::from(projection.checkpoint.vitals.health < 1)),
             );
         }
+        // Legacy and early pawns share the committed controller point
+        // (F-1140). A gated pawn uses its reservation. Preserve the plan's
+        // default for a missing placement without starting a move store.
+        let placement = entry.placement.unwrap_or(Placement {
+            location: controller_plan.spawn_location,
+            yaw: None,
+            source: PlacementSource::Default,
+        });
+        // A full queue can separate the two opens. Recheck the committed
+        // point before claiming a UID or admitting any part of the pawn.
+        if self.checkpoint_early_pawn && !policy.clears_opening(placement.location) {
+            return InitialOpenOutcome::Failed;
+        }
         let mut claimed = entry.pending_pawn_uid;
         if let Some(library) = &mut self.actor_uids {
             let grant = claimed.or_else(|| {
@@ -12541,17 +12583,6 @@ impl PeerLab {
                 }
             }
         }
-        // The committed controller open fixed this connection's placement; the
-        // pawn opens at the same location (F-1140). The pawn follows that open,
-        // so a missing slot should not happen; if it does, the pawn keeps the
-        // plan's location as before spawn points existed (a default placement,
-        // neither counted nor stored, so the move store is not started) rather
-        // than adding a failure path.
-        let placement = entry.placement.unwrap_or(Placement {
-            location: controller_plan.spawn_location,
-            yaw: None,
-            source: PlacementSource::Default,
-        });
         let mut cache = self.guid_cache.clone();
         let mut exports = entry.exports.clone();
         let state = PawnOpenState {
@@ -13237,7 +13268,7 @@ impl PeerLab {
         if !self.private_proof_ready() {
             return;
         }
-        self.retry_initial_opens();
+        self.retry_initial_opens_with_policy(policy);
         if !self.private_proof_ready() {
             return;
         }

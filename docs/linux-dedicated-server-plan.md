@@ -213,9 +213,11 @@ In priority order.
    opening to the simulation point crossed the bench. Exact corner
    contact blocked a walk and a cart move even when decoding hundredths
    shifted the point just clear of the corner (F-1654, N-145).
-   Check for a blocked default before sending the early pawn, even
-   without character selection. Test whether a newly saved walk can
-   block its own return after rounding or under a low ceiling. Preserve
+   The early controller and pawn now require a clear opening before
+   either can enter the send queue. With identity first, the pawn can
+   use a clear saved point even when the default is blocked.
+   Test whether a newly saved walk can block its own return after
+   rounding or under a low ceiling. Preserve
    the last usable checkpoint on refusal, including deferred saves on
    disconnect. Verify recovery after a lost report on a detour.
    These paths use player points. Check contact when a pawn's body

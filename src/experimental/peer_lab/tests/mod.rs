@@ -1,5 +1,38 @@
 use super::*;
 
+// Transport-only fixtures have no live world. As in PeerLab::poll,
+// a pinned layout must fail closed when it cannot be checked.
+impl PeerLab {
+    fn answer(&mut self, address: SocketAddrV4, messages: &[Decoded]) {
+        self.answer_with_policy(address, messages, self.move_policy(None))
+    }
+
+    fn send_reply(&mut self, address: SocketAddrV4, reply: &Reply) -> bool {
+        self.send_reply_with_policy(address, reply, self.move_policy(None))
+    }
+
+    fn send_player_controller_open(&mut self, address: SocketAddrV4) -> bool {
+        self.send_player_controller_open_with_policy(address, self.move_policy(None))
+    }
+
+    fn retry_initial_opens(&mut self) {
+        self.retry_initial_opens_with_policy(self.move_policy(None))
+    }
+
+    fn send_initial_controller_open(&mut self, address: SocketAddrV4) -> InitialOpenOutcome {
+        self.send_initial_controller_open_with_policy(address, self.move_policy(None))
+    }
+
+    fn send_pawn_open(
+        &mut self,
+        address: SocketAddrV4,
+        controller: u32,
+        player_state: u32,
+    ) -> InitialOpenOutcome {
+        self.send_pawn_open_with_policy(address, controller, player_state, self.move_policy(None))
+    }
+}
+
 #[test]
 fn hosted_welcome_map_matches_exclude_mismatches_and_socket_errors() {
     let mut lab = PeerLab::prepare(PeerLabConfig {

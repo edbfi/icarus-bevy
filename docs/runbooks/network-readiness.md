@@ -306,6 +306,9 @@ and checkpoints, `checkpoint_returns_blocked` counts refused returns
 at a saved or early opening or anywhere along the vertical drop from
 the raised target to the saved point. A blocked opening at reservation
 counts in `profile_players_failed` even for new players (F-1652, N-143).
+If a box blocks the early controller or pawn before character selection,
+only `profile_players_failed` of these two counters increases. The
+server has not yet matched the character to a stored checkpoint.
 See [recovery](authored-survival.md#recovering-a-blocked-return).
 These counters cannot establish what the client applied.
 `level_visibility` (probe-enabled, gated): `levels_visible`,
@@ -327,7 +330,8 @@ F-1139, F-1140. Set `[network.spawn] points = [{ x = 0.0, y = 0.0, z = 0.0, yaw 
 player. Optional yaw in degrees (`--spawn-yaw` in the probe) appears only in
 reports. Joins cycle through points. With none, the default is the origin
 (on terrain in F-1149's two connected runs). A saved position can take
-precedence for the pawn. Declared boxes can block reservation.
+precedence for the pawn. Declared boxes can block reservation. In early
+pawn mode they can also stop the controller or pawn before selection.
 Before bind, placement
 requires a release profile, up to 64 points, coordinates within ±1,048,576 cm
 and yaw within ±360°.

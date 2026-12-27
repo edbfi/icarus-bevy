@@ -138,11 +138,32 @@ Choose clear configured spawn points before creating the store. A fixed
 box over the default point can block all new players in this mode, and
 the store pins the spawn list even when it is empty.
 
-An early pawn can open inside a box at the default location before
-the player chooses a character. It cannot walk out of that box.
-At reservation the server checks the opening even for a returning
-player, who could be left there if a correction times out. A blocked
-default prevents reservation and leaves the store intact (F-1652, N-143).
+With an early pawn, the controller and pawn share an opening before
+character selection. The server checks the live boxes before queuing
+each actor, including on a retry after the send queue drains. If the
+opening is blocked, the server drops the connection. The failure counts
+in `sessions.profile_players_failed`. This does not undo the Join or
+recall a controller already queued. At reservation the server checks
+the opening again, even for a returning player who might stay there
+if a correction times out (F-1652, N-143).
+
+With no configured points, a box at the origin can therefore block
+every early pawn. With identity first, the controller's position is
+provisional. A returning player can still open at a clear saved point.
+After a valid move, a living player within reach can help a Rust
+host move a movable box away from the origin. The unoccupied origin
+can be blocked again. Only configured points stay clear between joins.
+
+To try this on a copy, stop the server and back up the store and
+configuration. Keep persistence, the world, the spawn list and object
+declarations unchanged. In `[network]`, enable `authoritative_movement`
+and `pawn_move_acks`. Disable `checkpoint_pawn_before_identity`,
+`checkpoint_location_correction` and `checkpoint_saved_locations`.
+The host must call `move_shared_object` with a legal destination in
+reach. Verify a successful save, then restart the copy with the original
+settings and check entry. The in-memory rehearsal covers the move only.
+Keep the copy separate. This cannot move a fixed box or help if nobody
+can reach the obstruction from a clear saved position.
 
 When an early pawn needs a correction, the server also checks the entire
 vertical line from the saved point at simulation precision to the raised
@@ -312,7 +333,8 @@ to limit how long a connected player can defer character selection.
 Until the first accepted move, the server checks the resolved opening,
 the tenths of a centimetre encoded in the pawn's opening packet and the
 single-precision position decoded from that packet. Rounding can put
-one point on a moving face while another clears it (F-1643, N-136).
+one point on a moving face while another clears it (F-1643, N-136,
+F-1655, N-146).
 After a move, both the accepted position and its single-precision
 simulation coordinates count, even for a walk withheld from the save
 (F-1644, N-137). While a correction is pending, the server also
@@ -345,7 +367,7 @@ The server checks straight segments between accepted positions and
 new reports at both reported and simulation precision. The first step
 checks both endpoints from all three forms of the opening. A path from
 the encoded tenths can cross a corner even when the path from the
-decoded position clears it.
+decoded position clears it (F-1655, N-146).
 A refusal keeps the prior position, arrival time,
 facing and unused distance allowance. Acknowledgement confirms receipt.
 The same checks apply to a fall after a correction reply, even within
