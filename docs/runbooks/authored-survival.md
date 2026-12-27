@@ -130,7 +130,10 @@ F-1336 records the earlier 3.0.39 rehearsal.
 With shared object bounds, a pawn that opens after identity must clear
 each box at its resolved position and at the single-precision position
 decoded from the opening packet. The server checks before reservation
-and on retry (N-138).
+and on retry (N-138). Use the installed Bevy systems for a server
+with declared bounds. A direct transport poll cannot check the live
+layout and refuses a pending pawn. The next registry bridge releases
+the reservation.
 A new player's default opening gets the same check with or without a full
 send queue (F-1649, N-140). A refusal counts in `sessions.profile_players_failed`.
 Only returning players also count in `sessions.checkpoint_returns_blocked`.
@@ -142,7 +145,7 @@ With an early pawn, the controller and pawn share an opening before
 character selection. The server checks the live boxes before queuing
 each actor, including on a retry after the send queue drains. If the
 opening is blocked, the server drops the connection. The failure counts
-in `sessions.profile_players_failed`. This does not undo the Join or
+in `sessions.profile_players_failed` (F-1656, N-147). This does not undo the Join or
 recall a controller already queued. At reservation the server checks
 the opening again, even for a returning player who might stay there
 if a correction times out (F-1652, N-143).
@@ -152,7 +155,7 @@ every early pawn. With identity first, the controller's position is
 provisional. A returning player can still open at a clear saved point.
 After a valid move, a living player within reach can help a Rust
 host move a movable box away from the origin. The unoccupied origin
-can be blocked again. Only configured points stay clear between joins.
+can be blocked again (F-1657). Only configured points stay clear between joins.
 
 To try this on a copy, stop the server and back up the store and
 configuration. Keep persistence, the world, the spawn list and object

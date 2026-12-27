@@ -214,8 +214,9 @@ In priority order.
    contact blocked a walk and a cart move even when decoding hundredths
    shifted the point just clear of the corner (F-1654, N-145).
    The early controller and pawn now require a clear opening before
-   either can enter the send queue. With identity first, the pawn can
-   use a clear saved point even when the default is blocked.
+   either can enter the send queue (F-1656, N-147). With identity first,
+   the pawn can use a clear saved point even when the default is blocked
+   (F-1657).
    Test whether a newly saved walk can block its own return after
    rounding or under a low ceiling. Preserve
    the last usable checkpoint on refusal, including deferred saves on

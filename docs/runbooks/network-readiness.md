@@ -308,7 +308,8 @@ the raised target to the saved point. A blocked opening at reservation
 counts in `profile_players_failed` even for new players (F-1652, N-143).
 If a box blocks the early controller or pawn before character selection,
 only `profile_players_failed` of these two counters increases. The
-server has not yet matched the character to a stored checkpoint.
+server has not yet matched the character to a stored checkpoint
+(F-1656, N-147).
 See [recovery](authored-survival.md#recovering-a-blocked-return).
 These counters cannot establish what the client applied.
 `level_visibility` (probe-enabled, gated): `levels_visible`,

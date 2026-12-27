@@ -3354,6 +3354,57 @@ fn current_release_refuses_an_obstructed_early_default_before_reservation() {
 }
 
 #[test]
+fn current_release_checks_the_pending_pawn_requires_a_live_layout_on_retry() {
+    let release = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
+    let inputs = Inputs::with_release(false, None, &release, &[]);
+    let mut config = Server::resolve_config(&inputs.config);
+    config.network.checkpoint_pawn_before_identity = false;
+    config.network.checkpoint_location_correction = false;
+    config.network.checkpoint_saved_locations = false;
+    add_fixed_bench(&mut config);
+    let mut server = Server::start_config(config, Some(37), SnapshotMode::InMemory);
+    server
+        .app
+        .world_mut()
+        .resource_mut::<PeerLab>()
+        .config
+        .packet
+        .sent_capacity = 16;
+    let before = server.registry().snapshot();
+    let claimed = server.lab().claimed_actor_uids().to_vec();
+    let mut client = reserve_gated_pawn(&mut server, &inputs, true);
+    let address = client.address;
+    let pending = &server.lab().peers[&address];
+    let epoch = pending.checkpoint_epoch.unwrap();
+    assert!(pending.checkpoint_enqueued_revision.is_none());
+    assert!(pending.pending_pawn_uid.is_some());
+    assert!(!server.registry().is_activated(epoch));
+
+    // ACK the queued packets through the transport alone. It cannot
+    // inspect the pinned layout and must not publish the waiting pawn.
+    for bytes in drain(&client.socket) {
+        client.receive(Some(server.lab()), &bytes);
+    }
+    client.send(&[]);
+    server.app.world_mut().resource_mut::<PeerLab>().poll();
+    for bytes in drain(&client.socket) {
+        client.receive(Some(server.lab()), &bytes);
+    }
+    assert!(!client.seen.saw_pawn_bunch);
+    assert!(!server.lab().peers.contains_key(&address));
+    assert_eq!(server.sessions().pawn_opens_sent, 0);
+    assert_eq!(server.sessions().checkpoint_returns_blocked, Some(1));
+    assert_eq!(server.sessions().profile_players_failed, 1);
+    assert_eq!(server.lab().claimed_actor_uids(), claimed);
+
+    // Only the registry bridge owns the pending reservation.
+    server.step();
+    assert!(server.registry().active_epochs().is_empty());
+    assert_eq!(server.registry().snapshot(), before);
+    network::teardown(server.app.world_mut());
+}
+
+#[test]
 fn current_release_releases_a_blocked_pending_opening_without_a_tick() {
     let release = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
     let inputs = Inputs::with_release(false, None, &release, &[]);

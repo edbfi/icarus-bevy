@@ -12418,9 +12418,9 @@ impl PeerLab {
         InitialOpenOutcome::Failed
     }
 
-    /// Compose and send the joined peer's PlayerController open. GUIDs and
-    /// export state are committed only once the datagram is built; a failure
-    /// counts `player_controller_open_errors` and removes a failed peer.
+    /// Commit the controller GUIDs and exports only after building the datagrams.
+    /// Construction errors count in `player_controller_open_errors`. A blocked
+    /// opening fails the checkpoint exchange before construction.
     fn send_initial_controller_open_with_policy(
         &mut self,
         address: SocketAddrV4,
@@ -12508,9 +12508,9 @@ impl PeerLab {
         InitialOpenOutcome::Committed(channel)
     }
 
-    /// Compose and send the player's pawn open (F-797) on its owner's
-    /// connection, committing GUID and export state only once every datagram
-    /// is built; a failure counts `pawn_open_errors`.
+    /// Commit the pawn GUID and exports only after building every datagram
+    /// (F-797). A blocked opening fails the checkpoint exchange before the
+    /// UID claim and construction steps that count `pawn_open_errors`.
     fn send_pawn_open_with_policy(
         &mut self,
         address: SocketAddrV4,
@@ -12555,9 +12555,12 @@ impl PeerLab {
             yaw: None,
             source: PlacementSource::Default,
         });
-        // A full queue can separate the two opens. Recheck the committed
-        // point before claiming a UID or admitting any part of the pawn.
-        if self.checkpoint_early_pawn && !policy.clears_opening(placement.location) {
+        // A full queue can separate the two opens. Direct transport polls
+        // can also retry a reserved pawn without a world to refresh it.
+        if !policy.clears_opening(placement.location) {
+            if entry.checkpoint_projection.is_some_and(|p| !p.is_new) {
+                bump(&mut self.stats.checkpoint_returns_blocked);
+            }
             return InitialOpenOutcome::Failed;
         }
         let mut claimed = entry.pending_pawn_uid;
@@ -13192,7 +13195,8 @@ impl PeerLab {
     /// One bounded update: expire idle peers, process at most
     /// [`PACKETS_PER_UPDATE`] datagrams, then send pending ACKs and background
     /// updates. The [`PeerLabPlugin`] retries staged checkpoint vitals between
-    /// the input and flush passes.
+    /// the input and flush passes. Use the plugin for layouts with pinned
+    /// boxes. A direct poll has no world to verify a pending pawn opening.
     pub fn poll(&mut self) {
         self.poll_with_checkpoint_retry(None, self.move_policy(None));
     }

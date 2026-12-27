@@ -507,7 +507,7 @@ pub(super) fn default_controller_packets(lab: &PeerLab, address: SocketAddrV4) -
         plan,
         plan.spawn_location,
         0,
-        ByteOrder::Little,
+        entry.peer.connection_byte_order(),
     )
     .unwrap();
     LabPeer::from_cookie(&entry.cookie, *entry.peer.config())
