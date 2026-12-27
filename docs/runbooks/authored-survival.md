@@ -137,8 +137,9 @@ Choose clear configured spawn points before creating the store. A fixed
 box over the default point can block all new players in this mode, and
 the store pins the spawn list even when it is empty.
 
-An early pawn can open before the player chooses a character. At
-reservation the server checks that opening even for a returning
+An early pawn can open inside a box at the default location before
+the player chooses a character. It cannot walk out of that box.
+At reservation the server checks the opening even for a returning
 player, who could be left there if a correction times out. A blocked
 default prevents reservation and leaves the store intact (F-1652, N-143).
 
@@ -156,8 +157,11 @@ A blocked report counts toward `sessions.checkpoint_relocation.landings_blocked`
 and `moves_held`. The player can report a clear landing while the
 correction is still pending.
 
-An existing save can still place a player inside a fixed box and block
-every attempt to return, even after restart. For a movable object,
+Even a newly saved walk can block the next return. With identity first,
+the opening can round onto a box face. With an early pawn, the walk
+can end under a bench that blocks the next correction's vertical drop.
+A fixed box can block every attempt to return, even after restart.
+For a movable object,
 a Rust host can call `move_shared_object` for another eligible player
 within reach. There is no client command for this. To test temporary
 access on a copy of the store, follow these steps.
@@ -288,12 +292,15 @@ within 200 cm of the player's last accepted move. A
 nearby destination cannot bring a distant object into reach (F-1579).
 
 When moving an object listed in `network.shared_object_bounds`, the
-server also checks the straight lines from the player's accepted position
-to the object's current and proposed centres. Touching any other declared
+server also checks the straight lines from the player's reported and
+simulation positions for the last accepted move to the object's current
+and proposed centres. Touching any other declared
 box blocks the interaction, even when the object itself would move
 freely. A player can step around the obstruction and try again after
 the server accepts the new position (F-1602, N-124). The check includes
 corner contact at fractional player positions (F-1653, N-144).
+At floating-point precision, rounding outwards to keep corner
+contacts blocked can also reject very small gaps (F-1654, N-145).
 
 The moving box must clear each player's position along its straight
 path, including the mover's. Protection starts at checkpoint reservation
@@ -335,8 +342,8 @@ walk must clear every declared box.
 
 The server checks straight segments between accepted positions and
 new reports at both reported and simulation precision. The first step
-also checks the paths from the raw and transmitted openings to the
-reported point. A refusal keeps the prior position, arrival time,
+checks both endpoints from each of the raw and transmitted openings.
+A refusal keeps the prior position, arrival time,
 facing and unused distance allowance. Acknowledgement confirms receipt.
 The same checks apply to a fall after a correction reply, even within
 one packet (F-1651, N-142). These checks treat players as points.

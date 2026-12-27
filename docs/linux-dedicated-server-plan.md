@@ -209,6 +209,15 @@ In priority order.
    at its opening and then at its first step. The saved world kept the
    permitted bench move and only the identified player (F-1652, N-143).
    A separate geometry test blocked a pickup grazing a corner (F-1653, N-144).
+   The first walk also stopped where only the path from the transmitted
+   opening to the simulation point crossed the bench. Exact corner
+   contact blocked a walk and a cart move even when decoding hundredths
+   shifted the point just clear of the corner (F-1654, N-145).
+   Check for a blocked default before sending the early pawn, even
+   without character selection. Test whether a newly saved walk can
+   block its own return after rounding or under a low ceiling. Preserve
+   the last usable checkpoint on refusal, including deferred saves on
+   disconnect. Verify recovery after a lost report on a detour.
    These paths use player points. Check contact when a pawn's body
    overlaps a box but its centre clears, including a return and a moving
    object. Verify terrain support and clearance before matched stock-client
