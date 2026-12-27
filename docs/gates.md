@@ -15,7 +15,7 @@ goal, verify explicit user authorization to resume research. Check the
 standing authorization (F-1175), separate approvals and session requirements.
 
 Only for the [active ICARUS goal](../CLAUDE.md#active-icarus-goal),
-the owner's live v3 instructions cover research resumption, REA,
+the owner's applicable live instructions (F-1646) cover research resumption, REA,
 offline and original-code experiments, connected trials against either
 server, fresh prospects, copied worlds, placement observations, captures,
 isolated failure injection, dedicated physical tests and long soaks
@@ -144,7 +144,7 @@ research inputs private.
   connected run needs its own case and, if it lists a server publicly without
   a password, the owner's word again outside the active goal. M-1353
   still covers the offline decisions it lists. No earlier grant or decision
-  starts a session or activates v3.
+  starts a session or activates or resumes a goal.
 - During the active goal, the live grant (F-1631) covers necessary launches,
   routing and temporary test ports on project-controlled hosts. Prefer
   private, protected runs. Keep protected scenarios protected. Public

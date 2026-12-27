@@ -612,7 +612,7 @@ def budget_refusal(info: Identity, census: HostCensus, budget: int, now: float) 
         if item.own:
             action = f"retire it: {retire_command(info)}"
         elif item.registered:
-            action = "report to the owner for exact-path approval or verify active v3 transfer under docs/runbooks/cargo-builds.md"
+            action = "report to the owner for exact-path approval or verify transfer under the active ICARUS grant per docs/runbooks/cargo-builds.md"
         else:
             action = "preserve unregistered checkout and report to the owner"
         lines.append(f"  {size_text(item.census.allocated)}  {item.path}  [{kind}; {checkout_head(item.checkout)}; "
