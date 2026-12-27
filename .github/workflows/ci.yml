@@ -85,7 +85,7 @@ jobs:
           test -n "$channel"
           rustup toolchain install "$channel" --profile minimal --component rustfmt
       - run: uv python install 3.15
-      - uses: j178/prek-action@ffc18817213fd6a7359ef0c4a8f3bcbc1590bee2 # v3.1.2
+      - uses: j178/prek-action@a823005f58e444f53aa44082571ac2cc45c38a87 # v3.1.3
         with:
           cache: true
           extra-args: "--all-files --hook-stage manual --skip cargo-clippy --skip cargo-test"
@@ -120,7 +120,7 @@ jobs:
             ~/.cargo/registry/cache
           key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
       - run: uv python install 3.15
-      - uses: j178/prek-action@ffc18817213fd6a7359ef0c4a8f3bcbc1590bee2 # v3.1.2
+      - uses: j178/prek-action@a823005f58e444f53aa44082571ac2cc45c38a87 # v3.1.3
         with:
           cache: true
           extra-args: "--all-files --hook-stage manual cargo-clippy cargo-test"
