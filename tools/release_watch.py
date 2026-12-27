@@ -365,6 +365,7 @@ def check(args: Arguments) -> int:
                              "+app_info_print", str(APP_ID), "+quit"],
                             capture_output=True, text=True, timeout=300, check=True)
     live, pinned = public_build(result.stdout), pinned_build(Path(args.pin))
+    # The reconcile job in release-watch.yml validates this exact set of keys before writing issues.
     print(json.dumps({"app_id": APP_ID, "pinned_build": pinned, "live_build": live, "behind": live != pinned}))
     return EXIT_BEHIND if live != pinned else 0
 
