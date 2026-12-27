@@ -270,9 +270,18 @@ After a stall, the first accepted move can use the elapsed time. If more
 reports arrive together, even legitimate movement beyond the remaining
 allowance can be refused. The server may acknowledge those timestamps
 while its position lags until a later report passes the distance check.
-A configured or saved position bounds the first report. With default
-placement, the first report still has only the world bounds. An ACK
+A configured or saved position limits the first report's distance.
+Default placement omits this distance check. World limits and any
+declared box bounds still apply. A blocked path increments
+`pawn_move_positions_rejected` and leaves the previous move and
+its remaining allowance intact (F-1651, N-142). An ACK
 confirms receipt even when the server refuses a position (N-116, F-1591).
+If a report on a detour goes missing, the straight line from the last
+accepted position to the next report can cross a box. Waiting restores
+distance allowance but cannot clear that line. The player must report
+a reachable point on a clear path. The server sends no correction for
+this refusal. Until it accepts another move, saves and reach still use
+the previous position.
 The movement bridge and these limits both remain unverified with a
 stock client.
 `remote_players` (with `remote_player_pawns`): `player_states_opened`,
@@ -291,12 +300,12 @@ before the final position is saved (F-1414).
 `checkpoint_relocation` (F-1207): `started`,
 `corrections_{sent,deferred}`, `correction_errors`, `applied`, `failed`,
 `moves_held`, `landings_blocked` and gauges `pending`, `releases_held`.
-`landings_blocked` counts held reports within tolerance that failed
-clearance. With shared object bounds and checkpoints,
-`checkpoint_returns_blocked` counts refused returns at a saved opening
-or anywhere along the vertical drop from the raised target to the saved
-point. A blocked first opening after identity counts in
-`profile_players_failed` even for new players.
+`landings_blocked` counts held reports within tolerance whose path
+from the correction target failed clearance. With shared object bounds
+and checkpoints, `checkpoint_returns_blocked` counts refused returns
+at a saved or early opening or anywhere along the vertical drop from
+the raised target to the saved point. A blocked opening at reservation
+counts in `profile_players_failed` even for new players (F-1652, N-143).
 See [recovery](authored-survival.md#recovering-a-blocked-return).
 These counters cannot establish what the client applied.
 `level_visibility` (probe-enabled, gated): `levels_visible`,
@@ -316,8 +325,10 @@ cause. ACK is packet delivery, not client application.
 F-1139, F-1140. Set `[network.spawn] points = [{ x = 0.0, y = 0.0, z = 0.0, yaw =
 0.0 }]` (cm, Unreal axes, Z up), or use probe `--spawn-location x,y,z` for one
 player. Optional yaw in degrees (`--spawn-yaw` in the probe) appears only in
-reports. Joins cycle through points. With none, pawn and controller open at the
-origin (on terrain in F-1149's two connected runs). Before bind, placement
+reports. Joins cycle through points. With none, the default is the origin
+(on terrain in F-1149's two connected runs). A saved position can take
+precedence for the pawn. Declared boxes can block reservation.
+Before bind, placement
 requires a release profile, up to 64 points, coordinates within ±1,048,576 cm
 and yaw within ±360°.
 

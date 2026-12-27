@@ -32,7 +32,9 @@ use std::{
 use bevy::{prelude::App, time::TimeUpdateStrategy};
 
 use super::super::lossy_join::frozen_release;
-use super::super::move_acks::{authored_move, move_bunch_payload, unreliable_bunch};
+use super::super::move_acks::{
+    authored_move, authored_move_with_yaw, move_bunch_payload, unreliable_bunch,
+};
 use super::bag_projection_tests::{
     BagDelta, bag_deltas_in, endpoint, revisions, slot_endpoint, slot_properties,
 };
@@ -3067,6 +3069,54 @@ fn current_release_checks_a_fresh_default_opening_before_reservation() {
 }
 
 #[test]
+fn current_release_refuses_an_obstructed_early_default_before_reservation() {
+    let release = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
+    // The returning player's saved point is clear, but a lost correction
+    // would leave the player at the obstructed opening.
+    for health in [None, Some(37)] {
+        let inputs = Inputs::with_release(false, None, &release, &[]);
+        let mut config = Server::resolve_config(&inputs.config);
+        config.network.spawn.points.clear();
+        add_fixed_bench(&mut config);
+        config.network.shared_objects[0].position_cm = network::SPAWN_LOCATION.map(|v| v as i32);
+        let mut server = Server::start_config(config, health, SnapshotMode::InMemory);
+        let before = server.registry().snapshot();
+        let epoch = server.lab().next_checkpoint_epoch;
+        let mut client = keepalive_client(&mut server, &inputs);
+        let address = client.address;
+        assert!(server.lab().peers[&address].checkpoint_epoch.is_none());
+        assert_eq!(
+            client.seen.pawn_location.unwrap().decode(),
+            network::SPAWN_LOCATION
+        );
+        let field = begin_player_initialisation_field(SLOT, &client.codec).unwrap();
+        client.queue_rpc(BlockTarget::Actor, &field, CONTROLLER_FIELD_BOUND);
+        client.seen.begin_sent = true;
+        client.until(
+            &mut server,
+            Duration::from_secs(5),
+            "early reservation decision",
+            |_, server| {
+                server
+                    .lab()
+                    .peers
+                    .get(&address)
+                    .is_none_or(|entry| entry.checkpoint_epoch.is_some())
+            },
+        );
+        assert!(!server.lab().peers.contains_key(&address));
+        assert_eq!(server.sessions().profile_players_failed, 1);
+        assert_eq!(
+            server.sessions().checkpoint_returns_blocked,
+            Some(u64::from(health.is_some()))
+        );
+        assert_eq!(server.lab().next_checkpoint_epoch, epoch);
+        assert_eq!(server.registry().snapshot(), before);
+        network::teardown(server.app.world_mut());
+    }
+}
+
+#[test]
 fn current_release_releases_a_blocked_pending_opening_without_a_tick() {
     let release = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
     let inputs = Inputs::with_release(false, None, &release, &[]);
@@ -3134,6 +3184,11 @@ fn current_release_checks_the_reported_landing_within_correction_tolerance() {
     check_current_release_checkpoint_return(ReturnBench::AboveTarget);
 }
 
+#[test]
+fn current_release_checks_the_fall_in_the_same_packet_as_a_correction_reply() {
+    check_current_release_checkpoint_return(ReturnBench::BesideDrop);
+}
+
 #[derive(Clone, Copy)]
 enum ReturnBench {
     Absent,
@@ -3141,6 +3196,7 @@ enum ReturnBench {
     BetweenEndpoints,
     TouchesTarget,
     AboveTarget,
+    BesideDrop,
 }
 
 fn check_current_release_checkpoint_return(bench: ReturnBench) {
@@ -3149,7 +3205,7 @@ fn check_current_release_checkpoint_return(bench: ReturnBench) {
     let bench_z = match bench {
         ReturnBench::Absent => None,
         ReturnBench::AtSavedPoint => Some(300),
-        ReturnBench::BetweenEndpoints => Some(325),
+        ReturnBench::BetweenEndpoints | ReturnBench::BesideDrop => Some(325),
         ReturnBench::TouchesTarget => Some(358),
         ReturnBench::AboveTarget => Some(359),
     };
@@ -3166,7 +3222,12 @@ fn check_current_release_checkpoint_return(bench: ReturnBench) {
         config.network.checkpoint_saved_locations = restore_location;
         if let Some(z) = bench_z {
             add_fixed_bench(&mut config);
-            config.network.shared_objects[0].position_cm = [1750, -2000, z];
+            let x = if matches!(bench, ReturnBench::BesideDrop) {
+                1770
+            } else {
+                1750
+            };
+            config.network.shared_objects[0].position_cm = [x, -2000, z];
         }
         Server::start_config(config, None, SnapshotMode::Durable)
     };
@@ -3204,6 +3265,14 @@ fn check_current_release_checkpoint_return(bench: ReturnBench) {
         },
     );
 
+    let mut last_clear = location;
+    if matches!(bench, ReturnBench::AtSavedPoint) {
+        last_clear[0] -= WALK_STEP_CM;
+        let moves = &server.lab().peers[&client.address].pawn_moves;
+        assert_eq!(moves.location.unwrap().0, last_clear.map(f64::from));
+        assert_eq!(moves.counts.positions_accepted, 14);
+        assert_eq!(moves.counts.positions_rejected, 1);
+    }
     let before_shutdown = server.stored(key).unwrap();
     let stopped = server.shutdown();
     drop(client);
@@ -3222,11 +3291,12 @@ fn check_current_release_checkpoint_return(bench: ReturnBench) {
     let saved = stopped.players.projection(key).unwrap();
     assert_eq!(saved.player_id, before_shutdown.player_id);
     assert_eq!(saved.checkpoint.vitals, before_shutdown.checkpoint.vitals);
-    assert_eq!(saved.checkpoint.location_cm, location.map(f64::from));
+    assert_eq!(saved.checkpoint.location_cm, last_clear.map(f64::from));
     assert!(saved.revision > 1);
 
     let mut server = start(true);
     assert!(server.reopened);
+    assert_eq!(server.registry().snapshot(), stopped.players);
     assert_eq!(server.stored(key), Some(saved));
     assert_eq!(server.sessions().hosted_welcome_map_matches, Some(0));
     assert_eq!(
@@ -3237,6 +3307,21 @@ fn check_current_release_checkpoint_return(bench: ReturnBench) {
         bench,
         ReturnBench::AtSavedPoint | ReturnBench::BetweenEndpoints | ReturnBench::TouchesTarget
     ) {
+        // The live walk cannot enter the bench. Reproduce a historical
+        // obstructed checkpoint separately after verifying the clean reopen.
+        let saved = if matches!(bench, ReturnBench::AtSavedPoint) {
+            let mut checkpoint = saved.checkpoint;
+            checkpoint.location_cm = location.map(f64::from);
+            server
+                .app
+                .world_mut()
+                .resource_mut::<PlayerRegistry>()
+                .edit(key, saved.revision, checkpoint)
+                .unwrap()
+        } else {
+            saved
+        };
+        let before_return = server.registry().snapshot();
         let epoch = server.lab().next_checkpoint_epoch;
         let mut returning = StockClient::connect(&mut server, &inputs, ACCOUNT, true);
         let address = returning.address;
@@ -3251,10 +3336,10 @@ fn check_current_release_checkpoint_return(bench: ReturnBench) {
         assert_eq!(sessions.checkpoint_relocation.unwrap().started, 0);
         assert!(returning.seen.own_record_packet.is_none());
         assert!(returning.seen.responses.is_empty());
-        assert_eq!(server.registry().snapshot(), stopped.players);
+        assert_eq!(server.registry().snapshot(), before_return);
         let after = server.shutdown();
         assert_eq!(after.save_failures, 0);
-        assert_eq!(after.players, stopped.players);
+        assert_eq!(after.players, before_return);
         assert_eq!(after.record["sessions"]["checkpoint_returns_blocked"], 1);
         drop(returning);
 
@@ -3262,6 +3347,7 @@ fn check_current_release_checkpoint_return(bench: ReturnBench) {
         // The player can enter and walk from the configured opening.
         let mut recovery = start(false);
         assert!(recovery.reopened);
+        assert_eq!(recovery.stored(key), Some(saved));
         let mut player = enter(&mut recovery, &inputs, Duration::from_secs(10));
         assert_eq!(player.seen.pawn_location.unwrap().decode(), SPAWN);
         assert_eq!(recovery.sessions().checkpoint_locations_unapplied, Some(1));
@@ -3333,7 +3419,8 @@ fn check_current_release_checkpoint_return(bench: ReturnBench) {
     assert_eq!(correction.location, target);
 
     let held = server.sessions().checkpoint_relocation.unwrap().moves_held;
-    let refused = if bench_z.is_some() {
+    let above = matches!(bench, ReturnBench::AboveTarget);
+    let refused = if above {
         // Within tolerance, but exactly on the lower face of the bench.
         authored_move(
             50.1,
@@ -3358,35 +3445,70 @@ fn check_current_release_checkpoint_return(bench: ReturnBench) {
     );
     assert!(client.seen.acks().is_empty());
 
-    // Same distance from the target as the blocked report, on the clear side.
-    let mut landing = target;
-    if bench_z.is_some() {
-        landing[2] -= 1.;
+    if above {
+        // A clear reply beyond the bench is still within tolerance.
+        // Check the segment from the sent correction to this reply.
+        let beyond = [target[0], target[1], target[2] + 20.];
+        client.exchange(
+            &mut server,
+            &[authored_move(50.15, beyond, Some(MOVEMENT_MODE_FALLING))],
+        );
+        let relocation = server.sessions().checkpoint_relocation.unwrap();
+        assert_eq!((relocation.pending, relocation.landings_blocked), (1, 2));
+        assert_eq!(relocation.moves_held, held + 2);
+        assert!(client.seen.acks().is_empty());
     }
-    client.exchange(
-        &mut server,
-        &[authored_move(50.2, landing, Some(MOVEMENT_MODE_FALLING))],
-    );
+
+    let mut landing = target;
+    let beside = matches!(bench, ReturnBench::BesideDrop);
+    if above {
+        // Same distance from the target as the blocked report, on the clear side.
+        landing[2] -= 1.;
+    } else if beside {
+        landing[0] += 20.;
+    }
+    let mut reports = vec![authored_move(50.2, landing, Some(MOVEMENT_MODE_FALLING))];
+    if beside {
+        // A valid reply above the bench followed by a fall through it.
+        // Both endpoints clear. Only the second report is an ordinary move.
+        reports.push(authored_move(
+            50.25,
+            [landing[0], landing[1], location[2]],
+            Some(MOVEMENT_MODE_FALLING),
+        ));
+    }
+    client.exchange(&mut server, &reports);
+    if beside {
+        client.until(&mut server, limit, "fall receipt", |seen, _| {
+            seen.acks().last() == Some(&50.25)
+        });
+        let moves = &server.lab().peers[&client.address].pawn_moves;
+        assert_eq!(moves.counts.positions_rejected, 1);
+        assert_eq!(moves.remaining_slack_cm, None);
+    }
     let relocation = server.sessions().checkpoint_relocation.unwrap();
     assert_eq!((relocation.applied, relocation.pending), (1, 0));
-    assert_eq!(relocation.landings_blocked, u64::from(bench_z.is_some()));
+    assert_eq!(relocation.landings_blocked, if above { 2 } else { 0 });
     assert!(
         server
             .lab()
             .occupied_spans()
             .eq([VerticalSpan::point(landing.map(f64::from))])
     );
-    let later = [target[0] + 100.0, target[1], target[2]];
-    client.exchange(
-        &mut server,
-        &[authored_move(50.3, later, Some(MOVEMENT_MODE_FALLING))],
-    );
-    client.until(
-        &mut server,
-        limit,
-        "post-correction move acknowledgement",
-        |seen, _| seen.acks().last() == Some(&50.3),
-    );
+    let mut later = landing;
+    if !beside {
+        later = [target[0] + 100.0, target[1], target[2]];
+        client.exchange(
+            &mut server,
+            &[authored_move(50.3, later, Some(MOVEMENT_MODE_FALLING))],
+        );
+        client.until(
+            &mut server,
+            limit,
+            "post-correction move acknowledgement",
+            |seen, _| seen.acks().last() == Some(&50.3),
+        );
+    }
     let relocation = server.sessions().checkpoint_relocation.unwrap();
     assert_eq!(
         (relocation.started, relocation.applied, relocation.failed),
@@ -3648,6 +3770,157 @@ fn add_fixed_bench(config: &mut ServerConfig) {
 }
 
 #[test]
+fn current_release_checks_the_cart_against_encoded_opening_tenths() {
+    use crate::network::shared_objects::{ObjectMotion, check_bounds};
+    use crate::simulation::{DomainId, Position};
+
+    let release = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
+    let inputs = Inputs::with_release(false, None, &release, &[]);
+    let mut config = Server::resolve_config(&inputs.config);
+    config.network.spawn.points[0].x = -0.3;
+    config.network.spawn.points[0].y = 262_143.91;
+    let mut server = Server::start_config(config, None, SnapshotMode::InMemory);
+    let client = enter(&mut server, &inputs, Duration::from_secs(5));
+    let packed = client.seen.pawn_location.unwrap();
+    let SpawnVector::Quantized { bits, components } = packed else {
+        panic!("expected quantized opening");
+    };
+    let bias = 1_i64 << (bits + 1);
+    assert_eq!(
+        components.map(|c| i64::from(c) - bias),
+        [-3, 2_621_439, 3000]
+    );
+    assert_eq!(f64::from(packed.decode()[1]), 262_143.906_25);
+
+    // At t = 0.1 the cart's upper left corner meets (-0.3, 262143.9).
+    // Both the raw and decoded f32 openings lie just above the path.
+    let sweep = |y| {
+        check_bounds(
+            &[crate::config::SharedObjectBounds {
+                id: 42,
+                half_extents_cm: [1; 3],
+            }],
+            &[Position([7., y, 300.])],
+            &[],
+            Some(ObjectMotion {
+                id: DomainId(42),
+                start: Position([0., 262_142., 300.]),
+                player_cm: [30., 262_143., 300.],
+                occupants: &mut server.lab().occupied_spans(),
+            }),
+        )
+    };
+    assert!(sweep(262_151.).is_err());
+    sweep(262_150.).unwrap();
+    network::teardown(server.app.world_mut());
+}
+
+#[test]
+fn current_release_checks_the_first_walk_from_each_opening_position() {
+    let release = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
+    let limit = Duration::from_secs(5);
+    // Each of the three opening positions can touch a box on the way
+    // to just one of the two endpoints. Check all six combinations.
+    for (opening, packed_x, bench, end) in [
+        // The encoded tenths cross the corner. Both f32 starts clear.
+        (
+            Some([-0.3, 262_143.91]),
+            -0.3,
+            [8, 262_132, 300],
+            [31., 262_154., 300.],
+        ),
+        // Only the encoded tenths to reported hundredths touch (0, 32).
+        (Some([-3.03125, 31.7]), -3., [8, 20, 300], [2., 32.2, 300.]),
+        // Encoded tenths to simulation endpoint only.
+        (
+            Some([-40.03125, 999.7]),
+            -40.,
+            [8, 988, 300],
+            [21.33, 1000.16, 300.],
+        ),
+        // Decoded opening to reported endpoint only.
+        (
+            Some([-50.03125, 1999.1]),
+            -50.,
+            [8, 1988, 300],
+            [51.11, 2000.92, 300.],
+        ),
+        // Only the decoded opening to the f32 endpoint cuts this corner.
+        (
+            Some([989.875, 1995.6]),
+            989.9,
+            [1008, 1988, 300],
+            [1014.53, 2006.33, 300.],
+        ),
+        // Exact hundredths touch (0, 32). Unwidened f64 and f32 miss.
+        (Some([-3., 29.]), -3., [8, 20, 300], [0.02, 32.02, 300.]),
+        // Raw opening to simulation endpoint only.
+        (
+            Some([1008.0625, -2000.]),
+            10_081.0_f32 * 0.1,
+            [1000, -1940, 300],
+            [1007.97, -1893.43, 300.],
+        ),
+        // Raw opening to reported endpoint only.
+        (
+            Some([-0.375, -2.8125]),
+            -0.4,
+            [8, -12, 300],
+            [0.04, 0.30, 300.],
+        ),
+        (None, 0., [0, 60, 0], [0., 100., 0.]),
+    ] {
+        let inputs = Inputs::with_release(false, None, &release, &[]);
+        let mut config = Server::resolve_config(&inputs.config);
+        add_fixed_bench(&mut config);
+        config.network.shared_objects[0].position_cm = bench;
+        if let Some([x, y]) = opening {
+            config.network.spawn.points[0].x = x;
+            config.network.spawn.points[0].y = y;
+        } else {
+            config.network.spawn.points.clear();
+        }
+        let mut server = Server::start_config(config, None, SnapshotMode::InMemory);
+        let mut client = enter(&mut server, &inputs, limit);
+        let [x, y, z] = client.seen.pawn_location.unwrap().decode();
+        assert_eq!(x, packed_x);
+        client.exchange(
+            &mut server,
+            &[authored_move(10., end, Some(MOVEMENT_MODE_WALKING))],
+        );
+        client.until(
+            &mut server,
+            limit,
+            "blocked first walk receipt",
+            |seen, _| seen.acks().last() == Some(&10.),
+        );
+        let moves = &server.lab().peers[&client.address].pawn_moves;
+        assert_eq!(moves.placement.is_some(), opening.is_some());
+        assert_eq!(
+            moves.counts.positions_rejected, 1,
+            "first step {opening:?} to {end:?}"
+        );
+        assert_eq!(moves.counts.positions_accepted, 0);
+        assert!(moves.location.is_none());
+        assert!(moves.yaw.is_none());
+        assert!(moves.remaining_slack_cm.is_none());
+        let away = (x - bench[0] as f32).signum();
+        let step = [x.floor() + away * 30., y.floor(), z];
+        client.exchange(
+            &mut server,
+            &[authored_move(11., step, Some(MOVEMENT_MODE_WALKING))],
+        );
+        client.until(&mut server, limit, "clear first walk receipt", |seen, _| {
+            seen.acks().last() == Some(&11.)
+        });
+        let moves = &server.lab().peers[&client.address].pawn_moves;
+        assert_eq!(moves.location.unwrap().0, step.map(f64::from));
+        assert_eq!(moves.counts.positions_accepted, 1);
+        network::teardown(server.app.world_mut());
+    }
+}
+
+#[test]
 fn current_release_requires_placement_and_an_active_player_to_move_objects() {
     use crate::{
         native_player_runtime::{MovableObject, SharedObjectMove, move_shared_object},
@@ -3816,6 +4089,121 @@ fn check_shared_object_permission_pin(
     );
 }
 
+#[test]
+fn current_release_protects_the_early_pawn_before_checkpoint_reservation() {
+    use crate::{
+        native_player_runtime::{SharedObjectMove, move_shared_object},
+        simulation::{DomainId, EntityRecord, Position},
+    };
+    let release = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
+    let inputs = Inputs::with_release(false, None, &release, &[]);
+    let mut config = Server::resolve_config(&inputs.config);
+    config.network.authoritative_movement = true;
+    add_fixed_bench(&mut config);
+    config.network.shared_objects[0].movable = true;
+    let data_dir = config.data_dir.clone();
+    let mut server = Server::start_config(config, None, SnapshotMode::Durable);
+    let limit = Duration::from_secs(5);
+    let [x, y, z] = SPAWN;
+    let mut mover = enter(&mut server, &inputs, limit);
+    mover.exchange(
+        &mut server,
+        &[authored_move(
+            10.,
+            [x + 40., y, z],
+            Some(MOVEMENT_MODE_WALKING),
+        )],
+    );
+    mover.until(&mut server, limit, "mover in reach", |seen, _| {
+        seen.acks().last() == Some(&10.)
+    });
+    let key = PlayerKey::new(ACCOUNT, SLOT).unwrap();
+    let epoch = server.lab().peers[&mover.address].checkpoint_epoch.unwrap();
+    let mut early = StockClient::connect(&mut server, &inputs, ACCOUNT + 1, false);
+    early.until(&mut server, limit, "second pawn before Begin", |seen, _| {
+        seen.restart.is_some()
+    });
+    let mut request = SharedObjectMove {
+        player_id: server.stored(key).unwrap().player_id,
+        object: DomainId(44),
+        expected: Position([x, y + 60., z]),
+        destination: Position([x, y - 60., z]),
+    };
+    // Both endpoints clear. First cross the opening, then the new point
+    // after a walk. Neither player has to stand at the destination.
+    for offset in [0., -80.] {
+        if offset != 0. {
+            early.exchange(
+                &mut server,
+                &[authored_move(
+                    11.,
+                    [x - 40., y, z],
+                    Some(MOVEMENT_MODE_WALKING),
+                )],
+            );
+            assert_eq!(
+                server.lab().peers[&early.address]
+                    .pawn_moves
+                    .counts
+                    .positions_accepted,
+                1
+            );
+        }
+        assert!(
+            server.lab().peers[&early.address]
+                .checkpoint_epoch
+                .is_none()
+        );
+        request.destination.0[0] = x + offset;
+        let world = server.app.world_mut();
+        let before = capture(world).unwrap();
+        assert_eq!(
+            move_shared_object(world, key, epoch, &request)
+                .unwrap_err()
+                .to_string(),
+            "network.shared_object_bounds[0] blocks a live player position"
+        );
+        assert_eq!(capture(world).unwrap(), before);
+    }
+    // Walking released the opening, without reserving the second checkpoint.
+    request.destination.0[0] = x;
+    move_shared_object(server.app.world_mut(), key, epoch, &request).unwrap();
+    // Cross the early pawn again from the other side. The last clear
+    // object position and only the identified mover must reach disk.
+    request.expected = request.destination;
+    request.destination = Position([x - 80., y + 60., z]);
+    assert_eq!(
+        move_shared_object(server.app.world_mut(), key, epoch, &request)
+            .unwrap_err()
+            .to_string(),
+        "network.shared_object_bounds[0] blocks a live player position"
+    );
+    let stopped = server.shutdown();
+    assert_eq!(stopped.save_failures, 0);
+    let store = SnapshotStore::open_existing(&data_dir).unwrap();
+    let saved = store.load_current().unwrap().snapshot;
+    assert_eq!(
+        saved.entities,
+        [EntityRecord {
+            id: request.object,
+            position: request.expected
+        }]
+    );
+    let mut players = saved.native_players.unwrap();
+    players
+        .open(
+            stopped.players.context(),
+            stopped.players.written_under().unwrap(),
+        )
+        .unwrap();
+    assert_eq!(players, stopped.players);
+    assert_eq!(players.len(), 1);
+    assert_eq!(
+        players.projection(key).unwrap().checkpoint.location_cm,
+        [x + 40., y, z].map(f64::from)
+    );
+}
+
 /// The two players take turns moving one cart. Only walking is client input.
 /// The server issues the interaction after the acting player's move is accepted.
 #[test]
@@ -3879,6 +4267,11 @@ fn current_release_restores_a_shared_object_after_reverse_rejoin() {
         let mut players = join_both(&mut server, &inputs, accounts, order);
         let ids = keys.map(|key| server.stored(key).unwrap().player_id);
         assert_ne!(ids[0], ids[1]);
+        let other_saved = server
+            .stored(keys[1 - actor])
+            .unwrap()
+            .checkpoint
+            .location_cm;
         for (i, player) in players.iter().enumerate() {
             assert!(sees_shared_object(player, CART_ARCHETYPE, expected.0, true));
             assert!(sees_shared_object(
@@ -3900,15 +4293,13 @@ fn current_release_restores_a_shared_object_after_reverse_rejoin() {
                 .checkpoint_epoch
                 .unwrap()
         });
-        let mut walk = SPAWN;
-        walk[actor] += [WALK_STEP_CM, 40.][actor];
-        // All three reports arrive together. Turning back leaves at most
-        // 275 or 300 cm of slack. The last 400 cm must not change reach
-        // or the saved location, even though its ACK is due.
-        let mut turn = walk;
-        turn[actor] += [225., 200.][actor];
+        // All three reports arrive together. Turn back on a clear route
+        // to spend enough slack to refuse the next 400 cm.
+        let turn = [[x + 200., y - 80., z], [x - 200., y + 40., z]][actor];
+        let mut walk = [[x + 40., y - 10., z], [x, y + 40., z]][actor];
         let mut beyond = walk;
-        beyond[actor] += 400.;
+        beyond[0] += 400.;
+        let through = [[x + 80., y + 10., z], [x, y + 80., z]][actor];
         let timestamp = 10.0;
         players[actor].exchange(
             &mut server,
@@ -3946,10 +4337,41 @@ fn current_release_restores_a_shared_object_after_reverse_rejoin() {
         let epoch = epochs[actor];
         let moves = &server.lab().peers[&players[actor].address].pawn_moves;
         assert_eq!(moves.location.unwrap().0, walk.map(f64::from));
+        assert_eq!(
+            (
+                moves.counts.positions_accepted,
+                moves.counts.positions_rejected
+            ),
+            (2, 1)
+        );
+        let accepted = (moves.location, moves.remaining_slack_cm, moves.yaw);
+        assert_eq!(moves.yaw, Some(90.));
+        // A short step with clear endpoints crosses the cart or bench.
+        // The receipt must not change the last accepted move or its budget.
+        players[actor].exchange(
+            &mut server,
+            &[authored_move_with_yaw(
+                10.5,
+                through,
+                Some(MOVEMENT_MODE_WALKING),
+                0x8000,
+            )],
+        );
+        players[actor].until(
+            &mut server,
+            Duration::from_secs(5),
+            "crossing receipt",
+            |seen, _| seen.acks().last() == Some(&10.5),
+        );
+        let moves = &server.lab().peers[&players[actor].address].pawn_moves;
+        assert_eq!(
+            (moves.location, moves.remaining_slack_cm, moves.yaw),
+            accepted
+        );
         let counts = &moves.counts;
         assert_eq!(
             (counts.positions_accepted, counts.positions_rejected),
-            (2, 1)
+            (2, 2)
         );
         let request = SharedObjectMove {
             player_id: ids[actor],
@@ -3958,6 +4380,15 @@ fn current_release_restores_a_shared_object_after_reverse_rejoin() {
             destination,
         };
         let world = server.app.world_mut();
+        let mut live = world.query::<(&crate::simulation::PlayerEpoch, &Position)>();
+        assert_eq!(
+            live.iter(world)
+                .find(|(player, _)| player.0 == epoch)
+                .unwrap()
+                .1
+                .0,
+            walk
+        );
         let before = capture(world).unwrap();
         let key = keys[actor];
         // Both destinations are within reach. The second clears the bench
@@ -4014,7 +4445,7 @@ fn current_release_restores_a_shared_object_after_reverse_rejoin() {
         assert_eq!(capture(world).unwrap(), before);
         if !server.reopened {
             // The second player has not moved. Both ends of the sweep
-            // clear the configured spawn and the mover starts inside.
+            // clear the configured spawn and the mover stays clear.
             let across_opening = SharedObjectMove {
                 destination: Position([x - 60., y, z]),
                 ..request
@@ -4108,7 +4539,7 @@ fn current_release_restores_a_shared_object_after_reverse_rejoin() {
             let counts = &moves.counts;
             assert_eq!(
                 (counts.positions_accepted, counts.positions_rejected),
-                (3, 1)
+                (3, 2)
             );
             // The sidestep clears the pickup. Only the player's reach to
             // this alternate destination passes through the bench.
@@ -4137,8 +4568,7 @@ fn current_release_restores_a_shared_object_after_reverse_rejoin() {
             );
             assert_eq!(capture(world).unwrap(), before);
         }
-        // The first mover stands 10 cm from the cart centre, inside its
-        // 12 cm half-width. Moving the cart clear must still succeed.
+        // The requested route clears the bench and both players.
         move_shared_object(world, key, epoch, &request).unwrap();
         let moved = capture(world).unwrap();
         let stale = SharedObjectMove {
@@ -4176,6 +4606,15 @@ fn current_release_restores_a_shared_object_after_reverse_rejoin() {
         let stopped = server.shutdown();
         assert_eq!(stopped.save_failures, 0);
         assert_eq!(stopped.players.len(), 2);
+        assert_eq!(
+            stopped
+                .players
+                .projection(keys[1 - actor])
+                .unwrap()
+                .checkpoint
+                .location_cm,
+            other_saved
+        );
         assert_eq!(
             stopped
                 .players

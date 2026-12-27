@@ -53,6 +53,70 @@ impl VerticalSpan {
     }
 }
 
+/// Encoded tenths and hundredths can lose precision in f64. Raw openings and Bevy
+/// positions are exact f32 values. A hundredth not exactly representable
+/// in f32 is at least 1/25 of an f32 step away, well beyond f64 rounding.
+fn player_coordinate(value: f64) -> (f64, f64) {
+    if f64::from(value as f32) == value {
+        (value, value)
+    } else {
+        (value.next_down(), value.next_up())
+    }
+}
+
+/// A player's walk or reach between validated points against one closed box.
+/// Both endpoints and the intervening segment must clear.
+pub(super) fn clears_player_path(
+    shape: &SharedObjectBounds,
+    center: Position,
+    start: [f64; 3],
+    end: [f64; 3],
+) -> bool {
+    if !VerticalSpan::point(start).clears(shape, center)
+        || !VerticalSpan::point(end).clears(shape, center)
+    {
+        return false;
+    }
+    let mut enter = 0.0_f64;
+    let mut leave = 1.0_f64;
+    for axis in 0..3 {
+        // Reflect decreasing coordinates so all distances below are positive
+        // or zero and the parameter still runs from start to end.
+        let origin = f64::from(center.0[axis]);
+        let (from, to, origin) = if start[axis] <= end[axis] {
+            (start[axis], end[axis], origin)
+        } else {
+            (-start[axis], -end[axis], -origin)
+        };
+        let extent = f64::from(shape.half_extents_cm[axis]);
+        let low = origin - extent;
+        let high = origin + extent;
+        // Compare exact faces first, preserving even tiny parallel gaps.
+        // A slab touched only at an endpoint is safe: both points clear.
+        if (from < low && to <= low) || (from >= high && to > high) {
+            return true;
+        }
+
+        // Decoding tenths or hundredths into f64 can shift a path off a corner.
+        // Raising both endpoints bounds the whole line above, so it
+        // enters no later. Lowering both bounds it below for the exit.
+        // Round the differences outwards too. Whole-centimetre faces
+        // compare exactly with hundredths throughout the world bound.
+        let (from_low, from_high) = player_coordinate(from);
+        let (to_low, to_high) = player_coordinate(to);
+        if from < low {
+            enter = enter.max((low - from_high).next_down() / (to_high - from_high).next_up());
+        }
+        if to > high {
+            leave = leave.min((high - from_low).next_up() / (to_low - from_low).next_down());
+        }
+        if enter > leave {
+            return true;
+        }
+    }
+    false
+}
+
 pub(crate) struct ObjectMotion<'a> {
     pub id: DomainId,
     pub start: Position,
@@ -102,17 +166,15 @@ pub(crate) fn check_bounds(
         }
         // The swept object can clear an obstacle that still blocks the
         // player's straight reach to its pickup or placement point.
+        let reported = motion.player_cm;
+        let projected = reported.map(|v| f64::from(v as f32));
         for (j, obstacle) in bounds.iter().enumerate() {
             if i != j {
                 for point in [motion.start, positions[i]] {
+                    let center = point.0.map(f64::from);
                     ensure!(
-                        !intersects(
-                            point,
-                            motion.player_cm,
-                            [0; 3],
-                            VerticalSpan::point(positions[j].0.map(f64::from)),
-                            obstacle.half_extents_cm,
-                        ),
+                        clears_player_path(obstacle, positions[j], center, reported)
+                            && clears_player_path(obstacle, positions[j], center, projected),
                         "network.shared_object_bounds[{j}] blocks shared object reach"
                     );
                 }
@@ -182,8 +244,8 @@ fn check_pair(
 }
 
 // Intersect the closed segment [0, 1] with the obstacle expanded by the
-// moving box's half extents. Reach moves a point against a box. Player
-// clearance moves a box against a point or drop. Keep player coordinates in f64.
+// moving box's half extents. The box moves against a static box, a player
+// point or a pending drop. Keep player coordinates in f64.
 fn intersects(
     start: Position,
     end: [f64; 3],
@@ -205,11 +267,13 @@ fn intersects(
             }
             continue;
         }
-        // For a player span, the moving faces and travel are exact integers
-        // but the two differences can round in opposite directions at a
-        // corner. Bound them outwards before division (also for negative travel).
+        // The faces and travel are exact integers. Enclose the player's
+        // decoded tenths or hundredths and the differences before division.
         let (low, high) = if obstacle_half_extents == [0; 3] {
-            (low.next_down(), high.next_up())
+            (
+                (player_coordinate(obstacle.base[axis]).0 - (origin + radius)).next_down(),
+                (player_coordinate(obstacle.upper(axis)).1 - (origin - radius)).next_up(),
+            )
         } else {
             (low, high)
         };
@@ -227,6 +291,134 @@ fn intersects(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn player_path_keeps_fractional_corner_contacts_closed() {
+        let shape = SharedObjectBounds {
+            id: 1,
+            half_extents_cm: [1; 3],
+        };
+        let center = Position([4., 8., 0.]);
+        let above = 9.0_f64.next_up();
+        // Both endpoints satisfy y = 3x exactly in f64. Naive division puts
+        // X entry one representable step after Y exit at the corner (3, 9).
+        for (start, end, clear) in [
+            ([0.03, 0.09, 0.], [3.59, 10.77, 0.], false),
+            ([0.03, 0.10, 0.], [3.59, 10.78, 0.], true),
+            ([4., 8., -2.], [4., 8., 2.], false),
+            ([3., 9., -2.], [3., 9., 2.], false),
+            ([3., above, -2.], [3., above, 2.], true),
+        ] {
+            assert_eq!(clears_player_path(&shape, center, start, end), clear);
+            assert_eq!(clears_player_path(&shape, center, end, start), clear);
+        }
+    }
+
+    #[test]
+    fn player_path_includes_the_corner_before_hundredths_are_decoded() {
+        let shape = SharedObjectBounds {
+            id: 1,
+            half_extents_cm: [1; 3],
+        };
+        // The exact line y = x + 32 touches (0, 32). Rounding 32.02
+        // and 0.02 to f64 shifts the line just outside the corner.
+        let center = Position([1., 31., 0.]);
+        let start = [-3., 29., 0.];
+        for (y, clear) in [(32.02, false), (32.03, true)] {
+            let end = [0.02, y, 0.];
+            assert_eq!(clears_player_path(&shape, center, start, end), clear);
+            assert_eq!(clears_player_path(&shape, center, end, start), clear);
+        }
+    }
+
+    #[test]
+    fn moving_box_corner_includes_exact_player_hundredths() {
+        // At t = 193/200 the moving corner is (999.93, 1024.93).
+        for (y, contact) in [(1024.93, true), (1024.94, false)] {
+            let player = VerticalSpan::point([999.93, y, 0.]);
+            let a = Position([999., 1022., 0.]);
+            let b = Position([1001., 1024., 0.]);
+            for (start, end) in [(a, b), (b, a)] {
+                assert_eq!(
+                    intersects(start, end.0.map(f64::from), [1; 3], player, [0; 3]),
+                    contact
+                );
+            }
+        }
+        // A raw f32 opening needs no decoding margin. The corner leaves
+        // Y at 1/32, just before it reaches the player's X coordinate.
+        let opening = VerticalSpan::point([2.0_f64.powi(-29), 262_144.031_25, 0.]);
+        let a = Position([-2., 262_145., 0.]);
+        let b = Position([30., 262_146., 0.]);
+        for (start, end) in [(a, b), (b, a)] {
+            assert!(!intersects(
+                start,
+                end.0.map(f64::from),
+                [1; 3],
+                opening,
+                [0; 3]
+            ));
+        }
+    }
+
+    #[test]
+    fn pickup_checks_reported_and_simulation_paths() {
+        let bounds = [1, 2].map(|id| SharedObjectBounds {
+            id,
+            half_extents_cm: [1; 3],
+        });
+        let pickup = |x| {
+            check_bounds(
+                &bounds,
+                &[
+                    Position([1_000_001., 0., 0.]),
+                    Position([999_999., -10., 0.]),
+                ],
+                &[],
+                Some(ObjectMotion {
+                    id: DomainId(2),
+                    start: Position([1_000_000., -10., 0.]),
+                    player_cm: [x, 10., 0.],
+                    occupants: &mut std::iter::empty(),
+                }),
+            )
+        };
+        assert_eq!(
+            pickup(999_999.99).unwrap_err().to_string(),
+            "network.shared_object_bounds[0] blocks shared object reach"
+        );
+        pickup(999_999.95).unwrap();
+    }
+
+    #[test]
+    fn player_path_requires_both_endpoints_clear() {
+        let shape = SharedObjectBounds {
+            id: 1,
+            half_extents_cm: [1; 3],
+        };
+        let center = Position([1., 0., 0.]);
+        let clear = |a, b| clears_player_path(&shape, center, [a, 0., 0.], [b, 0., 0.]);
+        assert!(!clear(0., 3.));
+        assert!(!clear(1., -1.));
+        assert!(!clear(-1e-17, 3.));
+        assert!(!clear(0., 2.));
+        assert!(!clear(1., 1.));
+        assert!(!clear(-1., 0.));
+        assert!(clear(-1., -1.));
+    }
+
+    #[test]
+    fn projected_player_path_can_touch_between_clear_endpoints() {
+        let shape = SharedObjectBounds {
+            id: 1,
+            half_extents_cm: [1; 3],
+        };
+        let center = Position([1_000_001., 0., 0.]);
+        let clear = |x| clears_player_path(&shape, center, [x, -2., 0.], [x, 2., 0.]);
+        let x = 999_999.99;
+        assert!(clear(x));
+        assert!(!clear(f64::from(x as f32)));
+    }
 
     #[test]
     fn moving_box_checks_player_points_along_the_path() {
@@ -254,6 +446,7 @@ mod tests {
         // The leading face starts at zero. Subtracting the centre would
         // round the second point onto that face and exempt it as well.
         assert!(clear([0., 0., 0.]));
+        assert!(clear([-1., 0., 0.]));
         assert!(!clear([1e-17, 0., 0.]));
 
         // X exit and Y entry coincide exactly. Independent rounding can
@@ -269,6 +462,36 @@ mod tests {
         };
         assert!(grazes(-2.94));
         assert!(!grazes(-2.94 + 1e-8));
+    }
+
+    #[test]
+    fn fractional_player_reach_cannot_graze_a_bench_corner() {
+        let bounds = [1, 2].map(|id| SharedObjectBounds {
+            id,
+            half_extents_cm: [1; 3],
+        });
+        let pickup = |x, y| {
+            check_bounds(
+                &bounds,
+                &[Position([1., -1., 0.]), Position([-3., -6., 0.])],
+                &[],
+                Some(ObjectMotion {
+                    id: DomainId(2),
+                    start: Position([-2., -6., 0.]),
+                    player_cm: [x, y, 0.],
+                    occupants: &mut std::iter::empty(),
+                }),
+            )
+        };
+        // The pickup line y = 3x touches the bench at (0, 0).
+        // At x = 0.22 only the reported path touches.
+        for (x, y) in [(0.26, 0.78), (0.22, 0.66)] {
+            assert_eq!(
+                pickup(x, y).unwrap_err().to_string(),
+                "network.shared_object_bounds[0] blocks shared object reach"
+            );
+            pickup(x, y + 0.01).unwrap();
+        }
     }
 
     #[test]
@@ -291,8 +514,14 @@ mod tests {
             )
             .is_ok()
         };
-        // These player coordinates would round to the same f32.
-        assert!(clear(-1.0 - 1e-8));
+        // Raw reach distinguishes even points that project to one f32.
+        // The complete pickup also requires the projected path to clear.
+        let raw = |x| clears_player_path(&bounds[0], Position([0.; 3]), [-5., 0., 0.], [x, 0., 0.]);
+        assert!(raw(-1.0 - 1e-8));
+        assert!(!raw(-1.0));
+        assert!(!raw(-1.0 + 1e-8));
+        assert!(clear(-1.01));
+        assert!(!clear(-1.0 - 1e-8));
         assert!(!clear(-1.0));
         assert!(!clear(-1.0 + 1e-8));
     }

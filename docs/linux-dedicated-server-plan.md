@@ -201,12 +201,27 @@ In priority order.
    A bench between the clear endpoints blocked the return too. The
    cart path check rejected a crossing while correction was pending
    and allowed it after a clear reply above the path (F-1650, N-141).
-   Check ordinary walking into a box, a fall after a correction reply
-   (including another move in the same packet) and a cart crossing an early
-   pawn's position before checkpoint reservation. Verify both
-   positions and subsequent saves after a refused move.
-   These checks use player positions. Pawn volumes, terrain clearance
-   and matched stock-client behavior remain open (CP-043).
+   In the 3.1.2 rehearsal a walk into a bench stopped at the last
+   clear position. The server refused a correction reply crossing a
+   bench and a fall through it in the same packet as a clear reply.
+   The saves reopened at the last accepted positions (F-1651, N-142).
+   Before checkpoint reservation a second pawn blocked a moving bench
+   at its opening and then at its first step. The saved world kept the
+   permitted bench move and only the identified player (F-1652, N-143).
+   A separate geometry test blocked a pickup grazing a corner (F-1653, N-144).
+   The first walk also stopped where only the path from the transmitted
+   opening to the simulation point crossed the bench. Exact corner
+   contact blocked a walk and a cart move even when decoding hundredths
+   shifted the point just clear of the corner (F-1654, N-145).
+   Check for a blocked default before sending the early pawn, even
+   without character selection. Test whether a newly saved walk can
+   block its own return after rounding or under a low ceiling. Preserve
+   the last usable checkpoint on refusal, including deferred saves on
+   disconnect. Verify recovery after a lost report on a detour.
+   These paths use player points. Check contact when a pawn's body
+   overlaps a box but its centre clears, including a return and a moving
+   object. Verify terrain support and clearance before matched stock-client
+   trials (CP-041, CP-043).
    The server still needs to accept the interaction from stock clients
    and let both players resume play in a shared region (CP-037).
    For the 3.1.0 offline entry case, the native publisher rebuilt the row catalog
