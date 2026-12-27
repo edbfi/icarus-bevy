@@ -47,7 +47,7 @@ zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2
 
 [dev-dependencies]
 # Reference-only research example; not linked into the native server.
-oozextract = { version = "=0.5.7", default-features = false }
+oozextract = { version = "=0.5.8", default-features = false }
 
 [lints.rust]
 unsafe_code = "forbid"
