@@ -61,7 +61,8 @@ through `python3 -m tools.memory` ([memory rules](.agents/rules/memory.md)).
 ## Contributing
 
 Install [uv](https://docs.astral.sh/uv/) for the local hooks and Python recipes.
-They use the managed interpreter pinned in `.python-version`.
+Project scripts use the managed interpreter pinned in `.python-version`.
+The basedpyright hook accepts any uv-managed Python 3.15 patch release.
 
 ```bash
 prek install

@@ -7,6 +7,7 @@ on:
   workflow_dispatch:
   schedule: [{ cron: "22 5 * * 0" }]   # weekly main revalidation; minute unique per repo
 permissions: {}
+# Each head runs to completion so rerunning an older commit cannot cancel a newer one.
 concurrency:
   group: ${{ github.event_name == 'pull_request' && format('{0}-pr-{1}-{2}', github.workflow, github.event.pull_request.number, github.event.pull_request.head.sha) || format('{0}-{1}', github.workflow, github.sha) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
