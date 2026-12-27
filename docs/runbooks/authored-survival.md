@@ -232,12 +232,14 @@ edge or corner counts as a collision. Startup and capture check all
 pairs. A server move checks the full straight path from the current
 position to the destination. A blocked move leaves the object in place
 (F-1596).
+
 Keep each configured `network.spawn.points` location outside every box.
 Both the resolved location and the single-precision location decoded
-from the opening packet must clear the box. A point on a face counts as blocked. Startup,
-capture and restart check the layout. A move checks its destination
-against these points and may pass through an unoccupied point on the way. This check
-excludes saved player locations and the default opening (F-1604, N-125).
+from the opening packet must clear the box. A point on a face counts
+as blocked. Startup, capture and restart check the layout. A move
+checks its destination against these points and may pass through an
+unoccupied point on the way. This check excludes saved player locations
+and the default opening (F-1604, N-125).
 The server checks [returning players](#recovering-a-blocked-return)
 against the live layout separately.
 
@@ -312,7 +314,8 @@ to limit how long a connected player can defer character selection.
 Until the first accepted move, the server checks the resolved opening,
 the tenths of a centimetre encoded in the pawn's opening packet and the
 single-precision position decoded from that packet. Rounding can put
-one point on a moving face while another clears it (F-1643, N-136).
+one point on a moving face while another clears it (F-1643, N-136,
+F-1655, N-146).
 After a move, both the accepted position and its single-precision
 simulation coordinates count, even for a walk withheld from the save
 (F-1644, N-137). While a correction is pending, the server also
@@ -345,7 +348,7 @@ The server checks straight segments between accepted positions and
 new reports at both reported and simulation precision. The first step
 checks both endpoints from all three forms of the opening. A path from
 the encoded tenths can cross a corner even when the path from the
-decoded position clears it.
+decoded position clears it (F-1655, N-146).
 A refusal keeps the prior position, arrival time,
 facing and unused distance allowance. Acknowledgement confirms receipt.
 The same checks apply to a fall after a correction reply, even within
