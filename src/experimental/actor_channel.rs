@@ -498,6 +498,22 @@ pub enum SpawnVector {
 }
 
 impl SpawnVector {
+    fn tenths(bits: u32, components: [u32; 3]) -> [i64; 3] {
+        let bias = 1i64 << (bits.min(VECTOR_BITS_MAX) + 1);
+        components.map(|value| i64::from(value) - bias)
+    }
+
+    /// Opening coordinates for clearance before single-precision decoding.
+    /// Divide the encoded tenths directly, as for reported move hundredths.
+    pub(crate) fn encoded_cm(&self) -> [f64; 3] {
+        match *self {
+            Self::Raw(bits) => bits.map(|v| f64::from(f32::from_bits(v))),
+            Self::Quantized { bits, components } => {
+                Self::tenths(bits, components).map(|value| value as f64 / 10.)
+            }
+        }
+    }
+
     /// Decode: raw bit patterns as floats; quantized as
     /// `(value - (1 << (bits + 1))) * 0.1` in f32 (F-573). Equality with the
     /// original's float arithmetic is not claimed.
@@ -505,8 +521,7 @@ impl SpawnVector {
         match *self {
             Self::Raw(bits) => bits.map(f32::from_bits),
             Self::Quantized { bits, components } => {
-                let bias = 1i64 << (bits.min(VECTOR_BITS_MAX) + 1);
-                components.map(|value| (i64::from(value) - bias) as f32 * VECTOR_SCALE)
+                Self::tenths(bits, components).map(|value| value as f32 * VECTOR_SCALE)
             }
         }
     }

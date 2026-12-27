@@ -3770,33 +3770,98 @@ fn add_fixed_bench(config: &mut ServerConfig) {
 }
 
 #[test]
-fn current_release_checks_the_first_walk_from_both_opening_positions() {
+fn current_release_checks_the_cart_against_encoded_opening_tenths() {
+    use crate::network::shared_objects::{ObjectMotion, check_bounds};
+    use crate::simulation::{DomainId, Position};
+
+    let release = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
+    let inputs = Inputs::with_release(false, None, &release, &[]);
+    let mut config = Server::resolve_config(&inputs.config);
+    config.network.spawn.points[0].x = -0.3;
+    config.network.spawn.points[0].y = 262_143.91;
+    let mut server = Server::start_config(config, None, SnapshotMode::InMemory);
+    let client = enter(&mut server, &inputs, Duration::from_secs(5));
+    let packed = client.seen.pawn_location.unwrap();
+    let SpawnVector::Quantized { bits, components } = packed else {
+        panic!("expected quantized opening");
+    };
+    let bias = 1_i64 << (bits + 1);
+    assert_eq!(
+        components.map(|c| i64::from(c) - bias),
+        [-3, 2_621_439, 3000]
+    );
+    assert_eq!(f64::from(packed.decode()[1]), 262_143.906_25);
+
+    // At t = 0.1 the cart's upper left corner meets (-0.3, 262143.9).
+    // Both the raw and decoded f32 openings lie just above the path.
+    let sweep = |y| {
+        check_bounds(
+            &[crate::config::SharedObjectBounds {
+                id: 42,
+                half_extents_cm: [1; 3],
+            }],
+            &[Position([7., y, 300.])],
+            &[],
+            Some(ObjectMotion {
+                id: DomainId(42),
+                start: Position([0., 262_142., 300.]),
+                player_cm: [30., 262_143., 300.],
+                occupants: &mut server.lab().occupied_spans(),
+            }),
+        )
+    };
+    assert!(sweep(262_151.).is_err());
+    sweep(262_150.).unwrap();
+    network::teardown(server.app.world_mut());
+}
+
+#[test]
+fn current_release_checks_the_first_walk_from_each_opening_position() {
     let release = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
     let limit = Duration::from_secs(5);
-    // The packed start and the raw start can each expose a crossing.
-    // At the origin only the raw-to-reported path grazes the corner.
+    // Each of the three opening positions can touch a box on the way
+    // to just one of the two endpoints. Check all six combinations.
     for (opening, packed_x, bench, end) in [
-        // Only the line from the packed start to the f32 end hits (0, 32).
+        // The encoded tenths cross the corner. Both f32 starts clear.
         (
-            Some([-3.03125, 31.7]),
-            -3.,
-            [8, 20, 300],
-            [0.10, 32.01, 300.],
+            Some([-0.3, 262_143.91]),
+            -0.3,
+            [8, 262_132, 300],
+            [31., 262_154., 300.],
         ),
-        // Exact hundredths touch (0, 32), both floating-point paths miss.
+        // Only the encoded tenths to reported hundredths touch (0, 32).
+        (Some([-3.03125, 31.7]), -3., [8, 20, 300], [2., 32.2, 300.]),
+        // Encoded tenths to simulation endpoint only.
+        (
+            Some([-40.03125, 999.7]),
+            -40.,
+            [8, 988, 300],
+            [21.33, 1000.16, 300.],
+        ),
+        // Decoded opening to reported endpoint only.
+        (
+            Some([-50.03125, 1999.1]),
+            -50.,
+            [8, 1988, 300],
+            [51.11, 2000.92, 300.],
+        ),
+        // Only the decoded opening to the f32 endpoint cuts this corner.
+        (
+            Some([989.875, 1995.6]),
+            989.9,
+            [1008, 1988, 300],
+            [1014.53, 2006.33, 300.],
+        ),
+        // Exact hundredths touch (0, 32). Unwidened f64 and f32 miss.
         (Some([-3., 29.]), -3., [8, 20, 300], [0.02, 32.02, 300.]),
-        (
-            Some([1008.03125, -2000.]),
-            1008.,
-            [1000, -1940, 300],
-            [1008., -1900., 300.],
-        ),
+        // Raw opening to simulation endpoint only.
         (
             Some([1008.0625, -2000.]),
             10_081.0_f32 * 0.1,
             [1000, -1940, 300],
             [1007.97, -1893.43, 300.],
         ),
+        // Raw opening to reported endpoint only.
         (
             Some([-0.375, -2.8125]),
             -0.4,
@@ -3831,12 +3896,16 @@ fn current_release_checks_the_first_walk_from_both_opening_positions() {
         );
         let moves = &server.lab().peers[&client.address].pawn_moves;
         assert_eq!(moves.placement.is_some(), opening.is_some());
-        assert_eq!(moves.counts.positions_rejected, 1);
+        assert_eq!(
+            moves.counts.positions_rejected, 1,
+            "first step {opening:?} to {end:?}"
+        );
         assert_eq!(moves.counts.positions_accepted, 0);
         assert!(moves.location.is_none());
         assert!(moves.yaw.is_none());
         assert!(moves.remaining_slack_cm.is_none());
-        let step = [x.floor() + x.signum() * 30., y.floor(), z];
+        let away = (x - bench[0] as f32).signum();
+        let step = [x.floor() + away * 30., y.floor(), z];
         client.exchange(
             &mut server,
             &[authored_move(11., step, Some(MOVEMENT_MODE_WALKING))],

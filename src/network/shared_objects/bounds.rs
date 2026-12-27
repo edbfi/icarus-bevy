@@ -53,7 +53,7 @@ impl VerticalSpan {
     }
 }
 
-/// Only decoded hundredths can have lost precision. Openings and Bevy
+/// Encoded tenths and hundredths can lose precision in f64. Raw openings and Bevy
 /// positions are exact f32 values. A hundredth not exactly representable
 /// in f32 is at least 1/25 of an f32 step away, well beyond f64 rounding.
 fn player_coordinate(value: f64) -> (f64, f64) {
@@ -97,7 +97,7 @@ pub(super) fn clears_player_path(
             return true;
         }
 
-        // Decoding hundredths into f64 can shift a path off a corner.
+        // Decoding tenths or hundredths into f64 can shift a path off a corner.
         // Raising both endpoints bounds the whole line above, so it
         // enters no later. Lowering both bounds it below for the exit.
         // Round the differences outwards too. Whole-centimetre faces
@@ -268,7 +268,7 @@ fn intersects(
             continue;
         }
         // The faces and travel are exact integers. Enclose the player's
-        // decoded hundredths and the differences before division.
+        // decoded tenths or hundredths and the differences before division.
         let (low, high) = if obstacle_half_extents == [0; 3] {
             (
                 (player_coordinate(obstacle.base[axis]).0 - (origin + radius)).next_down(),

@@ -128,8 +128,9 @@ F-1336 records the earlier 3.0.39 rehearsal.
 ### Recovering a blocked return
 
 With shared object bounds, a pawn that opens after identity must clear
-each box at both its resolved position and the point in the opening
-packet. The server checks before reservation and on retry (N-138).
+each box at its resolved position and at the single-precision position
+decoded from the opening packet. The server checks before reservation
+and on retry (N-138).
 A new player's default opening gets the same check with or without a full
 send queue (F-1649, N-140). A refusal counts in `sessions.profile_players_failed`.
 Only returning players also count in `sessions.checkpoint_returns_blocked`.
@@ -232,10 +233,10 @@ pairs. A server move checks the full straight path from the current
 position to the destination. A blocked move leaves the object in place
 (F-1596).
 Keep each configured `network.spawn.points` location outside every box.
-Both the resolved location and the coordinates encoded in the opening
-packet must clear the box. A point on a face counts as blocked. Startup,
+Both the resolved location and the single-precision location decoded
+from the opening packet must clear the box. A point on a face counts as blocked. Startup,
 capture and restart check the layout. A move checks its destination
-against these points and may pass through a point on the way. This check
+against these points and may pass through an unoccupied point on the way. This check
 excludes saved player locations and the default opening (F-1604, N-125).
 The server checks [returning players](#recovering-a-blocked-return)
 against the live layout separately.
@@ -308,10 +309,10 @@ or at an earlier committed opening. An early pawn can hold space before
 character selection without gaining interaction or saving rights
 (F-1652, N-143). Consider setting `network.begin_timeout_seconds`
 to limit how long a connected player can defer character selection.
-Until the first accepted move, the server checks both the resolved
-opening position and the point encoded in the pawn's opening packet.
-Rounding to tenths of a centimetre can put one point on a moving face
-while the other clears it (F-1643, N-136).
+Until the first accepted move, the server checks the resolved opening,
+the tenths of a centimetre encoded in the pawn's opening packet and the
+single-precision position decoded from that packet. Rounding can put
+one point on a moving face while another clears it (F-1643, N-136).
 After a move, both the accepted position and its single-precision
 simulation coordinates count, even for a walk withheld from the save
 (F-1644, N-137). While a correction is pending, the server also
@@ -342,7 +343,9 @@ walk must clear every declared box.
 
 The server checks straight segments between accepted positions and
 new reports at both reported and simulation precision. The first step
-checks both endpoints from each of the raw and transmitted openings.
+checks both endpoints from all three forms of the opening. A path from
+the encoded tenths can cross a corner even when the path from the
+decoded position clears it.
 A refusal keeps the prior position, arrival time,
 facing and unused distance allowance. Acknowledgement confirms receipt.
 The same checks apply to a fall after a correction reply, even within

@@ -210,17 +210,21 @@ impl MovePolicy<'_> {
         let Ok(packed) = quantize_spawn_vector(point) else {
             return false;
         };
-        // The first step also has a raw distance anchor and a rounded
-        // start in the pawn packet. Either path can touch a box alone.
+        // The raw distance anchor, encoded tenths and decoded f32 start
+        // can each give a different path across a corner.
         let raw = point.map(f64::from);
-        let transmitted = packed.decode().map(f64::from);
+        let encoded = packed.encoded_cm();
+        let decoded = packed.decode().map(f64::from);
+        let live_end = projected(end);
         clears_player_paths(
             world,
             &[
-                (transmitted, end),
-                (transmitted, projected(end)),
+                (encoded, end),
+                (encoded, live_end),
+                (decoded, end),
+                (decoded, live_end),
                 (raw, end),
-                (raw, projected(end)),
+                (raw, live_end),
             ],
         )
     }
@@ -409,8 +413,8 @@ impl PeerLab {
         (save.key == key && self.remote_ready(entry)).then_some(save.location_cm)
     }
 
-    /// Reserve the resolved and transmitted opening points until the first
-    /// accepted move, then its position even if it cannot be saved.
+    /// Reserve the resolved opening, encoded tenths and decoded f32 point
+    /// until the first accepted move, then its position even if unsaved.
     /// Protect the vertical drop from the raised target while pending.
     /// Neither a correction target nor a staged leave grants interaction rights.
     pub(crate) fn occupied_spans(&self) -> impl Iterator<Item = VerticalSpan> + '_ {
@@ -424,14 +428,17 @@ impl PeerLab {
                 let opening = entry.placement.filter(|_| moves.location.is_none());
                 // Reserve the encoded point even before the pawn opens.
                 // Rounding to tenths can put it on a face the raw point clears.
-                let packed = opening.and_then(|p| {
-                    let point = quantize_spawn_vector(p.location).ok()?.decode();
-                    (point != p.location).then(|| point.map(f64::from))
-                });
+                let packed = opening.and_then(|p| quantize_spawn_vector(p.location).ok());
                 let at = moves
                     .location
                     .map(|(at, _)| at)
                     .or_else(|| opening.map(|p| p.location.map(f64::from)));
+                let decoded = packed
+                    .map(|p| p.decode().map(f64::from))
+                    .filter(|&p| Some(p) != at);
+                let encoded = packed
+                    .map(|p| p.encoded_cm())
+                    .filter(|&p| Some(p) != at && Some(p) != decoded);
                 // At large coordinates a hundredth can disappear when the
                 // accepted position becomes a Bevy transform on a box face.
                 let live = moves.location.and_then(|(point, _)| {
@@ -442,7 +449,8 @@ impl PeerLab {
                     .relocation
                     .map(|r| VerticalSpan::correction(r.stored, r.target[2]));
                 at.into_iter()
-                    .chain(packed)
+                    .chain(decoded)
+                    .chain(encoded)
                     .chain(live)
                     .map(VerticalSpan::point)
                     .chain(pending)

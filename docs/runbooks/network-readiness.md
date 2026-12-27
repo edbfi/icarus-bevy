@@ -325,8 +325,10 @@ cause. ACK is packet delivery, not client application.
 F-1139, F-1140. Set `[network.spawn] points = [{ x = 0.0, y = 0.0, z = 0.0, yaw =
 0.0 }]` (cm, Unreal axes, Z up), or use probe `--spawn-location x,y,z` for one
 player. Optional yaw in degrees (`--spawn-yaw` in the probe) appears only in
-reports. Joins cycle through points. With none, pawn and controller open at the
-origin (on terrain in F-1149's two connected runs). Before bind, placement
+reports. Joins cycle through points. With none, the default is the origin
+(on terrain in F-1149's two connected runs). A saved position can take
+precedence for the pawn. Declared boxes can block reservation.
+Before bind, placement
 requires a release profile, up to 64 points, coordinates within ±1,048,576 cm
 and yaw within ±360°.
 
