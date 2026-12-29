@@ -2141,6 +2141,11 @@ fn early_vitals_update_round_trips_in_both_byte_orders_and_marks_death() {
 }
 
 fn fill_ring(lab: &mut PeerLab, address: SocketAddrV4) {
+    fill_ring_leaving(lab, address, 0);
+    assert!(lab.peers[&address].peer.full_ring_probe().is_some());
+}
+
+fn fill_ring_leaving(lab: &mut PeerLab, address: SocketAddrV4, slots: usize) {
     let capacity = lab.peers[&address].peer.config().sent_capacity;
     let pending = lab.peers[&address]
         .peer
@@ -2148,7 +2153,8 @@ fn fill_ring(lab: &mut PeerLab, address: SocketAddrV4) {
         .notify()
         .sent_records()
         .len();
-    for _ in pending..capacity {
+    assert!(slots <= capacity - pending);
+    for _ in pending..capacity - slots {
         let datagram = lab
             .peers
             .get_mut(&address)
@@ -2158,7 +2164,6 @@ fn fill_ring(lab: &mut PeerLab, address: SocketAddrV4) {
             .unwrap();
         assert!(lab.send(&datagram, address));
     }
-    assert!(lab.peers[&address].peer.full_ring_probe().is_some());
 }
 
 #[test]

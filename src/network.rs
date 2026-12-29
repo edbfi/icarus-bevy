@@ -2030,6 +2030,7 @@ pub struct PreparedSession {
 
 impl PreparedSession {
     pub fn prepare_runtime(&mut self, autosave_seconds: u64) -> Result<()> {
+        validate_bounded_lab(&self.bound.lab, &self.network)?;
         if self.bound.lab.has_game_state_open() {
             apply_server_settings(&mut self.bound.lab, autosave_seconds)?;
         }
@@ -2117,7 +2118,8 @@ impl PreparedSession {
         Ok((self.bound, hosting))
     }
 
-    fn validate_authenticated_bind(&self, address: SocketAddrV4) -> Result<()> {
+    fn validate_authenticated_bind(&mut self, address: SocketAddrV4) -> Result<()> {
+        validate_bounded_lab(&self.bound.lab, &self.network)?;
         ensure!(
             self.bound.lab.authored_clock_plan().is_none() || self.clock_prepared,
             "authored clock must be prepared against the restored player world before binding"
@@ -2135,6 +2137,11 @@ impl PreparedSession {
             self.bound.release.is_some(),
             "authenticated listener requires a release profile"
         );
+        // The host can replace the entire session after prepare_app.
+        // Recheck the bounds and pin the live points before binding.
+        if !self.network.shared_object_bounds.is_empty() {
+            validate_static_installation(&mut self.bound, &self.network)?;
+        }
         Ok(())
     }
 }
@@ -3221,8 +3228,18 @@ fn prepare_session_inputs(
     Ok(Some(prepared))
 }
 
-/// Install a bound lab into the production app; returns its local address.
+/// Install a bound lab and return its local address. Worlds with shared
+/// object bounds require the session and world checks in [`install_configured`].
 pub fn install(app: &mut App, lab: PeerLab) -> Result<SocketAddr> {
+    ensure!(
+        crate::simulation::shared_object_declaration(app.world())
+            .is_none_or(|(_, bounds)| bounds.is_empty()),
+        "shared object bounds require install_configured"
+    );
+    install_lab(app, lab)
+}
+
+fn install_lab(app: &mut App, lab: PeerLab) -> Result<SocketAddr> {
     let address = lab.local_addr().context("network session socket address")?;
     app.insert_resource(lab).add_plugins(PeerLabPlugin);
     Ok(address)
@@ -3246,7 +3263,18 @@ pub fn install_configured(
             .context("shared object listener missing")?;
         objects.install(app);
     }
-    install(app, bound.lab)
+    install_lab(app, bound.lab)
+}
+
+// Hosts can replace the lab after any preparation step. Static validation
+// also runs before checkpoint setup and for offline stores, so check the
+// live lab separately before pinning a replacement or acquiring a listener.
+fn validate_bounded_lab(lab: &PeerLab, network: &NetworkConfig) -> Result<()> {
+    ensure!(
+        network.shared_object_bounds.is_empty() || lab.has_player_checkpoints(),
+        "shared object bounds require player checkpoints"
+    );
+    Ok(())
 }
 
 fn prepare_installation(
@@ -3254,6 +3282,7 @@ fn prepare_installation(
     bound: &mut BoundNetwork,
     network: &NetworkConfig,
 ) -> Result<Option<shared_objects::Bindings>> {
+    validate_bounded_lab(&bound.lab, network)?;
     validate_static_installation(bound, network)?;
     crate::simulation::check_shared_declaration(app.world(), network)?;
     reconcile_authored_clock(app.world_mut())?;

@@ -130,7 +130,12 @@ F-1336 records the earlier 3.0.39 rehearsal.
 With shared object bounds, a pawn that opens after identity must clear
 each box at its resolved position and at the single-precision position
 decoded from the opening packet. The server checks before reservation
-and on retry (N-138).
+and on retry (N-138). Use the installed Bevy systems for a server
+with declared bounds. A direct transport poll cannot check the live
+layout. It refuses to open an early controller or a pawn. For a known
+returning player, a refused pawn retry counts as a blocked return even
+if the saved point is clear. The next registry update releases the
+reservation (F-1658, N-148).
 A new player's default opening gets the same check with or without a full
 send queue (F-1649, N-140). A refusal counts in `sessions.profile_players_failed`.
 Only returning players also count in `sessions.checkpoint_returns_blocked`.
@@ -138,11 +143,14 @@ Choose clear configured spawn points before creating the store. A fixed
 box over the default point can block all new players in this mode, and
 the store pins the spawn list even when it is empty.
 
-An early pawn can open inside a box at the default location before
-the player chooses a character. It cannot walk out of that box.
-At reservation the server checks the opening even for a returning
-player, who could be left there if a correction times out. A blocked
-default prevents reservation and leaves the store intact (F-1652, N-143).
+With an early pawn, the controller and pawn share an opening before
+character selection. The server checks the live boxes before queuing
+each actor, including on a retry after the send queue drains. If the
+opening is blocked, the server drops the connection. The failure counts
+in `sessions.profile_players_failed` (F-1656, N-147). This does not undo
+the Join or recall a controller already queued. At reservation the
+server checks the opening again, even for a returning player who might
+stay there if a correction times out (F-1652, N-143).
 
 When an early pawn needs a correction, the server also checks the entire
 vertical line from the saved point at simulation precision to the raised
@@ -157,6 +165,43 @@ and simulation precision, even within correction tolerance.
 A blocked report counts toward `sessions.checkpoint_relocation.landings_blocked`
 and `moves_held`. The player can report a clear landing while the
 correction is still pending.
+
+#### Testing a blocked default opening on a copy
+
+With no configured points, a box at the origin can block
+every early pawn. With identity first, the controller's position is
+provisional. A returning player can still open at a clear saved point.
+After a valid move, a living player within reach can help a Rust
+host move a movable box away from the origin. The unoccupied origin
+can be blocked again (F-1657). Only configured points stay clear between joins.
+
+This trial requires an embedded Rust host and a peer that selects
+the saved character before its pawn opens. A peer that waits for the
+pawn before selecting cannot help. The in-memory rehearsal covers the
+move only (F-1657). It cannot move a fixed box or help if nobody can
+reach the obstruction from a clear saved position.
+
+1. Stop the server and back up the store and configuration. Work on
+   a separate copy. Keep persistence, the world, the spawn list,
+   object declarations and bounds unchanged.
+2. In `[network]`, enable `authoritative_movement` and `pawn_move_acks`.
+   Disable `checkpoint_pawn_before_identity`,
+   `checkpoint_location_correction` and `checkpoint_saved_locations`.
+3. After the helper joins and takes an accepted step, have the host
+   call [`move_shared_object`](#moving-a-shared-object) within reach.
+   Leave the default, saved openings and correction paths clear.
+   Once the helper walks away, a legal move can cover even their own
+   saved point. These settings keep that point unchanged.
+4. Verify a successful save. Restart the copy with the original
+   settings and check both new entry and returning players, including
+   the helper. Keep the copy separate from the live store.
+
+There is no supported way to apply this repair to the live store.
+Moving the box on a copy leaves the original obstruction in place.
+Do not promote the test copy. If the original remains blocked, test
+an earlier verified backup and account for lost progress before rollback.
+
+#### Testing a blocked saved position on a copy
 
 Even a newly saved walk can block the next return. With identity first,
 the opening can round onto a box face. With an early pawn, the walk
@@ -275,9 +320,19 @@ prospects remain incompatible with player stores.
 Rust hosts must use the same objects and bounds for preparation, app
 creation and installation (F-1585, N-111, F-1600, N-122). With bounds
 enabled, set the spawn points before preparing the session. Preparation
-pins the list, even when empty. Installation checks that the live lab
-still uses those points (F-1605, N-126). Use
-`network::fresh_configured_snapshot` for fresh state. On load, call
+pins the list, even when empty (F-1605, N-126). If you replace the lab
+after preparing the app, enable player checkpoints and use the same
+spawn points (F-1713, N-150). If you replace the whole session, keep
+the object declarations and bounds identical too. Authenticated binding
+checks these requirements before reserving the listener. A changed box
+height stopped startup before the backend callback, while an equivalent
+replacement reached it (F-1714, N-151).
+
+Use `network::install_configured` to check the live lab again against
+the bounded world. The bare `network::install` cannot perform this check
+and refuses the installation (F-1712, N-149).
+
+Use `network::fresh_configured_snapshot` for fresh state. On load, call
 `open_player_snapshot` before building the app. The stored digest alone
 cannot tell the app which objects to check. Install the player registry and call
 `PreparedSession::prepare_app` before binding. `network::install_configured`

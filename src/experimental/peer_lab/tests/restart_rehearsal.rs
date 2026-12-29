@@ -809,6 +809,9 @@ struct Observed {
     /// When each logged event was decoded or sent.
     at: Vec<Instant>,
     welcome_map_url: Option<String>,
+    /// Includes partial opening bunches, even before reassembly.
+    saw_controller_bunch: bool,
+    saw_pawn_bunch: bool,
     /// The controller actor's GUID from its open.
     controller: Option<u32>,
     player_state: Option<u32>,
@@ -1194,6 +1197,11 @@ impl StockClient {
     /// after teardown (`lab` absent) only the control channel is read.
     fn receive(&mut self, lab: Option<&PeerLab>, bytes: &[u8]) {
         let packet = read_packet(bytes, &self.read).unwrap();
+        for bunch in &packet.bunches {
+            self.seen.saw_controller_bunch |=
+                bunch.header.channel_index == PLAYER_CONTROLLER_CHANNEL_INDEX;
+            self.seen.saw_pawn_bunch |= bunch.header.channel_index == PAWN_CHANNEL_INDEX;
+        }
         let Some(received) = self.sequencer.receive(&packet.header).unwrap() else {
             return;
         };
@@ -3069,26 +3077,255 @@ fn current_release_checks_a_fresh_default_opening_before_reservation() {
 }
 
 #[test]
+fn current_release_checks_the_saved_opening_when_the_provisional_default_is_blocked() {
+    use crate::{
+        native_player_runtime::{SharedObjectMove, move_shared_object},
+        simulation::{DomainId, Position},
+    };
+
+    let release = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
+    let inputs = Inputs::with_release(false, None, &release, &[]);
+    let mut config = Server::resolve_config(&inputs.config);
+    config.network.checkpoint_pawn_before_identity = false;
+    config.network.checkpoint_location_correction = false;
+    config.network.checkpoint_saved_locations = false;
+    config.network.authoritative_movement = true;
+    config.network.spawn.points.clear();
+    add_fixed_bench(&mut config);
+    config.network.shared_objects[0].position_cm = [0; 3];
+    config.network.shared_objects[0].movable = true;
+    let mut server = Server::start_config(config, Some(37), SnapshotMode::InMemory);
+    let key = PlayerKey::new(ACCOUNT, SLOT).unwrap();
+    let saved = server.stored(key).unwrap();
+    let mut checkpoint = saved.checkpoint;
+    let point = [0., 150., 0.];
+    checkpoint.location_cm = point.map(f64::from);
+    server
+        .app
+        .world_mut()
+        .resource_mut::<PlayerRegistry>()
+        .edit(key, saved.revision, checkpoint)
+        .unwrap();
+
+    // The controller can open at the provisional default. The pawn must
+    // wait for the clear saved point and reach starts only after a move.
+    let mut client = reserve_gated_pawn(&mut server, &inputs, false);
+    let limit = Duration::from_secs(5);
+    client.until(&mut server, limit, "saved pawn", |seen, _| seen.released);
+    assert_eq!(client.seen.pawn_location.unwrap().decode(), point);
+    let epoch = server.lab().peers[&client.address]
+        .checkpoint_epoch
+        .unwrap();
+    assert_eq!(server.sessions().pawn_spawns_default, 0);
+    assert!(server.lab().interaction_location(key, epoch).is_none());
+    client.exchange(
+        &mut server,
+        &[authored_move(10., point, Some(MOVEMENT_MODE_WALKING))],
+    );
+    client.until(&mut server, limit, "move receipt", |seen, _| {
+        seen.acks().last() == Some(&10.)
+    });
+    assert_eq!(server.sessions().pawn_move_positions_accepted, 1);
+    assert_eq!(
+        server.lab().interaction_location(key, epoch),
+        Some(point.map(f64::from))
+    );
+    let clear = SharedObjectMove {
+        player_id: server.registry().projection(epoch).unwrap().player_id,
+        object: DomainId(44),
+        expected: Position(network::SPAWN_LOCATION),
+        destination: Position([0., 100., 0.]),
+    };
+    let world = server.app.world_mut();
+    move_shared_object(world, key, epoch, &clear).unwrap();
+    // With no configured points, the unoccupied default can be blocked again.
+    let back = SharedObjectMove {
+        expected: clear.destination,
+        destination: clear.expected,
+        ..clear
+    };
+    move_shared_object(world, key, epoch, &back).unwrap();
+    move_shared_object(world, key, epoch, &clear).unwrap();
+    network::teardown(world);
+}
+
+/// A server-side fixture edit, independent of the player's cart command.
+fn block_default_opening(server: &mut Server) {
+    use crate::simulation::{DomainId, Position};
+
+    let world = server.app.world_mut();
+    let mut objects = world.query::<(&DomainId, &mut Position)>();
+    let (_, mut bench) = objects
+        .iter_mut(world)
+        .find(|(id, _)| **id == DomainId(44))
+        .unwrap();
+    bench.0 = network::SPAWN_LOCATION;
+}
+
+fn early_default_server(inputs: &Inputs, health: Option<i32>) -> Server {
+    let mut config = Server::resolve_config(&inputs.config);
+    config.network.spawn.points.clear();
+    add_fixed_bench(&mut config);
+    config.network.shared_objects[0].movable = true;
+    Server::start_config(config, health, SnapshotMode::InMemory)
+}
+
+#[test]
+fn current_release_checks_the_early_default_before_sending_either_actor() {
+    let release = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
+    for health in [None, Some(37)] {
+        let inputs = Inputs::with_release(false, None, &release, &[]);
+        let mut server = early_default_server(&inputs, health);
+        let before = server.registry().snapshot();
+        let epoch = server.lab().next_checkpoint_epoch;
+        // The declaration is clear. Only the live position blocks the opening.
+        block_default_opening(&mut server);
+        let mut client = StockClient::connect(&mut server, &inputs, ACCOUNT, false);
+        let address = client.address;
+        client.until(
+            &mut server,
+            Duration::from_secs(5),
+            "early opening decision",
+            |seen, server| seen.restart.is_some() || !server.lab().peers.contains_key(&address),
+        );
+        assert!(!client.seen.begin_sent);
+        assert!(!client.seen.saw_controller_bunch);
+        assert!(!client.seen.saw_pawn_bunch);
+        assert!(!server.lab().peers.contains_key(&address));
+        let sessions = server.sessions();
+        assert_eq!(sessions.player_controller_opens_sent, 0);
+        assert_eq!(sessions.pawn_opens_sent, 0);
+        assert_eq!(sessions.pawn_spawns_default, 0);
+        assert_eq!(sessions.profile_players_failed, 1);
+        assert_eq!(sessions.checkpoint_returns_blocked, Some(0));
+        assert_eq!(server.lab().next_checkpoint_epoch, epoch);
+        assert!(server.registry().active_epochs().is_empty());
+        assert_eq!(server.registry().snapshot(), before);
+        network::teardown(server.app.world_mut());
+    }
+}
+
+#[test]
+fn current_release_checks_the_early_default_on_controller_retry() {
+    check_early_default_retry(false);
+}
+
+#[test]
+fn current_release_checks_the_early_default_on_pawn_retry() {
+    check_early_default_retry(true);
+}
+
+fn check_early_default_retry(controller_fits: bool) {
+    let release = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
+    for blocked in [false, true] {
+        let inputs = Inputs::with_release(false, None, &release, &[]);
+        let mut server = early_default_server(&inputs, Some(37));
+        let before = server.registry().snapshot();
+        let epoch = server.lab().next_checkpoint_epoch;
+        let claimed = server.lab().claimed_actor_uids().to_vec();
+        server
+            .app
+            .world_mut()
+            .resource_mut::<PeerLab>()
+            .config
+            .packet
+            .sent_capacity = 16;
+        let mut client = StockClient::connect(&mut server, &inputs, ACCOUNT, false);
+        let address = client.address;
+        client.until(&mut server, Duration::from_secs(5), "Welcome", |seen, _| {
+            seen.welcome_map_url.is_some()
+        });
+        // Acknowledge Welcome separately so Join frees no slots. Leave
+        // room for just the controller when testing a deferred pawn.
+        let join = std::mem::take(&mut client.outgoing);
+        client.send(&[]);
+        server.step();
+        client.outgoing = join;
+        {
+            let mut lab = server.app.world_mut().resource_mut::<PeerLab>();
+            let slots = if controller_fits {
+                super::super::actor_plan_admission::default_controller_packets(&lab, address)
+            } else {
+                0
+            };
+            fill_ring_leaving(&mut lab, address, slots);
+        }
+        client.exchange(&mut server, &[]);
+        let deferred = server
+            .lab()
+            .readiness_counts()
+            .initial_open_outcomes
+            .deferred;
+        assert_eq!(deferred.controller, usize::from(!controller_fits));
+        assert_eq!(deferred.pawn, usize::from(controller_fits));
+        assert_eq!(
+            server.lab().peers[&address].pending_pawn_uid.is_some(),
+            controller_fits
+        );
+        assert_eq!(client.seen.saw_controller_bunch, controller_fits);
+        assert!(!client.seen.saw_pawn_bunch);
+        if !blocked {
+            client.until(
+                &mut server,
+                Duration::from_secs(5),
+                "clear retry",
+                |seen, _| seen.restart.is_some(),
+            );
+            assert_eq!(client.seen.restart, client.seen.pawn);
+            assert_eq!(server.sessions().pawn_spawns_default, 1);
+            assert_eq!(server.sessions().pawn_opens_sent, 1);
+            assert_eq!(server.lab().next_checkpoint_epoch, epoch);
+            network::teardown(server.app.world_mut());
+            continue;
+        }
+        block_default_opening(&mut server);
+        server
+            .app
+            .insert_resource(TimeUpdateStrategy::FixedTimesteps(0));
+        let tick = server.app.world().resource::<SimulationClock>().tick;
+        client.exchange(&mut server, &[]);
+        assert_eq!(server.app.world().resource::<SimulationClock>().tick, tick);
+        assert_eq!(client.seen.saw_controller_bunch, controller_fits);
+        assert!(!client.seen.saw_pawn_bunch);
+        assert!(!server.lab().peers.contains_key(&address));
+        assert_eq!(
+            server.sessions().pawn_spawns_default,
+            u64::from(controller_fits)
+        );
+        assert_eq!(
+            server.sessions().player_controller_opens_sent,
+            u64::from(controller_fits)
+        );
+        assert_eq!(server.sessions().pawn_opens_sent, 0);
+        assert_eq!(server.sessions().profile_players_failed, 1);
+        assert_eq!(server.sessions().checkpoint_returns_blocked, Some(0));
+        assert_eq!(server.lab().claimed_actor_uids(), claimed);
+        assert_eq!(server.lab().next_checkpoint_epoch, epoch);
+        assert_eq!(server.registry().snapshot(), before);
+        network::teardown(server.app.world_mut());
+    }
+}
+
+#[test]
 fn current_release_refuses_an_obstructed_early_default_before_reservation() {
     let release = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
     // The returning player's saved point is clear, but a lost correction
     // would leave the player at the obstructed opening.
     for health in [None, Some(37)] {
         let inputs = Inputs::with_release(false, None, &release, &[]);
-        let mut config = Server::resolve_config(&inputs.config);
-        config.network.spawn.points.clear();
-        add_fixed_bench(&mut config);
-        config.network.shared_objects[0].position_cm = network::SPAWN_LOCATION.map(|v| v as i32);
-        let mut server = Server::start_config(config, health, SnapshotMode::InMemory);
+        let mut server = early_default_server(&inputs, health);
         let before = server.registry().snapshot();
         let epoch = server.lab().next_checkpoint_epoch;
         let mut client = keepalive_client(&mut server, &inputs);
         let address = client.address;
+        assert!(client.seen.saw_controller_bunch && client.seen.saw_pawn_bunch);
+        assert!(!client.seen.begin_sent);
         assert!(server.lab().peers[&address].checkpoint_epoch.is_none());
         assert_eq!(
             client.seen.pawn_location.unwrap().decode(),
             network::SPAWN_LOCATION
         );
+        block_default_opening(&mut server);
         let field = begin_player_initialisation_field(SLOT, &client.codec).unwrap();
         client.queue_rpc(BlockTarget::Actor, &field, CONTROLLER_FIELD_BOUND);
         client.seen.begin_sent = true;
@@ -3114,6 +3351,68 @@ fn current_release_refuses_an_obstructed_early_default_before_reservation() {
         assert_eq!(server.registry().snapshot(), before);
         network::teardown(server.app.world_mut());
     }
+}
+
+#[test]
+fn current_release_checks_the_pending_pawn_requires_a_live_layout_on_retry() {
+    check_pending_pawn_without_layout(None, 0);
+    check_pending_pawn_without_layout(Some(37), 1);
+}
+
+fn check_pending_pawn_without_layout(health: Option<i32>, blocked_returns: u64) {
+    let release = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
+    let inputs = Inputs::with_release(false, None, &release, &[]);
+    let mut config = Server::resolve_config(&inputs.config);
+    config.network.checkpoint_pawn_before_identity = false;
+    config.network.checkpoint_location_correction = false;
+    config.network.checkpoint_saved_locations = false;
+    add_fixed_bench(&mut config);
+    let mut server = Server::start_config(config, health, SnapshotMode::InMemory);
+    server
+        .app
+        .world_mut()
+        .resource_mut::<PeerLab>()
+        .config
+        .packet
+        .sent_capacity = 16;
+    let mut expected = server.registry().snapshot();
+    // A fresh reservation consumes an ID even if the pawn never opens.
+    // Cancellation must leave every other field untouched.
+    expected.high_water += u64::from(health.is_none());
+    let claimed = server.lab().claimed_actor_uids().to_vec();
+    let mut client = reserve_gated_pawn(&mut server, &inputs, true);
+    let address = client.address;
+    let pending = &server.lab().peers[&address];
+    let epoch = pending.checkpoint_epoch.unwrap();
+    assert!(pending.checkpoint_enqueued_revision.is_none());
+    assert!(pending.pending_pawn_uid.is_some());
+    assert!(!server.registry().is_activated(epoch));
+
+    // ACK the queued packets through the transport alone. It cannot
+    // inspect the pinned layout and must not publish the waiting pawn.
+    for bytes in drain(&client.socket) {
+        client.receive(Some(server.lab()), &bytes);
+    }
+    client.send(&[]);
+    server.app.world_mut().resource_mut::<PeerLab>().poll();
+    for bytes in drain(&client.socket) {
+        client.receive(Some(server.lab()), &bytes);
+    }
+    assert!(!client.seen.saw_pawn_bunch);
+    assert!(!server.lab().peers.contains_key(&address));
+    assert_eq!(server.sessions().pawn_opens_sent, 0);
+    assert_eq!(
+        server.sessions().checkpoint_returns_blocked,
+        Some(blocked_returns)
+    );
+    assert_eq!(server.sessions().profile_players_failed, 1);
+    assert_eq!(server.lab().claimed_actor_uids(), claimed);
+
+    // Only the registry bridge owns the pending reservation.
+    server.step();
+    assert!(server.registry().active_epochs().is_empty());
+    assert_eq!(server.registry().snapshot(), expected);
+    network::teardown(server.app.world_mut());
 }
 
 #[test]
@@ -4044,6 +4343,24 @@ fn shared_object_bounds_bind_session_and_app_before_installation() {
         "spawn points differ from shared object clearance configuration"
     );
 
+    // Matching spawn points alone do not establish checkpoint handling.
+    let mut legacy = entry_close_config(&inputs);
+    legacy.network.player_persistence = None;
+    legacy.network.checkpoint_pawn_before_identity = false;
+    let (mut legacy, _) = prepare(&legacy);
+    let lab = &mut legacy.session_mut().lab;
+    lab.enable_spawn_points(&config.network.spawn).unwrap();
+    std::mem::swap(&mut original.session_mut().lab, lab);
+    let mismatch = original.prepare_app(&mut app);
+    std::mem::swap(&mut original.session_mut().lab, lab);
+    assert_eq!(
+        mismatch.unwrap_err().to_string(),
+        "shared object bounds require player checkpoints"
+    );
+    // Refusal must not pin the rejected lab to the bounded session.
+    lab.enable_spawn_points(&blocked).unwrap();
+    lab.enable_spawn_points(&config.network.spawn).unwrap();
+
     let mut changed = config.clone();
     changed.network.shared_object_bounds[0].half_extents_cm[2] += 1;
     let (mut other, _) = prepare(&changed);
@@ -4059,10 +4376,67 @@ fn shared_object_bounds_bind_session_and_app_before_installation() {
         "shared objects or bounds changed after preparation"
     );
     std::mem::swap(original.session_mut(), other.session_mut());
+    // A replacement with checkpoints can use the original points.
+    let lab = &mut replacement.session_mut().lab;
+    lab.enable_spawn_points(&config.network.spawn).unwrap();
+    std::mem::swap(&mut original.session_mut().lab, lab);
     original.prepare_app(&mut app).unwrap();
     let lab = &mut original.session_mut().lab;
     assert!(lab.enable_spawn_points(&blocked).is_err());
     lab.enable_spawn_points(&config.network.spawn).unwrap();
+
+    // A swap after preparation must fail before starting the backend.
+    std::mem::swap(lab, &mut legacy.session_mut().lab);
+    let error = original
+        .bind_hosted::<()>(|| panic!("started backend without player checkpoints"))
+        .err()
+        .unwrap();
+    assert_eq!(
+        error.to_string(),
+        "shared object bounds require player checkpoints"
+    );
+
+    // Even a checkpoint lab can change the spawn list after preparation.
+    let (mut late, _) = prepare(&config);
+    late.prepare_app(&mut app).unwrap();
+    unbounded.network.spawn = blocked;
+    let (mut donor, _) = prepare(&unbounded);
+    std::mem::swap(&mut late.session_mut().lab, &mut donor.session_mut().lab);
+    let error = late
+        .bind_hosted::<()>(|| anyhow::bail!("backend started with changed spawn points"))
+        .err()
+        .unwrap();
+    assert_eq!(
+        error.to_string(),
+        "spawn points differ from shared object clearance configuration"
+    );
+
+    // A whole-session swap can keep the points but change the bounds.
+    for (source, expected) in [
+        (&config, "backend callback reached"),
+        (
+            &changed,
+            "shared objects or bounds changed after preparation",
+        ),
+    ] {
+        let (mut late, _) = prepare(&config);
+        late.prepare_app(&mut app).unwrap();
+        let (mut donor, _) = prepare(source);
+        std::mem::swap(late.session_mut(), donor.session_mut());
+        let error = late
+            .bind_hosted::<()>(|| anyhow::bail!("backend callback reached"))
+            .err()
+            .unwrap();
+        assert_eq!(error.to_string(), expected);
+    }
+
+    // A bare lab cannot establish the configured object's world binding.
+    let bare = PeerLab::bind(0, network::peer_lab_config(&config.network)).unwrap();
+    assert_eq!(
+        network::install(&mut app, bare).unwrap_err().to_string(),
+        "shared object bounds require install_configured"
+    );
+    assert!(!app.world().contains_resource::<PeerLab>());
 }
 
 /// A fixed bench must not gain movement permission across a restart.
