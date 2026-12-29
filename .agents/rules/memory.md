@@ -159,8 +159,9 @@ Supersession is acyclic.
    Document agent choices separately with rationale and evidence.
 5. Run council before filing and repeat after substantive changes. During
    v4.2 the small-change exception never covers decisions, gates, rules,
-   release criteria, launchers, guards, cleanup or memory tooling. Use
-   `file-pr` with results and `babysit-pr` through Ready (F-1703 to F-1705). Require
+   release criteria, launchers, guards, cleanup or memory tooling. File with
+   `file-pr`, including the council results. Use `babysit-pr` through Ready
+   (F-1703 to F-1705). Require
    independent clearance, all checks, branch protection and Ready on the
    reviewed head. Resolve or disprove disputed blockers with evidence and
    obtain fresh independent clearance, or rework or withdraw. Report any
@@ -168,11 +169,9 @@ Supersession is acyclic.
    registering required watches and yielding. Never self-approve. Squash
    only the exact reviewed green Ready head. Verify MERGED and inclusion on
    `origin/main`, sync memory and verify evidence before cleanup. During v4.2
-   the coordinator also runs the [worker closeout checks](project.md#thread-coordination)
+   the coordinator follows the [worker closeout and settlement rules](project.md#thread-coordination)
    before cleanup. Remove only owned clean merged trees and branches still
-   at the merged head. Preserve and report mismatches. The v4.2 coordinator
-   settles the completed worker thread via `t3_thread_organize` with
-   `action: "settle"` once no follow-up remains.
+   at the merged head. Preserve and report mismatches.
    Leave `main` clean and equal to `origin/main`.
    [Earlier task retirement](project.md#retirement-after-a-safety-interruption)
    grants no acceptance or v4.2 slot release.

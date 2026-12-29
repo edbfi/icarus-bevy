@@ -155,8 +155,10 @@ An enforced denial stays in force even if the underlying research is authorized.
 - **Invalid or ambiguous input** — correct the reported field or missing
   fact without changing intent or scope. Resubmit once if permitted.
 - **Missing prerequisite** — fix it within scope and verify clearance.
-- **Intermittent or unclear automated block on permitted work** — follow
-  the bounded progression in the live instruction. After checking effects,
+- **Intermittent or unclear automated guard block on authorized REA work**
+  (F-1686) — first distinguish a tool failure from an enforced denial.
+  Never reword a request to evade a provider's safety decision. Apply the
+  bounded progression only to permitted REA analysis. After checking effects,
   retry once unchanged, clarify the authorized analysis once, then give one
   shorter imperative brief. Preserve inputs, scope and restrictions throughout.
   If still blocked, consider only separately permitted smaller reads or a

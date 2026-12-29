@@ -106,8 +106,9 @@ shares its deliverable's tree and PR. Count adopted, waiting and parked work
 through closeout. Never release a slot with unfinished changes, open PRs,
 live runs or active delegates. If only outside participation or an event
 remains, record the test and resume condition, merge useful preparation and
-close out normally. Use [REA failure recovery](../../docs/runbooks/rea-tooling.md#failure-recovery)
-for active and resumed work. The older retirement exception does not apply.
+close out normally. Follow the [failure recovery rules](../../docs/runbooks/rea-tooling.md#failure-recovery)
+for active and resumed work. The automated guard procedure applies only to
+authorized REA work. The older retirement exception does not apply.
 
 - Launch one top-level T3 worker per deliverable with `t3_thread_launch`,
   `notifyOnCompletion` and an explicit `workspaceStrategy`. Start independent
@@ -121,7 +122,11 @@ for active and resumed work. The older retirement exception does not apply.
   Use the latest available GPT Astra for general work. Preserve specialist and
   council requirements. Report unavailable models. Parents subdivide allocated
   budgets and register ownership outside Git. Count uncertain allocations.
-  Workers verify authority at bounded checkpoints and cannot renew themselves.
+  Workers verify authority at startup, at bounded checkpoints and before
+  consequential actions. They cannot renew themselves. Report full blockers
+  immediately and finish any unblocked work. Return a self-contained report
+  covering the revision, changes, evidence including negative or contradictory
+  results, failures, remaining risks, next decision and resource status.
 - Frame investigations as open questions. Give a fresh reviewer consequential
   questions without the first answer. Ask what would disprove the result.
   Compare the same builds, revisions, hashes and inputs. Resolve disagreements
@@ -130,15 +135,21 @@ for active and resumed work. The older retirement exception does not apply.
   build and test windows. Use one writer per file, plan section and record,
   one owner per case, port, live run, mutable REA session and Ghidra project.
   Serialize all access to each Ghidra project. Run one heavy REA or Ghidra job team-wide
-  until isolated capacity is proven.
+  until isolated capacity is proven. Respect the Cargo guard across trees
+  and keep tested revisions stable.
 - Checkpoint assignments, revisions, resources, restrictions and pending work
-  in the coordinator thread before side effects and yields
-  (F-1691, F-1677 to F-1680, F-1692).
+  in the coordinator thread at material changes and before side effects
+  and yields (F-1691, F-1677 to F-1680, F-1692). Keep sensitive details
+  in the case.
   Record request IDs before acting. Reconcile actual outcomes and reuse
   completed results. Reuse workers via `t3_thread_send` with fresh assignment
   IDs. Follow-up workers signal completion or blockage once to the coordinator.
   Deduplicate by thread, assignment and run.
-  Bound runs independently of turns with receipts, cutoffs and cleanup.
+  Use completion events and required PR watches. Never poll delegates or PRs.
+- Supervise runs spanning turns independently of the model. Record a durable
+  run ID, progress receipts, cutoff and cleanup. After recovery, verify
+  continuity from the receipts. Never combine interrupted runs to claim an
+  uninterrupted result.
 - For timed experiments or recovery without a reliable wake, use at most one
   queued one-shot schedule bound to the coordinator. Verify the earliest
   actionable UTC checkpoint and cancel obsolete wakes. Discard stale wakes.
