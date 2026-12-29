@@ -238,10 +238,13 @@ In priority order.
    from the host (F-1723, N-158). Saved points of disconnected players
    remain unprotected from moved objects.
    Verify recovery after a lost report on a detour.
-   These paths use player points. Check contact when a pawn's body
-   overlaps a box but its centre clears, including a return and a moving
-   object. Verify terrain support and clearance before matched stock-client
-   trials (CP-041, CP-043).
+   An optional player body now keeps a pawn's whole box clear of objects,
+   including on a return and while an object moves (F-1731). It has no
+   posture input, so crouching is still checked at standing size. It also
+   refuses a step up or a rounded base lowering over an edge, which can
+   leave the server's position stale (N-159). Settle both, then verify
+   terrain support and clearance before matched stock-client trials
+   (CP-041, CP-043).
    The server still needs to accept the interaction from stock clients
    and let both players resume play in a shared region (CP-037).
    For the 3.1.0 offline entry case, the native publisher rebuilt the row catalog
