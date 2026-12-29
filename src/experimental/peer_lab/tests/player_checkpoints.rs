@@ -731,13 +731,13 @@ fn health_checkpoint_survives_reload_and_reconnect_does_not_rotate_spawn() {
     assert!(!lab.peers[&address].checkpoint_active);
     assert!(
         lab.occupied_spans()
-            .any(|at| at == VerticalSpan::point(opening))
+            .any(|at| at == VerticalSpan::rounded(opening))
     );
     finish(&mut lab, &mut registry, &socket, &mut client, address);
-    assert!(
-        lab.occupied_spans()
-            .eq([checkpoint.location_cm, opening].map(VerticalSpan::point))
-    );
+    assert!(lab.occupied_spans().eq([
+        VerticalSpan::point(checkpoint.location_cm),
+        VerticalSpan::rounded(opening)
+    ]));
     let (other_socket, other, mut other_client, _) = peer(&mut lab, 3, ACCOUNT + 1, true);
     identify(&mut lab, &other_socket, &mut other_client, other, 3, 3);
     lab.bridge_player_checkpoints(&mut registry);
@@ -3361,7 +3361,7 @@ fn early_correction_reserves_the_target_then_the_applied_pose_before_activation(
     let occupied: Vec<_> = lab.occupied_spans().collect();
     assert_eq!(occupied.len(), 2);
     assert!(occupied.contains(&VerticalSpan::point(reported)));
-    assert!(occupied.contains(&VerticalSpan::point(applied.map(f64::from))));
+    assert!(occupied.contains(&VerticalSpan::rounded(applied.map(f64::from))));
     cross(&lab).unwrap();
     assert_eq!(lab.interaction_location(key, epoch), None);
 

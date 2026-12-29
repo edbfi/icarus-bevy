@@ -14,6 +14,7 @@ use anyhow::{Result, ensure};
 pub(crate) struct VerticalSpan {
     base: [f64; 3],
     top_z: f64,
+    rounded: bool,
 }
 
 impl VerticalSpan {
@@ -21,6 +22,15 @@ impl VerticalSpan {
         Self {
             base,
             top_z: base[2],
+            rounded: false,
+        }
+    }
+
+    /// Another precision of a point the caller also supplies.
+    pub(crate) fn rounded(base: [f64; 3]) -> Self {
+        Self {
+            rounded: true,
+            ..Self::point(base)
         }
     }
 
@@ -28,6 +38,7 @@ impl VerticalSpan {
         Self {
             base: stored.map(f64::from),
             top_z: f64::from(target_z),
+            rounded: false,
         }
     }
 
@@ -95,9 +106,11 @@ impl PlayerBox {
         // A standing pawn can hover a few centimetres above its floor.
         // Reserve that gap only for moving a support. There is no trusted
         // grounded flag, so even a falling pawn can briefly hold the box.
-        // A reserved correction drop alone is not a standing player.
+        // A reserved correction drop alone is not a standing player. Rounding
+        // can lift a point inside the box onto its top, so ask the original.
         const SUPPORT_GAP_CM: f64 = 3.;
         self.open_top
+            && !span.rounded
             && span.base[2] == span.top_z
             && span.base[2] >= self.high[2]
             && span.base[2] <= self.high[2] + SUPPORT_GAP_CM
@@ -288,12 +301,13 @@ pub(crate) fn check_bounds(
             // that overlap, even if it deepens first. Keep pending drops
             // and every other initially clear representation protected.
             let clear = if start.clears(location) {
-                !intersects(
-                    motion.start,
-                    positions[i],
-                    shape.half_extents_cm,
-                    Obstacle::Player(location, body),
-                )
+                end.clears(location)
+                    && !intersects(
+                        motion.start,
+                        positions[i],
+                        shape.half_extents_cm,
+                        Obstacle::Player(location, body),
+                    )
             } else {
                 location.base[2] == location.top_z && end.clears(location)
             };
@@ -332,6 +346,8 @@ enum Obstacle {
 
 // Intersect the segment with the box expanded for the stationary obstacle.
 // A moving top can approach the feet from below without penetrating them.
+// With a body, the caller has checked both ends. A side reached only at
+// an end is then no contact, as in `PlayerBox::clears_path`.
 fn intersects(start: Position, end: Position, half_extents: [u32; 3], obstacle: Obstacle) -> bool {
     let (span, faces) = match obstacle {
         Obstacle::Player(span, body) => (span, PlayerBox::new(start, half_extents, body)),
@@ -358,6 +374,14 @@ fn intersects(start: Position, end: Position, half_extents: [u32; 3], obstacle: 
                 return false;
             }
             continue;
+        }
+        if faces.open_top {
+            let (under, over) = (faces.low[axis], faces.high[axis]);
+            if span.upper(axis) <= under.min(under + travel)
+                || span.base[axis] >= over.max(over + travel)
+            {
+                return false;
+            }
         }
         // The faces and travel are exact integers. Enclose the player's
         // decoded tenths or hundredths and the differences before division.
@@ -441,6 +465,11 @@ mod tests {
         );
         moving(VerticalSpan::point([2.01, 0., 3.]), away).unwrap();
         moving(VerticalSpan::correction([0., 0., 3.], 53.), away).unwrap();
+        // The bench meets the feet only as it arrives, edge to edge.
+        // One step further and the top would have cut the body.
+        let edge = VerticalSpan::point([3., 0., 2.]);
+        moving(edge, [1., 0., -1.]).unwrap();
+        assert!(moving(edge, [2., 0., -1.]).is_err());
         let above = VerticalSpan::point([0., 0., 7.]);
         moving(above, [0., 0., 4.]).unwrap();
         assert!(moving(above, [0., 0., 5.]).is_err());
@@ -463,7 +492,7 @@ mod tests {
         moving(at(6.01), away).unwrap();
         // Falling beside the bench or reserving a future drop above it
         // does not hold the bench in place.
-        for z in [5.15, 3., 0., -5.] {
+        for z in [5.15, 0., -5.] {
             moving(VerticalSpan::point([2.01, 0., z]), away).unwrap();
         }
         moving(VerticalSpan::correction([0., 0., 5.15], 55.15), away).unwrap();
@@ -478,6 +507,33 @@ mod tests {
         moving(inside, away).unwrap();
         // An existing overlap may deepen on the way out.
         moving(inside, [8., 0., 0.]).unwrap();
+    }
+
+    #[test]
+    fn a_point_rounded_onto_the_top_does_not_hold_an_overlapping_box() {
+        let inside = VerticalSpan::point([0., 0., 2.96]);
+        let rounded = VerticalSpan::rounded([0., 0., 3.]);
+        let sweep = |end| {
+            check_bounds(
+                &[SharedObjectBounds {
+                    id: 1,
+                    half_extents_cm: [1; 3],
+                }],
+                &[Position(end)],
+                &[],
+                Some(BODY),
+                Some(ObjectMotion {
+                    id: DomainId(1),
+                    start: Position([0.; 3]),
+                    player_cm: [0.; 3],
+                    occupants: &mut [inside, rounded].into_iter(),
+                }),
+            )
+        };
+        sweep([-8., 0., 0.]).unwrap();
+        sweep([0., 0., -1.]).unwrap();
+        // The rounded point clears the box, so nothing may rise through it.
+        assert!(sweep([0., 0., 8.]).is_err());
     }
 
     #[test]

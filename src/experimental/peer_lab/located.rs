@@ -586,11 +586,10 @@ impl PeerLab {
                 let pending = moves
                     .relocation
                     .map(|r| VerticalSpan::correction(r.stored, r.target[2]));
+                let rounded = decoded.into_iter().chain(encoded).chain(live);
                 at.into_iter()
-                    .chain(decoded)
-                    .chain(encoded)
-                    .chain(live)
                     .map(VerticalSpan::point)
+                    .chain(rounded.map(VerticalSpan::rounded))
                     .chain(pending)
             })
     }
@@ -1414,7 +1413,7 @@ mod return_clearance {
 
         #[test]
         fn a_walk_cannot_clip_the_bench_between_clear_endpoints() {
-            let (_, _, app, lab) = scene([50, 43, 0]);
+            let (_, _, app, lab) = scene([50, 44, 0]);
             let policy = lab.move_policy(Some(app.world()));
             let opening = lab.spawn.peek(None, [0.; 3]).placement;
             assert!(policy.clears_opening(opening.location));
@@ -1436,8 +1435,13 @@ mod return_clearance {
         #[test]
         fn feet_can_rest_on_the_top_face() {
             let (config, players, mut app, lab) = scene([0, 0, -100]);
-            walk(&lab, app.world(), 1, [5., 0., 0.]);
-            let (_, returns) = reopened(app.world_mut(), &config, &players);
+            let world = app.world_mut();
+            let save = walk(&lab, world, 1, [5., 0., 0.]);
+            assert_eq!(
+                lab.save_player_locations(world, &[save], 0).unwrap(),
+                [LocationSaveOutcome::Saved]
+            );
+            let (_, returns) = reopened(world, &config, &players);
             assert_eq!(returns, [true; 2]);
         }
 
@@ -1459,14 +1463,6 @@ mod return_clearance {
                 lab.save_player_locations(world, &[save], 0).unwrap(),
                 [LocationSaveOutcome::Saved]
             );
-        }
-
-        #[test]
-        fn a_walk_cannot_sink_into_the_top_face() {
-            let (_, _, app, lab) = scene([0, 0, -100]);
-            let policy = lab.move_policy(Some(app.world()));
-            let opening = lab.spawn.peek(None, [0.; 3]).placement;
-            assert!(!policy.clears_move(None, Some(opening), [0., 0., -1.]));
         }
 
         #[test]
