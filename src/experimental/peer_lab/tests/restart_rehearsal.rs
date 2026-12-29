@@ -4854,19 +4854,16 @@ fn check_saved_return_path(early: bool) {
         [1058, -1940, 300]
     };
     config.network.shared_objects[0].position_cm = start;
-    // A second bench waits above the first and never touches it.
-    let mut second = config.network.shared_objects[0].clone();
-    second.id = 45;
-    second.position_cm = [1050, -1940, 344];
-    config.network.shared_objects.push(second);
-    let shape = config.network.shared_object_bounds[0].half_extents_cm;
-    config
-        .network
-        .shared_object_bounds
-        .push(crate::config::SharedObjectBounds {
-            id: 45,
-            half_extents_cm: shape,
-        });
+    // Two more benches wait out of the way and never touch the first.
+    for (id, position_cm) in [(45, [1050, -1940, 344]), (46, [1058, -1880, 300])] {
+        let mut object = config.network.shared_objects[0].clone();
+        object.id = id;
+        object.position_cm = position_cm;
+        config.network.shared_objects.push(object);
+        let mut shape = config.network.shared_object_bounds[0];
+        shape.id = id;
+        config.network.shared_object_bounds.push(shape);
+    }
     let mut server = Server::start_config(config, None, SnapshotMode::InMemory);
     let limit = Duration::from_secs(5);
     let mut client = if early {
@@ -4942,11 +4939,33 @@ fn check_saved_return_path(early: bool) {
             destination: Position([x + 50., y, z + 44.]),
             ..request
         };
-        assert!(
+        let refused = |world: &bevy::prelude::World, request| {
             !world
                 .resource::<PeerLab>()
-                .preserves_player_returns(world, &stacked)
-        );
+                .preserves_player_returns(world, request)
+        };
+        assert!(refused(world, &stacked));
+        // Without correction either route suffices. A box over the opening
+        // still must not let another join the one in the drop.
+        world
+            .resource_mut::<PeerLab>()
+            .checkpoint_location_correction = false;
+        assert!(!refused(world, &stacked));
+        let third = network::shared_objects::resolve(world, &server.config.network).unwrap()[2].0;
+        let waiting = *world.get::<Position>(third).unwrap();
+        let last_route = SharedObjectMove {
+            object: DomainId(46),
+            expected: waiting,
+            destination: Position([x + 58., y, z]),
+            ..request
+        };
+        assert!(refused(world, &last_route));
+        world.entity_mut(third).insert(last_route.destination);
+        assert!(refused(world, &stacked));
+        world.entity_mut(third).insert(waiting);
+        world
+            .resource_mut::<PeerLab>()
+            .checkpoint_location_correction = true;
         let mut recover = SharedObjectMove {
             expected: legacy,
             ..request

@@ -451,6 +451,15 @@ impl PeerLab {
             .all(|opening| opening.location == stored)
     }
 
+    /// The saved opening and the correction drop. A route the current modes
+    /// never use counts as clear.
+    fn clears_return_routes(&self, policy: MovePolicy<'_>, stored: [f32; 3]) -> [bool; 2] {
+        [
+            self.checkpoint_location_correction || policy.clears_opening(stored),
+            !self.checkpoint_early_pawn || policy.clears_drop(stored).unwrap_or(false),
+        ]
+    }
+
     /// Only the destination persists. Allow crossing unused return paths,
     /// and let players move boxes clear of already obstructed legacy saves.
     pub(crate) fn preserves_player_returns(
@@ -462,20 +471,25 @@ impl PeerLab {
             return false;
         };
         let policy = self.move_policy(Some(world));
-        // Together the boxes must keep a usable return usable. Alone the
-        // moved box must not become another obstruction of a blocked one.
-        let preserves = |clear: &dyn Fn(MovePolicy<'_>) -> bool| {
-            [false, true].into_iter().all(|alone| {
-                let at = |at_destination| MovePolicy {
-                    view: Some(MoveView {
-                        request,
-                        at_destination,
-                        alone,
-                    }),
-                    ..policy
-                };
-                clear(at(true)) || !clear(at(false))
-            })
+        let view = |at_destination, alone| MovePolicy {
+            view: Some(MoveView {
+                request,
+                at_destination,
+                alone,
+            }),
+            ..policy
+        };
+        let after = view(true, false);
+        // The return must still work after the move. If other boxes block
+        // it, the moved box must not newly obstruct either route, or
+        // clearing them would no longer restore it.
+        let preserves = |stored| {
+            self.clears_checkpoint_return(after, stored)
+                || self
+                    .clears_return_routes(view(true, true), stored)
+                    .into_iter()
+                    .zip(self.clears_return_routes(view(false, true), stored))
+                    .all(|(after, before)| after || !before)
         };
         // check_bounds protects configured points. An early pawn also
         // depends on the default when no points were configured.
@@ -483,7 +497,8 @@ impl PeerLab {
             let Some(default) = self.default_spawn_location() else {
                 return false;
             };
-            if !preserves(&|policy| policy.clears_opening(default)) {
+            // Boxes never overlap, so only one can cover a single point.
+            if !after.clears_opening(default) && view(false, false).clears_opening(default) {
                 return false;
             }
         }
@@ -497,7 +512,7 @@ impl PeerLab {
                     // also sees reservations that have yet to activate.
                     registry.projection(epoch).is_some_and(|projection| {
                         let stored = projection.checkpoint.location_cm.map(|v| v as f32);
-                        preserves(&|policy| self.clears_checkpoint_return(policy, stored))
+                        preserves(stored)
                     })
                 })
     }
