@@ -92,6 +92,14 @@ impl SpawnPoint {
     pub(crate) fn location(&self) -> [f32; 3] {
         [self.x, self.y, self.z].map(|value| value as f32)
     }
+
+    fn placement(&self) -> Placement {
+        Placement {
+            location: self.location(),
+            yaw: self.yaw.map(|yaw| yaw as f32),
+            source: PlacementSource::Configured,
+        }
+    }
 }
 
 /// Parse `x,y,z` centimetres (the join probe's `--spawn-location`); bounds
@@ -177,6 +185,11 @@ impl SpawnResolver {
         self.points.len()
     }
 
+    /// Any configured point can be next when a player returns.
+    pub(crate) fn configured_placements(&self) -> impl Iterator<Item = Placement> + '_ {
+        self.points.iter().map(SpawnPoint::placement)
+    }
+
     pub(crate) fn matches_config(&self, config: &SpawnConfig) -> bool {
         self.points == config.points
     }
@@ -203,11 +216,7 @@ impl SpawnResolver {
             saved_refused = true;
         }
         let placement = match self.points.get(self.next) {
-            Some(point) => Placement {
-                location: point.location(),
-                yaw: point.yaw.map(|yaw| yaw as f32),
-                source: PlacementSource::Configured,
-            },
+            Some(point) => point.placement(),
             None => Placement {
                 location: default,
                 yaw: None,

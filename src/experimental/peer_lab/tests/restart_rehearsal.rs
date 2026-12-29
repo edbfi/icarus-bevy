@@ -3479,6 +3479,11 @@ fn current_release_checks_the_drop_between_clear_checkpoint_endpoints() {
 }
 
 #[test]
+fn current_release_checks_saved_walks_from_the_default_opening() {
+    check_current_release_checkpoint_return(ReturnBench::FromDefault);
+}
+
+#[test]
 fn current_release_checks_the_reported_landing_within_correction_tolerance() {
     check_current_release_checkpoint_return(ReturnBench::AboveTarget);
 }
@@ -3493,16 +3498,20 @@ enum ReturnBench {
     Absent,
     AtSavedPoint,
     BetweenEndpoints,
+    FromDefault,
     TouchesTarget,
     AboveTarget,
     BesideDrop,
 }
 
 fn check_current_release_checkpoint_return(bench: ReturnBench) {
-    // The walk ends at z=300, the correction is at z=350 and the bench
-    // extends 8 cm below its centre.
+    // The correction starts 50 cm above the walk. The bench extends
+    // 8 cm below its centre. With no spawn list the walk starts at zero.
+    let from_default = matches!(bench, ReturnBench::FromDefault);
+    let opening = if from_default { [0.; 3] } else { SPAWN };
     let bench_z = match bench {
         ReturnBench::Absent => None,
+        ReturnBench::FromDefault => Some(25),
         ReturnBench::AtSavedPoint => Some(300),
         ReturnBench::BetweenEndpoints | ReturnBench::BesideDrop => Some(325),
         ReturnBench::TouchesTarget => Some(358),
@@ -3519,14 +3528,16 @@ fn check_current_release_checkpoint_return(bench: ReturnBench) {
         let mut config = Server::resolve_config(&inputs.config);
         config.network.checkpoint_location_correction = restore_location;
         config.network.checkpoint_saved_locations = restore_location;
+        if from_default {
+            config.network.spawn.points.clear();
+        }
         if let Some(z) = bench_z {
             add_fixed_bench(&mut config);
-            let x = if matches!(bench, ReturnBench::BesideDrop) {
-                1770
-            } else {
-                1750
+            config.network.shared_objects[0].position_cm = match bench {
+                ReturnBench::FromDefault => [750, 0, z],
+                ReturnBench::BesideDrop => [1770, -2000, z],
+                _ => [1750, -2000, z],
             };
-            config.network.shared_objects[0].position_cm = [x, -2000, z];
         }
         Server::start_config(config, None, SnapshotMode::Durable)
     };
@@ -3538,9 +3549,14 @@ fn check_current_release_checkpoint_return(bench: ReturnBench) {
     let mut client = enter(&mut server, &inputs, limit);
     client.seen.assert_hosted_map();
     assert_eq!(server.sessions().hosted_welcome_map_matches, Some(1));
-    let mut location = SPAWN;
+    let blocked_drop = matches!(
+        bench,
+        ReturnBench::BetweenEndpoints | ReturnBench::TouchesTarget | ReturnBench::FromDefault
+    );
+    assert_eq!(client.seen.pawn_location.unwrap().decode(), opening);
+    let mut location = opening;
     let mut timestamp = 10.0;
-    for _ in 0..15 {
+    for step in 1..=15 {
         location[0] += WALK_STEP_CM;
         timestamp += MOVE_SECONDS;
         client.exchange(
@@ -3551,6 +3567,22 @@ fn check_current_release_checkpoint_return(bench: ReturnBench) {
                 Some(MOVEMENT_MODE_WALKING),
             )],
         );
+        if blocked_drop && step == 14 {
+            // Save a usable point before walking under the bench.
+            client.until(&mut server, limit, "walk before the bench", |seen, _| {
+                seen.acks().last() == Some(&timestamp)
+            });
+            server
+                .app
+                .world_mut()
+                .resource_scope(|world, mut lab: bevy::prelude::Mut<PeerLab>| {
+                    lab.flush_saved_locations(world)
+                });
+            assert_eq!(
+                server.stored(key).unwrap().checkpoint.location_cm,
+                location.map(f64::from)
+            );
+        }
     }
     client.until(
         &mut server,
@@ -3571,6 +3603,13 @@ fn check_current_release_checkpoint_return(bench: ReturnBench) {
         assert_eq!(moves.location.unwrap().0, last_clear.map(f64::from));
         assert_eq!(moves.counts.positions_accepted, 14);
         assert_eq!(moves.counts.positions_rejected, 1);
+    } else if blocked_drop {
+        // The last walk is valid, but reopening there would cross the bench.
+        let moves = &server.lab().peers[&client.address].pawn_moves;
+        assert_eq!(moves.location.unwrap().0, location.map(f64::from));
+        assert_eq!(moves.counts.positions_accepted, 15);
+        assert_eq!(moves.counts.positions_rejected, 0);
+        last_clear[0] -= WALK_STEP_CM;
     }
     let before_shutdown = server.stored(key).unwrap();
     let stopped = server.shutdown();
@@ -3592,6 +3631,15 @@ fn check_current_release_checkpoint_return(bench: ReturnBench) {
     assert_eq!(saved.checkpoint.vitals, before_shutdown.checkpoint.vitals);
     assert_eq!(saved.checkpoint.location_cm, last_clear.map(f64::from));
     assert!(saved.revision > 1);
+    if blocked_drop {
+        assert_eq!(saved, before_shutdown);
+        assert!(
+            stopped.record["sessions"]["checkpoint_saved_locations"]["refused"]
+                .as_u64()
+                .unwrap()
+                > 0
+        );
+    }
 
     let mut server = start(true);
     assert!(server.reopened);
@@ -3602,24 +3650,86 @@ fn check_current_release_checkpoint_return(bench: ReturnBench) {
         server.sessions().checkpoint_returns_blocked,
         bench_z.map(|_| 0)
     );
-    if matches!(
-        bench,
-        ReturnBench::AtSavedPoint | ReturnBench::BetweenEndpoints | ReturnBench::TouchesTarget
-    ) {
-        // The live walk cannot enter the bench. Reproduce a historical
-        // obstructed checkpoint separately after verifying the clean reopen.
-        let saved = if matches!(bench, ReturnBench::AtSavedPoint) {
-            let mut checkpoint = saved.checkpoint;
-            checkpoint.location_cm = location.map(f64::from);
-            server
-                .app
-                .world_mut()
-                .resource_mut::<PlayerRegistry>()
-                .edit(key, saved.revision, checkpoint)
-                .unwrap()
-        } else {
-            saved
+    let request_correction = |server: &mut Server, client: &mut StockClient, point: [f32; 3]| {
+        let target = [point[0], point[1], point[2] + CLEARANCE_CM];
+        client.exchange(
+            server,
+            &[authored_move(50.0, opening, Some(MOVEMENT_MODE_WALKING))],
+        );
+        client.until(server, limit, "return location correction", |seen, _| {
+            !seen.responses.is_empty()
+        });
+        let [MoveResponse::Correction(correction)] = client.seen.responses.as_slice() else {
+            panic!("the first move must receive a single correction");
         };
+        assert_eq!(correction.timestamp, 50.0);
+        assert_eq!(correction.location, target);
+        target
+    };
+    if blocked_drop || matches!(bench, ReturnBench::AtSavedPoint) {
+        // Seed an obstructed historical checkpoint only after proving that
+        // an ordinary shutdown and restart retained the usable position.
+        if blocked_drop {
+            // A pending relocation holds the frozen release. Answer it
+            // after receiving the character record, before unfreezing.
+            let mut returning = StockClient::connect(&mut server, &inputs, ACCOUNT, true);
+            returning.until(
+                &mut server,
+                limit,
+                "returning character record",
+                |seen, _| seen.own_record_packet.is_some(),
+            );
+            assert_entry_order(&returning.seen);
+            assert_eq!(server.sessions().checkpoint_relocation.unwrap().pending, 1);
+            assert_eq!(server.sessions().checkpoint_returns_blocked, Some(0));
+            request_correction(&mut server, &mut returning, last_clear);
+            returning.exchange(
+                &mut server,
+                &[authored_move(50.1, last_clear, Some(MOVEMENT_MODE_FALLING))],
+            );
+            returning.until(
+                &mut server,
+                limit,
+                "landing at the retained position",
+                |seen, server| {
+                    seen.released && server.sessions().checkpoint_relocation.unwrap().applied == 1
+                },
+            );
+            assert!(returning.seen.position("record") < returning.seen.position("frozen release"));
+            assert_eq!(
+                server.lab().peers[&returning.address]
+                    .pawn_moves
+                    .location
+                    .unwrap()
+                    .0,
+                last_clear.map(f64::from)
+            );
+            let accepted = server.shutdown();
+            drop(returning);
+            assert_eq!(accepted.save_failures, 0);
+            server = start(true);
+            assert!(server.reopened);
+            assert_eq!(server.registry().snapshot(), accepted.players);
+        }
+        let retained = server.stored(key).unwrap();
+        assert_eq!(
+            retained.checkpoint.location_cm,
+            saved.checkpoint.location_cm
+        );
+        let mut checkpoint = retained.checkpoint;
+        checkpoint.location_cm = location.map(f64::from);
+        let saved = server
+            .app
+            .world_mut()
+            .resource_mut::<PlayerRegistry>()
+            .edit(key, retained.revision, checkpoint)
+            .unwrap();
+        let seeded = server.shutdown();
+        assert_eq!(seeded.save_failures, 0);
+        server = start(true);
+        assert!(server.reopened);
+        assert_eq!(server.registry().snapshot(), seeded.players);
+        assert_eq!(server.stored(key), Some(saved));
         let before_return = server.registry().snapshot();
         let epoch = server.lab().next_checkpoint_epoch;
         let mut returning = StockClient::connect(&mut server, &inputs, ACCOUNT, true);
@@ -3643,15 +3753,15 @@ fn check_current_release_checkpoint_return(bench: ReturnBench) {
         drop(returning);
 
         // A recovery restart keeps the bench and stored position intact.
-        // The player can enter and walk from the configured opening.
+        // The player can enter and walk from the original opening.
         let mut recovery = start(false);
         assert!(recovery.reopened);
         assert_eq!(recovery.stored(key), Some(saved));
         let mut player = enter(&mut recovery, &inputs, Duration::from_secs(10));
-        assert_eq!(player.seen.pawn_location.unwrap().decode(), SPAWN);
+        assert_eq!(player.seen.pawn_location.unwrap().decode(), opening);
         assert_eq!(recovery.sessions().checkpoint_locations_unapplied, Some(1));
         assert_eq!(recovery.sessions().checkpoint_returns_blocked, Some(0));
-        let mut step = SPAWN;
+        let mut step = opening;
         step[0] += WALK_STEP_CM;
         player.exchange(
             &mut recovery,
@@ -3700,22 +3810,7 @@ fn check_current_release_checkpoint_return(bench: ReturnBench) {
         with_alive(saved.checkpoint.vitals)
     );
 
-    let target = [location[0], location[1], location[2] + CLEARANCE_CM];
-    client.exchange(
-        &mut server,
-        &[authored_move(50.0, SPAWN, Some(MOVEMENT_MODE_WALKING))],
-    );
-    client.until(
-        &mut server,
-        limit,
-        "return location correction",
-        |seen, _| !seen.responses.is_empty(),
-    );
-    let [MoveResponse::Correction(correction)] = client.seen.responses.as_slice() else {
-        panic!("the first move must receive a single correction");
-    };
-    assert_eq!(correction.timestamp, 50.0);
-    assert_eq!(correction.location, target);
+    let target = request_correction(&mut server, &mut client, location);
 
     let held = server.sessions().checkpoint_relocation.unwrap().moves_held;
     let above = matches!(bench, ReturnBench::AboveTarget);

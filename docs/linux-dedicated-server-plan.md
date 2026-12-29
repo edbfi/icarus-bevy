@@ -223,10 +223,17 @@ In priority order.
    binding rejected a lab with different spawn points (F-1713, N-150)
    and a session with changed object bounds (F-1714, N-151) before
    calling the hosting backend.
-   Test whether a newly saved walk can block its own return after
-   rounding or under a low ceiling. Preserve
-   the last usable checkpoint on refusal, including deferred saves on
-   disconnect. Verify recovery after a lost report on a detour.
+   A walk no longer replaces the player's checkpoint if a box would
+   block the opening or correction drop their return needs. This covers restart,
+   the world height limit and disconnect saves retried after a box
+   moves (F-1719, N-155). A blocked walk at disconnect still gets a
+   prompt save of the player's other changes. With an early pawn and
+   correction disabled, the server saves a walk only if a return method
+   could restore it or it matches every spawn point (F-1717).
+   Check the correction drop for a new player's first checkpoint and
+   when an object moves over a live player's saved position. Refuse a
+   bounded session on a host without bounds before starting its backend.
+   Verify recovery after a lost report on a detour.
    These paths use player points. Check contact when a pawn's body
    overlaps a box but its centre clears, including a return and a moving
    object. Verify terrain support and clearance before matched stock-client
