@@ -219,9 +219,10 @@ In priority order.
    (F-1657). With bounds enabled, the server refused a replacement
    network lab without player checkpoints even when its spawn points
    matched. A replacement with checkpoints passed preparation, and an
-   offline store still reopened (F-1712, N-149). When the host then
-   swapped in a checkpoint lab with different spawn points, binding
-   refused it before calling the backend (F-1713, N-150).
+   offline store still reopened (F-1712, N-149). After app preparation,
+   binding rejected a lab with different spawn points (F-1713, N-150)
+   and a session with changed object bounds (F-1714, N-151) before
+   calling the hosting backend.
    Test whether a newly saved walk can block its own return after
    rounding or under a low ceiling. Preserve
    the last usable checkpoint on refusal, including deferred saves on

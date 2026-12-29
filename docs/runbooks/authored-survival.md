@@ -322,9 +322,11 @@ creation and installation (F-1585, N-111, F-1600, N-122). With bounds
 enabled, set the spawn points before preparing the session. Preparation
 pins the list, even when empty (F-1605, N-126). If you replace the lab
 after preparing the app, enable player checkpoints and use the same
-spawn points. Authenticated binding checks both before reserving the
-listener. A mismatch prevents the hosting backend from starting
-(F-1713, N-150).
+spawn points (F-1713, N-150). If you replace the whole session, keep
+the object declarations and bounds identical too. Authenticated binding
+checks these requirements before reserving the listener. A changed box
+height stopped startup before the backend callback, while an equivalent
+replacement reached it (F-1714, N-151).
 
 Use `network::install_configured` to check the live lab again against
 the bounded world. The bare `network::install` cannot perform this check
