@@ -8,9 +8,12 @@ Preservation limits in `.agents/rules/project.md` and the evidence rules in
 
 ## Layout
 
-- One directory per bounded case: `work/<topic>-<YYYYMMDD>/`, holding its
+- One directory per bounded case in the primary checkout:
+  `work/<topic>-<YYYYMMDD>/`, holding its
   scope, commands, notes, receipts and exported REA bundle. Logs and outputs
-  belong inside their case, never loose at the top level.
+  belong inside their case, never loose at the top level. For disposable
+  build and test logs and `TMPDIR`, report and use separate scratch from
+  `mktemp -d /var/tmp/agent.XXXXXXXX` (F-1700).
 - Each new case writes `case.json` at creation: `{"state": "open", "owner":
   "<agent or session>", "purpose": "<one line>"}`, and sets `state` to `closed`
   when its session closes. `open` tells cleanup to leave the case alone.
@@ -63,10 +66,11 @@ until their case is deliberately retired.
    including retirement. Before deleting anything else in `work/`, check it against
    `python3 -m tools.memory protected-paths`, grep it in `docs/` and
    `.agents/`, and skip paths named by active evidence.
-   - During the active ICARUS goal, only the documented fixity and
+   - During v4.2 or an earlier goal with its own conditional cleanup grant,
+     only the documented fixity and
      [install retention](storage.md#server-installs) procedures may change
-     evidence coverage for cleanup (F-1634).
-   - Outside that goal, for independently justified retirement, retire every
+     evidence coverage for cleanup (F-1701, earlier F-1634).
+   - Outside those grants, for independently justified retirement, retire every
      covering active record first (`memory revise M-N --set status=retired
      --note ...`). After merge and memory sync, recheck protected paths and
      references before deleting any approved bytes.

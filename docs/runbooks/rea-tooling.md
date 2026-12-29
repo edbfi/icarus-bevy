@@ -139,6 +139,38 @@ For a standalone checkout, copy or reinstall the ignored Ghidra, JDK and
 Wireshark directories from verified releases. Recreate the Ghidra `current`
 link and rerun the readiness checks.
 
+## Failure recovery
+
+For active and resumed [v4.2 work](../../CLAUDE.md#live-icarus-authority)
+(F-1682 to F-1689, F-1693 to F-1695),
+state the authorized action, inputs, neutral question, limits
+and required receipts directly. Record negative and contradictory results.
+Classify failures before retrying. Verify the prior run stopped, check for
+partial effects and confirm scope, session, quotas and time still permit
+the operation. Never bypass enforced controls or retry prohibited actions.
+An enforced denial stays in force even if the underlying research is authorized.
+
+- **Transient failure** — respect backoff and retry the identical request
+  at most twice if safe.
+- **Invalid or ambiguous input** — correct the reported field or missing
+  fact without changing intent or scope. Resubmit once if permitted.
+- **Missing prerequisite** — fix it within scope and verify clearance.
+- **Intermittent or unclear automated block on permitted work** — follow
+  the bounded progression in the live instruction. After checking effects,
+  retry once unchanged, clarify the authorized analysis once, then give one
+  shorter imperative brief. Preserve inputs, scope and restrictions throughout.
+  If still blocked, consider only separately permitted smaller reads or a
+  supported alternative under the [project rules](../../.agents/rules/project.md#project-local-skills-and-tools).
+  Document any fallback and retain independent review and evidence requirements.
+- **Access or permission denial, suspension or prohibition** — stop that
+  step, record the exact denial and resume condition, and continue independent
+  work. No alternate route overrides a denial.
+
+Log category, request variation, attempt count, outcome and next step or
+resume condition in the case. Share one bounded retry budget across workers
+and wakes. On exhaustion stop retrying that step, record the blocker and
+advance independent work.
+
 ## Direct analysis tooling
 
 Ghidra bytes are loader-adjusted. REA requires default auto-analysis. Physical
@@ -175,7 +207,8 @@ selects inline `TCppStructOps` PDB symbols.
 The session bundle is canonical; its evidence record in the memory journal
 indexes it ([memory rules](../../.agents/rules/memory.md), Session close).
 
-1. Call the MCP `export_evidence_bundle` tool with an absolute `path` ending in
+1. Close `case.json` first. Call the MCP `export_evidence_bundle` tool with
+   an absolute `path` ending in
    `work/<case>/rea-bundle.json`. It reports the record and unknown counts.
 2. `python3 -m tools.memory evidence add work/<case>/rea-bundle.json --kind
    rea-bundle --label "<what the session observed>"`. The tool allocates the
@@ -216,7 +249,7 @@ the restore check `verify` resolves paths against the clone; `unavailable` or
 `mismatched` names what the backup lacks. Back up after every session adding
 evidence. Before deleting any bytes, follow the [evidence retirement and
 cleanup rules](../../.agents/rules/work.md#routines), including the limits
-during the active ICARUS goal.
+on changing evidence coverage under a live grant.
 
 ## Reference environments
 
