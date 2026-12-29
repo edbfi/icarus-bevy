@@ -2085,6 +2085,7 @@ impl PreparedSession {
             self.network.hosting.is_none(),
             "hosting requires authenticated binding"
         );
+        self.validate_bind_bounds()?;
         self.bound.lab.attach_listener(
             SocketAddrV4::new(self.network.bind, self.network.port),
             None,
@@ -2137,9 +2138,15 @@ impl PreparedSession {
             self.bound.release.is_some(),
             "authenticated listener requires a release profile"
         );
-        // The host can replace the entire session after prepare_app.
-        // Recheck the bounds and pin the live points before binding.
-        if !self.network.shared_object_bounds.is_empty() {
+        self.validate_bind_bounds()
+    }
+
+    fn validate_bind_bounds(&mut self) -> Result<()> {
+        // A whole-session swap after prepare_app can introduce bounds
+        // even when the host never configured them.
+        if !self.network.shared_object_bounds.is_empty()
+            || !self.bound.shared_object_bounds.is_empty()
+        {
             validate_static_installation(&mut self.bound, &self.network)?;
         }
         Ok(())

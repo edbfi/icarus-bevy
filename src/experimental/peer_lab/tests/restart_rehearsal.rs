@@ -3307,6 +3307,50 @@ fn check_early_default_retry(controller_fits: bool) {
 }
 
 #[test]
+fn current_release_checks_the_return_path_before_the_first_checkpoint() {
+    let release = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
+    let key = PlayerKey::new(ACCOUNT, SLOT).unwrap();
+    for (offset, correction, accepted) in
+        [(0., true, true), (100., false, true), (100., true, false)]
+    {
+        let inputs = Inputs::with_release(false, None, &release, &[]);
+        let mut config = Server::resolve_config(&inputs.config);
+        config.network.checkpoint_saved_locations = false;
+        config.network.checkpoint_location_correction = correction;
+        let mut other = config.network.spawn.points[0];
+        other.x += offset;
+        other.yaw = None;
+        config.network.spawn.points.push(other);
+        // Both openings and the raised target clear. Only a drop onto
+        // the first point from a different opening would cross the bench.
+        add_fixed_bench(&mut config);
+        config.network.shared_objects[0].position_cm = [1000, -2000, 325];
+        config.validate().unwrap();
+        let mut server = Server::start_config(config, None, SnapshotMode::InMemory);
+        let before = server.registry().snapshot();
+        let epoch = server.lab().next_checkpoint_epoch;
+        let mut client = StockClient::connect(&mut server, &inputs, ACCOUNT, true);
+        let address = client.address;
+        client.until(
+            &mut server,
+            Duration::from_secs(5),
+            "first checkpoint",
+            |_, server| !server.lab().peers.contains_key(&address) || server.stored(key).is_some(),
+        );
+        assert_eq!(client.seen.pawn_location.unwrap().decode(), SPAWN);
+        assert_eq!(server.stored(key).is_some(), accepted);
+        if !accepted {
+            assert_eq!(server.sessions().profile_players_failed, 1);
+            assert_eq!(server.sessions().checkpoint_returns_blocked, Some(0));
+            assert_eq!(server.lab().next_checkpoint_epoch, epoch);
+            assert!(server.registry().active_epochs().is_empty());
+            assert_eq!(server.registry().snapshot(), before);
+        }
+        network::teardown(server.app.world_mut());
+    }
+}
+
+#[test]
 fn current_release_refuses_an_obstructed_early_default_before_reservation() {
     let release = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
     // The returning player's saved point is clear, but a lost correction
@@ -4392,6 +4436,37 @@ fn current_release_requires_placement_and_an_active_player_to_move_objects() {
 }
 
 #[test]
+fn plain_bind_rejects_a_bounded_session_on_an_unbounded_host() {
+    let release = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
+    let inputs = Inputs::with_release(false, None, &release, &[]);
+    let mut config = Server::resolve_config(&inputs.config);
+    add_fixed_bench(&mut config);
+    let (donor, _) = network::prepare_run_in_data_dir(
+        &config.network,
+        network::peer_lab_config(&config.network),
+        config.tick_hz,
+        &config.data_dir,
+    )
+    .unwrap();
+    let plain = crate::config::NetworkConfig {
+        enabled: true,
+        port: 0,
+        ..Default::default()
+    };
+    let mut host = network::prepare_session(&plain, network::peer_lab_config(&plain))
+        .unwrap()
+        .unwrap();
+    std::mem::swap(host.session_mut(), donor.unwrap().session_mut());
+    assert_eq!(
+        host.bind()
+            .err()
+            .expect("bounded session attached a plain listener")
+            .to_string(),
+        "shared objects or bounds changed after preparation"
+    );
+}
+
+#[test]
 fn shared_object_bounds_bind_session_and_app_before_installation() {
     let release = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
     let inputs = Inputs::with_release(false, None, &release, &[]);
@@ -4422,9 +4497,33 @@ fn shared_object_bounds_bind_session_and_app_before_installation() {
     let (mut unprotected_session, _) = prepare(&unprotected);
     assert!(unprotected_session.prepare_app(&mut app).is_err());
 
-    // A host can replace just the lab, leaving both declarations intact.
     let mut unbounded = config.clone();
     unbounded.network.shared_object_bounds.clear();
+    // A whole-session swap can introduce bounds into an unbounded host.
+    for (source, expected) in [
+        (&unbounded, "backend callback reached"),
+        (
+            &config,
+            "shared objects or bounds changed after preparation",
+        ),
+    ] {
+        let (mut host, players) = prepare(&unbounded);
+        let snapshot =
+            network::fresh_configured_snapshot(players.as_ref(), &unbounded.network).unwrap();
+        let mut app = build_app(&unbounded, &snapshot).unwrap();
+        network::install_player_registry(app.world_mut(), players.as_ref(), &unbounded.network)
+            .unwrap();
+        host.prepare_app(&mut app).unwrap();
+        let (mut donor, _) = prepare(source);
+        std::mem::swap(host.session_mut(), donor.session_mut());
+        let error = host
+            .bind_hosted::<()>(|| anyhow::bail!("backend callback reached"))
+            .err()
+            .unwrap();
+        assert_eq!(error.to_string(), expected);
+    }
+
+    // A host can replace just the lab, leaving both declarations intact.
     let (mut replacement, _) = prepare(&unbounded);
     let mut blocked = config.network.spawn.clone();
     blocked.points[0].y = -1940.; // Centre of the bench.
@@ -4556,6 +4655,109 @@ fn check_shared_object_permission_pin(
         refusal.downcast_ref::<StoreRefusal>(),
         Some(&StoreRefusal::Inputs(vec!["network.authored_world"]))
     );
+}
+
+#[test]
+fn current_release_protects_the_return_path_of_a_rounded_opening() {
+    check_saved_return_path(false);
+}
+
+#[test]
+fn current_release_protects_the_return_path_of_a_future_correction() {
+    check_saved_return_path(true);
+}
+
+fn check_saved_return_path(early: bool) {
+    use crate::{
+        native_player_runtime::{SharedObjectMove, move_shared_object},
+        simulation::{DomainId, Position},
+    };
+    let release = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
+    let inputs = Inputs::with_release(false, None, &release, &[]);
+    let mut config = Server::resolve_config(&inputs.config);
+    config.network.authoritative_movement = true;
+    config.network.checkpoint_pawn_before_identity = early;
+    config.network.checkpoint_location_correction = early;
+    add_fixed_bench(&mut config);
+    config.network.shared_objects[0].movable = true;
+    let start = if early {
+        [1000, -1940, 325]
+    } else {
+        [1058, -1940, 300]
+    };
+    config.network.shared_objects[0].position_cm = start;
+    let mut server = Server::start_config(config, None, SnapshotMode::InMemory);
+    let limit = Duration::from_secs(5);
+    let mut client = if early {
+        enter(&mut server, &inputs, limit)
+    } else {
+        let mut client = reserve_gated_pawn(&mut server, &inputs, false);
+        client.until(&mut server, limit, "pawn release", |seen, _| seen.released);
+        client
+    };
+    let key = PlayerKey::new(ACCOUNT, SLOT).unwrap();
+    let epoch = server.lab().peers[&client.address]
+        .checkpoint_epoch
+        .unwrap();
+    let [x, y, z] = SPAWN;
+    let saved_x = if early { x + 50. } else { x + 49.96 };
+    client.exchange(
+        &mut server,
+        &[authored_move(
+            10.,
+            [saved_x, y, z],
+            Some(MOVEMENT_MODE_WALKING),
+        )],
+    );
+    client.until(&mut server, limit, "walk", |seen, _| {
+        seen.acks().last() == Some(&10.)
+    });
+    let point = server.lab().interaction_location(key, epoch).unwrap();
+    assert_eq!(point[0] as f32, saved_x);
+    server
+        .app
+        .world_mut()
+        .resource_scope(|world, mut lab: bevy::prelude::Mut<PeerLab>| {
+            lab.flush_saved_locations(world)
+        });
+    let saved = server.stored(key).unwrap();
+    assert_eq!(saved.checkpoint.location_cm, point);
+    // The bench never touches the live point. Only the rounded opening
+    // on its X face or the middle of a future drop would be obstructed.
+    let request = SharedObjectMove {
+        player_id: saved.player_id,
+        object: DomainId(44),
+        expected: Position(start.map(|v| v as f32)),
+        destination: Position([x + 58., y, start[2] as f32]),
+    };
+    let world = server.app.world_mut();
+    let before = capture(world).unwrap();
+    assert_eq!(
+        move_shared_object(world, key, epoch, &request)
+            .unwrap_err()
+            .to_string(),
+        "network.shared_object_bounds[0] blocks a player return"
+    );
+    assert_eq!(capture(world).unwrap(), before);
+    let mut clear = request;
+    if early {
+        // Cross the unused drop, but leave the destination clear.
+        clear.destination = Position([x + 100., y - 60., start[2] as f32]);
+    } else {
+        clear.destination.0[0] += 1.;
+    }
+    move_shared_object(world, key, epoch, &clear).unwrap();
+    // Missing live bindings cannot establish that an existing obstruction
+    // is the only reason a return check failed.
+    let bench = network::shared_objects::resolve(world, &server.config.network).unwrap()[0].0;
+    world
+        .entity_mut(bench)
+        .remove::<crate::replication::NetActor>();
+    let before = capture(world).unwrap();
+    std::mem::swap(&mut clear.expected, &mut clear.destination);
+    assert!(move_shared_object(world, key, epoch, &clear).is_err());
+    assert_eq!(capture(world).unwrap(), before);
+    network::teardown(world);
 }
 
 #[test]
@@ -5013,6 +5215,30 @@ fn current_release_restores_a_shared_object_after_reverse_rejoin() {
             // The sidestep clears the pickup. Only the player's reach to
             // this alternate destination passes through the bench.
             blocked_reach(server.app.world_mut(), Position([x - 70., y + 88., z]));
+
+            // The first player walked elsewhere without applying the saved
+            // position. Touching it with the corner would block both routes.
+            assert_eq!(other_saved, [x + 40., y - 10., z].map(f64::from));
+            let world = server.app.world_mut();
+            let before = capture(world).unwrap();
+            let mut over_save = SharedObjectMove {
+                destination: Position([x + 52., y - 18., z]),
+                ..request
+            };
+            assert_eq!(
+                move_shared_object(world, key, epoch, &over_save)
+                    .unwrap_err()
+                    .to_string(),
+                "network.shared_object_bounds[0] blocks a player return"
+            );
+            assert_eq!(capture(world).unwrap(), before);
+            // With correction disabled, leaving the rounded opening clear
+            // suffices even if the cart ends in the drop.
+            over_save.destination.0[2] += 25.;
+            move_shared_object(world, key, epoch, &over_save).unwrap();
+            std::mem::swap(&mut over_save.expected, &mut over_save.destination);
+            move_shared_object(world, key, epoch, &over_save).unwrap();
+            assert_eq!(capture(world).unwrap(), before);
         }
         // The mover touches the cart's near face. After restart the other
         // player also occupies a distinct point despite the unsaved walk.

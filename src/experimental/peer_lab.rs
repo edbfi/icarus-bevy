@@ -4466,16 +4466,13 @@ impl PeerLab {
                 if self.spawn_points_pinned {
                     let stored = registry.stored_location(key);
                     let clear = match (early_placement, stored) {
-                        (None, point) => {
-                            policy.clears_opening(point.unwrap_or(reserved_at.location))
-                        }
-                        (Some(opening), saved) => {
+                        (_, None) => self.clears_checkpoint_return(policy, reserved_at.location),
+                        (None, Some(point)) => policy.clears_opening(point),
+                        (Some(opening), Some(point)) => {
                             // Even a returning pawn needs a clear opening
                             // if the correction times out.
                             policy.clears_opening(opening.location)
-                                && saved.is_none_or(|point| {
-                                    self.clears_correction(policy, point, opening)
-                                })
+                                && self.clears_correction(policy, point, opening)
                         }
                     };
                     if !clear {

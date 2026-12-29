@@ -19,7 +19,7 @@ use crate::{
         sequencing::max_single_bunch_size_bits,
         session_open::{PathSegment, map_level_chain},
     },
-    native_player_runtime::MovableObject,
+    native_player_runtime::{MovableObject, SharedObjectMove},
     native_replication::{self, path_part},
     replication::{NetActor, NetParameters, NetSchedule, ReplicationPlugin},
     session_replication::{NetArchetype, SessionReplication, SessionReplicationPlugin},
@@ -338,13 +338,40 @@ pub(super) fn prepare(
 #[derive(Resource)]
 struct ActiveObjects(Vec<Entity>);
 
+/// Run after the path and configured openings have cleared check_bounds.
+pub(crate) fn check_player_returns(
+    world: &World,
+    lab: &crate::experimental::peer_lab::PeerLab,
+    request: &SharedObjectMove,
+) -> Result<()> {
+    let (objects, shapes) = crate::simulation::shared_object_declaration(world)
+        .context("missing shared object declaration")?;
+    let Some(i) = shapes.iter().position(|shape| shape.id == request.object.0) else {
+        return Ok(());
+    };
+    // A missing binding is not evidence that a return was already blocked.
+    ensure!(
+        all_live_boxes(world, objects, shapes, |_, _| true),
+        "shared object move requires a live layout"
+    );
+    ensure!(
+        lab.preserves_player_returns(world, request),
+        "network.shared_object_bounds[{i}] blocks a player return"
+    );
+    Ok(())
+}
+
 /// Called only for a session requiring bounds. A movable object may have
 /// changed position since the player last left the world.
-pub(crate) fn clears_player_spans(world: &World, spans: &[VerticalSpan]) -> bool {
+pub(crate) fn clears_player_spans(
+    world: &World,
+    spans: &[VerticalSpan],
+    proposed: Option<&SharedObjectMove>,
+) -> bool {
     let Some((objects, shapes)) = crate::simulation::shared_object_declaration(world) else {
         return false;
     };
-    clears_declared_objects(world, objects, shapes, spans)
+    clears_declared_objects(world, objects, shapes, spans, proposed)
 }
 
 /// Every representation of a walk must clear the same live boxes.
@@ -360,10 +387,14 @@ fn clears_declared_objects(
     objects: &[SharedObjectConfig],
     shapes: &[SharedObjectBounds],
     spans: &[VerticalSpan],
+    proposed: Option<&SharedObjectMove>,
 ) -> bool {
     !spans.is_empty()
         && spans.iter().all(|span| span.in_world())
         && all_live_boxes(world, objects, shapes, |shape, position| {
+            let position = proposed
+                .filter(|request| request.object.0 == shape.id)
+                .map_or(position, |request| request.destination);
             spans.iter().all(|span| span.clears(shape, position))
         })
 }
@@ -637,6 +668,7 @@ mod tests {
                 objects,
                 &shapes,
                 &[[50., 40., 100.], [x, 40., 100.]].map(VerticalSpan::point),
+                None,
             )
         };
         assert!(clear(&world, 15.));
