@@ -456,6 +456,28 @@ pub(super) fn teardown(world: &mut World) {
     }
 }
 
+/// Install the normal live object bindings without a listener or host.
+#[cfg(test)]
+pub(crate) fn install_for_test(app: &mut App, network: &NetworkConfig) {
+    let map = &network.player_persistence.as_ref().unwrap().map_url;
+    let level = map_level_chain(map).unwrap();
+    let resolved = resolve(app.world_mut(), network).unwrap();
+    let objects = network
+        .shared_objects
+        .iter()
+        .zip(resolved)
+        .map(|(object, (entity, _))| {
+            let id = DomainId(object.id);
+            (entity, id, archetype(object), object.movable)
+        })
+        .collect();
+    Bindings {
+        session: SessionReplication::new(level, 17, 8, [0.; 3]).unwrap(),
+        objects,
+    }
+    .install(app);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

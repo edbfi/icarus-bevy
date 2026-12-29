@@ -2355,7 +2355,7 @@ pub fn edit_player_checkpoint(
 }
 
 /// One session location to commit into its player's checkpoint
-/// ([`save_player_locations`]).
+/// ([`save_location_batch`]).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct LocationSave {
     pub key: PlayerKey,
@@ -2363,7 +2363,7 @@ pub(crate) struct LocationSave {
     pub location_cm: [f64; 3],
 }
 
-/// What [`save_player_locations`] did with one save.
+/// What [`save_location_batch`] did with one save.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LocationSaveOutcome {
     /// A new revision carries the location; nothing else changed.
@@ -2371,7 +2371,7 @@ pub(crate) enum LocationSaveOutcome {
     /// The checkpoint already holds it: no revision is consumed.
     Unchanged,
     /// Not an activated matching attachment, already cut off for leave, a
-    /// duplicate or an invalid edit: nothing changed.
+    /// duplicate, obstructed return or invalid edit: nothing changed.
     Refused,
 }
 
@@ -2384,6 +2384,7 @@ impl PlayerRegistry {
     fn prepare_location_saves(
         &self,
         saves: &[LocationSave],
+        clears: impl Fn([f64; 3]) -> bool,
     ) -> (
         Vec<(usize, u64, PlayerCheckpoint)>,
         Vec<LocationSaveOutcome>,
@@ -2399,6 +2400,7 @@ impl PlayerRegistry {
                     || held.pending.is_some()
                     || self.leaves.contains_key(&save.key)
                     || !keys.insert(save.key)
+                    || !clears(save.location_cm)
                 {
                     return None;
                 }
@@ -2430,9 +2432,8 @@ impl PlayerRegistry {
 
     /// Pin only edits authorized at the close boundary, before detaching.
     /// No peer, attachment or generation is held for retry.
-    pub(crate) fn defer_close_locations(&mut self, closed: &[LocationSave]) {
-        let (_, outcomes) = self.prepare_location_saves(closed);
-        for (save, outcome) in closed.iter().zip(outcomes) {
+    fn defer_prepared_closes(&mut self, closed: &[LocationSave], outcomes: &[LocationSaveOutcome]) {
+        for (save, &outcome) in closed.iter().zip(outcomes) {
             if outcome == LocationSaveOutcome::Refused {
                 continue;
             }
@@ -2448,11 +2449,20 @@ impl PlayerRegistry {
             }
         }
     }
+
+    #[cfg(test)]
+    pub(crate) fn defer_close_locations(&mut self, closed: &[LocationSave]) {
+        let (_, outcomes) = self.prepare_location_saves(closed, |_| true);
+        self.defer_prepared_closes(closed, &outcomes);
+    }
 }
 
 /// Return (saved, refused) for the periodic location pass or teardown.
 /// Only another incomplete capture keeps the edits for a later pass.
-pub(crate) fn retry_close_locations(world: &mut World) -> (u64, u64) {
+pub(crate) fn retry_location_batch(
+    world: &mut World,
+    clears: impl Fn(&World, [f64; 3]) -> bool,
+) -> (u64, u64) {
     let Some(registry) = world.get_resource::<PlayerRegistry>() else {
         return (0, 0);
     };
@@ -2460,15 +2470,25 @@ pub(crate) fn retry_close_locations(world: &mut World) -> (u64, u64) {
     if count == 0 {
         return (0, 0);
     }
-    let result = commit_deferred_locations(world);
+    let mut blocked = Vec::new();
+    let result = commit_deferred_locations(world, clears, &mut blocked);
     let mut registry = world.resource_mut::<PlayerRegistry>();
-    if !matches!(&result, Err(error) if error.is::<crate::simulation::IncompleteDomainEntity>()) {
+    if matches!(&result, Err(error) if error.is::<crate::simulation::IncompleteDomainEntity>()) {
+        // Another player's retry must never revive a blocked location.
+        for key in blocked {
+            registry.deferred_close_locations.remove(&key);
+        }
+    } else {
         registry.deferred_close_locations.clear();
     }
     result.unwrap_or((0, count))
 }
 
-fn commit_deferred_locations(world: &mut World) -> anyhow::Result<(u64, u64)> {
+fn commit_deferred_locations(
+    world: &mut World,
+    clears: impl Fn(&World, [f64; 3]) -> bool,
+    blocked: &mut Vec<PlayerKey>,
+) -> anyhow::Result<(u64, u64)> {
     let registry = world.resource::<PlayerRegistry>();
     registry.proof_health()?;
     anyhow::ensure!(
@@ -2487,6 +2507,11 @@ fn commit_deferred_locations(world: &mut World) -> anyhow::Result<(u64, u64)> {
         };
         let record = &mut players.records[index];
         if record != before || registry.leaves.contains_key(&before.key) {
+            refused += 1;
+            continue;
+        }
+        if !clears(world, *location) {
+            blocked.push(before.key);
             refused += 1;
             continue;
         }
@@ -2517,10 +2542,15 @@ fn commit_deferred_locations(world: &mut World) -> anyhow::Result<(u64, u64)> {
 /// stage every save and preflight the full generation once, as survival
 /// does, committing all or none. The next writer submission publishes them.
 /// The private leave proof refuses it: its journal binds every revision.
-pub(crate) fn save_player_locations(
+/// The first `close_count` offers are orderly closes. Only those that passed
+/// this pass's checks may be retried if another entity prevents capture.
+pub(crate) fn save_location_batch(
     world: &mut World,
     saves: &[LocationSave],
+    close_count: usize,
+    clears: impl Fn(&World, [f64; 3]) -> bool,
 ) -> anyhow::Result<Vec<LocationSaveOutcome>> {
+    anyhow::ensure!(close_count <= saves.len(), "invalid location close count");
     let (edits, outcomes, staged) = {
         let registry = world
             .get_resource::<PlayerRegistry>()
@@ -2534,7 +2564,8 @@ pub(crate) fn save_player_locations(
             !registry.writer_failed,
             "player checkpoint writer failed; saved locations refused"
         );
-        let (edits, outcomes) = registry.prepare_location_saves(saves);
+        let (edits, outcomes) =
+            registry.prepare_location_saves(saves, |point| clears(world, point));
         let staged = (!edits.is_empty() && registry.has_inventory()).then(|| registry.snapshot());
         (edits, outcomes, staged)
     };
@@ -2553,8 +2584,34 @@ pub(crate) fn save_player_locations(
         return Ok(outcomes);
     };
     commit(&mut players);
-    commit_inventory_locations(world, players)?;
+    if let Err(error) = commit_inventory_locations(world, players) {
+        if close_count != 0 && error.is::<crate::simulation::IncompleteDomainEntity>() {
+            world
+                .resource_mut::<PlayerRegistry>()
+                .defer_prepared_closes(&saves[..close_count], &outcomes);
+        }
+        return Err(error);
+    }
     Ok(outcomes)
+}
+
+// Registry-only tests have no live lab. Never assume a bounded world is clear.
+#[cfg(test)]
+fn unbounded(world: &World, _: [f64; 3]) -> bool {
+    crate::simulation::shared_object_declaration(world).is_none_or(|(_, bounds)| bounds.is_empty())
+}
+
+#[cfg(test)]
+pub(crate) fn save_player_locations(
+    world: &mut World,
+    saves: &[LocationSave],
+) -> anyhow::Result<Vec<LocationSaveOutcome>> {
+    save_location_batch(world, saves, 0, unbounded)
+}
+
+#[cfg(test)]
+pub(crate) fn retry_close_locations(world: &mut World) -> (u64, u64) {
+    retry_location_batch(world, unbounded)
 }
 
 fn commit_inventory_locations(world: &mut World, players: PlayerSnapshot) -> anyhow::Result<()> {
