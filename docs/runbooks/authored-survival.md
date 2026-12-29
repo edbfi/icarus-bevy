@@ -94,7 +94,7 @@ receives an orderly reliable control close, even between those intervals.
 An eligible close requests a snapshot even if a periodic checkpoint already
 holds the position in memory. If every closing position is refused, the
 close requests no snapshot. A newer periodic position already in memory
-then waits for the next autosave or shutdown (F-1715). The writer runs while an empty world is paused.
+then waits for the next successful snapshot (F-1715). The writer runs while an empty world is paused.
 A queued orderly close waits for the missing reliable bunch. If the peer
 goes idle first, the previous checkpoint remains in effect. A failed write
 delays close-triggered retries for five seconds. Periodic saves, authored
@@ -116,14 +116,16 @@ location is kept.
 With shared object bounds, a position must also leave the player a way back.
 With identity first, the opening packed from it must be clear. With an early
 pawn, every configured or default opening must be clear. If a correction
-will be needed, its whole 50 cm drop must be clear and inside the world
+may be needed from any of them, its whole 50 cm drop must be clear and inside the world
 limit. The server keeps the previous checkpoint if a check fails and
 counts the pass as refused. It checks a deferred close again on each retry
-and drops it if a box now blocks it (F-1715, N-152). With correction disabled,
-the server saves a position if either return method could restore it.
+and drops it if a box now blocks it (F-1715, N-153). With an early pawn and no
+configured spawn points, a box over the default opening stops location
+saves for everyone until it moves. With an early pawn and correction
+disabled, the server saves a position if either return method could restore it.
 Before changing `checkpoint_pawn_before_identity` or
 `checkpoint_location_correction`, test returns on a copy. A position that
-one method can restore may be blocked in the other (F-1716).
+one method can restore may be blocked in the other (F-1717).
 
 `network.checkpoint_location_correction` (default false; needs
 `checkpoint_pawn_before_identity` and `pawn_move_acks`; F-1207) moves a

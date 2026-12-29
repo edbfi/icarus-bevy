@@ -223,11 +223,12 @@ In priority order.
    binding rejected a lab with different spawn points (F-1713, N-150)
    and a session with changed object bounds (F-1714, N-151) before
    calling the hosting backend.
-   A walk whose rounded opening or correction drop would touch a box
-   no longer replaces the player's checkpoint. This covers restart,
+   A walk no longer replaces the player's checkpoint if a box would
+   block the opening or correction drop their return needs. This covers restart,
    the world height limit and disconnect saves retried after a box
-   moves (F-1715, N-152). With correction disabled, the server saves
-   a walk only if at least one return method could restore it (F-1716).
+   moves (F-1715, N-153). With an early pawn and correction disabled,
+   the server saves a walk only if at least one return method could
+   restore it (F-1717).
    Check the correction drop for a new player's first checkpoint and
    when an object moves over a live player's saved position. Refuse a
    bounded session on a host without bounds before starting its backend.
