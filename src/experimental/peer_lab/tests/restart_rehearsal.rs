@@ -4411,6 +4411,25 @@ fn shared_object_bounds_bind_session_and_app_before_installation() {
         "spawn points differ from shared object clearance configuration"
     );
 
+    // A whole-session swap can keep the points but change the bounds.
+    for (source, expected) in [
+        (&config, "backend callback reached"),
+        (
+            &changed,
+            "shared objects or bounds changed after preparation",
+        ),
+    ] {
+        let (mut late, _) = prepare(&config);
+        late.prepare_app(&mut app).unwrap();
+        let (mut donor, _) = prepare(source);
+        std::mem::swap(late.session_mut(), donor.session_mut());
+        let error = late
+            .bind_hosted::<()>(|| anyhow::bail!("backend callback reached"))
+            .err()
+            .unwrap();
+        assert_eq!(error.to_string(), expected);
+    }
+
     // A bare lab cannot establish the configured object's world binding.
     let bare = PeerLab::bind(0, network::peer_lab_config(&config.network)).unwrap();
     assert_eq!(

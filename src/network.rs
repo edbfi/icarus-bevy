@@ -2137,10 +2137,10 @@ impl PreparedSession {
             self.bound.release.is_some(),
             "authenticated listener requires a release profile"
         );
-        // The host can replace the lab after prepare_app. Pin the live
-        // points before reserving a listener or starting the backend.
+        // The host can replace the entire session after prepare_app.
+        // Recheck the bounds and pin the live points before binding.
         if !self.network.shared_object_bounds.is_empty() {
-            self.bound.lab.pin_spawn_points(&self.network.spawn)?;
+            validate_static_installation(&mut self.bound, &self.network)?;
         }
         Ok(())
     }
