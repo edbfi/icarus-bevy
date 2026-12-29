@@ -92,7 +92,9 @@ checkpoint at the leave cut-off, every 10 s and at teardown. An authenticated,
 joined player with an active checkpoint also gets a save when the server
 receives an orderly reliable control close, even between those intervals.
 An eligible close requests a snapshot even if a periodic checkpoint already
-holds the position in memory. The writer runs while an empty world is paused.
+holds the position in memory. If every closing position is refused, the
+close requests no snapshot. A newer periodic position already in memory
+then waits for the next autosave or shutdown (F-1715). The writer runs while an empty world is paused.
 A queued orderly close waits for the missing reliable bunch. If the peer
 goes idle first, the previous checkpoint remains in effect. A failed write
 delays close-triggered retries for five seconds. Periodic saves, authored
@@ -109,7 +111,21 @@ and the full snapshot to pass validation (N-054, F-1414).
 
 Location saves require the pawn's position to descend from the stored one
 (new checkpoint, pawn opened there, or relocation applied). Otherwise the stored
-location is kept. `network.checkpoint_location_correction` (default false; needs
+location is kept.
+
+With shared object bounds, a position must also leave the player a way back.
+With identity first, the opening packed from it must be clear. With an early
+pawn, every configured or default opening must be clear. If a correction
+will be needed, its whole 50 cm drop must be clear and inside the world
+limit. The server keeps the previous checkpoint if a check fails and
+counts the pass as refused. It checks a deferred close again on each retry
+and drops it if a box now blocks it (F-1715, N-152). With correction disabled,
+the server saves a position if either return method could restore it.
+Before changing `checkpoint_pawn_before_identity` or
+`checkpoint_location_correction`, test returns on a copy. A position that
+one method can restore may be blocked in the other (F-1716).
+
+`network.checkpoint_location_correction` (default false; needs
 `checkpoint_pawn_before_identity` and `pawn_move_acks`; F-1207) moves a
 returning player's live pawn to the stored location plus 50 cm with a Falling
 movement correction answering a client move. The server sends at most one
@@ -203,9 +219,13 @@ an earlier verified backup and account for lost progress before rollback.
 
 #### Testing a blocked saved position on a copy
 
-Even a newly saved walk can block the next return. With identity first,
-the opening can round onto a box face. With an early pawn, the walk
-can end under a bench that blocks the next correction's vertical drop.
+The server refuses to save a walk that would block the player's return
+(F-1715). A saved position can still be blocked if it predates this check,
+if the return settings changed or if an object moved afterwards. Moving an
+object checks each live player's position but not the 50 cm drop above it.
+A new player's first checkpoint does not get the drop check either.
+With several spawn points, a box above one can block their return through
+another.
 A fixed box can block every attempt to return, even after restart.
 For a movable object,
 a Rust host can call `move_shared_object` for another eligible player
