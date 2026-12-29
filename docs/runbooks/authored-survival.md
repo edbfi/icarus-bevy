@@ -94,7 +94,7 @@ receives an orderly reliable control close, even between those intervals.
 An eligible close requests a snapshot even if a periodic checkpoint already
 holds the position in memory. If a box would block the player's return
 from the closing position, the snapshot keeps the previous position and
-still saves their other changes (F-1719). The writer runs while an empty
+still saves their other changes (F-1719, F-1720). The writer runs while an empty
 world is paused.
 A queued orderly close waits for the missing reliable bunch. If the peer
 goes idle first, the previous checkpoint remains in effect. A failed write
