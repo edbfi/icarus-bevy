@@ -320,12 +320,15 @@ prospects remain incompatible with player stores.
 Rust hosts must use the same objects and bounds for preparation, app
 creation and installation (F-1585, N-111, F-1600, N-122). With bounds
 enabled, set the spawn points before preparing the session. Preparation
-pins the list, even when empty. Installation checks that the live lab
-still uses those points (F-1605, N-126). A replacement lab must also
-have player checkpoints enabled. The server checks again before
-authenticated binding and configured installation. For a world with
-bounds, use `network::install_configured`. The bare `network::install`
-cannot check the session against the world and refuses it (F-1712, N-149).
+pins the list, even when empty (F-1605, N-126). If you replace the lab
+after preparing the app, enable player checkpoints and use the same
+spawn points. Authenticated binding checks both before reserving the
+listener. A mismatch prevents the hosting backend from starting
+(F-1713, N-150).
+
+Use `network::install_configured` to check the live lab again against
+the bounded world. The bare `network::install` cannot perform this check
+and refuses the installation (F-1712, N-149).
 
 Use `network::fresh_configured_snapshot` for fresh state. On load, call
 `open_player_snapshot` before building the app. The stored digest alone
