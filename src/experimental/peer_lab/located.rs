@@ -1595,6 +1595,28 @@ mod location_save_policy {
     }
 
     #[test]
+    fn a_blocked_close_is_written_after_any_failed_batch() {
+        let (_, _, mut app, mut lab) = setup(Mode::EarlyCorrection, [100, 0, 25], 0., true);
+        let world = app.world_mut();
+        let batch = [
+            walk(&lab, world, 1, [100., 0., 0.]),
+            walk(&lab, world, 2, [89., 0., 0.]),
+        ];
+        let _backend = queue_closes(&mut lab, batch);
+        // A duplicate ID fails the snapshot without deferring any close.
+        let duplicate = world.spawn((DomainId(21), Position([500., 0., 0.]))).id();
+        let now = Instant::now();
+        lab.save_locations(world, now, false);
+        world.despawn(duplicate);
+        assert_eq!(lab.stats.checkpoint_saved_locations.refused, 2);
+        assert!(
+            world
+                .resource_mut::<PlayerRegistry>()
+                .checkpoint_save_needed(now)
+        );
+    }
+
+    #[test]
     fn another_incomplete_capture_cannot_revive_a_refused_close() {
         for blocked_at_close in [true, false] {
             let (config, players, mut app, mut lab) =
