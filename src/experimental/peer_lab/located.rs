@@ -40,9 +40,9 @@ use super::super::character_move::{
 use super::super::session_open::quantize_spawn_vector;
 use super::*;
 use crate::native_player_runtime::{
-    LocationSave, LocationSaveOutcome, retry_location_batch, save_location_batch,
+    LocationSave, LocationSaveOutcome, SharedObjectMove, retry_location_batch, save_location_batch,
 };
-use crate::network::shared_objects::VerticalSpan;
+use crate::network::shared_objects::{MoveView, VerticalSpan};
 use crate::spawn_placement::saved_location_target;
 
 /// Lab-wide interval between authored periodic location saves. A timeout or
@@ -168,13 +168,15 @@ pub(super) struct MovePolicy<'w> {
     pub(super) share_slack: bool,
     bounds_required: bool,
     world: Option<&'w bevy::prelude::World>,
+    /// Only for return clearance during a shared object move.
+    view: Option<MoveView<'w>>,
 }
 
 impl MovePolicy<'_> {
     fn clears(self, spans: &[VerticalSpan]) -> bool {
         !self.bounds_required
             || self.world.is_some_and(|world| {
-                crate::network::shared_objects::clears_player_spans(world, spans)
+                crate::network::shared_objects::clears_player_spans(world, spans, self.view)
             })
     }
 
@@ -386,6 +388,7 @@ impl PeerLab {
                 || self.remote_player_pawns,
             bounds_required: self.spawn_points_pinned,
             world,
+            view: None,
         }
     }
 
@@ -416,6 +419,14 @@ impl PeerLab {
         if !policy.clears(&[point, stored.map(f64::from)].map(VerticalSpan::point)) {
             return false;
         }
+        self.clears_checkpoint_return(policy, stored)
+    }
+
+    pub(super) fn clears_checkpoint_return(
+        &self,
+        policy: MovePolicy<'_>,
+        stored: [f32; 3],
+    ) -> bool {
         if !self.checkpoint_early_pawn {
             return policy.clears_opening(stored);
         }
@@ -433,17 +444,77 @@ impl PeerLab {
         // opening stops any return through it whatever is saved, so it
         // cannot favor an older position.
         if self.spawn.point_count() == 0 {
-            return self.player_controller_open.as_ref().is_some_and(|plan| {
-                self.spawn
-                    .peek(None, plan.spawn_location)
-                    .placement
-                    .location
-                    == stored
-            });
+            return self.default_spawn_location() == Some(stored);
         }
         self.spawn
             .configured_placements()
             .all(|opening| opening.location == stored)
+    }
+
+    /// The saved opening and the correction drop. A route the current modes
+    /// never use counts as clear.
+    fn clears_return_routes(&self, policy: MovePolicy<'_>, stored: [f32; 3]) -> [bool; 2] {
+        [
+            self.checkpoint_location_correction || policy.clears_opening(stored),
+            !self.checkpoint_early_pawn || policy.clears_drop(stored).unwrap_or(false),
+        ]
+    }
+
+    /// Only the destination persists. Allow crossing unused return paths,
+    /// and let players move boxes clear of already obstructed legacy saves.
+    pub(crate) fn preserves_player_returns(
+        &self,
+        world: &bevy::prelude::World,
+        request: &SharedObjectMove,
+    ) -> bool {
+        let Some(registry) = world.get_resource::<PlayerRegistry>() else {
+            return false;
+        };
+        let policy = self.move_policy(Some(world));
+        let view = |at_destination, alone| MovePolicy {
+            view: Some(MoveView {
+                request,
+                at_destination,
+                alone,
+            }),
+            ..policy
+        };
+        let after = view(true, false);
+        // The return must still work after the move. If other boxes block
+        // it, the moved box must not newly obstruct either route, or
+        // clearing them would no longer restore it.
+        let preserves = |stored| {
+            self.clears_checkpoint_return(after, stored)
+                || self
+                    .clears_return_routes(view(true, true), stored)
+                    .into_iter()
+                    .zip(self.clears_return_routes(view(false, true), stored))
+                    .all(|(after, before)| after || !before)
+        };
+        // check_bounds protects configured points. An early pawn also
+        // depends on the default when no points were configured.
+        if self.checkpoint_early_pawn && self.spawn.point_count() == 0 {
+            let Some(default) = self.default_spawn_location() else {
+                return false;
+            };
+            // Boxes never overlap, so only one can cover a single point.
+            if !after.clears_opening(default) && view(false, false).clears_opening(default) {
+                return false;
+            }
+        }
+        policy.bounds_required
+            && self
+                .peers
+                .values()
+                .filter_map(|entry| entry.checkpoint_epoch)
+                .all(|epoch| {
+                    // The peer's cached projection can predate a save. The registry
+                    // also sees reservations that have yet to activate.
+                    registry.projection(epoch).is_some_and(|projection| {
+                        let stored = projection.checkpoint.location_cm.map(|v| v as f32);
+                        preserves(stored)
+                    })
+                })
     }
 
     fn save_player_locations(

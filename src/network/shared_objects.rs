@@ -19,7 +19,7 @@ use crate::{
         sequencing::max_single_bunch_size_bits,
         session_open::{PathSegment, map_level_chain},
     },
-    native_player_runtime::MovableObject,
+    native_player_runtime::{MovableObject, SharedObjectMove},
     native_replication::{self, path_part},
     replication::{NetActor, NetParameters, NetSchedule, ReplicationPlugin},
     session_replication::{NetArchetype, SessionReplication, SessionReplicationPlugin},
@@ -338,13 +338,49 @@ pub(super) fn prepare(
 #[derive(Resource)]
 struct ActiveObjects(Vec<Entity>);
 
+/// Run after the path and configured openings have cleared check_bounds.
+pub(crate) fn check_player_returns(
+    world: &World,
+    lab: &crate::experimental::peer_lab::PeerLab,
+    request: &SharedObjectMove,
+) -> Result<()> {
+    let (objects, shapes) = crate::simulation::shared_object_declaration(world)
+        .context("missing shared object declaration")?;
+    let Some(i) = shapes.iter().position(|shape| shape.id == request.object.0) else {
+        return Ok(());
+    };
+    // A missing binding is not evidence that a return was already blocked.
+    ensure!(
+        all_live_boxes(world, objects, shapes, |_, _| true),
+        "shared object move requires a live layout"
+    );
+    ensure!(
+        lab.preserves_player_returns(world, request),
+        "network.shared_object_bounds[{i}] blocks a player return"
+    );
+    Ok(())
+}
+
+/// The boxes as a return check sees them while an object move is decided.
+#[derive(Clone, Copy)]
+pub(crate) struct MoveView<'a> {
+    pub(crate) request: &'a SharedObjectMove,
+    pub(crate) at_destination: bool,
+    /// Ignore every other box.
+    pub(crate) alone: bool,
+}
+
 /// Called only for a session requiring bounds. A movable object may have
 /// changed position since the player last left the world.
-pub(crate) fn clears_player_spans(world: &World, spans: &[VerticalSpan]) -> bool {
+pub(crate) fn clears_player_spans(
+    world: &World,
+    spans: &[VerticalSpan],
+    view: Option<MoveView<'_>>,
+) -> bool {
     let Some((objects, shapes)) = crate::simulation::shared_object_declaration(world) else {
         return false;
     };
-    clears_declared_objects(world, objects, shapes, spans)
+    clears_declared_objects(world, objects, shapes, spans, view)
 }
 
 /// Every representation of a walk must clear the same live boxes.
@@ -360,10 +396,18 @@ fn clears_declared_objects(
     objects: &[SharedObjectConfig],
     shapes: &[SharedObjectBounds],
     spans: &[VerticalSpan],
+    view: Option<MoveView<'_>>,
 ) -> bool {
     !spans.is_empty()
         && spans.iter().all(|span| span.in_world())
         && all_live_boxes(world, objects, shapes, |shape, position| {
+            let moving = view.filter(|view| view.request.object.0 == shape.id);
+            if moving.is_none() && view.is_some_and(|view| view.alone) {
+                return true;
+            }
+            let position = moving
+                .filter(|view| view.at_destination)
+                .map_or(position, |view| view.request.destination);
             spans.iter().all(|span| span.clears(shape, position))
         })
 }
@@ -637,6 +681,7 @@ mod tests {
                 objects,
                 &shapes,
                 &[[50., 40., 100.], [x, 40., 100.]].map(VerticalSpan::point),
+                None,
             )
         };
         assert!(clear(&world, 15.));
@@ -658,10 +703,11 @@ mod tests {
             movable: true,
             ..objects[0].clone()
         });
-        let shapes = [21, 22].map(|id| SharedObjectBounds {
+        let mut shapes = [21, 22].map(|id| SharedObjectBounds {
             id,
             half_extents_cm: [5; 3],
         });
+        shapes[0].half_extents_cm[0] = 8;
         let mut world = World::new();
         let entities = objects
             .iter()
@@ -677,6 +723,25 @@ mod tests {
         let cart = entities[1];
         world.entity_mut(cart).insert(MovableObject);
         world.insert_resource(ActiveObjects(entities));
+        // Only the cart moves. At its destination the wider stationary
+        // bench would cover the return point if it moved there too.
+        let motion = SharedObjectMove {
+            player_id: 1,
+            object: DomainId(22),
+            expected: Position([20., 40., 100.]),
+            destination: Position([30., 40., 100.]),
+        };
+        assert!(clears_declared_objects(
+            &world,
+            &objects,
+            &shapes,
+            &[VerticalSpan::point([23., 40., 100.])],
+            Some(MoveView {
+                request: &motion,
+                at_destination: true,
+                alone: false,
+            }),
+        ));
         let clear = |world: &World, paths: &[([f64; 3], [f64; 3])]| {
             clears_declared_paths(world, &objects, &shapes, paths)
         };
@@ -686,7 +751,7 @@ mod tests {
         assert!(clear(&world, &[gap, face]));
         assert!(!clear(&world, &[walk(0.)]));
         assert!(!clear(&world, &[walk(20.)]));
-        world.entity_mut(cart).insert(Position([30., 40., 100.]));
+        world.entity_mut(cart).insert(motion.destination);
         assert!(clear(&world, &[walk(20.), gap]));
         assert!(!clear(&world, &[gap, face]));
         assert!(!clear(&world, &[]));

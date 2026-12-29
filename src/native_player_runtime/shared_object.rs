@@ -23,6 +23,7 @@ pub struct MovableObject;
 /// From checkpoint reservation or an earlier committed opening, the path
 /// must clear each pawn's opening or last accepted position and the full
 /// vertical drop from any pending correction target to its saved point.
+/// The destination must also preserve connected players' checkpoint returns.
 /// Points already touching or inside the box must clear by the destination.
 /// The caller still checks pawn volumes, terrain and other obstacles.
 #[derive(Clone, Copy)]
@@ -105,6 +106,9 @@ pub fn move_shared_object(
         "shared object position changed"
     );
     record.position = request.destination;
+    let lab = world
+        .get_resource::<PeerLab>()
+        .context("missing peer lab")?;
     crate::simulation::validate_shared_positions(
         world,
         &generation,
@@ -112,12 +116,10 @@ pub fn move_shared_object(
             id: request.object,
             start: request.expected,
             player_cm: location,
-            occupants: &mut world
-                .get_resource::<PeerLab>()
-                .context("missing peer lab")?
-                .occupied_spans(),
+            occupants: &mut lab.occupied_spans(),
         }),
     )?;
+    crate::network::shared_objects::check_player_returns(world, lab, request)?;
     SnapshotStore::preflight(&generation)?;
     *world
         .get_mut::<Position>(entity)

@@ -116,16 +116,20 @@ location is kept.
 
 With shared object bounds, a position must also leave the player a way back.
 With identity first, the opening packed from it must be clear. With an early
-pawn, the whole 50 cm correction drop must be clear and inside the world
-limit unless every spawn point matches the position. The server keeps
+pawn and correction enabled, the whole 50 cm correction drop must be clear
+and inside the world limit unless every spawn point matches the position.
+The server keeps
 the previous position if a check fails and counts the pass as refused.
 It checks a deferred close again on each retry and drops the position
 if a box now blocks it (F-1719, N-155). With an early pawn and correction
 disabled, the server saves a position if either return method could restore it
 or if it matches every spawn point. Moving an object cannot cover a
-configured spawn point. With an early pawn and no configured points, a box
-over the default opening does not stop these saves, but nobody can enter
-until it moves.
+configured spawn point. Without configured points, a box over the default
+opening does not stop these saves. With an early pawn nobody can enter
+until it moves. With identity first it shuts out new players and anyone
+offline who saved at that point, and a returning player can cause this
+by moving a box there. To prevent both, configure spawn points before
+creating the store.
 Before changing `checkpoint_pawn_before_identity` or
 `checkpoint_location_correction`, test returns on a copy. A position that
 one method can restore may be blocked in the other (F-1717).
@@ -158,7 +162,11 @@ returning player, a refused pawn retry counts as a blocked return even
 if the saved point is clear. The next registry update releases the
 reservation (F-1658, N-148).
 A new player's default opening gets the same check with or without a full
-send queue (F-1649, N-140). A refusal counts in `sessions.profile_players_failed`.
+send queue (F-1649, N-140).
+With an early pawn, correction and several distinct spawn points, a new
+player is also refused if a box within 50 cm above their opening, or the
+world height limit, would block a later return from another point (F-1721).
+A refusal counts in `sessions.profile_players_failed`.
 Only returning players also count in `sessions.checkpoint_returns_blocked`.
 Choose clear configured spawn points before creating the store. A fixed
 box over the default point can block all new players in this mode, and
@@ -211,8 +219,9 @@ reach the obstruction from a clear saved position.
 3. After the helper joins and takes an accepted step, have the host
    call [`move_shared_object`](#moving-a-shared-object) within reach.
    Leave the default, saved openings and correction paths clear.
-   Once the helper walks away, a legal move can cover even their own
-   saved point. These settings keep that point unchanged.
+   On this copy the server keeps only the saved openings of connected
+   players clear, including the helper's. It does not check their
+   correction drops or anyone who is offline.
 4. Verify a successful save. Restart the copy with the original
    settings and check both new entry and returning players, including
    the helper. Keep the copy separate from the live store.
@@ -226,11 +235,9 @@ an earlier verified backup and account for lost progress before rollback.
 
 The server refuses to save a walk that would block the player's return
 (F-1719). A saved position can still be blocked if it predates this check,
-if the return settings changed or if an object moved afterwards. Moving an
-object checks each live player's position but not the 50 cm drop above it.
-A new player's first checkpoint does not get the drop check either.
-With several spawn points, a box above one can block their return through
-another.
+if the return settings changed or if an object moved while the player was
+disconnected or had not chosen a character. A moved object cannot stop
+where it blocks a connected player's saved return (F-1721, N-156).
 A fixed box can block every attempt to return, even after restart.
 For a movable object,
 a Rust host can call `move_shared_object` for another eligible player
@@ -308,10 +315,10 @@ Both the resolved location and the single-precision location decoded
 from the opening packet must clear the box. A point on a face counts
 as blocked. Startup, capture and restart check the layout. A move
 checks its destination against these points and may pass through an
-unoccupied point on the way. This check excludes saved player locations
-and the default opening (F-1604, N-125).
-The server checks [returning players](#recovering-a-blocked-return)
-against the live layout separately.
+unoccupied point on the way (F-1604, N-125). Separate checks cover
+[connected players' saved returns](#moving-a-shared-object), the default
+opening an early pawn uses, and [returning players](#recovering-a-blocked-return)
+as they join.
 
 Before upgrading a store that uses bounds, back it up and test startup
 on a copy. If a saved object blocks a spawn point, keep the original
@@ -348,8 +355,14 @@ enabled, set the spawn points before preparing the session. Preparation
 pins the list, even when empty (F-1605, N-126). If you replace the lab
 after preparing the app, enable player checkpoints and use the same
 spawn points (F-1713, N-150). If you replace the whole session, keep
-the object declarations and bounds identical too. Authenticated binding
-checks these requirements before reserving the listener. A changed box
+the object declarations and bounds identical too. Either way keep the same
+`checkpoint_pawn_before_identity` and `checkpoint_location_correction`
+settings and, without configured spawn points, the same default spawn.
+A lab prepared with bounds cannot be used on a host without them. Binding
+checks these requirements before reserving a listener, and configured
+installation checks them again. Do not change them on the installed lab
+or insert a lab and its plugin into the app yourself
+(F-1723, N-158). A changed box
 height stopped startup before the backend callback, while an equivalent
 replacement reached it (F-1714, N-151).
 
@@ -405,6 +418,23 @@ fails or a reply is accepted. A reply can arrive while the player is still
 falling. A pawn still counts during a staged leave until departure.
 Neither a pending correction nor a staged leave permits the
 player to move an object (F-1616, N-132).
+
+From checkpoint reservation, the box must also stop clear of each
+connected player's saved return, even after they walk away from it. With
+identity first, that is the saved opening. With an early pawn, it is the
+50 cm correction drop, or either one with correction disabled. The drop
+is not needed if every spawn point matches the saved position. The box can
+cross an unused return path. A box that already blocks a return can be moved
+clear in stages. Until then no other box can newly block the saved opening
+or drop that the player's return uses (F-1726). A refusal
+reads `blocks a player return`. Move the object farther away. If
+`checkpoint_saved_locations` is on, the player can also walk on until a new
+position is saved.
+With an early pawn and no configured spawn points, players cannot move
+objects at all, because a default opening grants no reach. The check still
+protects that opening as a safeguard. The saved returns of players who
+are disconnected or have not chosen a character are not protected
+(F-1721, N-156).
 
 Touching a player point even at an edge or corner blocks the move.
 The path check rounds outward, so a gap at the limit of floating-point

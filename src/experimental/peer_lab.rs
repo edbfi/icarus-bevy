@@ -4473,9 +4473,10 @@ impl PeerLab {
                             // Even a returning pawn needs a clear opening
                             // if the correction times out.
                             policy.clears_opening(opening.location)
-                                && saved.is_none_or(|point| {
-                                    self.clears_correction(policy, point, opening)
-                                })
+                                && match saved {
+                                    Some(point) => self.clears_correction(policy, point, opening),
+                                    None => self.clears_checkpoint_return(policy, opening.location),
+                                }
                         }
                     };
                     if !clear {
@@ -7988,6 +7989,16 @@ impl PeerLab {
         );
         self.spawn_points_pinned = true;
         Ok(())
+    }
+
+    pub(crate) fn requires_shared_object_bounds(&self) -> bool {
+        self.spawn_points_pinned
+    }
+
+    pub(crate) fn default_spawn_location(&self) -> Option<[f32; 3]> {
+        self.player_controller_open
+            .as_ref()
+            .map(|plan| plan.spawn_location)
     }
 
     /// How many spawn points are configured.
