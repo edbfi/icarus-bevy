@@ -2371,8 +2371,12 @@ pub(crate) enum LocationSaveOutcome {
     /// The checkpoint already holds it: no revision is consumed.
     Unchanged,
     /// Not an activated matching attachment, already cut off for leave, a
-    /// duplicate, obstructed return or invalid edit: nothing changed.
+    /// duplicate or invalid edit: nothing changed.
     Refused,
+    /// Eligible, but a box would block the return or the live layout is
+    /// missing. The previous location stays. A close still needs the rest
+    /// of its checkpoint written.
+    Blocked,
 }
 
 impl PlayerRegistry {
@@ -2400,9 +2404,11 @@ impl PlayerRegistry {
                     || held.pending.is_some()
                     || self.leaves.contains_key(&save.key)
                     || !keys.insert(save.key)
-                    || !clears(save.location_cm)
                 {
                     return None;
+                }
+                if !clears(save.location_cm) {
+                    return Some(LocationSaveOutcome::Blocked);
                 }
                 let index = self
                     .snapshot
@@ -2434,7 +2440,10 @@ impl PlayerRegistry {
     /// No peer, attachment or generation is held for retry.
     fn defer_prepared_closes(&mut self, closed: &[LocationSave], outcomes: &[LocationSaveOutcome]) {
         for (save, &outcome) in closed.iter().zip(outcomes) {
-            if outcome == LocationSaveOutcome::Refused {
+            if matches!(
+                outcome,
+                LocationSaveOutcome::Refused | LocationSaveOutcome::Blocked
+            ) {
                 continue;
             }
             if let Ok(index) = self
@@ -2458,7 +2467,8 @@ impl PlayerRegistry {
 }
 
 /// Return (saved, refused) for the periodic location pass or teardown.
-/// Only another incomplete capture keeps the edits for a later pass.
+/// Only another incomplete capture keeps edits for a later pass, minus
+/// blocked ones.
 pub(crate) fn retry_location_batch(
     world: &mut World,
     clears: impl Fn(&World, [f64; 3]) -> bool,
@@ -2523,8 +2533,13 @@ fn commit_deferred_locations(
             saved += 1;
         }
     }
-    if refused < registry.deferred_close_locations.len() as u64 {
+    let accepted = refused < registry.deferred_close_locations.len() as u64;
+    if accepted {
         commit_inventory_locations(world, players)?;
+    }
+    // A blocked walk drops only its location. The closed player's other
+    // changes still need a prompt write.
+    if accepted || !blocked.is_empty() {
         world
             .resource_mut::<PlayerRegistry>()
             .request_orderly_close_save();

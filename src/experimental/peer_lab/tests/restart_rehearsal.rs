@@ -4399,6 +4399,23 @@ fn current_release_requires_placement_and_an_active_player_to_move_objects() {
             expected: Position(SPAWN),
             destination: Position([x + 1., y, z]),
         };
+        if !placed {
+            // A default opening grants no reach. Test return clearance
+            // separately after the pawn has walked clear of the opening.
+            let preserves = |x| {
+                server.lab().preserves_player_returns(
+                    server.app.world(),
+                    &SharedObjectMove {
+                        object: DomainId(44),
+                        expected: Position([1000., -1940., 300.]),
+                        destination: Position([x, 0., 0.]),
+                        ..request
+                    },
+                )
+            };
+            assert!(!preserves(8.));
+            assert!(preserves(9.));
+        }
         let world = server.app.world_mut();
         world.spawn((request.object, request.expected, MovableObject));
         let refused = |world: &mut bevy::prelude::World, request: &SharedObjectMove| {
@@ -4435,35 +4452,168 @@ fn current_release_requires_placement_and_an_active_player_to_move_objects() {
     }
 }
 
-#[test]
-fn plain_bind_rejects_a_bounded_session_on_an_unbounded_host() {
-    let release = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
-    let inputs = Inputs::with_release(false, None, &release, &[]);
-    let mut config = Server::resolve_config(&inputs.config);
-    add_fixed_bench(&mut config);
-    let (donor, _) = network::prepare_run_in_data_dir(
+fn prepare_object_session(
+    config: &ServerConfig,
+) -> (network::PreparedSession, Option<network::PreparedPlayers>) {
+    config.validate().unwrap();
+    let (session, players) = network::prepare_run_in_data_dir(
         &config.network,
         network::peer_lab_config(&config.network),
         config.tick_hz,
         &config.data_dir,
     )
     .unwrap();
+    let mut session = session.unwrap();
+    session.prepare_runtime(config.autosave_seconds).unwrap();
+    (session, players)
+}
+
+fn prepare_object_host(config: &ServerConfig) -> (network::PreparedSession, App) {
+    let (mut host, players) = prepare_object_session(config);
+    let snapshot = network::fresh_configured_snapshot(players.as_ref(), &config.network).unwrap();
+    let mut app = build_app(config, &snapshot).unwrap();
+    network::install_player_registry(app.world_mut(), players.as_ref(), &config.network).unwrap();
+    host.prepare_app(&mut app).unwrap();
+    (host, app)
+}
+
+#[test]
+fn plain_bind_rejects_swapped_shared_objects_and_pinned_labs() {
+    let release = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
+    let inputs = Inputs::with_release(false, None, &release, &[]);
+    let mut config = Server::resolve_config(&inputs.config);
+    add_fixed_bench(&mut config);
+    let mut unbounded = config.clone();
+    unbounded.network.shared_object_bounds.clear();
     let plain = crate::config::NetworkConfig {
         enabled: true,
         port: 0,
         ..Default::default()
     };
-    let mut host = network::prepare_session(&plain, network::peer_lab_config(&plain))
-        .unwrap()
-        .unwrap();
-    std::mem::swap(host.session_mut(), donor.unwrap().session_mut());
+    let outcomes =
+        [(&config, false), (&unbounded, false), (&config, true)].map(|(source, lab_only)| {
+            let mut host = network::prepare_session(&plain, network::peer_lab_config(&plain))
+                .unwrap()
+                .unwrap();
+            let (mut donor, _) = prepare_object_session(source);
+            if lab_only {
+                std::mem::swap(&mut host.session_mut().lab, &mut donor.session_mut().lab);
+            } else {
+                std::mem::swap(host.session_mut(), donor.session_mut());
+            }
+            host.bind().err().map(|error| error.to_string())
+        });
     assert_eq!(
-        host.bind()
-            .err()
-            .expect("bounded session attached a plain listener")
-            .to_string(),
-        "shared objects or bounds changed after preparation"
+        outcomes,
+        [
+            Some("shared objects or bounds changed after preparation".into()),
+            Some("shared objects or bounds changed after preparation".into()),
+            Some("pinned lab requires shared object bounds".into()),
+        ]
     );
+}
+
+#[test]
+fn shared_object_bind_checks_both_return_options_after_a_swap() {
+    let release = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
+    let inputs = Inputs::with_release(false, None, &release, &[]);
+    let mut config = Server::resolve_config(&inputs.config);
+    add_fixed_bench(&mut config);
+    config.network.checkpoint_location_correction = false;
+    let outcomes = [(false, false), (true, true)].map(|(early, correction)| {
+        let (mut host, _app) = prepare_object_host(&config);
+        let mut changed = config.clone();
+        changed.network.checkpoint_pawn_before_identity = early;
+        changed.network.checkpoint_location_correction = correction;
+        let (mut donor, _) = prepare_object_session(&changed);
+        std::mem::swap(host.session_mut(), donor.session_mut());
+        host.bind_hosted::<()>(|| anyhow::bail!("backend callback reached"))
+            .err()
+            .unwrap()
+            .to_string()
+    });
+    assert_eq!(
+        outcomes,
+        [
+            "network.checkpoint_pawn_before_identity changed after preparation",
+            "network.checkpoint_location_correction changed after preparation",
+        ]
+    );
+}
+
+#[test]
+fn shared_object_bind_and_install_reject_a_pinned_lab_on_an_unbounded_host() {
+    let release = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
+    let inputs = Inputs::with_release(false, None, &release, &[]);
+    let mut bounded = Server::resolve_config(&inputs.config);
+    add_fixed_bench(&mut bounded);
+    let mut config = bounded.clone();
+    config.network.shared_object_bounds.clear();
+    let swapped = || {
+        let (mut host, app) = prepare_object_host(&config);
+        let (mut donor, _) = prepare_object_session(&bounded);
+        std::mem::swap(&mut host.session_mut().lab, &mut donor.session_mut().lab);
+        (host, app)
+    };
+    let (host, _app) = swapped();
+    let hosted = host
+        .bind_hosted::<()>(|| anyhow::bail!("backend callback reached"))
+        .err()
+        .unwrap();
+    let (host, _app) = swapped();
+    let (client, _backend) = AuthClient::test_bridge(8);
+    let address = SocketAddrV4::new(config.network.bind, config.network.port);
+    let authenticated = host
+        .bind_authenticated(address, client)
+        .err()
+        .map(|error| error.to_string());
+
+    // Swapping after binding must still fail before publishing the lab.
+    let (host, mut app) = prepare_object_host(&config);
+    let (mut bound, _backend) = host.bind_hosted(|| Ok(AuthClient::test_bridge(8))).unwrap();
+    let (donor, _donor_app) = prepare_object_host(&bounded);
+    drop(bound.lab);
+    let (donor, _backend) = donor
+        .bind_hosted(|| Ok(AuthClient::test_bridge(8)))
+        .unwrap();
+    bound.lab = donor.lab;
+    let installed = network::install_configured(&mut app, bound, &config.network)
+        .err()
+        .map(|error| error.to_string());
+    let opening_clear = app
+        .world()
+        .get_resource::<PeerLab>()
+        .map(|lab| lab.move_policy(Some(app.world())).clears_opening(SPAWN));
+    let expected = "pinned lab requires shared object bounds";
+    assert_eq!(
+        (hosted.to_string(), authenticated, installed, opening_clear),
+        (
+            expected.into(),
+            Some(expected.into()),
+            Some(expected.into()),
+            None
+        )
+    );
+}
+
+#[test]
+fn bare_install_rejects_a_pinned_lab_in_an_unbounded_world() {
+    let release = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
+    let inputs = Inputs::with_release(false, None, &release, &[]);
+    let mut config = Server::resolve_config(&inputs.config);
+    add_fixed_bench(&mut config);
+    let (donor, _app) = prepare_object_host(&config);
+    let (donor, _backend) = donor
+        .bind_hosted(|| Ok(AuthClient::test_bridge(8)))
+        .unwrap();
+    let mut app = App::new();
+    assert_eq!(
+        network::install(&mut app, donor.lab)
+            .unwrap_err()
+            .to_string(),
+        "shared object bounds require install_configured"
+    );
+    assert!(!app.world().contains_resource::<PeerLab>());
 }
 
 #[test]
@@ -4472,19 +4622,7 @@ fn shared_object_bounds_bind_session_and_app_before_installation() {
     let inputs = Inputs::with_release(false, None, &release, &[]);
     let mut config = Server::resolve_config(&inputs.config);
     add_fixed_bench(&mut config);
-    let prepare = |config: &ServerConfig| {
-        config.validate().unwrap();
-        let (session, players) = network::prepare_run_in_data_dir(
-            &config.network,
-            network::peer_lab_config(&config.network),
-            config.tick_hz,
-            &config.data_dir,
-        )
-        .unwrap();
-        let mut session = session.unwrap();
-        session.prepare_runtime(config.autosave_seconds).unwrap();
-        (session, players)
-    };
+    let prepare = prepare_object_session;
     let (mut original, players) = prepare(&config);
     let initial = network::fresh_configured_snapshot(players.as_ref(), &config.network).unwrap();
     let mut app = build_app(&config, &initial).unwrap();
@@ -4507,13 +4645,7 @@ fn shared_object_bounds_bind_session_and_app_before_installation() {
             "shared objects or bounds changed after preparation",
         ),
     ] {
-        let (mut host, players) = prepare(&unbounded);
-        let snapshot =
-            network::fresh_configured_snapshot(players.as_ref(), &unbounded.network).unwrap();
-        let mut app = build_app(&unbounded, &snapshot).unwrap();
-        network::install_player_registry(app.world_mut(), players.as_ref(), &unbounded.network)
-            .unwrap();
-        host.prepare_app(&mut app).unwrap();
+        let (mut host, _app) = prepare_object_host(&unbounded);
         let (mut donor, _) = prepare(source);
         std::mem::swap(host.session_mut(), donor.session_mut());
         let error = host
@@ -4747,16 +4879,42 @@ fn check_saved_return_path(early: bool) {
         clear.destination.0[0] += 1.;
     }
     move_shared_object(world, key, epoch, &clear).unwrap();
-    // Missing live bindings cannot establish that an existing obstruction
-    // is the only reason a return check failed.
     let bench = network::shared_objects::resolve(world, &server.config.network).unwrap()[0].0;
-    world
-        .entity_mut(bench)
-        .remove::<crate::replication::NetActor>();
-    let before = capture(world).unwrap();
-    std::mem::swap(&mut clear.expected, &mut clear.destination);
-    assert!(move_shared_object(world, key, epoch, &clear).is_err());
-    assert_eq!(capture(world).unwrap(), before);
+    if early {
+        // Simulate an older layout obstructing the saved drop. A first
+        // move leaves just the face in the drop, a second clears it.
+        let legacy = Position([x + 50., y, z + 25.]);
+        world.entity_mut(bench).insert(legacy);
+        let mut recover = SharedObjectMove {
+            expected: legacy,
+            ..request
+        };
+        move_shared_object(world, key, epoch, &recover).unwrap();
+        recover.expected = recover.destination;
+        recover.destination.0[0] += 1.;
+        move_shared_object(world, key, epoch, &recover).unwrap();
+        std::mem::swap(&mut recover.expected, &mut recover.destination);
+        assert_eq!(
+            move_shared_object(world, key, epoch, &recover)
+                .unwrap_err()
+                .to_string(),
+            "network.shared_object_bounds[0] blocks a player return"
+        );
+    } else {
+        // A missing binding cannot establish an existing obstruction.
+        world
+            .entity_mut(bench)
+            .remove::<crate::replication::NetActor>();
+        let before = capture(world).unwrap();
+        std::mem::swap(&mut clear.expected, &mut clear.destination);
+        assert_eq!(
+            move_shared_object(world, key, epoch, &clear)
+                .unwrap_err()
+                .to_string(),
+            "shared object move requires a live layout"
+        );
+        assert_eq!(capture(world).unwrap(), before);
+    }
     network::teardown(world);
 }
 

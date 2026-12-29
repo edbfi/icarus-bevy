@@ -4466,13 +4466,17 @@ impl PeerLab {
                 if self.spawn_points_pinned {
                     let stored = registry.stored_location(key);
                     let clear = match (early_placement, stored) {
-                        (_, None) => self.clears_checkpoint_return(policy, reserved_at.location),
-                        (None, Some(point)) => policy.clears_opening(point),
-                        (Some(opening), Some(point)) => {
+                        (None, point) => {
+                            policy.clears_opening(point.unwrap_or(reserved_at.location))
+                        }
+                        (Some(opening), saved) => {
                             // Even a returning pawn needs a clear opening
                             // if the correction times out.
                             policy.clears_opening(opening.location)
-                                && self.clears_correction(policy, point, opening)
+                                && match saved {
+                                    Some(point) => self.clears_correction(policy, point, opening),
+                                    None => self.clears_checkpoint_return(policy, opening.location),
+                                }
                         }
                     };
                     if !clear {
@@ -7985,6 +7989,10 @@ impl PeerLab {
         );
         self.spawn_points_pinned = true;
         Ok(())
+    }
+
+    pub(crate) fn requires_shared_object_bounds(&self) -> bool {
+        self.spawn_points_pinned
     }
 
     /// How many spawn points are configured.

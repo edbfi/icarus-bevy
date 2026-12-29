@@ -431,31 +431,29 @@ impl PeerLab {
             return policy.clears_opening(stored);
         }
 
-        // A restart resets the round-robin cursor and other players may
-        // join first. Without correction a differing point stays unapplied.
-        // Keep it only if identity-first entry or a later correction can
-        // restore it. With correction enabled the actual drop must work.
-        let restorable = (!self.checkpoint_location_correction && policy.clears_opening(stored))
-            || policy.clears_drop(stored).unwrap_or(false);
-        let clear = |opening: Placement| {
-            (opening.location == stored || restorable) && policy.clears_opening(opening.location)
-        };
+        // Without correction a differing point stays unapplied. Keep it only
+        // if identity-first entry or a later correction can restore it. With
+        // correction enabled the actual drop must work.
+        if (!self.checkpoint_location_correction && policy.clears_opening(stored))
+            || policy.clears_drop(stored).unwrap_or(false)
+        {
+            return true;
+        }
+        // Otherwise every opening must match. A restart resets the
+        // round-robin cursor and other players may join first. A blocked
+        // opening stops every return, so it cannot favor an older position.
         if self.spawn.point_count() == 0 {
-            return self
-                .player_controller_open
-                .as_ref()
-                .is_some_and(|plan| clear(self.spawn.peek(None, plan.spawn_location).placement));
+            return self.player_controller_open.as_ref().is_some_and(|plan| {
+                self.spawn
+                    .peek(None, plan.spawn_location)
+                    .placement
+                    .location
+                    == stored
+            });
         }
-        // A proposed move already passed check_bounds for every configured
-        // opening. The default above has no such protection.
-        if policy.proposed.is_some() {
-            return restorable
-                || self
-                    .spawn
-                    .configured_placements()
-                    .all(|p| p.location == stored);
-        }
-        self.spawn.configured_placements().all(clear)
+        self.spawn
+            .configured_placements()
+            .all(|opening| opening.location == stored)
     }
 
     /// Only the destination persists. Allow crossing unused return paths,
@@ -473,6 +471,18 @@ impl PeerLab {
             proposed: Some(request),
             ..current
         };
+        // check_bounds protects configured points. An early pawn also
+        // depends on the default when no points were configured.
+        if self.checkpoint_early_pawn && self.spawn.point_count() == 0 {
+            let Some(plan) = &self.player_controller_open else {
+                return false;
+            };
+            if !proposed.clears_opening(plan.spawn_location)
+                && current.clears_opening(plan.spawn_location)
+            {
+                return false;
+            }
+        }
         current.bounds_required
             && self
                 .peers
@@ -823,7 +833,9 @@ impl PeerLab {
                             }
                         }
                         LocationSaveOutcome::Unchanged => {}
-                        LocationSaveOutcome::Refused => bump(&mut counts.refused),
+                        LocationSaveOutcome::Refused | LocationSaveOutcome::Blocked => {
+                            bump(&mut counts.refused)
+                        }
                     }
                 }
                 if close_needs_write {
@@ -1264,12 +1276,12 @@ mod return_clearance {
         assert!(can_return(&lab, world, clear.map(|v| v as f32)));
         let outcomes = lab.save_player_locations(world, &batch, 0).unwrap();
         let (restored, returns) = reopened(world, &config, &players);
-        let expected_outcomes = vec![LocationSaveOutcome::Refused, LocationSaveOutcome::Saved];
+        let expected_outcomes = vec![LocationSaveOutcome::Blocked, LocationSaveOutcome::Saved];
         assert_eq!((outcomes, returns), (expected_outcomes, [true; 2]));
         assert_eq!(restored, expected);
         assert_eq!(
             lab.save_player_locations(world, &batch, 0).unwrap(),
-            [LocationSaveOutcome::Refused, LocationSaveOutcome::Unchanged]
+            [LocationSaveOutcome::Blocked, LocationSaveOutcome::Unchanged]
         );
         assert_eq!(capture(world).unwrap(), expected);
     }
@@ -1360,40 +1372,45 @@ mod return_clearance {
     }
 
     #[test]
-    fn refused_closes_detach_without_requesting_a_write() {
-        let (_, _, mut app, mut lab) = setup(Mode::EarlyCorrection, [100, 0, 25], 0., true);
-        let world = app.world_mut();
-        let before = capture(world).unwrap();
-        let batch = [
-            walk(&lab, world, 1, [100., 0., 0.]),
-            walk(&lab, world, 2, [110., 0., 0.]),
-        ];
-        for save in batch {
-            assert!(!can_return(&lab, world, save.location_cm.map(|v| v as f32)));
-        }
-        let _backend = queue_closes(&mut lab, batch);
-        let now = Instant::now();
-        lab.save_locations(world, now, false);
-        lab.flush_saved_locations(world);
-        assert_eq!(
-            lab.stats.checkpoint_saved_locations,
-            SavedLocationCounts {
-                refused: 2,
-                ..Default::default()
+    fn blocked_closes_detach_and_still_request_a_write() {
+        // The box can block the walks at close or before a deferred retry.
+        for deferred in [false, true] {
+            let x = if deferred { 200 } else { 100 };
+            let (config, _, mut app, mut lab) = setup(Mode::EarlyCorrection, [x, 0, 25], 0., true);
+            let world = app.world_mut();
+            let batch = [
+                walk(&lab, world, 1, [100., 0., 0.]),
+                walk(&lab, world, 2, [110., 0., 0.]),
+            ];
+            let _backend = queue_closes(&mut lab, batch);
+            let mut now = Instant::now();
+            if deferred {
+                let incomplete = world.spawn(DomainId(999)).id();
+                lab.save_locations(world, now, false);
+                world.despawn(incomplete);
+                let object = network::shared_objects::resolve(world, &config.network).unwrap()[0].0;
+                world.entity_mut(object).insert(Position([100., 0., 25.]));
+                now += LOCATION_SAVE_INTERVAL;
             }
-        );
-        assert!(
-            world
-                .resource::<PlayerRegistry>()
-                .active_epochs()
-                .is_empty()
-        );
-        assert!(
-            !world
-                .resource_mut::<PlayerRegistry>()
-                .checkpoint_save_needed(now)
-        );
-        assert_eq!(capture(world).unwrap(), before);
+            for save in batch {
+                assert!(!can_return(&lab, world, save.location_cm.map(|v| v as f32)));
+            }
+            let before = capture(world).unwrap();
+            lab.save_locations(world, now, false);
+            assert_eq!(
+                lab.stats.checkpoint_saved_locations,
+                SavedLocationCounts {
+                    refused: if deferred { 4 } else { 2 },
+                    ..Default::default()
+                }
+            );
+            let mut registry = world.resource_mut::<PlayerRegistry>();
+            assert!(registry.active_epochs().is_empty());
+            // Only the walk is dropped. The players' other changes still
+            // need the prompt write an orderly close gets.
+            assert!(registry.checkpoint_save_needed(now));
+            assert_eq!(capture(world).unwrap(), before);
+        }
     }
 
     #[test]
@@ -1465,7 +1482,7 @@ mod location_save_policy {
     use super::*;
     use crate::{
         native_player_runtime::{
-            LocationSaveOutcome::{Refused, Saved},
+            LocationSaveOutcome::{Blocked, Refused, Saved},
             MovableObject,
         },
         network::shared_objects,
@@ -1486,7 +1503,7 @@ mod location_save_policy {
         let saves = [walk(&lab, world, 1, above), walk(&lab, world, 2, at_limit)];
         let results = lab.save_player_locations(world, &saves, 0).unwrap();
         expect_second_update(&mut expected, at_limit);
-        assert_eq!(results, [Refused, Saved]);
+        assert_eq!(results, [Blocked, Saved]);
         assert_eq!(reopened(world, &config, &players), (expected, [true; 2]));
     }
 
@@ -1511,7 +1528,7 @@ mod location_save_policy {
         expect_second_update(&mut expected, clear);
         config.network.checkpoint_pawn_before_identity = false;
         let (restored, openings) = reopened(world, &config, &players);
-        assert_eq!((outcomes, openings), (vec![Refused, Saved], [true; 2]));
+        assert_eq!((outcomes, openings), (vec![Blocked, Saved], [true; 2]));
         assert_eq!(restored, expected);
     }
 
@@ -1536,7 +1553,7 @@ mod location_save_policy {
     #[test]
     fn matching_one_opening_skips_the_drop_only_if_all_openings_match() {
         let points = [[0.; 3], [50., 0., 0.]];
-        for (n, expected) in [(1, Saved), (2, Refused)] {
+        for (n, expected) in [(1, Saved), (2, Blocked)] {
             let (_, _, mut app, lab) =
                 setup_at(Mode::EarlyCorrection, [0, 0, 25], false, &points[..n]);
             let world = app.world_mut();
@@ -1556,10 +1573,33 @@ mod location_save_policy {
                 lab.save_player_locations(world, &[home], 0).unwrap(),
                 [expected]
             );
-            if expected == Refused {
+            if expected == Blocked {
                 assert_eq!(capture(world).unwrap(), before);
             }
         }
+    }
+
+    #[test]
+    fn a_blocked_opening_does_not_stop_saves_that_can_return_once_it_clears() {
+        // Nobody can return while a box covers an opening, whatever is
+        // saved. Keeping the older position would only lose progress.
+        let points = [[0.; 3], [50., 0., 0.]];
+        let (config, players, mut app, lab) =
+            setup_at(Mode::EarlyCorrection, [200, 0, 0], false, &points);
+        let world = app.world_mut();
+        let object = shared_objects::resolve(world, &config.network).unwrap()[0].0;
+        world.entity_mut(object).insert(Position([50., 0., 0.]));
+        let saves = [
+            walk(&lab, world, 1, [20., 0., 0.]),
+            walk(&lab, world, 2, [30., 0., 0.]),
+        ];
+        assert_eq!(
+            lab.save_player_locations(world, &saves, 0).unwrap(),
+            [Saved; 2]
+        );
+        world.entity_mut(object).insert(Position([200., 0., 0.]));
+        let expected = capture(world).unwrap();
+        assert_eq!(reopened(world, &config, &players), (expected, [true; 2]));
     }
 
     #[test]
@@ -1572,7 +1612,7 @@ mod location_save_policy {
         assert_eq!(
             lab.save_player_locations(world, &[blocked, clear], 0)
                 .unwrap(),
-            [Refused; 2]
+            [Blocked, Refused]
         );
         assert_eq!(capture(world).unwrap(), before);
         assert_eq!(
@@ -1583,15 +1623,22 @@ mod location_save_policy {
 
     #[test]
     fn a_missing_live_binding_refuses_a_previously_clear_save() {
-        let (config, _, mut app, lab) = setup(Mode::IdentityFirst, [110, 0, 0], 0., false);
+        let (config, _, mut app, mut lab) = setup(Mode::IdentityFirst, [110, 0, 0], 0., false);
         let world = app.world_mut();
         let clear = walk(&lab, world, 1, [89., 0., 0.]);
         let before = capture(world).unwrap();
+        // A lab that never pinned the bounds cannot check them either.
+        lab.spawn_points_pinned = false;
+        assert_eq!(
+            lab.save_player_locations(world, &[clear], 0).unwrap(),
+            [Blocked]
+        );
+        lab.spawn_points_pinned = true;
         let object = shared_objects::resolve(world, &config.network).unwrap()[0].0;
         world.entity_mut(object).remove::<MovableObject>();
         assert_eq!(
             lab.save_player_locations(world, &[clear], 0).unwrap(),
-            [Refused]
+            [Blocked]
         );
         assert_eq!(capture(world).unwrap(), before);
     }
