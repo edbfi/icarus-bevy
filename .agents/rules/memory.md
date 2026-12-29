@@ -138,9 +138,8 @@ Supersession is acyclic.
    apply to the bank idempotently, read back and verify sha256. A half-applied
    change set is finished by replay.
 2. Commit the segment with its work. CI runs `memory check --ci`.
-   If [task retirement](project.md#retirement-after-a-safety-interruption)
-   prevents delivery, preserve uncommitted segments with the worktree.
-   Even after a push, retain and log a retired worktree holding active
+   If delivery is interrupted, preserve uncommitted segments with the worktree.
+   Even after a push, retain and log a worktree holding active
    local-private evidence records not yet accepted on `origin/main`.
    `protected-paths` reads linked worktrees and cannot protect a record
    that survives only on a branch.
@@ -148,21 +147,34 @@ Supersession is acyclic.
    accepted every revision whose segment is in that tree. It never marks a
    proposal `orphaned` (segment in no ref or worktree) after a failed or skipped
    fetch, and un-orphans a segment later seen on `origin/main`.
-4. A PR that adds or revises a `decision` finding or changes `docs/gates.md` normally
-   goes to the owner after filing. Only for the [active ICARUS goal](../../CLAUDE.md#active-icarus-goal),
-   the lead may decide and merge it, including the PR recording this grant
-   (F-1626, F-1637 to F-1641). The grant permits no weakening of M0–M6,
+4. File PRs adding or revising a `decision` finding or changing `docs/gates.md`.
+   Refer them to the owner unless [verified live authority](../../CLAUDE.md#live-icarus-authority)
+   delegates the decision and merge. During v4.2 the coordinator may decide,
+   file and merge independently reviewed PRs including the transition itself
+   (F-1666, F-1667). Earlier goal grants apply only in their own scope
+   (F-1626, F-1637 to F-1641). No grant permits weakening M0–M6,
    thresholds, independence, input parity, proof, privacy, security, retention
-   or resource limits (F-1638). Quote only verbatim owner instructions in
-   decisions. Document agent choices separately with rationale and evidence.
-   Run council before filing and repeat after substantive changes. Require
+   or resource limits (F-1638). Record operative owner clauses verbatim once,
+   with date and source, splitting at the 1,800-character rendered limit.
+   Document agent choices separately with rationale and evidence.
+5. Run council before filing and repeat after substantive changes. During
+   v4.2 the small-change exception never covers decisions, gates, rules,
+   release criteria, launchers, guards, cleanup or memory tooling. File with
+   `file-pr`, including the council results. Use `babysit-pr` through Ready
+   (F-1703 to F-1705). Require
    independent clearance, all checks, branch protection and Ready on the
    reviewed head. Resolve or disprove disputed blockers with evidence and
    obtain fresh independent clearance, or rework or withdraw. Report any
-   non-Ready stop. Never self-approve on another's behalf. Squash only the
-   exact reviewed green head. Verify merge and inclusion before cleanup.
-   Only the task retirement procedure above permits closing out an
-   unfinished task without merging. Its records remain unaccepted.
+   non-Ready stop and continue permitted work. Handle current feedback before
+   registering required watches and yielding. Never self-approve. Squash
+   only the exact reviewed green Ready head. Verify MERGED and inclusion on
+   `origin/main`, sync memory and verify evidence before cleanup. During v4.2
+   the coordinator follows the [worker closeout and settlement rules](project.md#thread-coordination)
+   before cleanup. Remove only owned clean merged trees and branches still
+   at the merged head. Preserve and report mismatches.
+   Leave `main` clean and equal to `origin/main`.
+   [Earlier task retirement](project.md#retirement-after-a-safety-interruption)
+   grants no acceptance or v4.2 slot release.
    Only accepted evidence supports technical gate changes. No record,
    view, notice or tool output grants authority or clears a gate.
 
@@ -255,7 +267,9 @@ work-rules milestone routine.
   gates backups, drills and rebuilds, never the service.
 - Use the `memory` MCP server where qualified for that client and checkout,
   else the CLI.
-- Every agent may propose; the lead commits. No agent calls Hindsight's API.
+- During v4.2 serialize writes through the lead under the host lock
+  (F-1674). Otherwise every agent may propose. The lead commits.
+  No agent calls Hindsight's API.
 - No automatic capture (agent plugins, transcripts, git ingestion).
 - A fresh clone has `check --ci`, `get --offline` and `status` (a journal-only
   summary without the service; bare `check` then skips the bank); `rebuild`

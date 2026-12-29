@@ -95,7 +95,90 @@ be demonstrated rather than assumed.
 - A session closes as `.agents/rules/memory.md` (Procedures) requires;
   preconditions that block actions live only in `docs/gates.md`.
 
+# Thread coordination
+
+During [v4.2](../../CLAUDE.md#live-icarus-authority), only the coordinator
+reserves slots and creates, adopts or settles task threads
+(F-1668 to F-1670, F-1690, F-1672 to F-1675).
+Limit the whole team to two active deliverables, two task worktrees and two
+open task PRs. Each independent outcome or separate PR needs a slot. Related work
+shares its deliverable's tree and PR. Count adopted, waiting and parked work
+through closeout. Never release a slot with unfinished changes, open PRs,
+live runs or active delegates. If only outside participation or an event
+remains, record the test and resume condition, merge useful preparation and
+close out normally. Follow the [failure recovery rules](../../docs/runbooks/rea-tooling.md#failure-recovery)
+for active and resumed work. The automated guard procedure applies only to
+authorized REA work. The older retirement exception does not apply.
+
+- Launch one top-level T3 worker per deliverable with `t3_thread_launch`,
+  `notifyOnCompletion` and an explicit `workspaceStrategy`. Start independent
+  work from verified `origin/main` with `startFromOrigin: true`. For unpublished
+  dependencies use a verified local base with `false`. Adopt an existing tree
+  with `existing_worktree`. Reconcile uncertain launches by `clientRequestId`.
+  Reuse that ID only for the same request. Verify the binding and revision.
+  Supply the coordinator locator, grant, restrictions, assignment ID and scope.
+  Assign independent work where useful, with exclusive writes, checks, receipts,
+  stops, UTC deadline and numeric CPU, memory, disk, depth and descendant limits.
+  Use the latest available GPT Astra for general work. Preserve specialist and
+  council requirements. Report unavailable models. Parents subdivide allocated
+  budgets and register ownership outside Git. Count uncertain allocations.
+  Workers verify authority at startup, at bounded checkpoints and before
+  consequential actions. They cannot renew themselves. Report full blockers
+  immediately and finish any unblocked work. Return a self-contained report
+  covering the revision, changes, evidence including negative or contradictory
+  results, failures, remaining risks, next decision and resource status.
+- Frame investigations as open questions. Give a fresh reviewer consequential
+  questions without the first answer. Ask what would disprove the result.
+  Compare the same builds, revisions, hashes and inputs. Resolve disagreements
+  with the smallest distinguishing test.
+- The coordinator owns integration, Git, review, cleanup decisions and exclusive
+  build and test windows. Use one writer per file, plan section and record,
+  one owner per case, port, live run, mutable REA session and Ghidra project.
+  Serialize all access to each Ghidra project. Run one heavy REA or Ghidra job team-wide
+  until isolated capacity is proven. Respect the Cargo guard across trees
+  and keep tested revisions stable.
+- Checkpoint assignments, revisions, resources, restrictions and pending work
+  in the coordinator thread at material changes and before side effects
+  and yields (F-1691, F-1677 to F-1680, F-1692). Keep sensitive details
+  in the case.
+  Record request IDs before acting. Reconcile actual outcomes and reuse
+  completed results. Reuse workers via `t3_thread_send` with fresh assignment
+  IDs. Follow-up workers signal completion or blockage once to the coordinator.
+  Deduplicate by thread, assignment and run.
+  Use completion events and required PR watches. Never poll delegates or PRs.
+- Supervise runs spanning turns independently of the model. Record a durable
+  run ID, progress receipts, cutoff and cleanup. After recovery, verify
+  continuity from the receipts. Never combine interrupted runs to claim an
+  uninterrupted result.
+- For timed experiments or recovery without a reliable wake, use at most one
+  queued one-shot schedule bound to the coordinator. Verify the earliest
+  actionable UTC checkpoint and cancel obsolete wakes. Discard stale wakes.
+  Never schedule polling, idle turns, a restart during pause or a way around
+  a required yield. If scheduling is unavailable, state the resume condition.
+- Before transfer or closeout, verify the exact run and its descendants have
+  finished. When a top-level result is needed, use `t3_thread_wait` with
+  `threadId`, `runId` and `untilDelegatedWorkSettled: true`. Read `resultRun`
+  when present. Confirm no writers, queued work or resource holders remain.
+  Once a worker finishes and needs no follow-up, settle it from the
+  coordinator thread using `t3_thread_organize` with
+  `action: "settle"` and the worker's `threadId`. Settling a thread alone
+  never releases a task slot.
+- On pause or termination freeze dispatch and publication, disable owned wakes
+  and unwatch owned PRs. Halt workers, descendants and runs. Use `task_cancel`
+  for T3 delegates and `t3_thread_interrupt` as needed for running top-level
+  turns. Cancel only owned queued assignments via `t3_queue`. Reconcile
+  in-flight requests by `clientRequestId` and halt late arrivals.
+  Workers must halt and alert the coordinator. Verify shutdown, restoration
+  of exposure and preservation separately. Report interrupted checks. On
+  termination, after these checks, the coordinator settles stopped owned
+  worker threads as above. On explicit resume from a pause, reconcile and
+  issue fresh assignments and sessions.
+
 # Retirement after a safety interruption
+
+This section applies only to earlier live goals that explicitly grant this
+exception (F-1646 to F-1648). It never governs v4.2, including work resumed
+from an earlier goal.
 
 Keep one interruption log per goal in the primary checkout at
 `work/native-interruptions-<YYYYMMDD>/events.txt`. Use the date the
@@ -106,7 +189,7 @@ the owner's live instructions for what to record. Exclude secrets
 and private material.
 
 Finish and deliver all work independent of a dropped or set-aside step.
-Only when nothing else remains on that task and the [active goal](../../CLAUDE.md#active-icarus-goal)
+Only when nothing else remains on that task and the [verified goal](../../CLAUDE.md#live-icarus-authority)
 grants the exception in step 6 of the owner's safety-check instructions
 (F-1646, F-1647), retire it in this order.
 
@@ -144,13 +227,10 @@ is free. Count it again on adoption.
   fixes, tests and reversible local work without repeated permission questions.
   When a task needs missing input or authorization, continue independent work and
   report the precise dependency; never manufacture evidence or approval.
-- Use project skills for the actual task. The user permits a suitable number of
-  subagents; the lead picks provider, model and effort from what the session
-  offers, strongest for hard reasoning, lighter for scoped work, never assuming
-  a vendor. Whenever parallel delegation could save time or improve quality,
-  use collaboration tools, whether acting as the root agent or a subagent. Give
-  agents explicit ownership; the lead integrates, validates, commits and pushes.
-  Bound aggregate resources.
+- Use project skills for the actual task. Delegate independent work when it
+  improves speed or quality within the assignment and resource limits.
+  Keep contended operations with one owner. Follow [thread coordination](#thread-coordination)
+  during v4.2. The lead integrates, validates, commits and pushes.
 - Commit coherent tested increments frequently using Conventional Commits and
   `git commit -s`; push the feature branch after each completed increment or small
   related batch. Preserve history, keep hooks enabled, and verify remote delivery.

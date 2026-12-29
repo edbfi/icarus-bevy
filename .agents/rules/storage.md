@@ -29,9 +29,13 @@ the host; `python3 -m tools.memory status` prints its latest line. Thresholds
 20 GiB above the newest entry at least seven days old, or a checkout Git no
 longer lists is a `warning`; below 45 GiB free is an `alert`; missing or stale
 system-root data is `incomplete`. An agent starting work on a `warning` plans
-its growth against the free space and names the warning in its report; on an
-`alert`, it runs the storage report and raises it with the owner before
-downloads, builds or experiments; on `incomplete`, or a line marked `STALE`, it
+its growth against the free space and names the warning in its report. On an
+`alert`, stop downloads, builds and experiments, report to the owner
+immediately and run the storage report. Clean only eligible material under
+[cleanup approval](#cleanup-approval).
+Resume affected work only after fresh readings clear the alert. Report any
+remaining shortfall and continue unaffected work (F-1700).
+On `incomplete`, or a line marked `STALE`, the agent
 does not treat the space as known and runs the storage report, and a free
 figure below 45 GiB in such a line still counts as an `alert`. The ledger
 deletes nothing; an unregistered checkout is reported to the owner, never
@@ -47,8 +51,8 @@ hashes: a digest alone cannot restore an artifact.
 
 Cleanup requires a reviewed exact-path proposal with estimated allocated
 bytes, reproduction justification, evidence checks, ownership and liveness.
-Obtain user approval before deletion. These safeguards apply with every
-approval, including outside the active goal.
+Obtain user approval before deletion. A verified conditional grant below
+supplies it only when every condition holds. These safeguards always apply.
 
 1. Inventory the exact manifest locally. Check ownership, reproduction or
    retirement basis, references, protected paths, leases, live users,
@@ -61,16 +65,18 @@ approval, including outside the active goal.
    evidence, provenance, Hindsight state, ledgers, backups, frozen history,
    protected paths, unregistered checkouts, unrelated host data and services,
    unfinished work and other agents' files.
-3. Recheck all guards immediately before removal. Skip held, changed or
-   ambiguous items. Run `work_gc.py --prune` only if its fresh eligible set
+3. Recheck all guards, paths and sizes immediately before removal. Skip held,
+   changed or ambiguous items. Run `work_gc.py --prune` only if its fresh eligible set
    equals the reviewed and approved list. Otherwise remove only individually rechecked
    unchanged approved paths. Verify the result and remeasure storage.
 
-Only for the [active ICARUS goal](../../CLAUDE.md#active-icarus-goal),
-the owner's conditional grant (F-1632 to F-1636) covers eligible project-owned
-scratch, retired cases, redundant outputs, caches, logs, build targets and
-install retention. During this goal only the documented [fixity transition](work.md#routines)
-and F-1297 install retention may change evidence coverage for cleanup (F-1634).
+Verify [live authority](../../CLAUDE.md#live-icarus-authority) for each
+exact manifest, including `rows.tsv`. The v4.2 conditional grant
+(F-1701) and earlier grants within their own goals (F-1632 to
+F-1636) cover eligible project-owned scratch, retired cases, redundant outputs,
+caches, logs, build targets and install retention. Under either grant only the
+documented [fixity transition](work.md#routines) and F-1297 install retention
+may change evidence coverage for cleanup (F-1634, F-1701).
 Require an independent agent's local review of the exact proposal without
 exposing private data, plus all checks above. Bind the applicable live grant,
 reviewed manifest and digest to the receipt. Never infer approval from a
