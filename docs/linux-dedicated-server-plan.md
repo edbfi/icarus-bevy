@@ -226,9 +226,10 @@ In priority order.
    A walk no longer replaces the player's checkpoint if a box would
    block the opening or correction drop their return needs. This covers restart,
    the world height limit and disconnect saves retried after a box
-   moves (F-1715, N-153). With an early pawn and correction disabled,
-   the server saves a walk only if at least one return method could
-   restore it (F-1717).
+   moves (F-1719, N-155). A blocked walk at disconnect still gets a
+   prompt save of the player's other changes. With an early pawn and
+   correction disabled, the server saves a walk only if a return method
+   could restore it or it matches every spawn point (F-1717).
    Check the correction drop for a new player's first checkpoint and
    when an object moves over a live player's saved position. Refuse a
    bounded session on a host without bounds before starting its backend.

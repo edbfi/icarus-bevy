@@ -297,7 +297,7 @@ F-1208 rehearses entry/leave/restart/rejoin on loopback with stubbed Steam.
 `refused`/`withheld` per save pass (periodic, orderly close, leave cut-off or
 teardown). An incomplete inventory capture can count a refusal on each pass
 before the final position is saved (F-1414). With object bounds, `refused`
-also counts positions that would block the player's return (F-1715).
+also counts positions that would block the player's return (F-1719).
 `checkpoint_relocation` (F-1207): `started`,
 `corrections_{sent,deferred}`, `correction_errors`, `applied`, `failed`,
 `moves_held`, `landings_blocked` and gauges `pending`, `releases_held`.
