@@ -934,7 +934,8 @@ pub struct PeerLabStats {
     /// Unsolicited, wrong-phase or repeated profile responses.
     pub profile_responses_ignored: u64,
     /// Sessions removed on retry exhaustion, vanished PlayerState or exchange
-    /// error, including a friends-list query (F-1051) that cannot reach transport.
+    /// error, including a blocked opening (F-1656) or a friends-list query
+    /// (F-1051) that cannot reach transport.
     pub profile_players_failed: u64,
     /// Composition/framing refusals; drainable capacity waits for ACK/NAK progress.
     pub profile_exchange_errors: u64,
@@ -1264,7 +1265,8 @@ pub struct SessionCounts {
     /// players whose stored location was left unapplied to their live pawn.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub checkpoint_locations_unapplied: Option<u64>,
-    /// With declared bounds, returns refused for checkpoint clearance.
+    /// With declared bounds, known returns refused for checkpoint clearance,
+    /// including retries without access to the live layout (F-1658).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub checkpoint_returns_blocked: Option<u64>,
     /// Present only with [`PeerLab::enable_checkpoint_saved_locations`].

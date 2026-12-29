@@ -152,34 +152,6 @@ the Join or recall a controller already queued. At reservation the
 server checks the opening again, even for a returning player who might
 stay there if a correction times out (F-1652, N-143).
 
-With no configured points, a box at the origin can therefore block
-every early pawn. With identity first, the controller's position is
-provisional. A returning player can still open at a clear saved point.
-After a valid move, a living player within reach can help a Rust
-host move a movable box away from the origin. The unoccupied origin
-can be blocked again (F-1657). Only configured points stay clear between joins.
-
-Trying this requires an embedded Rust host and a peer that selects
-the saved character before its pawn opens. A peer that waits for the
-pawn before selecting cannot help. The in-memory rehearsal covers the
-move only (F-1657). It cannot move a fixed box or help if nobody can
-reach the obstruction from a clear saved position.
-
-1. Stop the server and back up the store and configuration. Work on
-   a separate copy. Keep persistence, the world, the spawn list and
-   object declarations unchanged.
-2. In `[network]`, enable `authoritative_movement` and `pawn_move_acks`.
-   Disable `checkpoint_pawn_before_identity`,
-   `checkpoint_location_correction` and `checkpoint_saved_locations`.
-3. After the helper joins and takes an accepted step, have the host
-   call [`move_shared_object`](#moving-a-shared-object) within reach.
-   Leave the default, saved openings and correction paths clear.
-   Once the helper walks away, a legal move can cover even their own
-   saved point. These settings keep that point unchanged.
-4. Verify a successful save. Restart the copy with the original
-   settings and check both new entry and returning players, including
-   the helper. Keep the copy separate from the live store.
-
 When an early pawn needs a correction, the server also checks the entire
 vertical line from the saved point at simulation precision to the raised
 target before reservation. A bench touching either end or anywhere
@@ -193,6 +165,43 @@ and simulation precision, even within correction tolerance.
 A blocked report counts toward `sessions.checkpoint_relocation.landings_blocked`
 and `moves_held`. The player can report a clear landing while the
 correction is still pending.
+
+#### Testing a blocked default opening on a copy
+
+With no configured points, a box at the origin can block
+every early pawn. With identity first, the controller's position is
+provisional. A returning player can still open at a clear saved point.
+After a valid move, a living player within reach can help a Rust
+host move a movable box away from the origin. The unoccupied origin
+can be blocked again (F-1657). Only configured points stay clear between joins.
+
+This trial requires an embedded Rust host and a peer that selects
+the saved character before its pawn opens. A peer that waits for the
+pawn before selecting cannot help. The in-memory rehearsal covers the
+move only (F-1657). It cannot move a fixed box or help if nobody can
+reach the obstruction from a clear saved position.
+
+1. Stop the server and back up the store and configuration. Work on
+   a separate copy. Keep persistence, the world, the spawn list,
+   object declarations and bounds unchanged.
+2. In `[network]`, enable `authoritative_movement` and `pawn_move_acks`.
+   Disable `checkpoint_pawn_before_identity`,
+   `checkpoint_location_correction` and `checkpoint_saved_locations`.
+3. After the helper joins and takes an accepted step, have the host
+   call [`move_shared_object`](#moving-a-shared-object) within reach.
+   Leave the default, saved openings and correction paths clear.
+   Once the helper walks away, a legal move can cover even their own
+   saved point. These settings keep that point unchanged.
+4. Verify a successful save. Restart the copy with the original
+   settings and check both new entry and returning players, including
+   the helper. Keep the copy separate from the live store.
+
+There is no supported way to apply this repair to the live store.
+Moving the box on a copy leaves the original obstruction in place.
+Do not promote the test copy. If the original remains blocked, test
+an earlier verified backup and account for lost progress before rollback.
+
+#### Testing a blocked saved position on a copy
 
 Even a newly saved walk can block the next return. With identity first,
 the opening can round onto a box face. With an early pawn, the walk
