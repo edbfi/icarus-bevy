@@ -4343,6 +4343,24 @@ fn shared_object_bounds_bind_session_and_app_before_installation() {
         "spawn points differ from shared object clearance configuration"
     );
 
+    // Matching spawn points alone do not establish checkpoint handling.
+    let mut legacy = entry_close_config(&inputs);
+    legacy.network.player_persistence = None;
+    legacy.network.checkpoint_pawn_before_identity = false;
+    let (mut legacy, _) = prepare(&legacy);
+    let lab = &mut legacy.session_mut().lab;
+    lab.enable_spawn_points(&config.network.spawn).unwrap();
+    std::mem::swap(&mut original.session_mut().lab, lab);
+    let mismatch = original.prepare_app(&mut app);
+    std::mem::swap(&mut original.session_mut().lab, lab);
+    assert_eq!(
+        mismatch.unwrap_err().to_string(),
+        "shared object bounds require player checkpoints"
+    );
+    // Refusal must not pin the rejected lab to the bounded session.
+    lab.enable_spawn_points(&blocked).unwrap();
+    lab.enable_spawn_points(&config.network.spawn).unwrap();
+
     let mut changed = config.clone();
     changed.network.shared_object_bounds[0].half_extents_cm[2] += 1;
     let (mut other, _) = prepare(&changed);
@@ -4358,10 +4376,33 @@ fn shared_object_bounds_bind_session_and_app_before_installation() {
         "shared objects or bounds changed after preparation"
     );
     std::mem::swap(original.session_mut(), other.session_mut());
+    // A replacement with checkpoints can use the original points.
+    let lab = &mut replacement.session_mut().lab;
+    lab.enable_spawn_points(&config.network.spawn).unwrap();
+    std::mem::swap(&mut original.session_mut().lab, lab);
     original.prepare_app(&mut app).unwrap();
     let lab = &mut original.session_mut().lab;
     assert!(lab.enable_spawn_points(&blocked).is_err());
     lab.enable_spawn_points(&config.network.spawn).unwrap();
+
+    // A swap after preparation must fail before starting the backend.
+    std::mem::swap(lab, &mut legacy.session_mut().lab);
+    let error = original
+        .bind_hosted::<()>(|| panic!("started backend without player checkpoints"))
+        .err()
+        .unwrap();
+    assert_eq!(
+        error.to_string(),
+        "shared object bounds require player checkpoints"
+    );
+
+    // A bare lab cannot establish the configured object's world binding.
+    let bare = PeerLab::prepare(network::peer_lab_config(&config.network)).unwrap();
+    assert_eq!(
+        network::install(&mut app, bare).unwrap_err().to_string(),
+        "shared object bounds require install_configured"
+    );
+    assert!(!app.world().contains_resource::<PeerLab>());
 }
 
 /// A fixed bench must not gain movement permission across a restart.

@@ -4113,6 +4113,10 @@ impl PeerLab {
         Ok(())
     }
 
+    pub(crate) fn has_player_checkpoints(&self) -> bool {
+        self.checkpoint_initial_vitals.is_some()
+    }
+
     /// Whether checkpoint mode opens the pawn before identity.
     pub fn has_checkpoint_early_pawn(&self) -> bool {
         self.checkpoint_early_pawn
