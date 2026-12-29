@@ -430,7 +430,8 @@ impl PeerLab {
         }
         // Otherwise every opening must match. A restart resets the
         // round-robin cursor and other players may join first. A blocked
-        // opening stops every return, so it cannot favor an older position.
+        // opening stops any return through it whatever is saved, so it
+        // cannot favor an older position.
         if self.spawn.point_count() == 0 {
             return self.player_controller_open.as_ref().is_some_and(|plan| {
                 self.spawn
@@ -1356,6 +1357,10 @@ mod return_clearance {
             // need the prompt write an orderly close gets.
             assert!(registry.checkpoint_save_needed(now));
             assert_eq!(capture(world).unwrap(), before);
+            // Nothing is left for a later pass to retry or count.
+            let counts = lab.stats.checkpoint_saved_locations;
+            lab.flush_saved_locations(world);
+            assert_eq!(lab.stats.checkpoint_saved_locations, counts);
         }
     }
 
@@ -1527,8 +1532,8 @@ mod location_save_policy {
 
     #[test]
     fn a_blocked_opening_does_not_stop_saves_that_can_return_once_it_clears() {
-        // Nobody can return while a box covers an opening, whatever is
-        // saved. Keeping the older position would only lose progress.
+        // Nobody can return through a covered opening, whatever is saved.
+        // Keeping the older position would only lose progress.
         let points = [[0.; 3], [50., 0., 0.]];
         let (config, players, mut app, lab) =
             setup_at(Mode::EarlyCorrection, [200, 0, 0], false, &points);
@@ -1613,12 +1618,10 @@ mod location_save_policy {
             lab.save_locations(world, now, false);
             let refusals = if blocked_at_close { 2 } else { 4 };
             assert_eq!(lab.stats.checkpoint_saved_locations.refused, refusals);
-            assert!(
-                world
-                    .resource::<PlayerRegistry>()
-                    .active_epochs()
-                    .is_empty()
-            );
+            let mut registry = world.resource_mut::<PlayerRegistry>();
+            assert!(registry.active_epochs().is_empty());
+            // No later location pass speaks for the blocked player.
+            assert!(registry.checkpoint_save_needed(now));
 
             world.despawn(incomplete);
             world.entity_mut(object).insert(Position([200., 0., 25.]));
