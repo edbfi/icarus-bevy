@@ -92,9 +92,10 @@ checkpoint at the leave cut-off, every 10 s and at teardown. An authenticated,
 joined player with an active checkpoint also gets a save when the server
 receives an orderly reliable control close, even between those intervals.
 An eligible close requests a snapshot even if a periodic checkpoint already
-holds the position in memory. If every closing position is refused, the
-close requests no snapshot. A newer periodic position already in memory
-then waits for the next successful snapshot (F-1715). The writer runs while an empty world is paused.
+holds the position in memory. If a box would block the player's return
+from the closing position, the snapshot keeps the previous position and
+still saves their other changes (F-1718). The writer runs while an empty
+world is paused.
 A queued orderly close waits for the missing reliable bunch. If the peer
 goes idle first, the previous checkpoint remains in effect. A failed write
 delays close-triggered retries for five seconds. Periodic saves, authored
@@ -115,14 +116,14 @@ location is kept.
 
 With shared object bounds, a position must also leave the player a way back.
 With identity first, the opening packed from it must be clear. With an early
-pawn, every configured or default opening must be clear. If a correction
-may be needed from any of them, its whole 50 cm drop must be clear and inside the world
-limit. The server keeps the previous checkpoint if a check fails and
-counts the pass as refused. It checks a deferred close again on each retry
-and drops it if a box now blocks it (F-1715, N-153). With an early pawn and no
-configured spawn points, a box over the default opening stops location
-saves for everyone until it moves. With an early pawn and correction
+pawn, the whole 50 cm correction drop must be clear and inside the world
+limit unless every spawn point matches the position. The server keeps
+the previous position if a check fails and counts the pass as refused.
+It checks a deferred close again on each retry and drops the position
+if a box now blocks it (F-1718, N-154). With an early pawn and correction
 disabled, the server saves a position if either return method could restore it.
+A box over a spawn point does not stop these saves, but players who open
+there cannot enter until it moves.
 Before changing `checkpoint_pawn_before_identity` or
 `checkpoint_location_correction`, test returns on a copy. A position that
 one method can restore may be blocked in the other (F-1717).
@@ -222,7 +223,7 @@ an earlier verified backup and account for lost progress before rollback.
 #### Testing a blocked saved position on a copy
 
 The server refuses to save a walk that would block the player's return
-(F-1715). A saved position can still be blocked if it predates this check,
+(F-1718). A saved position can still be blocked if it predates this check,
 if the return settings changed or if an object moved afterwards. Moving an
 object checks each live player's position but not the 50 cm drop above it.
 A new player's first checkpoint does not get the drop check either.
