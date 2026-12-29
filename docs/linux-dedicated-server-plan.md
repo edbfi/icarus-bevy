@@ -230,9 +230,12 @@ In priority order.
    prompt save of the player's other changes. With an early pawn and
    correction disabled, the server saves a walk only if a return method
    could restore it or it matches every spawn point (F-1717).
-   Check the correction drop for a new player's first checkpoint and
-   when an object moves over a live player's saved position. Refuse a
-   bounded session on a host without bounds before starting its backend.
+   A moved object can no longer stop where it blocks a connected player's
+   saved return. A new player is refused if another spawn point could not
+   return them to their first position (F-1721, N-156). Binding refuses a
+   swapped session whose bounds, return modes or default spawn differ
+   from the host (F-1722, N-157). Saved points of disconnected players
+   remain unprotected from moved objects.
    Verify recovery after a lost report on a detour.
    These paths use player points. Check contact when a pawn's body
    overlaps a box but its centre clears, including a return and a moving
