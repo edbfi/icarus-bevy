@@ -213,9 +213,18 @@ In priority order.
    opening to the simulation point crossed the bench. Exact corner
    contact blocked a walk and a cart move even when decoding hundredths
    shifted the point just clear of the corner (F-1654, N-145).
-   Check for a blocked default before sending the early pawn, even
-   without character selection. Test whether a newly saved walk can
-   block its own return after rounding or under a low ceiling. Preserve
+   The early controller and pawn now require a clear opening before
+   either can enter the send queue (F-1656, N-147). With identity first,
+   the pawn can use a clear saved point even when the default is blocked
+   (F-1657). With bounds enabled, the server refused a replacement
+   network lab without player checkpoints even when its spawn points
+   matched. A replacement with checkpoints passed preparation, and an
+   offline store still reopened (F-1712, N-149). After app preparation,
+   binding rejected a lab with different spawn points (F-1713, N-150)
+   and a session with changed object bounds (F-1714, N-151) before
+   calling the hosting backend.
+   Test whether a newly saved walk can block its own return after
+   rounding or under a low ceiling. Preserve
    the last usable checkpoint on refusal, including deferred saves on
    disconnect. Verify recovery after a lost report on a detour.
    These paths use player points. Check contact when a pawn's body
