@@ -11,8 +11,9 @@ are separate trials.
 
 Before any launch, follow the [connected-run gates](../gates.md#before-any-original-server-or-client-run).
 Matching native entry to the official Olympus trial requires fresh
-connected-run authorization (F-1402, U-038). Only during the active goal
-does the verified live grant supply it (F-1629, F-1631).
+connected-run authorization (F-1402, U-038). Bind the
+[applicable live grant](../gates.md#research-authorization) to this trial
+or obtain separate current authorization.
 Player participation and installed build checks remain mandatory.
 Prepare a fresh owned [`work/` case](../../.agents/rules/work.md#layout) and
 current session with that authorization, UTC window, exact executable

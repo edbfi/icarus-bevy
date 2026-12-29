@@ -57,10 +57,9 @@ For the independent server, see the [protected native entry trial](protected-nat
 
 Start with existing offline evidence for the two standing spots in the
 REL-3.0.39 Olympus trial (F-1402, M-1994 to M-1996, M-1999, U-038).
-For further observations, obtain separate current authorization and follow
-the [connected-run gates](../gates.md#before-any-original-server-or-client-run).
-Only during the active goal does the verified live grant (F-1629) supply this
-authorization. Bind it to the observation in a fresh session.
+For further observations, follow the [connected-run gates](../gates.md#before-any-original-server-or-client-run).
+Bind the [applicable live grant](../gates.md#research-authorization) or
+separate current authorization to the observation in a fresh session.
 The owner confirmed loading Olympus and running on the ground on the official
 server. They pasted the readings into a report-issue box to take screenshots
 through GeForce NOW (F-1490). The owner reports using the game's built-in copy
@@ -114,9 +113,9 @@ pin move (U-038).
 
 ### Fresh prospect
 
-Use the connected-run gate and a current case-specific grant that explicitly
-covers creating the named prospect. Only during the active goal may the lead
-instead bind the verified live grant (F-1629) to this named prospect in the case.
+Follow the connected-run gate. Bind the [applicable live grant](../gates.md#research-authorization)
+to creation of the named prospect in the case. Otherwise obtain current
+case-specific authorization explicitly covering that prospect.
 Select `--reference-input M-<digits>`
 for the accepted pin on `origin/main`, and include the accepted `release` in
 the session and scope intake bindings. Replace both save input fields in the

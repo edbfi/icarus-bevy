@@ -41,9 +41,10 @@ Local measurements: M-1184.
 ## Target ownership
 
 By default report other targets to the owner for exact-path approval. Preserve
-unregistered checkouts. Only during the [active ICARUS goal](../../CLAUDE.md#active-icarus-goal)
-may the lead adopt an idle, relinquished cache of another registered project
-checkout under F-1635. Verify documented release or transfer. Follow
+unregistered checkouts. With [verified live authority](../../CLAUDE.md#live-icarus-authority)
+under v4.2 (F-1702) or the earlier goal within its own scope (F-1635),
+the lead may adopt an idle, relinquished cache of another registered project
+checkout. Verify documented release or transfer. Follow
 [cleanup approval](../../.agents/rules/storage.md#cleanup-approval) for
 the exact path, including independent review, protection and lease checks.
 Run inventory, any required adoption and retirement only with that checkout's
