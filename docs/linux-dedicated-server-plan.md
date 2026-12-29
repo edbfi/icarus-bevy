@@ -216,7 +216,10 @@ In priority order.
    The early controller and pawn now require a clear opening before
    either can enter the send queue (F-1656, N-147). With identity first,
    the pawn can use a clear saved point even when the default is blocked
-   (F-1657).
+   (F-1657). With bounds enabled, the server refused a replacement
+   network lab without player checkpoints even when its spawn points
+   matched. A replacement with checkpoints passed preparation, and an
+   offline store still reopened (F-1712, N-149).
    Test whether a newly saved walk can block its own return after
    rounding or under a low ceiling. Preserve
    the last usable checkpoint on refusal, including deferred saves on
