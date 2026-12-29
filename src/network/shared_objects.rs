@@ -402,17 +402,26 @@ pub(crate) fn check_player_returns(
     Ok(())
 }
 
+/// The boxes as a return check sees them while an object move is decided.
+#[derive(Clone, Copy)]
+pub(crate) struct MoveView<'a> {
+    pub(crate) request: &'a SharedObjectMove,
+    pub(crate) at_destination: bool,
+    /// Ignore every other box.
+    pub(crate) alone: bool,
+}
+
 /// Called only for a session requiring bounds. A movable object may have
 /// changed position since the player last left the world.
 pub(crate) fn clears_player_spans(
     world: &World,
     spans: &[VerticalSpan],
-    proposed: Option<&SharedObjectMove>,
+    view: Option<MoveView<'_>>,
 ) -> bool {
     let Some(layout) = crate::simulation::shared_object_declaration(world) else {
         return false;
     };
-    clears_declared_objects(world, layout, spans, proposed)
+    clears_declared_objects(world, layout, spans, view)
 }
 
 /// Every representation of a walk must clear the same live boxes.
@@ -427,16 +436,24 @@ fn clears_declared_objects(
     world: &World,
     layout: SharedObjectLayout<'_>,
     spans: &[VerticalSpan],
-    proposed: Option<&SharedObjectMove>,
+    view: Option<MoveView<'_>>,
 ) -> bool {
     !spans.is_empty()
         && spans.iter().all(|span| span.in_world())
         && all_live_boxes(world, layout, |shape, faces| {
+            let moving = view.filter(|view| view.request.object.0 == shape.id);
+            if moving.is_none() && view.is_some_and(|view| view.alone) {
+                return true;
+            }
             // The move has already cleared check_bounds at its destination.
-            let faces = proposed
-                .filter(|request| request.object.0 == shape.id)
-                .map_or(faces, |request| {
-                    bounds::PlayerBox::new(request.destination, shape.half_extents_cm, layout.body)
+            let faces = moving
+                .filter(|view| view.at_destination)
+                .map_or(faces, |view| {
+                    bounds::PlayerBox::new(
+                        view.request.destination,
+                        shape.half_extents_cm,
+                        layout.body,
+                    )
                 });
             spans.iter().all(|&span| faces.clears(span))
         })
@@ -864,7 +881,11 @@ mod tests {
             &world,
             layout,
             &[VerticalSpan::point([23., 40., 100.])],
-            Some(&motion),
+            Some(MoveView {
+                request: &motion,
+                at_destination: true,
+                alone: false,
+            }),
         ));
         let clear = |world: &World, paths: &[([f64; 3], [f64; 3])]| {
             clears_declared_paths(world, layout, paths)

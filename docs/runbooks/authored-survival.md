@@ -315,10 +315,10 @@ Both the resolved location and the single-precision location decoded
 from the opening packet must clear the box. A point on a face counts
 as blocked. Startup, capture and restart check the layout. A move
 checks its destination against these points and may pass through an
-unoccupied point on the way. This check excludes saved player locations
-and the default opening (F-1604, N-125).
-The server checks [returning players](#recovering-a-blocked-return)
-against the live layout separately.
+unoccupied point on the way (F-1604, N-125). Separate checks cover
+[connected players' saved returns](#moving-a-shared-object), the default
+opening an early pawn uses, and [returning players](#recovering-a-blocked-return)
+as they join.
 
 Before upgrading a store that uses bounds, back it up and test startup
 on a copy. If a saved object blocks a spawn point, keep the original
@@ -424,10 +424,15 @@ connected player's saved return, even after they walk away from it. With
 identity first, that is the saved opening. With an early pawn, it is the
 50 cm correction drop, or either one with correction disabled. The drop
 is not needed if every spawn point matches the saved position. The box can
-cross an unused return path, and a return that is already blocked does not
-stop it moving. A refusal reads `blocks a player return`. Move the object
-farther away. If `checkpoint_saved_locations` is on, the player can also
-walk on until a new position is saved. The saved returns of players who
+cross an unused return path. A box that already blocks a return can be moved
+clear in stages. Until then no other box can newly block the saved opening
+or drop that the player's return uses (F-1726). A refusal
+reads `blocks a player return`. Move the object farther away. If
+`checkpoint_saved_locations` is on, the player can also walk on until a new
+position is saved.
+With an early pawn and no configured spawn points, players cannot move
+objects at all, because a default opening grants no reach. The check still
+protects that opening as a safeguard. The saved returns of players who
 are disconnected or have not chosen a character are not protected
 (F-1721, N-156).
 

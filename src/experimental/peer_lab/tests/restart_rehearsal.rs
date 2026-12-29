@@ -3162,6 +3162,55 @@ fn block_default_opening(server: &mut Server) {
     bench.0 = network::SPAWN_LOCATION;
 }
 
+#[test]
+fn current_release_keeps_a_second_box_off_a_blocked_default_body() {
+    use crate::{
+        native_player_runtime::SharedObjectMove,
+        simulation::{DomainId, Position},
+    };
+    let release = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
+    let inputs = Inputs::with_release(false, None, &release, &[]);
+    let mut config = Server::resolve_config(&inputs.config);
+    config.network.spawn.points.clear();
+    add_fixed_bench(&mut config);
+    let mut second = config.network.shared_objects[0].clone();
+    second.id = 45;
+    second.position_cm = [500, 0, 0];
+    config.network.shared_objects.push(second);
+    let mut shape = config.network.shared_object_bounds[0];
+    shape.id = 45;
+    config.network.shared_object_bounds.push(shape);
+    config
+        .network
+        .shared_objects
+        .iter_mut()
+        .for_each(|object| object.movable = true);
+    config.network.player_body = Some(crate::config::PlayerBody {
+        half_width_cm: 34,
+        below_actor_cm: 90,
+        above_actor_cm: 90,
+    });
+    let mut server = Server::start_config(config, None, SnapshotMode::InMemory);
+    let _client = enter(&mut server, &inputs, Duration::from_secs(5));
+    let world = server.app.world_mut();
+    let first = network::shared_objects::resolve(world, &server.config.network).unwrap()[0].0;
+    // Two boxes that never touch can press on one body from both sides.
+    world.entity_mut(first).insert(Position([-40., 0., 0.]));
+    let preserves = |x| {
+        world.resource::<PeerLab>().preserves_player_returns(
+            world,
+            &SharedObjectMove {
+                player_id: 1,
+                object: DomainId(45),
+                expected: Position([500., 0., 0.]),
+                destination: Position([x, 0., 0.]),
+            },
+        )
+    };
+    assert!(preserves(43.));
+    assert!(!preserves(42.));
+}
+
 fn early_default_server(inputs: &Inputs, health: Option<i32>) -> Server {
     let mut config = Server::resolve_config(&inputs.config);
     config.network.spawn.points.clear();
@@ -4684,7 +4733,7 @@ fn bare_install_rejects_a_pinned_lab_in_an_unbounded_world() {
         network::install(&mut app, donor.lab)
             .unwrap_err()
             .to_string(),
-        "shared object bounds require install_configured"
+        "shared object bounds require install_configured with the same bounds"
     );
     assert!(!app.world().contains_resource::<PeerLab>());
 }
@@ -4836,7 +4885,7 @@ fn shared_object_bounds_bind_session_and_app_before_installation() {
     let bare = PeerLab::bind(0, network::peer_lab_config(&config.network)).unwrap();
     assert_eq!(
         network::install(&mut app, bare).unwrap_err().to_string(),
-        "shared object bounds require install_configured"
+        "shared object bounds require install_configured with the same bounds"
     );
     assert!(!app.world().contains_resource::<PeerLab>());
 }
@@ -5017,6 +5066,16 @@ fn check_saved_return_path(early: bool) {
         [1058, -1940, 300]
     };
     config.network.shared_objects[0].position_cm = start;
+    // Two more benches wait out of the way and never touch the first.
+    for (id, position_cm) in [(45, [1050, -1940, 344]), (46, [1058, -1880, 300])] {
+        let mut object = config.network.shared_objects[0].clone();
+        object.id = id;
+        object.position_cm = position_cm;
+        config.network.shared_objects.push(object);
+        let mut shape = config.network.shared_object_bounds[0];
+        shape.id = id;
+        config.network.shared_object_bounds.push(shape);
+    }
     let mut server = Server::start_config(config, None, SnapshotMode::InMemory);
     let limit = Duration::from_secs(5);
     let mut client = if early {
@@ -5084,6 +5143,41 @@ fn check_saved_return_path(early: bool) {
         // move leaves just the face in the drop, a second clears it.
         let legacy = Position([x + 50., y, z + 25.]);
         world.entity_mut(bench).insert(legacy);
+        // Another box must not join it there. Clearing the first would no
+        // longer restore the return.
+        let stacked = SharedObjectMove {
+            object: DomainId(45),
+            expected: Position([x + 50., y + 60., z + 44.]),
+            destination: Position([x + 50., y, z + 44.]),
+            ..request
+        };
+        let refused = |world: &bevy::prelude::World, request| {
+            !world
+                .resource::<PeerLab>()
+                .preserves_player_returns(world, request)
+        };
+        assert!(refused(world, &stacked));
+        // Without correction either route suffices. A box over the opening
+        // still must not let another join the one in the drop.
+        world
+            .resource_mut::<PeerLab>()
+            .checkpoint_location_correction = false;
+        assert!(!refused(world, &stacked));
+        let third = network::shared_objects::resolve(world, &server.config.network).unwrap()[2].0;
+        let waiting = *world.get::<Position>(third).unwrap();
+        let last_route = SharedObjectMove {
+            object: DomainId(46),
+            expected: waiting,
+            destination: Position([x + 58., y, z]),
+            ..request
+        };
+        assert!(refused(world, &last_route));
+        world.entity_mut(third).insert(last_route.destination);
+        assert!(refused(world, &stacked));
+        world.entity_mut(third).insert(waiting);
+        world
+            .resource_mut::<PeerLab>()
+            .checkpoint_location_correction = true;
         let mut recover = SharedObjectMove {
             expected: legacy,
             ..request

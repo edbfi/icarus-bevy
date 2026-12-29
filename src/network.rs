@@ -3236,12 +3236,14 @@ fn prepare_session_inputs(
 
 /// Install a bound lab and return its local address. Worlds with shared
 /// object bounds require the session and world checks in [`install_configured`].
+/// So does a lab prepared with bounds, which only a host with the same bounds
+/// can install.
 pub fn install(app: &mut App, lab: PeerLab) -> Result<SocketAddr> {
     ensure!(
         !lab.requires_shared_object_bounds()
             && crate::simulation::shared_object_declaration(app.world())
                 .is_none_or(|layout| layout.bounds.is_empty()),
-        "shared object bounds require install_configured"
+        "shared object bounds require install_configured with the same bounds"
     );
     install_lab(app, lab)
 }
