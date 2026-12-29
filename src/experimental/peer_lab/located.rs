@@ -413,7 +413,7 @@ impl PeerLab {
         let policy = self.move_policy(Some(world));
         if !policy.bounds_required {
             return crate::simulation::shared_object_declaration(world)
-                .is_none_or(|(_, bounds)| bounds.is_empty());
+                .is_none_or(|layout| layout.bounds.is_empty());
         }
         let stored = point.map(|v| v as f32);
         if !policy.clears(&[point, stored.map(f64::from)].map(VerticalSpan::point)) {
@@ -1097,6 +1097,16 @@ mod return_clearance {
         bags: bool,
         openings: &[[f64; 3]],
     ) -> (ServerConfig, PreparedPlayers, App, PeerLab) {
+        setup_layout(mode, center, bags, openings, None)
+    }
+
+    fn setup_layout(
+        mode: Mode,
+        center: [i32; 3],
+        bags: bool,
+        openings: &[[f64; 3]],
+        body: Option<crate::config::PlayerBody>,
+    ) -> (ServerConfig, PreparedPlayers, App, PeerLab) {
         let mut config: ServerConfig = toml::from_str(
             r#"
             [network]
@@ -1125,6 +1135,7 @@ mod return_clearance {
         )
         .unwrap();
         let network = &mut config.network;
+        network.player_body = body;
         network.shared_objects[0].position_cm = center;
         for &[x, y, z] in openings {
             network.spawn.points.push(SpawnPoint { x, y, z, yaw: None });
@@ -1348,6 +1359,158 @@ mod return_clearance {
             let record = records.projection(save.key).unwrap();
             assert_eq!(record.checkpoint.location_cm, save.location_cm);
             assert_eq!(record.revision, 2);
+        }
+    }
+
+    // Authored standing body for these controls: 34 cm to either side,
+    // 90 cm above and below the actor. The bench extends 10 cm each way.
+    mod body_clearance {
+        use super::*;
+        use crate::{network::shared_objects, simulation::validate_shared_positions};
+
+        fn scene(center: [i32; 3]) -> (ServerConfig, PreparedPlayers, App, PeerLab) {
+            body_scene(Mode::IdentityFirst, center)
+        }
+
+        fn body_scene(
+            mode: Mode,
+            center: [i32; 3],
+        ) -> (ServerConfig, PreparedPlayers, App, PeerLab) {
+            let body = crate::config::PlayerBody {
+                half_width_cm: 34,
+                below_actor_cm: 90,
+                above_actor_cm: 90,
+            };
+            setup_layout(mode, center, false, &[[0.; 3]], Some(body))
+        }
+
+        #[test]
+        fn a_walk_cannot_clip_the_bench_between_clear_endpoints() {
+            let (_, _, app, lab) = scene([50, 43, 0]);
+            let policy = lab.move_policy(Some(app.world()));
+            let opening = lab.spawn.peek(None, [0.; 3]).placement;
+            assert!(policy.clears_opening(opening.location));
+            assert!(policy.clears_opening([100., 0., 0.]));
+            assert!(!policy.clears_move(None, Some(opening), [100., 0., 0.]));
+        }
+
+        #[test]
+        fn a_walk_with_one_centimetre_to_spare_can_be_saved() {
+            let (_, _, mut app, lab) = scene([50, 45, 0]);
+            let world = app.world_mut();
+            let save = walk(&lab, world, 1, [100., 0., 0.]);
+            assert_eq!(
+                lab.save_player_locations(world, &[save], 0).unwrap(),
+                [LocationSaveOutcome::Saved]
+            );
+        }
+
+        #[test]
+        fn feet_can_rest_on_the_top_face() {
+            let (config, players, mut app, lab) = scene([0, 0, -100]);
+            walk(&lab, app.world(), 1, [5., 0., 0.]);
+            let (_, returns) = reopened(app.world_mut(), &config, &players);
+            assert_eq!(returns, [true; 2]);
+        }
+
+        #[test]
+        fn a_small_floor_gap_allows_walking_but_lowering_the_actor_can_block_a_save() {
+            let (_, _, mut app, lab) = scene([0, 0, -102]);
+            let world = app.world_mut();
+            // The feet clear the top by 2 cm. Lowering the actor by 50 cm
+            // cannot change the standing clearance used for walks or returns.
+            let save = walk(&lab, world, 1, [5., 0., 0.]);
+            let lowered = [5., 0., -50.];
+            assert!(!lab.move_policy(Some(world)).clears_move(
+                Some(save.location_cm),
+                None,
+                lowered
+            ));
+            assert!(!lab.clears_location_save(world, lowered));
+            assert_eq!(
+                lab.save_player_locations(world, &[save], 0).unwrap(),
+                [LocationSaveOutcome::Saved]
+            );
+        }
+
+        #[test]
+        fn a_walk_cannot_sink_into_the_top_face() {
+            let (_, _, app, lab) = scene([0, 0, -100]);
+            let policy = lab.move_policy(Some(app.world()));
+            let opening = lab.spawn.peek(None, [0.; 3]).placement;
+            assert!(!policy.clears_move(None, Some(opening), [0., 0., -1.]));
+        }
+
+        #[test]
+        fn a_saved_walk_needs_headroom_for_the_correction() {
+            // Both walks fit. Raising the first actor by 50 cm puts its
+            // head at 140 cm, one centimetre inside the underside.
+            let (_, _, mut app, lab) = body_scene(Mode::EarlyCorrection, [100, 0, 149]);
+            let world = app.world_mut();
+            let saves = [
+                walk(&lab, world, 1, [100., 0., 0.]),
+                walk(&lab, world, 2, [55., 0., 0.]),
+            ];
+            let outcomes = lab.save_player_locations(world, &saves, 0).unwrap();
+            assert_eq!(
+                outcomes,
+                [LocationSaveOutcome::Blocked, LocationSaveOutcome::Saved]
+            );
+            assert_eq!(
+                world.resource::<PlayerRegistry>().stored_location(key(1)),
+                Some([0.; 3])
+            );
+        }
+
+        #[test]
+        fn a_spawn_needs_room_beside_the_bench() {
+            let (mut config, ..) = scene([100, 0, 0]);
+            config.network.spawn.points[0].x = 57.;
+            let error = shared_objects::validate(&config.network).unwrap_err();
+            assert!(error.to_string().contains("blocks network.spawn.points[0]"));
+        }
+
+        #[test]
+        fn a_bench_moved_while_offline_blocks_only_the_overlapping_return() {
+            let (config, players, mut app, lab) = scene([200, 0, 0]);
+            let world = app.world_mut();
+            let save = walk(&lab, world, 1, [100., 0., 0.]);
+            assert_eq!(
+                lab.save_player_locations(world, &[save], 0).unwrap(),
+                [LocationSaveOutcome::Saved]
+            );
+            // Stage a saved layout directly, without a connected player's reservation.
+            let bench = shared_objects::resolve(world, &config.network).unwrap()[0].0;
+            world.entity_mut(bench).insert(Position([100., 43., 0.]));
+            let before = capture(world).unwrap();
+            let (after, returns) = reopened(world, &config, &players);
+            assert_eq!(after, before);
+            assert_eq!(returns, [false, true]);
+        }
+
+        #[test]
+        fn a_moving_bench_must_clear_the_body_along_the_whole_path() {
+            let (_, _, mut app, lab) = scene([143, 100, 0]);
+            let world = app.world_mut();
+            let player_cm = walk(&lab, world, 1, [100., 0., 0.]).location_cm;
+            let mut candidate = capture(world).unwrap();
+            let start = candidate.entities[0].position;
+            // The nearest X face stays 33 cm from the player's centre.
+            let sweep = |y| {
+                candidate.entities[0].position = Position([143., y, 0.]);
+                let motion = shared_objects::ObjectMotion {
+                    id: DomainId(21),
+                    start,
+                    player_cm,
+                    occupants: &mut std::iter::once(VerticalSpan::point(player_cm)),
+                };
+                validate_shared_positions(world, &candidate, Some(motion))
+            };
+            let [clear, touch, stop, cross] = [45., 44., 0., -100.].map(sweep);
+            clear.unwrap();
+            let errors = [touch, stop, cross].map(|result| result.err().map(|e| e.to_string()));
+            let reason = "network.shared_object_bounds[0] blocks a live player position";
+            assert_eq!(errors.each_ref().map(Option::as_deref), [Some(reason); 3]);
         }
     }
 

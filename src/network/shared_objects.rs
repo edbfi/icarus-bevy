@@ -23,12 +23,28 @@ use crate::{
     native_replication::{self, path_part},
     replication::{NetActor, NetParameters, NetSchedule, ReplicationPlugin},
     session_replication::{NetArchetype, SessionReplication, SessionReplicationPlugin},
-    simulation::{DomainId, EntityRecord, PlayerEpoch, Position, capture},
+    simulation::{DomainId, EntityRecord, PlayerEpoch, Position, SharedObjectLayout, capture},
 };
 
 pub(crate) fn validate(network: &NetworkConfig) -> Result<()> {
     let objects = &network.shared_objects;
     let bounds = &network.shared_object_bounds;
+    if let Some(body) = network.player_body {
+        ensure!(
+            !bounds.is_empty(),
+            "network.player_body requires network.shared_object_bounds"
+        );
+        for (field, size) in [
+            ("half_width_cm", body.half_width_cm),
+            ("below_actor_cm", body.below_actor_cm),
+            ("above_actor_cm", body.above_actor_cm),
+        ] {
+            ensure!(
+                size > 0 && f64::from(size) <= MOVE_WORLD_BOUND_CM,
+                "network.player_body.{field} must be positive and within the world bound"
+            );
+        }
+    }
     ensure!(
         bounds.is_empty() || bounds.iter().map(|b| b.id).eq(objects.iter().map(|o| o.id)),
         "network.shared_object_bounds must match every network.shared_objects ID in order"
@@ -84,14 +100,28 @@ pub(crate) fn validate(network: &NetworkConfig) -> Result<()> {
             .iter()
             .map(|object| record(object).position)
             .collect();
-        check_bounds(bounds, &positions, &network.spawn.points, None)?;
+        check_bounds(
+            bounds,
+            &positions,
+            &network.spawn.points,
+            network.player_body,
+            None,
+        )?;
     }
     Ok(())
 }
 
 pub(crate) fn world_digest(network: &NetworkConfig) -> Result<[u8; 32]> {
     // Preserve the exact input bytes of every pre-existing player store.
-    let bytes = if !network.shared_object_bounds.is_empty() {
+    let bytes = if let Some(body) = network.player_body {
+        serde_json::to_vec(&(
+            "authored_player_body_v1",
+            &network.authored_world,
+            &network.shared_objects,
+            &network.shared_object_bounds,
+            body,
+        ))?
+    } else if !network.shared_object_bounds.is_empty() {
         serde_json::to_vec(&(
             &network.authored_world,
             &network.shared_objects,
@@ -112,6 +142,7 @@ pub(crate) fn validate_context(
     // Hosts without shared objects may bind their own world inputs.
     if network.shared_objects.is_empty()
         && network.shared_object_bounds.is_empty()
+        && network.player_body.is_none()
         && !context.is_some_and(|players| players.requires_shared_objects)
     {
         return Ok(());
@@ -120,7 +151,7 @@ pub(crate) fn validate_context(
     let players = context.context("shared objects require a player store")?;
     ensure!(
         players.authored_world_digest() == world_digest(network)?,
-        "shared object declaration differs from the player store"
+        "shared object declaration differs from the player store (check network.player_body too)"
     );
     ensure!(
         network.shared_object_bounds.is_empty()
@@ -280,7 +311,13 @@ pub(crate) fn resolve(
         .collect::<Result<Vec<_>>>()?;
     if !bounds.is_empty() {
         let positions: Vec<_> = resolved.iter().map(|&(_, position)| position).collect();
-        check_bounds(bounds, &positions, &network.spawn.points, None)?;
+        check_bounds(
+            bounds,
+            &positions,
+            &network.spawn.points,
+            network.player_body,
+            None,
+        )?;
     }
     Ok(resolved)
 }
@@ -344,14 +381,18 @@ pub(crate) fn check_player_returns(
     lab: &crate::experimental::peer_lab::PeerLab,
     request: &SharedObjectMove,
 ) -> Result<()> {
-    let (objects, shapes) = crate::simulation::shared_object_declaration(world)
+    let layout = crate::simulation::shared_object_declaration(world)
         .context("missing shared object declaration")?;
-    let Some(i) = shapes.iter().position(|shape| shape.id == request.object.0) else {
+    let Some(i) = layout
+        .bounds
+        .iter()
+        .position(|shape| shape.id == request.object.0)
+    else {
         return Ok(());
     };
     // A missing binding is not evidence that a return was already blocked.
     ensure!(
-        all_live_boxes(world, objects, shapes, |_, _| true),
+        all_live_boxes(world, layout, |_, _| true),
         "shared object move requires a live layout"
     );
     ensure!(
@@ -368,60 +409,65 @@ pub(crate) fn clears_player_spans(
     spans: &[VerticalSpan],
     proposed: Option<&SharedObjectMove>,
 ) -> bool {
-    let Some((objects, shapes)) = crate::simulation::shared_object_declaration(world) else {
+    let Some(layout) = crate::simulation::shared_object_declaration(world) else {
         return false;
     };
-    clears_declared_objects(world, objects, shapes, spans, proposed)
+    clears_declared_objects(world, layout, spans, proposed)
 }
 
 /// Every representation of a walk must clear the same live boxes.
 pub(crate) fn clears_player_paths(world: &World, paths: &[([f64; 3], [f64; 3])]) -> bool {
-    let Some((objects, shapes)) = crate::simulation::shared_object_declaration(world) else {
+    let Some(layout) = crate::simulation::shared_object_declaration(world) else {
         return false;
     };
-    clears_declared_paths(world, objects, shapes, paths)
+    clears_declared_paths(world, layout, paths)
 }
 
 fn clears_declared_objects(
     world: &World,
-    objects: &[SharedObjectConfig],
-    shapes: &[SharedObjectBounds],
+    layout: SharedObjectLayout<'_>,
     spans: &[VerticalSpan],
     proposed: Option<&SharedObjectMove>,
 ) -> bool {
     !spans.is_empty()
         && spans.iter().all(|span| span.in_world())
-        && all_live_boxes(world, objects, shapes, |shape, position| {
-            let position = proposed
+        && all_live_boxes(world, layout, |shape, faces| {
+            // The move has already cleared check_bounds at its destination.
+            let faces = proposed
                 .filter(|request| request.object.0 == shape.id)
-                .map_or(position, |request| request.destination);
-            spans.iter().all(|span| span.clears(shape, position))
+                .map_or(faces, |request| {
+                    bounds::PlayerBox::new(request.destination, shape.half_extents_cm, layout.body)
+                });
+            spans.iter().all(|&span| faces.clears(span))
         })
 }
 
 fn clears_declared_paths(
     world: &World,
-    objects: &[SharedObjectConfig],
-    shapes: &[SharedObjectBounds],
+    layout: SharedObjectLayout<'_>,
     paths: &[([f64; 3], [f64; 3])],
 ) -> bool {
     !paths.is_empty()
         && paths.iter().all(|&(start, end)| {
             VerticalSpan::point(start).in_world() && VerticalSpan::point(end).in_world()
         })
-        && all_live_boxes(world, objects, shapes, |shape, position| {
+        && all_live_boxes(world, layout, |_, faces| {
             paths
                 .iter()
-                .all(|&(start, end)| bounds::clears_player_path(shape, position, start, end))
+                .all(|&(start, end)| faces.clears_path(start, end))
         })
 }
 
 fn all_live_boxes(
     world: &World,
-    objects: &[SharedObjectConfig],
-    shapes: &[SharedObjectBounds],
-    clear: impl Fn(&SharedObjectBounds, Position) -> bool,
+    layout: SharedObjectLayout<'_>,
+    clear: impl Fn(&SharedObjectBounds, bounds::PlayerBox) -> bool,
 ) -> bool {
+    let SharedObjectLayout {
+        objects,
+        bounds: shapes,
+        body,
+    } = layout;
     let (Some(active), Some(filters)) = (
         world.get_resource::<ActiveObjects>(),
         world.get_resource::<DefaultQueryFilters>(),
@@ -448,8 +494,7 @@ fn all_live_boxes(
             && !live.contains::<PlayerEpoch>()
             && !filters.disabling_ids().any(|id| live.contains_id(id))
             && validate_position(i, object, position).is_ok()
-            && bounds::validate_box(i, shape, position).is_ok()
-            && clear(shape, position)
+            && bounds::validate_box(i, shape, position, body).is_ok_and(|faces| clear(shape, faces))
     })
 }
 
@@ -568,6 +613,85 @@ mod tests {
     }
 
     #[test]
+    fn body_requires_positive_dimensions_and_room_for_the_expanded_faces() {
+        let mut network = network();
+        let body = crate::config::PlayerBody {
+            half_width_cm: 34,
+            below_actor_cm: 90,
+            above_actor_cm: 90,
+        };
+        network.player_body = Some(body);
+        assert!(
+            validate(&network)
+                .unwrap_err()
+                .to_string()
+                .contains("requires network.shared_object_bounds")
+        );
+        network.shared_object_bounds.push(SharedObjectBounds {
+            id: 21,
+            half_extents_cm: [5, 6, 7],
+        });
+        validate(&network).unwrap();
+        let written = toml::to_string(&network).unwrap();
+        assert_eq!(
+            toml::from_str::<NetworkConfig>(&written)
+                .unwrap()
+                .player_body,
+            Some(body)
+        );
+        for invalid in ["", "half_width_cm = -1", "half_width_cm = 1.5", "other = 3"] {
+            assert!(
+                toml::from_str::<NetworkConfig>(&written.replace("half_width_cm = 34", invalid))
+                    .is_err()
+            );
+        }
+        for bad in [0, u32::MAX] {
+            for invalid in [
+                crate::config::PlayerBody {
+                    half_width_cm: bad,
+                    ..body
+                },
+                crate::config::PlayerBody {
+                    below_actor_cm: bad,
+                    ..body
+                },
+                crate::config::PlayerBody {
+                    above_actor_cm: bad,
+                    ..body
+                },
+            ] {
+                network.player_body = Some(invalid);
+                assert!(
+                    validate(&network)
+                        .unwrap_err()
+                        .to_string()
+                        .contains("network.player_body.")
+                );
+            }
+        }
+        network.player_body = Some(body);
+        let limit = MOVE_WORLD_BOUND_CM as i32;
+        for (axis, at) in [
+            (0, limit - 39),
+            (1, -limit + 40),
+            (2, limit - 97),
+            (2, -limit + 97),
+        ] {
+            let mut center = [0; 3];
+            center[axis] = at;
+            network.shared_objects[0].position_cm = center;
+            validate(&network).unwrap();
+            network.shared_objects[0].position_cm[axis] += at.signum();
+            assert!(
+                validate(&network)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("network.player_body")
+            );
+        }
+    }
+
+    #[test]
     fn shared_bounds_require_all_ids_and_clearance_in_the_world() {
         let mut network = network();
         let shape = SharedObjectBounds {
@@ -576,6 +700,16 @@ mod tests {
         };
         network.shared_object_bounds.push(shape);
         validate(&network).unwrap();
+        // Pinned before player bodies were added, including the original
+        // serialization of the ordered object and bounds declarations.
+        assert_eq!(
+            world_digest(&network).unwrap(),
+            [
+                53, 165, 187, 250, 180, 200, 102, 199, 81, 106, 77, 253, 17, 34, 170, 209, 54, 15,
+                208, 216, 51, 243, 176, 244, 184, 126, 84, 96, 91, 54, 33, 58,
+            ]
+        );
+        assert!(!toml::to_string(&network).unwrap().contains("player_body"));
         for size in [0, u32::MAX] {
             network.shared_object_bounds[0].half_extents_cm[1] = size;
             assert!(validate(&network).is_err());
@@ -665,8 +799,11 @@ mod tests {
         let clear = |world: &World, x| {
             clears_declared_objects(
                 world,
-                objects,
-                &shapes,
+                SharedObjectLayout {
+                    objects,
+                    bounds: &shapes,
+                    body: None,
+                },
                 &[[50., 40., 100.], [x, 40., 100.]].map(VerticalSpan::point),
                 None,
             )
@@ -718,15 +855,19 @@ mod tests {
             expected: Position([20., 40., 100.]),
             destination: Position([30., 40., 100.]),
         };
+        let layout = SharedObjectLayout {
+            objects: &objects,
+            bounds: &shapes,
+            body: None,
+        };
         assert!(clears_declared_objects(
             &world,
-            &objects,
-            &shapes,
+            layout,
             &[VerticalSpan::point([23., 40., 100.])],
             Some(&motion),
         ));
         let clear = |world: &World, paths: &[([f64; 3], [f64; 3])]| {
-            clears_declared_paths(world, &objects, &shapes, paths)
+            clears_declared_paths(world, layout, paths)
         };
         let walk = |x| ([x, 30., 100.], [x, 50., 100.]);
         let gap = walk(35. + 1e-8);

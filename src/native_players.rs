@@ -77,7 +77,7 @@ pub enum StoreRefusal {
 impl StoreRefusal {
     pub(crate) fn input_hint(names: &[&str]) -> &'static str {
         if names.contains(&"network.authored_world") {
-            " (check network.shared_objects and network.shared_object_bounds too)"
+            " (check network.shared_objects, network.shared_object_bounds and network.player_body)"
         } else {
             ""
         }
@@ -144,7 +144,7 @@ pub struct PlayerInputs {
     /// `network.spawn`.
     pub spawn: [u8; 32],
     /// `network.authored_world`, `network.shared_objects` and optional
-    /// `network.shared_object_bounds`.
+    /// `network.shared_object_bounds` and `network.player_body`.
     pub authored_world: [u8; 32],
     /// Player persistence declaration, survival rules and inventory policy.
     pub declaration: [u8; 32],

@@ -3331,6 +3331,7 @@ fn early_correction_reserves_the_target_then_the_applied_pose_before_activation(
             }],
             &[Position([140., 200., 325.])],
             &[],
+            None,
             Some(ObjectMotion {
                 id: DomainId(42),
                 start: Position([60., 200., 325.]),

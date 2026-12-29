@@ -12,7 +12,7 @@ use bevy::prelude::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    config::{ServerConfig, SharedObjectBounds, SharedObjectConfig},
+    config::{PlayerBody, ServerConfig, SharedObjectBounds, SharedObjectConfig},
     metrics::LatencyHistogram,
     native_c001_inventory_owners::C001InventoryOwnerImportMetadataV1,
     native_c001_owners::C001OwnerImportMetadataV1,
@@ -681,6 +681,7 @@ pub struct SnapshotMode {
     native: bool,
     shared_objects: Arc<[SharedObjectConfig]>,
     shared_object_bounds: Arc<[SharedObjectBounds]>,
+    player_body: Option<PlayerBody>,
     spawn_points: Arc<[crate::spawn_placement::SpawnPoint]>,
     players: Option<crate::native_players::PlayerContext>,
     player_inventory: Option<PlayerInventoryBinding>,
@@ -692,11 +693,20 @@ pub struct SnapshotMode {
     imported: Option<Arc<C001InertImportMetadataV1>>,
 }
 
-pub(crate) fn shared_object_declaration(
-    world: &World,
-) -> Option<(&[SharedObjectConfig], &[SharedObjectBounds])> {
+#[derive(Clone, Copy)]
+pub(crate) struct SharedObjectLayout<'a> {
+    pub objects: &'a [SharedObjectConfig],
+    pub bounds: &'a [SharedObjectBounds],
+    pub body: Option<PlayerBody>,
+}
+
+pub(crate) fn shared_object_declaration(world: &World) -> Option<SharedObjectLayout<'_>> {
     let mode = world.get_resource::<SnapshotMode>()?;
-    Some((&mode.shared_objects, &mode.shared_object_bounds))
+    Some(SharedObjectLayout {
+        objects: &mode.shared_objects,
+        bounds: &mode.shared_object_bounds,
+        body: mode.player_body,
+    })
 }
 
 pub(crate) fn check_shared_declaration(
@@ -704,6 +714,10 @@ pub(crate) fn check_shared_declaration(
     network: &crate::config::NetworkConfig,
 ) -> Result<()> {
     let mode = world.get_resource::<SnapshotMode>();
+    ensure!(
+        network.player_body == mode.and_then(|m| m.player_body),
+        "network.player_body differs from capture configuration"
+    );
     if !network.shared_object_bounds.is_empty() {
         ensure!(
             network.spawn.points == mode.map_or(&[][..], |m| m.spawn_points.as_ref()),
@@ -983,6 +997,7 @@ pub fn build_app(config: &ServerConfig, snapshot: &WorldSnapshot) -> Result<App>
             native: snapshot.native_world.is_some(),
             shared_objects: config.network.shared_objects.clone().into(),
             shared_object_bounds: config.network.shared_object_bounds.clone().into(),
+            player_body: config.network.player_body,
             spawn_points: config.network.spawn.points.as_slice().into(),
             players: snapshot
                 .native_players
@@ -1480,6 +1495,7 @@ pub(crate) fn validate_shared_positions(
         &mode.shared_object_bounds,
         &positions,
         &mode.spawn_points,
+        mode.player_body,
         motion,
     )
 }

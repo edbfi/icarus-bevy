@@ -983,6 +983,91 @@ fn shared_objects_bind_preparation_and_capture_to_the_same_declaration() {
 }
 
 #[test]
+fn offline_player_body_is_bound_and_checked_on_capture_and_reopen() {
+    use icarus_bevy::{
+        config::{PlayerBody, SharedObjectBounds},
+        simulation::{DomainId, Position},
+        spawn_placement::SpawnPoint,
+    };
+    let body = PlayerBody {
+        half_width_cm: 34,
+        below_actor_cm: 90,
+        above_actor_cm: 90,
+    };
+    for original in [None, Some(body)] {
+        let (directory, mut config) = shared_object_inputs();
+        config
+            .network
+            .shared_object_bounds
+            .push(SharedObjectBounds {
+                id: 11,
+                half_extents_cm: [10; 3],
+            });
+        config.network.spawn.points.push(SpawnPoint {
+            x: 65.,
+            y: 50.,
+            z: 80.,
+            yaw: None,
+        });
+        config.network.player_body = original;
+        let path = directory.path().join("server.toml");
+        let manifest = config.data_dir.join("manifest.json");
+        let run = |candidate: &ServerConfig| {
+            fs::write(&path, toml::to_string(candidate).unwrap()).unwrap();
+            run_checkpoint_cli(&path)
+        };
+        let refused = |candidate: &ServerConfig, reason: &str| {
+            let before = fs::read(&manifest).unwrap();
+            let (status, logs) = run(candidate);
+            assert!(!status.success(), "{logs:?}");
+            assert!(logs.iter().any(|line| line.contains(reason)), "{logs:?}");
+            assert_eq!(fs::read(&manifest).unwrap(), before);
+        };
+        let (status, logs) = run(&config);
+        assert!(status.success(), "{logs:?}");
+        for replacement in [
+            None,
+            Some(body),
+            Some(PlayerBody {
+                half_width_cm: 33,
+                ..body
+            }),
+        ] {
+            if replacement != original {
+                let mut changed = config.clone();
+                changed.network.player_body = replacement;
+                refused(&changed, "network.player_body");
+            }
+        }
+        let (status, logs) = run(&config);
+        assert!(status.success(), "{logs:?}");
+        if original.is_none() {
+            continue;
+        }
+        // The cart's saved face comes within 33 cm of the spawn.
+        let mut store = SnapshotStore::open_existing(&config.data_dir).unwrap();
+        let mut saved = store.load_current().unwrap().snapshot;
+        let net = &config.network;
+        let (_, prepared) = network::prepare_run(net, network::peer_lab_config(net)).unwrap();
+        network::open_player_snapshot(&mut saved, prepared.as_ref()).unwrap();
+        let mut app = build_app(&config, &saved).unwrap();
+        let world = app.world_mut();
+        let cart = Position([22., 50., 80.]);
+        for (id, mut position) in world.query::<(&DomainId, &mut Position)>().iter_mut(world) {
+            if *id == DomainId(11) {
+                *position = cart;
+            }
+        }
+        let reason = "network.shared_object_bounds[0] blocks network.spawn.points[0]";
+        assert!(format!("{:#}", capture(world).unwrap_err()).contains(reason));
+        saved.entities[0].position = cart;
+        store.save(&saved).unwrap();
+        drop(store);
+        refused(&config, reason);
+    }
+}
+
+#[test]
 fn offline_shared_object_bounds_are_pinned_and_checked_at_capture_and_restart() {
     use icarus_bevy::{
         config::{SharedObjectBounds, SharedObjectConfig},
@@ -1051,7 +1136,7 @@ fn offline_shared_object_bounds_are_pinned_and_checked_at_capture_and_restart() 
     changed.network.shared_object_bounds[0].half_extents_cm[2] = 9;
     refused(
         &changed,
-        "check network.shared_objects and network.shared_object_bounds",
+        "check network.shared_objects, network.shared_object_bounds and network.player_body",
     );
 
     let mut saved = SnapshotStore::open_existing(&config.data_dir)

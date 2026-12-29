@@ -2,7 +2,10 @@
 //! The caller supplies validated whole-centimetre centres in declaration order.
 
 use super::{DomainId, MOVE_WORLD_BOUND_CM, Position, SharedObjectBounds};
-use crate::{experimental::session_open::quantize_spawn_vector, spawn_placement::SpawnPoint};
+use crate::{
+    config::PlayerBody, experimental::session_open::quantize_spawn_vector,
+    spawn_placement::SpawnPoint,
+};
 use anyhow::{Result, ensure};
 
 /// A player point, or the closed vertical drop of a pending correction.
@@ -41,15 +44,64 @@ impl VerticalSpan {
             self.base[axis]
         }
     }
+}
 
-    pub(super) fn clears(self, shape: &SharedObjectBounds, center: Position) -> bool {
-        (0..3).any(|axis| {
-            // Compare with exact whole-centimetre faces. Subtracting the
-            // centre first could round a narrow gap into an overlap.
+/// Exact whole-centimetre faces in actor coordinates. Expand the object
+/// instead of translating a fractional player coordinate across a face.
+#[derive(Clone, Copy)]
+pub(super) struct PlayerBox {
+    low: [f64; 3],
+    high: [f64; 3],
+    open_top: bool,
+}
+
+impl PlayerBox {
+    pub(super) fn new(center: Position, half: [u32; 3], body: Option<PlayerBody>) -> Self {
+        let mut low = [0.; 3];
+        let mut high = [0.; 3];
+        for axis in 0..3 {
             let origin = f64::from(center.0[axis]);
-            let extent = f64::from(shape.half_extents_cm[axis]);
-            self.upper(axis) < origin - extent || self.base[axis] > origin + extent
-        })
+            let extent = f64::from(half[axis]);
+            low[axis] = origin - extent;
+            high[axis] = origin + extent;
+        }
+        if let Some(body) = body {
+            for axis in 0..2 {
+                low[axis] -= f64::from(body.half_width_cm);
+                high[axis] += f64::from(body.half_width_cm);
+            }
+            low[2] -= f64::from(body.above_actor_cm);
+            high[2] += f64::from(body.below_actor_cm);
+        }
+        Self {
+            low,
+            high,
+            open_top: body.is_some(),
+        }
+    }
+
+    fn beside(&self, span: VerticalSpan) -> bool {
+        (0..2).any(|axis| span.base[axis] < self.low[axis] || span.base[axis] > self.high[axis])
+    }
+
+    pub(super) fn clears(&self, span: VerticalSpan) -> bool {
+        self.beside(span)
+            || span.top_z < self.low[2]
+            || span.base[2] > self.high[2]
+            || (self.open_top && span.base[2] == self.high[2])
+    }
+
+    fn supports(&self, span: VerticalSpan) -> bool {
+        // A standing pawn can hover a few centimetres above its floor.
+        // Reserve that gap only for moving a support. There is no trusted
+        // grounded flag, so even a falling pawn can briefly hold the box.
+        // A reserved correction drop alone is not a standing player.
+        const SUPPORT_GAP_CM: f64 = 3.;
+        self.open_top
+            && span.base[2] == span.top_z
+            && span.base[2] >= self.high[2]
+            && span.base[2] <= self.high[2] + SUPPORT_GAP_CM
+            && !self.beside(span)
     }
 }
 
@@ -64,57 +116,60 @@ fn player_coordinate(value: f64) -> (f64, f64) {
     }
 }
 
-/// A player's walk or reach between validated points against one closed box.
-/// Both endpoints and the intervening segment must clear.
-pub(super) fn clears_player_path(
+impl PlayerBox {
+    /// A walk may land on the top face, start there or stay on it. If the
+    /// segment goes below it, retain closed side and underside contacts.
+    pub(super) fn clears_path(&self, start: [f64; 3], end: [f64; 3]) -> bool {
+        if self.open_top && start[2].min(end[2]) >= self.high[2] {
+            return true;
+        }
+        if !self.clears(VerticalSpan::point(start)) || !self.clears(VerticalSpan::point(end)) {
+            return false;
+        }
+        let mut enter = 0.0_f64;
+        let mut leave = 1.0_f64;
+        for axis in 0..3 {
+            // Reflect both faces too. The actor can have unequal head and foot offsets.
+            let (from, to, low, high) = if start[axis] <= end[axis] {
+                (start[axis], end[axis], self.low[axis], self.high[axis])
+            } else {
+                (-start[axis], -end[axis], -self.high[axis], -self.low[axis])
+            };
+            // Compare exact faces first, preserving even tiny parallel gaps.
+            // A slab touched only at an endpoint is safe: both points clear.
+            if (from < low && to <= low) || (from >= high && to > high) {
+                return true;
+            }
+
+            // Decoding tenths or hundredths into f64 can shift a path off a corner.
+            // Raising both endpoints bounds the whole line above, so it
+            // enters no later. Lowering both bounds it below for the exit.
+            // Round the differences outwards too. Whole-centimetre faces
+            // compare exactly with hundredths throughout the world bound.
+            let (from_low, from_high) = player_coordinate(from);
+            let (to_low, to_high) = player_coordinate(to);
+            if from < low {
+                enter = enter.max((low - from_high).next_down() / (to_high - from_high).next_up());
+            }
+            if to > high {
+                leave = leave.min((high - from_low).next_up() / (to_low - from_low).next_down());
+            }
+            if enter > leave {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// Reach is a point segment, even when the actor has a body.
+fn clears_player_path(
     shape: &SharedObjectBounds,
     center: Position,
     start: [f64; 3],
     end: [f64; 3],
 ) -> bool {
-    if !VerticalSpan::point(start).clears(shape, center)
-        || !VerticalSpan::point(end).clears(shape, center)
-    {
-        return false;
-    }
-    let mut enter = 0.0_f64;
-    let mut leave = 1.0_f64;
-    for axis in 0..3 {
-        // Reflect decreasing coordinates so all distances below are positive
-        // or zero and the parameter still runs from start to end.
-        let origin = f64::from(center.0[axis]);
-        let (from, to, origin) = if start[axis] <= end[axis] {
-            (start[axis], end[axis], origin)
-        } else {
-            (-start[axis], -end[axis], -origin)
-        };
-        let extent = f64::from(shape.half_extents_cm[axis]);
-        let low = origin - extent;
-        let high = origin + extent;
-        // Compare exact faces first, preserving even tiny parallel gaps.
-        // A slab touched only at an endpoint is safe: both points clear.
-        if (from < low && to <= low) || (from >= high && to > high) {
-            return true;
-        }
-
-        // Decoding tenths or hundredths into f64 can shift a path off a corner.
-        // Raising both endpoints bounds the whole line above, so it
-        // enters no later. Lowering both bounds it below for the exit.
-        // Round the differences outwards too. Whole-centimetre faces
-        // compare exactly with hundredths throughout the world bound.
-        let (from_low, from_high) = player_coordinate(from);
-        let (to_low, to_high) = player_coordinate(to);
-        if from < low {
-            enter = enter.max((low - from_high).next_down() / (to_high - from_high).next_up());
-        }
-        if to > high {
-            leave = leave.min((high - from_low).next_up() / (to_low - from_low).next_down());
-        }
-        if enter > leave {
-            return true;
-        }
-    }
-    false
+    PlayerBox::new(center, shape.half_extents_cm, None).clears_path(start, end)
 }
 
 pub(crate) struct ObjectMotion<'a> {
@@ -124,7 +179,12 @@ pub(crate) struct ObjectMotion<'a> {
     pub occupants: &'a mut dyn Iterator<Item = VerticalSpan>,
 }
 
-pub(super) fn validate_box(i: usize, shape: &SharedObjectBounds, position: Position) -> Result<()> {
+pub(super) fn validate_box(
+    i: usize,
+    shape: &SharedObjectBounds,
+    position: Position,
+    body: Option<PlayerBody>,
+) -> Result<PlayerBox> {
     for (axis, extent) in shape.half_extents_cm.into_iter().enumerate() {
         ensure!(
             extent > 0
@@ -132,13 +192,22 @@ pub(super) fn validate_box(i: usize, shape: &SharedObjectBounds, position: Posit
             "network.shared_object_bounds[{i}].half_extents_cm[{axis}] empty or outside world"
         );
     }
-    Ok(())
+    let faces = PlayerBox::new(position, shape.half_extents_cm, body);
+    if body.is_some() {
+        ensure!(
+            (0..3).all(|axis| faces.low[axis] >= -MOVE_WORLD_BOUND_CM
+                && faces.high[axis] <= MOVE_WORLD_BOUND_CM),
+            "network.player_body expands network.shared_object_bounds[{i}] outside world"
+        );
+    }
+    Ok(faces)
 }
 
 pub(crate) fn check_bounds(
     bounds: &[SharedObjectBounds],
     positions: &[Position],
     spawn_points: &[SpawnPoint],
+    body: Option<PlayerBody>,
     motion: Option<ObjectMotion<'_>>,
 ) -> Result<()> {
     if bounds.is_empty() {
@@ -149,7 +218,7 @@ pub(crate) fn check_bounds(
         "network.shared_object_bounds missing positions"
     );
     for (i, (shape, position)) in bounds.iter().zip(positions).enumerate() {
-        validate_box(i, shape, *position)?;
+        validate_box(i, shape, *position, body)?;
     }
 
     // Capture already checked the starting layout. Only the moving box can
@@ -190,14 +259,17 @@ pub(crate) fn check_bounds(
         None
     };
     // Keep every configured opening available, including the point the
-    // opening packet encodes. Only the final layout persists between joins.
+    // opening packet encodes. Decoding tenths to f32 preserves their side
+    // of an integral face throughout the world bound (error < 0.1 cm).
+    // Only the final layout persists between joins.
     for (j, point) in spawn_points.iter().enumerate() {
         let location = point.location();
-        let packed = quantize_spawn_vector(location)?.decode();
+        let packed = quantize_spawn_vector(location)?;
         for (i, (shape, center)) in bounds.iter().zip(positions).enumerate() {
+            let faces = PlayerBox::new(*center, shape.half_extents_cm, body);
             ensure!(
-                VerticalSpan::point(location.map(f64::from)).clears(shape, *center)
-                    && VerticalSpan::point(packed.map(f64::from)).clears(shape, *center),
+                faces.clears(VerticalSpan::point(location.map(f64::from)))
+                    && faces.clears(VerticalSpan::point(packed.decode().map(f64::from))),
                 "network.shared_object_bounds[{i}] blocks network.spawn.points[{j}]"
             );
         }
@@ -205,14 +277,25 @@ pub(crate) fn check_bounds(
     // Report a blocked spawn consistently even while a pawn occupies it.
     if let Some((i, motion)) = moved {
         let shape = &bounds[i];
-        let end = positions[i].0.map(f64::from);
+        let start = PlayerBox::new(motion.start, shape.half_extents_cm, body);
+        let end = PlayerBox::new(positions[i], shape.half_extents_cm, body);
         for location in motion.occupants {
-            // A straight move can exit an existing overlap only once.
-            // A pending drop starts clear by construction and must stay clear.
-            let clear = if location.clears(shape, motion.start) {
-                !intersects(motion.start, end, shape.half_extents_cm, location, [0; 3])
+            ensure!(
+                !start.supports(location),
+                "network.shared_object_bounds[{i}] supports a standing player"
+            );
+            // A host can place a box over a pawn. Let it move clear of
+            // that overlap, even if it deepens first. Keep pending drops
+            // and every other initially clear representation protected.
+            let clear = if start.clears(location) {
+                !intersects(
+                    motion.start,
+                    positions[i],
+                    shape.half_extents_cm,
+                    Obstacle::Player(location, body),
+                )
             } else {
-                location.base[2] == location.top_z && location.clears(shape, positions[i])
+                location.base[2] == location.top_z && end.clears(location)
             };
             ensure!(
                 clear,
@@ -233,34 +316,43 @@ fn check_pair(
     ensure!(
         !intersects(
             start,
-            positions[i].0.map(f64::from),
+            positions[i],
             bounds[i].half_extents_cm,
-            VerticalSpan::point(positions[j].0.map(f64::from)),
-            bounds[j].half_extents_cm,
+            Obstacle::Box(positions[j], bounds[j].half_extents_cm),
         ),
         "network.shared_object_bounds[{i}] contacts network.shared_object_bounds[{j}]"
     );
     Ok(())
 }
 
-// Intersect the closed segment [0, 1] with the obstacle expanded by the
-// moving box's half extents. The box moves against a static box, a player
-// point or a pending drop. Keep player coordinates in f64.
-fn intersects(
-    start: Position,
-    end: [f64; 3],
-    half_extents: [u32; 3],
-    obstacle: VerticalSpan,
-    obstacle_half_extents: [u32; 3],
-) -> bool {
+enum Obstacle {
+    Box(Position, [u32; 3]),
+    Player(VerticalSpan, Option<PlayerBody>),
+}
+
+// Intersect the segment with the box expanded for the stationary obstacle.
+// A moving top can approach the feet from below without penetrating them.
+fn intersects(start: Position, end: Position, half_extents: [u32; 3], obstacle: Obstacle) -> bool {
+    let (span, faces) = match obstacle {
+        Obstacle::Player(span, body) => (span, PlayerBox::new(start, half_extents, body)),
+        Obstacle::Box(center, other) => (
+            VerticalSpan::point(center.0.map(f64::from)),
+            PlayerBox::new(
+                start,
+                std::array::from_fn(|i| half_extents[i] + other[i]),
+                None,
+            ),
+        ),
+    };
+    if faces.open_top && span.base[2] >= faces.high[2] + f64::from(end.0[2] - start.0[2]).max(0.) {
+        return false;
+    }
     let mut enter = 0.0_f64;
     let mut leave = 1.0_f64;
     for axis in 0..3 {
-        let radius = f64::from(half_extents[axis]) + f64::from(obstacle_half_extents[axis]);
-        let origin = f64::from(start.0[axis]);
-        let travel = end[axis] - origin;
-        let low = obstacle.base[axis] - (origin + radius);
-        let high = obstacle.upper(axis) - (origin - radius);
+        let travel = f64::from(end.0[axis]) - f64::from(start.0[axis]);
+        let low = span.base[axis] - faces.high[axis];
+        let high = span.upper(axis) - faces.low[axis];
         if travel == 0.0 {
             if low > 0.0 || high < 0.0 {
                 return false;
@@ -269,10 +361,10 @@ fn intersects(
         }
         // The faces and travel are exact integers. Enclose the player's
         // decoded tenths or hundredths and the differences before division.
-        let (low, high) = if obstacle_half_extents == [0; 3] {
+        let (low, high) = if matches!(obstacle, Obstacle::Player(..)) {
             (
-                (player_coordinate(obstacle.base[axis]).0 - (origin + radius)).next_down(),
-                (player_coordinate(obstacle.upper(axis)).1 - (origin - radius)).next_up(),
+                (player_coordinate(span.base[axis]).0 - faces.high[axis]).next_down(),
+                (player_coordinate(span.upper(axis)).1 - faces.low[axis]).next_up(),
             )
         } else {
             (low, high)
@@ -291,6 +383,167 @@ fn intersects(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const BODY: PlayerBody = PlayerBody {
+        half_width_cm: 1,
+        below_actor_cm: 2,
+        above_actor_cm: 3,
+    };
+
+    #[test]
+    fn asymmetric_body_can_land_and_walk_on_top_but_cannot_pass_through() {
+        let faces = PlayerBox::new(Position([0.; 3]), [1; 3], Some(BODY));
+        let top = [0., 0., 3.];
+        for (a, b, clear) in [
+            ([0., 0., 5.], top, true),
+            (top, [3., 0., 3.], true),
+            ([0., 0., -5.], top, false),
+            ([0., 0., -5.], [0., 0., -4.], false),
+            ([-3., 0., -4.01], [3., 0., -4.01], true),
+            ([1., 0., 4.], [3., 0., 2.01], true),
+            ([1., 0., 4.], [3., 0., 1.99], false),
+            ([2., -3., 0.], [2., 3., 0.], false),
+            ([2.01, -3., 0.], [2.01, 3., 0.], true),
+        ] {
+            assert_eq!(faces.clears_path(a, b), clear);
+            assert_eq!(faces.clears_path(b, a), clear);
+        }
+        assert!(faces.clears(VerticalSpan::correction(top.map(|c| c as f32), 53.)));
+        assert!(!faces.clears(VerticalSpan::correction([0., 0., -54.], -4.)));
+    }
+
+    fn moving(span: VerticalSpan, end: [f32; 3]) -> Result<()> {
+        let shape = SharedObjectBounds {
+            id: 1,
+            half_extents_cm: [1; 3],
+        };
+        check_bounds(
+            &[shape],
+            &[Position(end)],
+            &[],
+            Some(BODY),
+            Some(ObjectMotion {
+                id: DomainId(1),
+                start: Position([0.; 3]),
+                player_cm: [0., 0., 3.],
+                occupants: &mut std::iter::once(span),
+            }),
+        )
+    }
+
+    #[test]
+    fn moving_a_support_requires_stepping_off() {
+        let away = [-8., 0., 0.];
+        let feet = VerticalSpan::point([0., 0., 3.]);
+        assert_eq!(
+            moving(feet, away).unwrap_err().to_string(),
+            "network.shared_object_bounds[0] supports a standing player"
+        );
+        moving(VerticalSpan::point([2.01, 0., 3.]), away).unwrap();
+        moving(VerticalSpan::correction([0., 0., 3.], 53.), away).unwrap();
+        let above = VerticalSpan::point([0., 0., 7.]);
+        moving(above, [0., 0., 4.]).unwrap();
+        assert!(moving(above, [0., 0., 5.]).is_err());
+        assert!(moving(VerticalSpan::point([0., 0., -5.]), [0., 0., -1.]).is_err());
+    }
+
+    #[test]
+    fn a_floor_gap_still_reserves_the_supporting_box() {
+        // The top is at 1 cm and the feet are 2 cm below the actor.
+        let away = [-8., 0., 0.];
+        let at = |z| VerticalSpan::point([0., 0., z]);
+        for z in [5.15, 5.99, 6.] {
+            for end in [away, [0., 0., -1.], [0., 0., 1.]] {
+                assert_eq!(
+                    moving(at(z), end).unwrap_err().to_string(),
+                    "network.shared_object_bounds[0] supports a standing player"
+                );
+            }
+        }
+        moving(at(6.01), away).unwrap();
+        // Falling beside the bench or reserving a future drop above it
+        // does not hold the bench in place.
+        for z in [5.15, 3., 0., -5.] {
+            moving(VerticalSpan::point([2.01, 0., z]), away).unwrap();
+        }
+        moving(VerticalSpan::correction([0., 0., 5.15], 55.15), away).unwrap();
+    }
+
+    #[test]
+    fn an_existing_overlap_can_be_cleared_but_a_pending_drop_cannot_be_crossed() {
+        let inside = VerticalSpan::point([1.99, 0., 0.]);
+        let away = [-8., 0., 0.];
+        assert!(moving(inside, [1., 0., 0.]).is_err());
+        assert!(moving(VerticalSpan::correction([1.99, 0., 0.], 50.), away).is_err());
+        moving(inside, away).unwrap();
+        // An existing overlap may deepen on the way out.
+        moving(inside, [8., 0., 0.]).unwrap();
+    }
+
+    #[test]
+    fn escaping_a_projected_overlap_still_protects_the_reported_body() {
+        let point = [1_000_002.01, 0., 0.];
+        let projected = point.map(|v| f64::from(v as f32));
+        assert_eq!(projected[0], 1_000_002.);
+        let sweep = |x| {
+            check_bounds(
+                &[SharedObjectBounds {
+                    id: 1,
+                    half_extents_cm: [1; 3],
+                }],
+                &[Position([x, 0., 0.])],
+                &[],
+                Some(BODY),
+                Some(ObjectMotion {
+                    id: DomainId(1),
+                    start: Position([1_000_000., 0., 0.]),
+                    player_cm: point,
+                    occupants: &mut [projected, point].into_iter().map(VerticalSpan::point),
+                }),
+            )
+        };
+        // Both destinations clear. Only the second crosses the report.
+        sweep(999_992.).unwrap();
+        assert!(sweep(1_000_008.).is_err());
+    }
+
+    #[test]
+    fn a_body_does_not_widen_a_reach_line_or_the_gap_between_boxes() {
+        let shapes = [1, 2].map(|id| SharedObjectBounds {
+            id,
+            half_extents_cm: [1; 3],
+        });
+        let from = [-10., 0., 0.];
+        let reach = |y| {
+            check_bounds(
+                &shapes,
+                &[Position([0., y, 0.]), Position([11., 0., 0.])],
+                &[],
+                Some(BODY),
+                Some(ObjectMotion {
+                    id: DomainId(2),
+                    start: Position([10., 0., 0.]),
+                    player_cm: from,
+                    occupants: &mut std::iter::once(VerticalSpan::point(from)),
+                }),
+            )
+        };
+        reach(2.).unwrap();
+        assert!(
+            reach(1.)
+                .unwrap_err()
+                .to_string()
+                .contains("blocks shared object reach")
+        );
+        check_bounds(
+            &shapes,
+            &[Position([0.; 3]), Position([3., 0., 0.])],
+            &[],
+            Some(BODY),
+            None,
+        )
+        .unwrap();
+    }
 
     #[test]
     fn player_path_keeps_fractional_corner_contacts_closed() {
@@ -326,6 +579,10 @@ mod tests {
         let start = [-3., 29., 0.];
         for (y, clear) in [(32.02, false), (32.03, true)] {
             let end = [0.02, y, 0.];
+            // Expanding a more distant box puts its corner at the same point.
+            let faces = PlayerBox::new(Position([2., 30., 0.]), [1; 3], Some(BODY));
+            assert_eq!(faces.clears_path(start, end), clear);
+            assert_eq!(faces.clears_path(end, start), clear);
             assert_eq!(clears_player_path(&shape, center, start, end), clear);
             assert_eq!(clears_player_path(&shape, center, end, start), clear);
         }
@@ -339,8 +596,18 @@ mod tests {
             let a = Position([999., 1022., 0.]);
             let b = Position([1001., 1024., 0.]);
             for (start, end) in [(a, b), (b, a)] {
+                let shift = |p: Position| Position([p.0[0] + 1., p.0[1] - 1., 0.]);
                 assert_eq!(
-                    intersects(start, end.0.map(f64::from), [1; 3], player, [0; 3]),
+                    intersects(
+                        shift(start),
+                        shift(end),
+                        [1; 3],
+                        Obstacle::Player(player, Some(BODY))
+                    ),
+                    contact
+                );
+                assert_eq!(
+                    intersects(start, end, [1; 3], Obstacle::Player(player, None)),
                     contact
                 );
             }
@@ -353,10 +620,9 @@ mod tests {
         for (start, end) in [(a, b), (b, a)] {
             assert!(!intersects(
                 start,
-                end.0.map(f64::from),
+                end,
                 [1; 3],
-                opening,
-                [0; 3]
+                Obstacle::Player(opening, None)
             ));
         }
     }
@@ -375,6 +641,7 @@ mod tests {
                     Position([999_999., -10., 0.]),
                 ],
                 &[],
+                None,
                 Some(ObjectMotion {
                     id: DomainId(2),
                     start: Position([1_000_000., -10., 0.]),
@@ -431,6 +698,7 @@ mod tests {
                 std::slice::from_ref(&shape),
                 &[Position([10., 0., 0.])],
                 &[],
+                None,
                 Some(ObjectMotion {
                     id: DomainId(1),
                     start: Position([-1., 0., 0.]),
@@ -454,10 +722,9 @@ mod tests {
         let grazes = |y| {
             intersects(
                 Position([9., -17., 0.]),
-                [18., 10., 0.],
+                Position([18., 10., 0.]),
                 [12, 8, 7],
-                VerticalSpan::point([-0.98, y, 0.]),
-                [0; 3],
+                Obstacle::Player(VerticalSpan::point([-0.98, y, 0.]), None),
             )
         };
         assert!(grazes(-2.94));
@@ -475,6 +742,7 @@ mod tests {
                 &bounds,
                 &[Position([1., -1., 0.]), Position([-3., -6., 0.])],
                 &[],
+                None,
                 Some(ObjectMotion {
                     id: DomainId(2),
                     start: Position([-2., -6., 0.]),
@@ -505,6 +773,7 @@ mod tests {
                 &bounds,
                 &[Position([0.; 3]), Position([-4., 0., 0.])],
                 &[],
+                None,
                 Some(ObjectMotion {
                     id: DomainId(2),
                     start: Position([-5., 0., 0.]),
@@ -537,6 +806,7 @@ mod tests {
                 &bounds,
                 &[Position([0.; 3]), Position(b)],
                 &[],
+                None,
                 Some(ObjectMotion {
                     id: DomainId(2),
                     start: Position(a),

@@ -24,8 +24,11 @@ pub struct MovableObject;
 /// must clear each pawn's opening or last accepted position and the full
 /// vertical drop from any pending correction target to its saved point.
 /// The destination must also preserve connected players' checkpoint returns.
-/// Points already touching or inside the box must clear by the destination.
-/// The caller still checks pawn volumes, terrain and other obstacles.
+/// A box already overlapping a player must clear them by the destination.
+/// Pending drops and initially clear positions require a clear sweep.
+/// With a configured body, step off before moving a box underfoot. This
+/// includes a gap of up to 3 cm between the feet and the supporting box.
+/// The caller still checks terrain and obstacles outside these declarations.
 #[derive(Clone, Copy)]
 pub struct SharedObjectMove {
     pub player_id: u64,
