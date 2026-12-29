@@ -42,7 +42,7 @@ use super::*;
 use crate::native_player_runtime::{
     LocationSave, LocationSaveOutcome, SharedObjectMove, retry_location_batch, save_location_batch,
 };
-use crate::network::shared_objects::VerticalSpan;
+use crate::network::shared_objects::{MoveView, VerticalSpan};
 use crate::spawn_placement::saved_location_target;
 
 /// Lab-wide interval between authored periodic location saves. A timeout or
@@ -169,14 +169,14 @@ pub(super) struct MovePolicy<'w> {
     bounds_required: bool,
     world: Option<&'w bevy::prelude::World>,
     /// Only for return clearance during a shared object move.
-    proposed: Option<&'w SharedObjectMove>,
+    view: Option<MoveView<'w>>,
 }
 
 impl MovePolicy<'_> {
     fn clears(self, spans: &[VerticalSpan]) -> bool {
         !self.bounds_required
             || self.world.is_some_and(|world| {
-                crate::network::shared_objects::clears_player_spans(world, spans, self.proposed)
+                crate::network::shared_objects::clears_player_spans(world, spans, self.view)
             })
     }
 
@@ -388,7 +388,7 @@ impl PeerLab {
                 || self.remote_player_pawns,
             bounds_required: self.spawn_points_pinned,
             world,
-            proposed: None,
+            view: None,
         }
     }
 
@@ -461,10 +461,21 @@ impl PeerLab {
         let Some(registry) = world.get_resource::<PlayerRegistry>() else {
             return false;
         };
-        let current = self.move_policy(Some(world));
-        let proposed = MovePolicy {
-            proposed: Some(request),
-            ..current
+        let policy = self.move_policy(Some(world));
+        // Together the boxes must keep a usable return usable. Alone the
+        // moved box must not become another obstruction of a blocked one.
+        let preserves = |clear: &dyn Fn(MovePolicy<'_>) -> bool| {
+            [false, true].into_iter().all(|alone| {
+                let at = |at_destination| MovePolicy {
+                    view: Some(MoveView {
+                        request,
+                        at_destination,
+                        alone,
+                    }),
+                    ..policy
+                };
+                clear(at(true)) || !clear(at(false))
+            })
         };
         // check_bounds protects configured points. An early pawn also
         // depends on the default when no points were configured.
@@ -472,11 +483,11 @@ impl PeerLab {
             let Some(default) = self.default_spawn_location() else {
                 return false;
             };
-            if !proposed.clears_opening(default) && current.clears_opening(default) {
+            if !preserves(&|policy| policy.clears_opening(default)) {
                 return false;
             }
         }
-        current.bounds_required
+        policy.bounds_required
             && self
                 .peers
                 .values()
@@ -486,8 +497,7 @@ impl PeerLab {
                     // also sees reservations that have yet to activate.
                     registry.projection(epoch).is_some_and(|projection| {
                         let stored = projection.checkpoint.location_cm.map(|v| v as f32);
-                        self.clears_checkpoint_return(proposed, stored)
-                            || !self.clears_checkpoint_return(current, stored)
+                        preserves(&|policy| self.clears_checkpoint_return(policy, stored))
                     })
                 })
     }

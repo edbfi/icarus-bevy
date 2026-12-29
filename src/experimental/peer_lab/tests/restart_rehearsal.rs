@@ -4644,7 +4644,7 @@ fn bare_install_rejects_a_pinned_lab_in_an_unbounded_world() {
         network::install(&mut app, donor.lab)
             .unwrap_err()
             .to_string(),
-        "shared object bounds require install_configured"
+        "shared object bounds require install_configured with the same bounds"
     );
     assert!(!app.world().contains_resource::<PeerLab>());
 }
@@ -4796,7 +4796,7 @@ fn shared_object_bounds_bind_session_and_app_before_installation() {
     let bare = PeerLab::bind(0, network::peer_lab_config(&config.network)).unwrap();
     assert_eq!(
         network::install(&mut app, bare).unwrap_err().to_string(),
-        "shared object bounds require install_configured"
+        "shared object bounds require install_configured with the same bounds"
     );
     assert!(!app.world().contains_resource::<PeerLab>());
 }
@@ -4854,6 +4854,19 @@ fn check_saved_return_path(early: bool) {
         [1058, -1940, 300]
     };
     config.network.shared_objects[0].position_cm = start;
+    // A second bench waits above the first and never touches it.
+    let mut second = config.network.shared_objects[0].clone();
+    second.id = 45;
+    second.position_cm = [1050, -1940, 344];
+    config.network.shared_objects.push(second);
+    let shape = config.network.shared_object_bounds[0].half_extents_cm;
+    config
+        .network
+        .shared_object_bounds
+        .push(crate::config::SharedObjectBounds {
+            id: 45,
+            half_extents_cm: shape,
+        });
     let mut server = Server::start_config(config, None, SnapshotMode::InMemory);
     let limit = Duration::from_secs(5);
     let mut client = if early {
@@ -4921,6 +4934,19 @@ fn check_saved_return_path(early: bool) {
         // move leaves just the face in the drop, a second clears it.
         let legacy = Position([x + 50., y, z + 25.]);
         world.entity_mut(bench).insert(legacy);
+        // Another box must not join it there. Clearing the first would no
+        // longer restore the return.
+        let stacked = SharedObjectMove {
+            object: DomainId(45),
+            expected: Position([x + 50., y + 60., z + 44.]),
+            destination: Position([x + 50., y, z + 44.]),
+            ..request
+        };
+        assert!(
+            !world
+                .resource::<PeerLab>()
+                .preserves_player_returns(world, &stacked)
+        );
         let mut recover = SharedObjectMove {
             expected: legacy,
             ..request
