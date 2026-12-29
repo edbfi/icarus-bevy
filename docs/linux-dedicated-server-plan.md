@@ -231,10 +231,11 @@ In priority order.
    correction disabled, the server saves a walk only if a return method
    could restore it or it matches every spawn point (F-1717).
    A moved object can no longer stop where it blocks a connected player's
-   saved return. A new player is refused if another spawn point could not
-   return them to their first position (F-1721, N-156). Binding refuses a
+   saved return. With an early pawn and correction, a new player is refused
+   if another spawn point could not return them to their first position
+   (F-1721, N-156). Binding refuses a
    swapped session whose bounds, return modes or default spawn differ
-   from the host (F-1722, N-157). Saved points of disconnected players
+   from the host (F-1723, N-158). Saved points of disconnected players
    remain unprotected from moved objects.
    Verify recovery after a lost report on a detour.
    These paths use player points. Check contact when a pawn's body
