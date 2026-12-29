@@ -4396,8 +4396,23 @@ fn shared_object_bounds_bind_session_and_app_before_installation() {
         "shared object bounds require player checkpoints"
     );
 
+    // Even a checkpoint lab can change the spawn list after preparation.
+    let (mut late, _) = prepare(&config);
+    late.prepare_app(&mut app).unwrap();
+    unbounded.network.spawn = blocked;
+    let (mut donor, _) = prepare(&unbounded);
+    std::mem::swap(&mut late.session_mut().lab, &mut donor.session_mut().lab);
+    let error = late
+        .bind_hosted::<()>(|| anyhow::bail!("backend started with changed spawn points"))
+        .err()
+        .unwrap();
+    assert_eq!(
+        error.to_string(),
+        "spawn points differ from shared object clearance configuration"
+    );
+
     // A bare lab cannot establish the configured object's world binding.
-    let bare = PeerLab::prepare(network::peer_lab_config(&config.network)).unwrap();
+    let bare = PeerLab::bind(0, network::peer_lab_config(&config.network)).unwrap();
     assert_eq!(
         network::install(&mut app, bare).unwrap_err().to_string(),
         "shared object bounds require install_configured"

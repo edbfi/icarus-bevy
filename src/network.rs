@@ -2118,7 +2118,7 @@ impl PreparedSession {
         Ok((self.bound, hosting))
     }
 
-    fn validate_authenticated_bind(&self, address: SocketAddrV4) -> Result<()> {
+    fn validate_authenticated_bind(&mut self, address: SocketAddrV4) -> Result<()> {
         validate_bounded_lab(&self.bound.lab, &self.network)?;
         ensure!(
             self.bound.lab.authored_clock_plan().is_none() || self.clock_prepared,
@@ -2137,6 +2137,11 @@ impl PreparedSession {
             self.bound.release.is_some(),
             "authenticated listener requires a release profile"
         );
+        // The host can replace the lab after prepare_app. Pin the live
+        // points before reserving a listener or starting the backend.
+        if !self.network.shared_object_bounds.is_empty() {
+            self.bound.lab.pin_spawn_points(&self.network.spawn)?;
+        }
         Ok(())
     }
 }
