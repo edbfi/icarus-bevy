@@ -7995,6 +7995,12 @@ impl PeerLab {
         self.spawn_points_pinned
     }
 
+    pub(crate) fn default_spawn_location(&self) -> Option<[f32; 3]> {
+        self.player_controller_open
+            .as_ref()
+            .map(|plan| plan.spawn_location)
+    }
+
     /// How many spawn points are configured.
     pub fn spawn_point_count(&self) -> usize {
         self.spawn.point_count()

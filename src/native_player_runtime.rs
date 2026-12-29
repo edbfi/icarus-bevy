@@ -2483,6 +2483,11 @@ pub(crate) fn retry_location_batch(
     let mut blocked = Vec::new();
     let result = commit_deferred_locations(world, clears, &mut blocked);
     let mut registry = world.resource_mut::<PlayerRegistry>();
+    // A blocked walk drops only its location. The closed player's other
+    // changes still need a prompt write, even if this capture failed.
+    if !blocked.is_empty() {
+        registry.request_orderly_close_save();
+    }
     if matches!(&result, Err(error) if error.is::<crate::simulation::IncompleteDomainEntity>()) {
         // Another player's retry must never revive a blocked location.
         for key in blocked {
@@ -2533,15 +2538,7 @@ fn commit_deferred_locations(
             saved += 1;
         }
     }
-    let accepted = refused < registry.deferred_close_locations.len() as u64;
-    // A blocked walk drops only its location. The closed player's other
-    // changes still need a prompt write, even if this capture fails.
-    if !blocked.is_empty() {
-        world
-            .resource_mut::<PlayerRegistry>()
-            .request_orderly_close_save();
-    }
-    if accepted {
+    if refused < registry.deferred_close_locations.len() as u64 {
         commit_inventory_locations(world, players)?;
         world
             .resource_mut::<PlayerRegistry>()
@@ -2603,14 +2600,14 @@ pub(crate) fn save_location_batch(
     };
     commit(&mut players);
     if let Err(error) = commit_inventory_locations(world, players) {
-        if close_count != 0 && error.is::<crate::simulation::IncompleteDomainEntity>() {
-            let mut registry = world.resource_mut::<PlayerRegistry>();
+        let mut registry = world.resource_mut::<PlayerRegistry>();
+        if error.is::<crate::simulation::IncompleteDomainEntity>() {
             registry.defer_prepared_closes(&saves[..close_count], &outcomes);
-            // A blocked close has no location to defer. Its other changes
-            // still need a write as soon as a capture succeeds.
-            if outcomes[..close_count].contains(&LocationSaveOutcome::Blocked) {
-                registry.request_orderly_close_save();
-            }
+        }
+        // A blocked close has no location to retry. Its other changes
+        // still need a write as soon as a capture succeeds.
+        if outcomes[..close_count].contains(&LocationSaveOutcome::Blocked) {
+            registry.request_orderly_close_save();
         }
         return Err(error);
     }

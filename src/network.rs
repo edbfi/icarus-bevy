@@ -3299,6 +3299,11 @@ fn validate_live_session(bound: &BoundNetwork, network: &NetworkConfig) -> Resul
         lab.has_checkpoint_location_correction() == network.checkpoint_location_correction,
         "network.checkpoint_location_correction changed after preparation"
     );
+    // Both early pawns and fresh identity-first players use the fallback.
+    ensure!(
+        !network.spawn.is_empty() || lab.default_spawn_location() == Some(SPAWN_LOCATION),
+        "default spawn location changed after preparation"
+    );
     Ok(())
 }
 

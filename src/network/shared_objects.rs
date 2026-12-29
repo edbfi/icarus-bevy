@@ -690,10 +690,11 @@ mod tests {
             movable: true,
             ..objects[0].clone()
         });
-        let shapes = [21, 22].map(|id| SharedObjectBounds {
+        let mut shapes = [21, 22].map(|id| SharedObjectBounds {
             id,
             half_extents_cm: [5; 3],
         });
+        shapes[0].half_extents_cm[0] = 8;
         let mut world = World::new();
         let entities = objects
             .iter()
@@ -709,6 +710,21 @@ mod tests {
         let cart = entities[1];
         world.entity_mut(cart).insert(MovableObject);
         world.insert_resource(ActiveObjects(entities));
+        // Only the cart moves. At its destination the wider stationary
+        // bench would cover the return point if it moved there too.
+        let motion = SharedObjectMove {
+            player_id: 1,
+            object: DomainId(22),
+            expected: Position([20., 40., 100.]),
+            destination: Position([30., 40., 100.]),
+        };
+        assert!(clears_declared_objects(
+            &world,
+            &objects,
+            &shapes,
+            &[VerticalSpan::point([23., 40., 100.])],
+            Some(&motion),
+        ));
         let clear = |world: &World, paths: &[([f64; 3], [f64; 3])]| {
             clears_declared_paths(world, &objects, &shapes, paths)
         };
@@ -718,7 +734,7 @@ mod tests {
         assert!(clear(&world, &[gap, face]));
         assert!(!clear(&world, &[walk(0.)]));
         assert!(!clear(&world, &[walk(20.)]));
-        world.entity_mut(cart).insert(Position([30., 40., 100.]));
+        world.entity_mut(cart).insert(motion.destination);
         assert!(clear(&world, &[walk(20.), gap]));
         assert!(!clear(&world, &[gap, face]));
         assert!(!clear(&world, &[]));

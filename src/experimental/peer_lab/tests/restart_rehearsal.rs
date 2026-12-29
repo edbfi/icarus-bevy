@@ -4375,6 +4375,7 @@ fn current_release_requires_placement_and_an_active_player_to_move_objects() {
         add_fixed_bench(&mut config);
         if !placed {
             config.network.spawn.points.clear();
+            config.network.shared_objects[0].movable = true;
         }
         let mut server = Server::start_config(config, None, SnapshotMode::InMemory);
         let limit = Duration::from_secs(5);
@@ -4400,21 +4401,30 @@ fn current_release_requires_placement_and_an_active_player_to_move_objects() {
             destination: Position([x + 1., y, z]),
         };
         if !placed {
-            // A default opening grants no reach. Test return clearance
-            // separately after the pawn has walked clear of the opening.
-            let preserves = |x| {
-                server.lab().preserves_player_returns(
-                    server.app.world(),
-                    &SharedObjectMove {
-                        object: DomainId(44),
-                        expected: Position([1000., -1940., 300.]),
-                        destination: Position([x, 0., 0.]),
-                        ..request
-                    },
-                )
+            // A default opening grants no reach. Exercise the return policy
+            // directly as a legacy obstruction is removed in two steps.
+            block_default_opening(&mut server);
+            let world = server.app.world_mut();
+            let bench =
+                network::shared_objects::resolve(world, &server.config.network).unwrap()[0].0;
+            let mut step = |x| {
+                let motion = SharedObjectMove {
+                    object: DomainId(44),
+                    expected: *world.get::<Position>(bench).unwrap(),
+                    destination: Position([x, 0., 0.]),
+                    ..request
+                };
+                let clear = world
+                    .resource::<PeerLab>()
+                    .preserves_player_returns(world, &motion);
+                if clear {
+                    world.entity_mut(bench).insert(motion.destination);
+                }
+                clear
             };
-            assert!(!preserves(8.));
-            assert!(preserves(9.));
+            assert!(step(8.)); // Still touching the opening.
+            assert!(step(9.));
+            assert!(!step(8.));
         }
         let world = server.app.world_mut();
         world.spawn((request.object, request.expected, MovableObject));
@@ -4490,23 +4500,21 @@ fn plain_bind_rejects_swapped_shared_objects_and_pinned_labs() {
         port: 0,
         ..Default::default()
     };
-    let outcomes =
-        [(&config, false), (&unbounded, false), (&config, true)].map(|(source, lab_only)| {
-            let mut host = network::prepare_session(&plain, network::peer_lab_config(&plain))
-                .unwrap()
-                .unwrap();
-            let (mut donor, _) = prepare_object_session(source);
-            if lab_only {
-                std::mem::swap(&mut host.session_mut().lab, &mut donor.session_mut().lab);
-            } else {
-                std::mem::swap(host.session_mut(), donor.session_mut());
-            }
-            host.bind().err().map(|error| error.to_string())
-        });
+    let outcomes = [(&unbounded, false), (&config, true)].map(|(source, lab_only)| {
+        let mut host = network::prepare_session(&plain, network::peer_lab_config(&plain))
+            .unwrap()
+            .unwrap();
+        let (mut donor, _) = prepare_object_session(source);
+        if lab_only {
+            std::mem::swap(&mut host.session_mut().lab, &mut donor.session_mut().lab);
+        } else {
+            std::mem::swap(host.session_mut(), donor.session_mut());
+        }
+        host.bind().err().map(|error| error.to_string())
+    });
     assert_eq!(
         outcomes,
         [
-            Some("shared objects or bounds changed after preparation".into()),
             Some("shared objects or bounds changed after preparation".into()),
             Some("pinned lab requires shared object bounds".into()),
         ]
@@ -4514,7 +4522,7 @@ fn plain_bind_rejects_swapped_shared_objects_and_pinned_labs() {
 }
 
 #[test]
-fn shared_object_bind_checks_both_return_options_after_a_swap() {
+fn shared_object_bind_checks_return_settings_after_a_swap() {
     let release = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
     let inputs = Inputs::with_release(false, None, &release, &[]);
     let mut config = Server::resolve_config(&inputs.config);
@@ -4538,6 +4546,35 @@ fn shared_object_bind_checks_both_return_options_after_a_swap() {
             "network.checkpoint_pawn_before_identity changed after preparation",
             "network.checkpoint_location_correction changed after preparation",
         ]
+    );
+
+    // At the origin a returning early pawn needs no correction. A different
+    // default forces a drop through the bench. Fresh players in either mode
+    // also depend on the default when there are no configured points.
+    config.network.spawn.points.clear();
+    config.network.shared_objects[0].position_cm = [0, 0, 25];
+    let defaults = [true, false].map(|early| {
+        config.network.checkpoint_pawn_before_identity = early;
+        config.network.checkpoint_location_correction = early;
+        let (mut host, mut app) = prepare_object_host(&config);
+        network::shared_objects::install_for_test(&mut app, &config.network);
+        let (mut donor, _) = prepare_object_session(&config);
+        let lab = &mut donor.session_mut().lab;
+        let returns = |lab: &PeerLab| {
+            lab.clears_checkpoint_return(lab.move_policy(Some(app.world())), [0.; 3])
+        };
+        assert!(returns(lab));
+        lab.player_controller_open.as_mut().unwrap().spawn_location = [100., 0., 0.];
+        assert_eq!(returns(lab), !early);
+        std::mem::swap(&mut host.session_mut().lab, lab);
+        host.bind_hosted::<()>(|| anyhow::bail!("backend callback reached"))
+            .err()
+            .unwrap()
+            .to_string()
+    });
+    assert_eq!(
+        defaults,
+        ["default spawn location changed after preparation"; 2]
     );
 }
 
@@ -4580,18 +4617,14 @@ fn shared_object_bind_and_install_reject_a_pinned_lab_on_an_unbounded_host() {
     let installed = network::install_configured(&mut app, bound, &config.network)
         .err()
         .map(|error| error.to_string());
-    let opening_clear = app
-        .world()
-        .get_resource::<PeerLab>()
-        .map(|lab| lab.move_policy(Some(app.world())).clears_opening(SPAWN));
+    assert!(!app.world().contains_resource::<PeerLab>());
     let expected = "pinned lab requires shared object bounds";
     assert_eq!(
-        (hosted.to_string(), authenticated, installed, opening_clear),
+        (hosted.to_string(), authenticated, installed),
         (
             expected.into(),
             Some(expected.into()),
-            Some(expected.into()),
-            None
+            Some(expected.into())
         )
     );
 }
@@ -4748,6 +4781,9 @@ fn shared_object_bounds_bind_session_and_app_before_installation() {
         let (mut late, _) = prepare(&config);
         late.prepare_app(&mut app).unwrap();
         let (mut donor, _) = prepare(source);
+        // Configured points take precedence over the controller default.
+        let lab = &mut donor.session_mut().lab;
+        lab.player_controller_open.as_mut().unwrap().spawn_location = [100., 0., 0.];
         std::mem::swap(late.session_mut(), donor.session_mut());
         let error = late
             .bind_hosted::<()>(|| anyhow::bail!("backend callback reached"))
