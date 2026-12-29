@@ -2373,9 +2373,9 @@ pub(crate) enum LocationSaveOutcome {
     /// Not an activated matching attachment, already cut off for leave, a
     /// duplicate or invalid edit: nothing changed.
     Refused,
-    /// Eligible, but a box would block the return or the live layout is
-    /// missing. The previous location stays. A close still needs the rest
-    /// of its checkpoint written.
+    /// Eligible, but a box or the world height limit would block the return,
+    /// or the live layout is missing. The previous location stays. A close
+    /// still needs the rest of its checkpoint written.
     Blocked,
 }
 

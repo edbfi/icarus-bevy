@@ -116,8 +116,9 @@ location is kept.
 
 With shared object bounds, a position must also leave the player a way back.
 With identity first, the opening packed from it must be clear. With an early
-pawn, the whole 50 cm correction drop must be clear and inside the world
-limit unless every spawn point matches the position. The server keeps
+pawn and correction enabled, the whole 50 cm correction drop must be clear
+and inside the world limit unless every spawn point matches the position.
+The server keeps
 the previous position if a check fails and counts the pass as refused.
 It checks a deferred close again on each retry and drops the position
 if a box now blocks it (F-1719, N-155). With an early pawn and correction
@@ -235,8 +236,8 @@ an earlier verified backup and account for lost progress before rollback.
 The server refuses to save a walk that would block the player's return
 (F-1719). A saved position can still be blocked if it predates this check,
 if the return settings changed or if an object moved while the player was
-disconnected. A moved object cannot stop where it blocks a connected
-player's saved return (F-1721, N-156).
+disconnected or had not chosen a character. A moved object cannot stop
+where it blocks a connected player's saved return (F-1721, N-156).
 A fixed box can block every attempt to return, even after restart.
 For a movable object,
 a Rust host can call `move_shared_object` for another eligible player
@@ -426,8 +427,9 @@ is not needed if every spawn point matches the saved position. The box can
 cross an unused return path, and a return that is already blocked does not
 stop it moving. A refusal reads `blocks a player return`. Move the object
 farther away. If `checkpoint_saved_locations` is on, the player can also
-walk on until a new position is saved. Players who are disconnected or
-have not chosen a character are not protected (F-1721, N-156).
+walk on until a new position is saved. The saved returns of players who
+are disconnected or have not chosen a character are not protected
+(F-1721, N-156).
 
 Touching a player point even at an edge or corner blocks the move.
 The path check rounds outward, so a gap at the limit of floating-point
