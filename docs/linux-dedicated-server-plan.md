@@ -234,7 +234,7 @@ In priority order.
    saved return. With an early pawn and correction, a new player is refused
    if another spawn point could not return them to their first position
    (F-1721, N-156). Binding refuses a
-   swapped session whose bounds, return modes or default spawn differ
+   swapped session whose bounds, return modes or effective default spawn differ
    from the host (F-1723, N-158). Saved points of disconnected players
    remain unprotected from moved objects.
    Verify recovery after a lost report on a detour.
