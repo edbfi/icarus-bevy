@@ -72,7 +72,7 @@ durability and original detachment.
 codec/controller/checksum and checkpoints; declarations grant no dispatch.
 The 3.1.2 profile is qualified for these messages (F-1743).
 
-What a player's request does (F-1746):
+What a player's request does (F-1749):
 
 - **Quit (1), character select (2) and title screen (4)** freeze the player's
   record before the next fixed tick and save it. The server confirms the
@@ -87,6 +87,15 @@ What a player's request does (F-1746):
 - **A failed save, or one that takes longer than 60 seconds,** also lets the
   player carry on and try again. The client is not told, so its menu may
   still show that it is saving until the player cancels or retries.
+- **When the world cannot be saved at that moment,** for example because an
+  object is still incomplete, the request waits. The server tries again about
+  once a second while the player keeps playing. They can cancel or pick
+  another destination.
+- **When a world with inventories (schemas 15 to 17) has less than 4 KiB
+  left** below its 64 MiB limit, a normal leave is refused and the player
+  keeps playing. They can still leave without saving or disconnect. While
+  someone waits to leave, the server also refuses other changes that would
+  use up this room (N-178).
 - **Leaving without saving** takes effect at once and cannot be cancelled. No
   extra save is made. The record stays as it was, and the next ordinary save
   includes it.
@@ -96,15 +105,18 @@ A confirmation that has been queued cannot be taken back. From then on, or
 from the request when leaving without saving, the player is held still: no
 moves, hunger, item changes or location saves. The session ends when the
 client has received everything up to the confirmation. If that takes too
-long, it ends 60 seconds after the save reached the disk, or 60 seconds after
-the request when leaving without saving.
+long, it ends about 60 seconds after the server sees the finished save, or 60
+seconds after the request when leaving without saving.
 
 If the connection drops while a save is still pending, the save finishes on
 its own. If that save then fails, the player cannot come back until the
-server restarts (N-175). They return with their last durable state. After the
-save worker is lost, a player who is waiting stays frozen until they
-disconnect, and the server needs a restart. An operator request for a player
-who is already leaving is refused.
+server restarts (N-175). They return with their last durable state. If the
+save worker is lost, the server stops. An operator request for a player who
+asked to leave themselves is refused.
+
+Even with nobody leaving, a world within a few bytes of its limit can outgrow
+it, because the tick and the player counter grow without a check. Later saves
+are then refused and the last good one stays (N-179).
 
 Connection and epoch checks prevent a leave from reaching someone else after
 a slot is reused. The receipt shows delivery only. No stock client has shown
