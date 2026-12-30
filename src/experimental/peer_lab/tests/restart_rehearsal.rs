@@ -5440,10 +5440,14 @@ fn current_release_restores_a_lowered_pose_and_tracks_falls_off_a_tall_box() {
             let entry = lab.peers.get_mut(&client.address).unwrap();
             let mut stats = PeerLabStats::default();
             let codec = move_response_codec(client.engine, ByteOrder::Little);
-            for hz in [60., 20., 10.] {
+            // Start at several offsets so that one report can span the edge.
+            for (hz, lead) in [60., 20., 10.]
+                .into_iter()
+                .flat_map(|hz| (0..10).map(move |i| (hz, f64::from(i) * 50. / hz)))
+            {
                 for (corner, jump) in [(false, false), (true, false), (false, true)] {
                     // Walk 500 cm/s with 2.15 cm of floor clearance. Lower along
-                    // the 34 cm arc before falling, or land 16 cm past the edge.
+                    // the 34 cm arc before falling, or land on it from a jump.
                     let point = |over: f64, z| {
                         if corner {
                             let d = over * std::f64::consts::FRAC_1_SQRT_2;
@@ -5452,27 +5456,32 @@ fn current_release_restores_a_lowered_pose_and_tracks_falls_off_a_tall_box() {
                             [40. + over, 0., z]
                         }
                     };
-                    let mut over = if jump { 16. - 500. / hz } else { -10. };
-                    let mut z = if jump { 208. + 400. / hz } else { 212.15 };
+                    let arc = |over: f64| 178.15 + (34_f64.powi(2) - over.max(0.).powi(2)).sqrt();
+                    // Jumps land 0 to 18 cm past the edge.
+                    let landing = lead * hz / 25.;
+                    let (first, mut z) = if jump {
+                        (landing - 500. / hz, arc(landing) + 400. / hz)
+                    } else {
+                        (-10. - lead, 212.15)
+                    };
                     let start = Instant::now();
                     entry.pawn_moves = PawnMoves {
-                        location: Some((point(over, z).map(|v| (v * 100.).round() / 100.), start)),
+                        location: Some((point(first, z).map(|v| (v * 100.).round() / 100.), start)),
                         ..Default::default()
                     };
-                    let mut fall = None;
+                    let edge = (24.87 - first) / 500.;
                     for tick in 1..=60 {
                         let t = f64::from(tick) / hz;
                         let on_floor = z == 92.15;
-                        over += 500. / hz;
+                        let over = first + 500. * t;
                         let mut mode = MOVEMENT_MODE_WALKING;
                         if jump && tick == 1 {
-                            z = 208.;
+                            z = arc(landing);
                             mode = MOVEMENT_MODE_FALLING;
                         } else if over < 24.87 {
-                            z = 212.15 - 34. + (34_f64.powi(2) - over.max(0.).powi(2)).sqrt();
+                            z = arc(over);
                         } else if !on_floor {
-                            let (at, height) = *fall.get_or_insert((tick - 1, z));
-                            z = (height - 490. * (f64::from(tick - at) / hz).powi(2)).max(92.15);
+                            z = (arc(24.87) - 490. * (t - edge).powi(2)).max(92.15);
                             mode = MOVEMENT_MODE_FALLING;
                         }
                         let p = point(over, z).map(|v| v as f32);
@@ -5487,7 +5496,7 @@ fn current_release_restores_a_lowered_pose_and_tracks_falls_off_a_tall_box() {
                         assert_eq!(
                             entry.pawn_moves.location,
                             Some((packed, now)),
-                            "{hz} Hz corner={corner} jump={jump} tick={tick}"
+                            "{hz} Hz lead={lead} corner={corner} jump={jump} tick={tick}"
                         );
                         if on_floor {
                             break;

@@ -438,16 +438,27 @@ pub(crate) fn clears_player_spans(
     clears_declared_objects(world, layout, spans, view)
 }
 
+/// What a player with a rounded base may try when a box blocks the
+/// straight path between two reports.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Detour {
+    None,
+    /// Cross at the starting height, then drop. This can never climb.
+    Drop,
+    /// Also rise by at most the step height, cross and descend.
+    Step,
+}
+
 /// Every representation of a walk must clear the same live boxes.
 pub(crate) fn clears_player_paths(
     world: &World,
     paths: &[([f64; 3], [f64; 3])],
-    walking: bool,
+    detour: Detour,
 ) -> bool {
     let Some(layout) = crate::simulation::shared_object_declaration(world) else {
         return false;
     };
-    clears_declared_paths(world, layout, paths, walking)
+    clears_declared_paths(world, layout, paths, detour)
 }
 
 fn clears_declared_objects(
@@ -486,7 +497,7 @@ fn clears_declared_paths(
     world: &World,
     layout: SharedObjectLayout<'_>,
     paths: &[([f64; 3], [f64; 3])],
-    walking: bool,
+    detour: Detour,
 ) -> bool {
     if paths.is_empty()
         || paths.iter().any(|&(start, end)| {
@@ -498,7 +509,7 @@ fn clears_declared_paths(
     let step = layout
         .body
         .and_then(|b| b.step_height_cm)
-        .filter(|_| walking);
+        .filter(|_| detour != Detour::None);
     let mut obstruction: Option<f64> = None;
     if !all_live_boxes(world, layout, |_, faces| {
         paths.iter().all(|&(start, end)| {
@@ -515,14 +526,28 @@ fn clears_declared_paths(
     let Some(mut height) = obstruction else {
         return true;
     };
-    // One level for all boxes and all representations. The second pass
-    // checks both vertical legs and headroom even over a skipped step.
+    let Some(limit) = step else {
+        return false;
+    };
+    // A report can span the edge of a tall box and the start of a fall.
+    if paths.iter().all(|(start, end)| end[2] <= start[2])
+        && all_live_boxes(world, layout, |_, faces| {
+            paths
+                .iter()
+                .all(|&(start, end)| faces.clears_step(start, end, start[2]))
+        })
+    {
+        return true;
+    }
+    // One level for all boxes and all representations. This pass checks
+    // both vertical legs and headroom even over a skipped step.
     let mut low = MOVE_WORLD_BOUND_CM;
     for (a, b) in paths {
         low = low.min(a[2]).min(b[2]);
         height = height.max(a[2]).max(b[2]);
     }
-    step.is_some_and(|limit| bounds::within_step(low, height, limit))
+    detour == Detour::Step
+        && bounds::within_step(low, height, limit)
         && all_live_boxes(world, layout, |_, faces| {
             paths
                 .iter()
@@ -989,7 +1014,7 @@ mod tests {
             }),
         ));
         let clear = |world: &World, paths: &[([f64; 3], [f64; 3])]| {
-            clears_declared_paths(world, layout, paths, true)
+            clears_declared_paths(world, layout, paths, Detour::Step)
         };
         let walk = |x| ([x, 30., 100.], [x, 50., 100.]);
         let gap = walk(35. + 1e-8);
@@ -1007,7 +1032,7 @@ mod tests {
             assert!(!clear(&world, &[gap, (invalid, gap.1)]));
             assert!(!clear(&world, &[gap, (gap.0, invalid)]));
         }
-        assert!(!clears_player_paths(&world, &[gap], true)); // no pinned declaration
+        assert!(!clears_player_paths(&world, &[gap], Detour::Step)); // no pinned declaration
         world.entity_mut(cart).remove::<Position>();
         assert!(!clear(&world, &[gap]));
         world.resource_mut::<ActiveObjects>().0.pop();

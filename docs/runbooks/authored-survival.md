@@ -535,17 +535,25 @@ exceed `below_actor_cm`. The base of the body is then rounded, so a player
 can rest lowered over an edge, and that position can be saved. When a box
 blocks a walk, the server tries one route: straight up, across and down
 again. The rise is measured from the lower end of the walk, and the whole
-body must clear every box on the way. Falls and jump landings get no such
-route and no height limit. They only have to clear every box with the
-rounded base (F-1732).
+body must clear every box on the way.
 
-Without a step height, a player who steps up or lowers over an edge stays
-at the last accepted position. Later positions on the floor can be refused
-too, because the straight path from the old one still cuts the box. Their
-save and reach stay there until they report a clear path, for example by
-jumping on or off (N-160).
+A walk or fall that ends no higher than it began can also go straight
+across at its starting height and then down, however far that is. This
+follows a player who runs off a tall box between two reports (F-1734).
 
-The server sends no correction after any refused walk. No stock client has
+The step height only limits the route over a box. The server knows no
+terrain, so it accepts any clear straight walk, even a steep one. It cannot
+tell a slope from a climb.
+
+When the server refuses a walk or fall, the player stays at the last
+accepted position. Later positions on the floor can be refused too, because
+the straight path from the old one still cuts the box. Their save and reach
+stay there until they report a clear path, for example by jumping on or
+off. Without a step height, every step up and lowered edge causes this
+(N-162). With one it is rare, but it can still happen when reports are
+200 ms or more apart and a fall passes close to a corner.
+
+The server sends no correction after a refusal. No stock client has
 been tried with a body yet, so leave both settings out of a trial unless
 the trial is meant to test them.
 
@@ -572,7 +580,8 @@ Limits to plan for:
   are not accepted as positions, so they do not hold it.
 
 Adding, changing or removing the body or its step height changes the
-store binding, so use a fresh store. Leaving it out keeps the previous digest and point checks.
+store binding, so use a fresh store. Without a body, the previous digest and
+point checks apply. Without a step height, the body stays square.
 
 ## Player inventory
 

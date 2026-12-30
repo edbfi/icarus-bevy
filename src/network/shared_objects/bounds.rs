@@ -180,16 +180,18 @@ impl ClearanceFaces {
         if !self.open_top || span.rounded || span.base[2] != span.top_z || self.beside(span) {
             return false;
         }
-        if span.base[2] >= self.high[2] {
-            return span.base[2] <= self.high[2] + SUPPORT_GAP_CM;
+        if self.radius == 0 {
+            // Compare the faces directly. A subtraction could round the gap.
+            return span.base[2] >= self.high[2] && span.base[2] <= self.high[2] + SUPPORT_GAP_CM;
         }
-        if self.radius == 0 || !self.clears(span) {
+        if !self.clears(span) {
             return false;
         }
         let [x, y, z] = self.foot_offsets(span.base, false);
         let above = (z - SUPPORT_GAP_CM as i128 * CM).max(0);
         let horizontal = x * x + y * y;
-        horizontal < self.radius * self.radius
+        z > 0
+            && horizontal < self.radius * self.radius
             && horizontal + above * above <= self.radius * self.radius
     }
 }
@@ -415,6 +417,7 @@ pub(crate) fn check_bounds(
     // Keep every configured opening available, including the point the
     // opening packet encodes. Decoding tenths to f32 preserves their side
     // of an integral face throughout the world bound (error < 0.1 cm).
+    // A rounded base has no such face, so check the encoded point too.
     // Only the final layout persists between joins.
     for (j, point) in spawn_points.iter().enumerate() {
         let location = point.location();
@@ -700,6 +703,16 @@ mod tests {
             };
             assert!(error.to_string().contains(reason), "{error}");
         }
+        // Beside the edge the foot is well above its contact. Below the
+        // box there is no contact at all.
+        for (at, end) in [
+            ([17., 0., 91.], [100., 0., 0.]),
+            ([31., 0., 92.], [-8., 0., 0.]),
+            ([35., 35., 91.], [-100., 0., 0.]),
+            ([0., 0., -95.], [100., 0., 0.]),
+        ] {
+            moving_with_body(VerticalSpan::point(at), end, body).unwrap();
+        }
         assert!(!faces.supports(VerticalSpan::rounded([17., 0., 87.])));
         assert!(!faces.supports(VerticalSpan::correction([17., 0., 87.], 137.)));
         assert!(!faces.clears(VerticalSpan::point([17., 0., 86.99])));
@@ -711,6 +724,13 @@ mod tests {
         let tiny = VerticalSpan::point([-e, 0., e]);
         assert!(!shifted.clears(tiny));
         assert!(shifted.possibly_clear(tiny));
+    }
+
+    #[test]
+    fn the_support_gap_is_not_rounded() {
+        let faces = ClearanceFaces::new(Position([0., 0., -6.]), [1; 3], Some(BODY));
+        assert!(faces.supports(VerticalSpan::point([0.; 3])));
+        assert!(!faces.supports(VerticalSpan::point([0., 0., 2_f64.powi(-60)])));
     }
 
     #[test]
