@@ -72,7 +72,7 @@ durability and original detachment.
 codec/controller/checksum and checkpoints; declarations grant no dispatch.
 The 3.1.2 profile is qualified for these messages (F-1743).
 
-What a player's request does (F-1750):
+What a player's request does (F-1751):
 
 - **Quit (1), character select (2) and title screen (4)** freeze the player's
   record before the next fixed tick and save it. The server confirms the
@@ -89,7 +89,9 @@ What a player's request does (F-1750):
   still show that it is saving until the player cancels or retries.
 - **When the world cannot be saved at that moment,** for example because an
   object is still incomplete, the server tries again every five seconds until
-  the 60 seconds are over (F-1410). The player can cancel at any time.
+  the 60 seconds are over (F-1410). The player can cancel at any time. If
+  their last position could not be stored either, they are saved at the last
+  saved one.
 - **Leaving without saving** takes effect at once and cannot be cancelled. No
   extra save is made. The record stays as it was, and the next ordinary save
   includes it.
@@ -112,7 +114,7 @@ has started, an operator request for them is refused.
 
 A snapshot can hold at most 64 MiB. In worlds with inventories (schemas 15 to
 17) every live change must leave 4 KiB free: joining, location saves,
-checkpoint edits, item actions, transfers and object moves (N-181). Hunger,
+checkpoint edits, item actions, transfers and object moves (N-183). Hunger,
 damage and the tick may use that room, so they can no longer stop a full
 server.
 
@@ -121,10 +123,13 @@ In a world that is almost full:
 - New and returning players cannot join, and changes are refused.
 - A location save refused for lack of room is dropped for every player in
   that pass. A leaving player is saved at their last saved position. A player
-  who closes the game loses the steps since then.
-- With `network.authored_controller_leave` on, the server refuses to start.
-  Stop it and free some space with the offline inventory tools, or turn the
-  setting off. With the setting off, the world still starts, runs and saves.
+  who closes the game loses the steps since then. Their other changes are
+  still saved promptly.
+- With `network.authored_controller_leave` on, the server refuses to start
+  with less than 2,842 bytes free. That is the 4 KiB minus the most a running
+  server can use up. Free some space with the offline inventory tools, or turn
+  the setting off. With the setting off, the world starts, runs and saves, but
+  joins and changes are still refused until 4 KiB are free.
 
 A world that already used this room before the update can still outgrow the
 limit. Schema 14 has no such check. An oversized save is refused there, the
