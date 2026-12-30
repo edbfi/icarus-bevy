@@ -554,12 +554,15 @@ off. Without a step height, a step up or a lowered edge can cause this
 
 - A player who brushes round the corner of a tall box. The original
   character is round, but above its base the body here is square, so the
-  corner is refused however often the player reports.
+  corner is refused however often the player reports (N-165). With
+  corrections on they are pulled back each time.
 - A fall that passes close to a corner when reports are 200 ms or more apart.
 
-The server sends no correction after a refusal. No stock client has
-been tried with a body yet, so leave both settings out of a trial unless
-the trial is meant to test them.
+By default the server does not tell the player about a refusal. To send
+them back to the last accepted position instead, turn on
+[`network.refused_walk_correction`](native-server.md). No stock client has
+been tried with a body or with these corrections yet, so leave these
+settings out of a trial unless the trial is meant to test them.
 
 Limits to plan for:
 

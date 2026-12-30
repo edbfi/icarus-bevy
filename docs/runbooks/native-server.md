@@ -186,6 +186,19 @@ Optional `authoritative_movement` defaults off and requires `pawn_move_acks`.
 Accepted locations become live Bevy entities keyed by the checkpoint epoch and
 are removed when that session leaves. They are session state, excluded from
 native snapshot capture, and unqualified with a stock client.
+Optional `refused_walk_correction` defaults off and requires `pawn_move_acks`
+and `authoritative_movement`. When the server refuses a position, it sends the
+player back to the last accepted one instead of acknowledging the move (F-1737).
+It leaves at least 500 ms between corrections to one player. The original
+server allows one about every 100 ms (F-1735), but in a replay model that pulled
+a walking player back more often and cost them distance. Each later refused
+report can earn another correction, so a lost one needs no retry. A player who
+stops reporting stays uncorrected. An object can still move onto the corrected
+spot while the correction is on its way. A server stall of more than about a
+second can pull back every walking player
+([movement limits](network-readiness.md)). Players who are dead, leaving or not
+yet identified get none. The setting does not change the player store. No stock
+client has tried it.
 Optional `remote_player_pawns` defaults off and requires `pawn_move_acks`. Each
 finalised player's PlayerState and pawn open on the other finalised players'
 connections, follow accepted locations at most every 50 ms and close when they

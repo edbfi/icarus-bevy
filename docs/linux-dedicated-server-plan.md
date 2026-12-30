@@ -237,13 +237,15 @@ In priority order.
    swapped session whose bounds, return modes or effective default spawn differ
    from the host (F-1723, N-158). Saved points of disconnected players
    remain unprotected from moved objects.
-   Verify recovery after a lost report on a detour.
    An optional player body now keeps a pawn's whole box clear of objects,
    including on a return and while an object moves (F-1731). An
    optional step height lets players step up, lower over an edge and fall
    from a tall box (F-1734). There is no posture input, so crouching is still
-   checked at standing size. A refused walk gets no correction, so the
-   server's position can still go stale. Settle both, then verify
+   checked at standing size. An optional correction sends a player back
+   after a refused walk, including after a lost report on a detour
+   (F-1737). A player who stops reporting is not corrected. Accept
+   honest reports that arrive together after a server stall (N-166). Round
+   the whole body, so that tall corners do not refuse a player (N-165). Verify
    terrain support and clearance before matched stock-client trials
    (CP-041, CP-043).
    The server still needs to accept the interaction from stock clients

@@ -36,7 +36,8 @@
 //! with a stock client.
 use super::super::character_move::{
     MOVEMENT_MODE_FALLING, MOVEMENT_MODE_NONE, MOVEMENT_MODE_WALKING, MoveCorrection,
-    PACKED_MOVEMENT_MODE_GROUND_BIT, compose_move_correction_block, move_response_codec,
+    PACKED_MOVEMENT_MODE_GROUND_BIT, compose_move_correction_block, is_packed_movement_mode,
+    move_response_codec,
 };
 use super::super::session_open::quantize_spawn_vector;
 use super::*;
@@ -167,6 +168,7 @@ pub(super) fn release_held(entry: &PeerEntry, now: Instant) -> bool {
 #[derive(Clone, Copy)]
 pub(super) struct MovePolicy<'w> {
     pub(super) share_slack: bool,
+    pub(super) correct_refused: bool,
     bounds_required: bool,
     world: Option<&'w bevy::prelude::World>,
     /// Only for return clearance during a shared object move.
@@ -174,6 +176,73 @@ pub(super) struct MovePolicy<'w> {
 }
 
 impl MovePolicy<'_> {
+    pub(super) fn may_correct(self, entry: &PeerEntry) -> bool {
+        use super::super::pawn_open::character_state_handle as h;
+        if entry.admission.state != ClientLoginState::Joined
+            || !entry.profiles.finalised
+            || entry.character_slot.is_none_or(|slot| slot < 0)
+            || entry.character_slot != entry.profiles.character_slot
+            || entry.controller_leave.is_some()
+            || entry.pending_pawn_restore.is_some()
+        {
+            return false;
+        }
+        // The cached projection can lag both death and a leave requested
+        // directly through the registry.
+        if let Some(epoch) = entry.checkpoint_epoch {
+            return eligible_checkpoint(entry).is_some()
+                && entry.auth_identity.is_some()
+                && self
+                    .world
+                    .and_then(|w| w.get_resource::<PlayerRegistry>())
+                    .is_some_and(|registry| {
+                        registry.is_activated(epoch)
+                            && !registry.is_leaving(epoch)
+                            && registry
+                                .projection(epoch)
+                                .is_some_and(|p| p.checkpoint.vitals.health > 0)
+                    });
+        }
+        entry.pawn_character_state.as_ref().is_some_and(|state| {
+            matches!(state.get(&h::HEALTH), Some(RepValue::Int(1..)))
+                && matches!(
+                    state.get(&h::CURRENT_ALIVE_STATE),
+                    None | Some(RepValue::Enum(0))
+                )
+        })
+    }
+
+    pub(super) fn walk_correction(
+        self,
+        entry: &PeerEntry,
+        timestamp: f32,
+        now: Instant,
+    ) -> Option<MoveCorrection> {
+        let moves = &entry.pawn_moves;
+        let (location, mode) = match moves.location {
+            Some((p, _)) => (p.map(|v| v as f32), moves.accepted_mode),
+            None => (entry.placement?.location, None),
+        };
+        // Check the exact floats field 30 will carry, against the layout at send.
+        let point = location.map(f64::from);
+        check_move_location(None, point, now).ok()?;
+        // A client can report a mode that a correction cannot carry.
+        (mode.is_none_or(is_packed_movement_mode)
+            && self.may_correct(entry)
+            && self.clears(&[VerticalSpan::point(point)]))
+        .then_some(MoveCorrection {
+            timestamp,
+            location,
+            velocity: [0.; 3],
+            rotation: None,
+            base: None,
+            bone: None,
+            mode,
+            base_relative: false,
+            root_motion: None,
+        })
+    }
+
     fn clears(self, spans: &[VerticalSpan]) -> bool {
         !self.bounds_required
             || self.world.is_some_and(|world| {
@@ -418,6 +487,7 @@ impl PeerLab {
         world: Option<&'w bevy::prelude::World>,
     ) -> MovePolicy<'w> {
         MovePolicy {
+            correct_refused: self.refused_walk_correction,
             share_slack: self.authoritative_movement
                 || self.checkpoint_saved_locations
                 || self.remote_player_pawns,
@@ -928,7 +998,7 @@ impl PeerLab {
         }
     }
 
-    /// The relocation part of the move response pass ([`Self::retry_pawn_move_acks`]):
+    /// The relocation part of the move response pass ([`Self::retry_pawn_move_responses`]):
     /// sessions due a correction under the acknowledgement's own preconditions
     /// (a new move, the pawn channel open and settled, no transport deferral,
     /// [`MOVE_ACK_INTERVAL`] since the last acknowledgement) and

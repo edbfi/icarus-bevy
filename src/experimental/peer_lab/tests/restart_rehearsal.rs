@@ -4619,11 +4619,18 @@ fn shared_object_bind_checks_return_settings_after_a_swap() {
     let mut config = Server::resolve_config(&inputs.config);
     add_fixed_bench(&mut config);
     config.network.checkpoint_location_correction = false;
-    let outcomes = [(false, false), (true, true)].map(|(early, correction)| {
+    config.network.authoritative_movement = true;
+    let cases = [
+        (false, false, false),
+        (true, true, false),
+        (true, false, true),
+    ];
+    let outcomes = cases.map(|(early, correction, refused)| {
         let (mut host, _app) = prepare_object_host(&config);
         let mut changed = config.clone();
         changed.network.checkpoint_pawn_before_identity = early;
         changed.network.checkpoint_location_correction = correction;
+        changed.network.refused_walk_correction = refused;
         let (mut donor, _) = prepare_object_session(&changed);
         std::mem::swap(host.session_mut(), donor.session_mut());
         host.bind_hosted::<()>(|| anyhow::bail!("backend callback reached"))
@@ -4636,6 +4643,7 @@ fn shared_object_bind_checks_return_settings_after_a_swap() {
         [
             "network.checkpoint_pawn_before_identity changed after preparation",
             "network.checkpoint_location_correction changed after preparation",
+            "network.refused_walk_correction changed after preparation",
         ]
     );
 
@@ -4940,6 +4948,550 @@ fn join_body_bench(server: &mut Server, inputs: &Inputs) -> StockClient {
         seen.released
     });
     client
+}
+
+mod refused_walk {
+    use super::*;
+
+    // At actor height the bench excludes X = 958..1042 and Y = -1986..-1894.
+    const ANCHOR: [f32; 3] = [1005., -1990., 300.];
+    const INSIDE: [f32; 3] = [1005., -1985., 300.];
+    const FAR_FLOOR: [f32; 3] = [1005., -1880., 300.];
+    const CORNER: [f32; 3] = [1045., -1990., 300.];
+    const BESIDE: [f32; 3] = [1045., -1940., 300.];
+
+    struct Walk {
+        server: Server,
+        client: StockClient,
+        start: Instant,
+    }
+
+    impl Walk {
+        fn open(enabled: bool) -> Self {
+            Self::open_with(enabled, |_| {})
+        }
+
+        fn open_with(enabled: bool, configure: impl FnOnce(&mut PeerLab)) -> Self {
+            let (inputs, mut config) = body_bench(None);
+            config.network.refused_walk_correction = enabled;
+            let mut server = Server::start_config(config, None, SnapshotMode::InMemory);
+            configure(&mut server.app.world_mut().resource_mut::<PeerLab>());
+            let client = join_body_bench(&mut server, &inputs);
+            Self {
+                server,
+                client,
+                start: Instant::now(),
+            }
+        }
+
+        fn start() -> Self {
+            let mut walk = Self::open(true);
+            walk.send(0, ANCHOR);
+            assert_eq!(walk.read(), [MoveResponse::Ack(0.)]);
+            assert_eq!(
+                walk.moves().location,
+                Some((ANCHOR.map(f64::from), walk.start))
+            );
+            walk
+        }
+
+        fn moves(&self) -> &PawnMoves {
+            &self.server.lab().peers[&self.client.address].pawn_moves
+        }
+
+        fn reach(&self) -> Option<[f64; 3]> {
+            let lab = self.server.lab();
+            let epoch = lab.peers[&self.client.address].checkpoint_epoch.unwrap();
+            lab.interaction_location(PlayerKey::new(ACCOUNT, SLOT).unwrap(), epoch)
+        }
+
+        // Separate receiving from delivery so the next move can be in flight.
+        fn send(&mut self, ms: u64, point: [f32; 3]) {
+            self.client
+                .send(&[authored_move(ms as f32 / 1000., point, None)]);
+            self.receive(ms);
+        }
+
+        fn receive(&mut self, ms: u64) {
+            self.poll(ms, true);
+        }
+
+        fn poll(&mut self, ms: u64, receive: bool) {
+            let now = self.start + Duration::from_millis(ms);
+            self.server.app.world_mut().resource_scope(
+                |world, mut lab: bevy::prelude::Mut<PeerLab>| {
+                    let lab = &mut *lab;
+                    if receive {
+                        let (len, from) = lab.socket.recv_from(&mut lab.buffer).unwrap();
+                        assert_eq!(from, SocketAddr::V4(self.client.address));
+                        lab.data_with_policy(
+                            self.client.address,
+                            len,
+                            now,
+                            lab.move_policy(Some(world)),
+                        );
+                    }
+                    lab.retry_pawn_move_responses(now, lab.move_policy(Some(world)));
+                },
+            );
+        }
+
+        fn read(&mut self) -> Vec<MoveResponse> {
+            for bytes in drain(&self.client.socket) {
+                self.client.receive(Some(self.server.lab()), &bytes);
+            }
+            std::mem::take(&mut self.client.seen.responses)
+        }
+
+        fn recover(&mut self, ms: u64) {
+            // Walk on from the correction without ever reporting the exact target.
+            for (offset, point) in [(100, CORNER), (200, BESIDE)] {
+                self.send(ms + offset, point);
+                assert_eq!(
+                    self.read(),
+                    [MoveResponse::Ack((ms + offset) as f32 / 1000.)]
+                );
+                assert_eq!(self.moves().location.unwrap().0, point.map(f64::from));
+            }
+        }
+    }
+
+    fn correction(timestamp: f32) -> MoveResponse {
+        expected(timestamp, ANCHOR, None)
+    }
+
+    fn expected(timestamp: f32, location: [f32; 3], mode: Option<u8>) -> MoveResponse {
+        MoveResponse::Correction(MoveCorrection {
+            timestamp,
+            location,
+            velocity: [0.; 3],
+            rotation: None,
+            base: None,
+            bone: None,
+            mode,
+            base_relative: false,
+            root_motion: None,
+        })
+    }
+
+    #[test]
+    fn clear_detour_gets_only_acks_and_a_late_packet_keeps_a_due_correction() {
+        let mut walk = Walk::start();
+        let late = walk.client.send(&[authored_move(0.1, CORNER, None)]);
+        walk.receive(100);
+        assert_eq!(walk.read(), [MoveResponse::Ack(0.1)]);
+        walk.send(200, BESIDE);
+        assert_eq!(walk.read(), [MoveResponse::Ack(0.2)]);
+        assert_eq!(walk.moves().location.unwrap().0, BESIDE.map(f64::from));
+        walk.send(250, INSIDE);
+        assert!(walk.read().is_empty());
+        walk.client.socket.send(&late).unwrap();
+        walk.receive(300);
+        assert_eq!(walk.moves().location.unwrap().0, BESIDE.map(f64::from));
+        assert_eq!(walk.read(), [expected(0.25, BESIDE, None)]);
+    }
+
+    #[test]
+    fn a_buffered_walk_can_pull_the_client_back_after_a_stall() {
+        // 1.5 s at 500 cm/s. A single datagram gives all 30 reports the
+        // same receive instant. Only the first gets the elapsed time.
+        let reports: Vec<_> = (1..=30)
+            .map(|i| {
+                let mut point = ANCHOR;
+                point[0] += 25. * i as f32;
+                authored_move(i as f32 / 20., point, None)
+            })
+            .collect();
+        let accepted = [1530., -1990., 300.];
+        for enabled in [false, true] {
+            let mut walk = Walk::open(enabled);
+            walk.send(0, ANCHOR);
+            assert_eq!(walk.read(), [MoveResponse::Ack(0.)]);
+            walk.client.send(&reports);
+            walk.receive(1500);
+            assert_eq!(walk.moves().counts.positions_rejected, 9);
+            assert_eq!(walk.reach(), Some(accepted.map(f64::from)));
+            if enabled {
+                // The correction names the final report, leaving nothing to replay.
+                assert_eq!(walk.read(), [expected(1.5, accepted, None)]);
+            } else {
+                assert_eq!(walk.read(), [MoveResponse::Ack(1.5)]);
+                let end = [1755., -1990., 300.];
+                walk.send(1600, end);
+                assert_eq!(walk.read(), [MoveResponse::Ack(1.6)]);
+                assert_eq!(walk.reach(), Some(end.map(f64::from)));
+            }
+        }
+    }
+
+    #[test]
+    fn walking_into_the_bench_then_onto_the_far_floor_corrects_once() {
+        let mut walk = Walk::start();
+        let state = |m: &PawnMoves| (m.location, m.remaining_slack_cm, m.yaw, m.saves_location);
+        let before = state(walk.moves());
+        let reach = walk.reach();
+        assert_eq!(reach, Some(ANCHOR.map(f64::from)));
+        walk.client
+            .send(&[authored_move_with_yaw(0.1, INSIDE, None, 123)]);
+        walk.receive(100);
+        assert_eq!(state(walk.moves()), before);
+        walk.send(140, FAR_FLOOR);
+        assert_eq!(
+            walk.moves().location,
+            Some((ANCHOR.map(f64::from), walk.start))
+        );
+        assert_eq!(state(walk.moves()), before);
+        assert_eq!(walk.moves().counts.positions_accepted, 1);
+        assert_eq!(walk.moves().counts.corrections_sent, 1);
+        assert_eq!(walk.moves().counts.corrections_withheld, 1);
+        assert_eq!(walk.reach(), reach);
+        walk.server.app.world_mut().resource_scope(
+            |world, mut lab: bevy::prelude::Mut<PeerLab>| lab.flush_saved_locations(world),
+        );
+        let key = PlayerKey::new(ACCOUNT, SLOT).unwrap();
+        let saved = walk.server.stored(key).unwrap().checkpoint.location_cm;
+        assert_eq!(saved, ANCHOR.map(f64::from));
+        let response = walk.read();
+        walk.recover(150);
+        assert_eq!(response, [correction(0.1)]);
+    }
+
+    #[test]
+    fn lost_detour_report_requires_recovery_before_walking_on() {
+        let mut walk = Walk::start();
+        let lost = walk.client.send(&[authored_move(0.1, CORNER, None)]);
+        let mut bytes = [0; 2048];
+        let (len, _) = walk.server.lab().socket.recv_from(&mut bytes).unwrap();
+        assert_eq!(&bytes[..len], lost);
+        walk.send(200, BESIDE);
+        assert_eq!(walk.moves().counts.positions_rejected, 1);
+        assert_eq!(walk.moves().location.unwrap().0, ANCHOR.map(f64::from));
+        let response = walk.read();
+        walk.recover(300);
+        assert_eq!(response, [correction(0.2)]);
+    }
+
+    #[test]
+    fn skipped_moves_are_acknowledged_unless_a_walk_correction_is_due() {
+        use super::super::super::move_acks::packed;
+
+        // The helper packs timestamp 3.0. Only a pending correction keeps
+        // the earlier refused timestamp. A sent or withheld one is finished.
+        let ack = MoveResponse::Ack(3.);
+        for (refusals, at, expected) in [
+            (&[][..], 100, ack.clone()),
+            (&[50], 100, correction(0.05)),
+            (&[100], 200, ack.clone()),
+            (&[100, 150], 200, ack),
+        ] {
+            // A move on a base, and both packed forms of no movement.
+            let skipped = [
+                (Some(0x7fff_fff1), Some(1)),
+                (None, Some(0)),
+                (None, Some(8)),
+            ];
+            let replies = skipped.map(|(base, mode)| {
+                let mut walk = Walk::start();
+                for &ms in refusals {
+                    walk.send(ms, INSIDE);
+                    if ms == 100 {
+                        assert_eq!(walk.read(), [correction(0.1)]);
+                    } else {
+                        assert!(walk.read().is_empty());
+                    }
+                }
+                walk.client.send(&[packed(CORNER, base, mode)]);
+                walk.receive(at);
+                assert_eq!(walk.moves().counts.positions_skipped, 1);
+                assert_eq!(walk.moves().location.unwrap().0, ANCHOR.map(f64::from));
+                walk.read()
+            });
+            assert_eq!(
+                replies,
+                [(); 3].map(|()| vec![expected.clone()]),
+                "{refusals:?}"
+            );
+        }
+
+        // A new positional report still replaces the earlier refusal.
+        for (next, reply) in [
+            (CORNER, MoveResponse::Ack(0.08)),
+            (FAR_FLOOR, correction(0.07)),
+        ] {
+            let mut walk = Walk::start();
+            walk.send(50, INSIDE);
+            assert!(walk.read().is_empty());
+            walk.client.send(&[
+                authored_move(0.07, next, None),
+                authored_move(0.08, INSIDE, Some(0)),
+                authored_move(f32::NAN, INSIDE, None),
+            ]);
+            walk.receive(90);
+            assert!(walk.read().is_empty());
+            walk.poll(100, false);
+            assert_eq!(walk.read(), [reply]);
+            assert_eq!(walk.moves().counts.positions_skipped, 1);
+            assert_eq!(walk.moves().counts.malformed, 1);
+        }
+    }
+
+    #[test]
+    fn in_flight_moves_obey_the_same_speed_and_slack_limits() {
+        let mut walk = Walk::start();
+        walk.send(100, INSIDE);
+        // 750 cm after 120 ms consumes 150 cm of the 500 cm margin.
+        walk.send(120, [1755., -1990., 300.]);
+        assert_eq!(walk.read(), [correction(0.1)]);
+        assert_eq!(walk.moves().remaining_slack_cm, Some(350.));
+        let before = walk.moves().location;
+        walk.send(140, [2206., -1990., 300.]);
+        assert_eq!(walk.moves().location, before);
+        assert_eq!(walk.moves().remaining_slack_cm, Some(350.));
+        walk.poll(650, false);
+        assert!(walk.read().is_empty());
+        walk.send(660, INSIDE);
+        assert_eq!(walk.read(), [expected(0.66, [1755., -1990., 300.], None)]);
+    }
+
+    #[test]
+    fn target_is_the_checked_opening_or_the_last_accepted_pose_and_mode() {
+        let mut walk = Walk::open(true);
+        walk.send(0, INSIDE);
+        assert_eq!(walk.read(), [expected(0., SPAWN, None)]);
+        assert!(walk.moves().location.is_none());
+        for mode in [MOVEMENT_MODE_FALLING, MOVEMENT_MODE_WALKING, 9, 7] {
+            let mut walk = Walk::open(true);
+            let mut at = ANCHOR;
+            at[2] += 50.;
+            walk.client.send(&[authored_move(0., at, Some(mode))]);
+            walk.receive(0);
+            assert_eq!(walk.read(), [MoveResponse::Ack(0.)]);
+            walk.send(100, INSIDE);
+            if mode == 7 {
+                assert!(walk.read().is_empty());
+                assert_eq!(walk.moves().counts.corrections_withheld, 1);
+                assert_eq!(walk.server.lab().stats.pawn_move_ack_errors, 0);
+            } else {
+                assert_eq!(
+                    walk.read(),
+                    [expected(0.1, at, (mode != 1).then_some(mode))]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn excessive_speed_and_outside_world_correct_to_the_same_safe_point() {
+        let replies = [10_000., 2_000_000.].map(|x| {
+            let mut walk = Walk::start();
+            walk.send(100, [x, ANCHOR[1], ANCHOR[2]]);
+            assert_eq!(walk.moves().counts.positions_rejected, 1);
+            assert_eq!(walk.moves().location.unwrap().0, ANCHOR.map(f64::from));
+            walk.read()
+        });
+        assert_eq!(replies, [vec![correction(0.1)], vec![correction(0.1)]]);
+    }
+
+    #[test]
+    fn lost_correction_retries_on_a_fresh_report_at_the_rate_limit() {
+        let mut walk = Walk::start();
+        walk.send(100, INSIDE);
+        let lost = drain(&walk.client.socket);
+        let dropped = lost
+            .iter()
+            .flat_map(|bytes| {
+                let packet = read_packet(bytes, &walk.client.read).unwrap();
+                move_responses(walk.server.lab(), &packet.bunches)
+            })
+            .collect::<Vec<_>>();
+        walk.send(599, FAR_FLOOR);
+        let early = walk.read();
+        walk.send(600, FAR_FLOOR);
+        let retry = walk.read();
+        assert_eq!(walk.moves().location.unwrap().0, ANCHOR.map(f64::from));
+        walk.recover(600);
+        assert_eq!(
+            (dropped, early, retry),
+            (vec![correction(0.1)], vec![], vec![correction(0.6)])
+        );
+    }
+
+    #[test]
+    fn delayed_reply_rechecks_the_layout_and_the_live_player() {
+        use crate::simulation::{DomainId, Position};
+        for reason in [
+            "retry",
+            "new walk",
+            "moved box",
+            "dead",
+            "leaving",
+            "unidentified",
+            "no anchor",
+            "outside",
+        ] {
+            // Keep the entire sent ring small enough for the loopback socket.
+            let mut walk = Walk::open_with(true, |lab| lab.config.packet.sent_capacity = 16);
+            walk.send(0, ANCHOR);
+            assert_eq!(walk.read(), [MoveResponse::Ack(0.)]);
+            walk.send(40, INSIDE);
+            assert!(walk.read().is_empty());
+            let address = walk.client.address;
+            fill_ring(
+                &mut walk.server.app.world_mut().resource_mut::<PeerLab>(),
+                address,
+            );
+            walk.poll(100, false);
+            assert!(walk.moves().deferred && walk.moves().unacked);
+            assert_eq!(walk.server.sessions().pawn_move_ack_sends_deferred, 1);
+            if reason == "new walk" {
+                walk.send(110, CORNER);
+                assert!(walk.moves().deferred);
+            }
+            // Read the fillers only now, so the newer move could not ACK them.
+            assert!(walk.read().is_empty());
+            let key = PlayerKey::new(ACCOUNT, SLOT).unwrap();
+            let saved = walk.server.stored(key).unwrap();
+            let epoch = walk.server.lab().peers[&address].checkpoint_epoch.unwrap();
+            let world = walk.server.app.world_mut();
+            match reason {
+                "retry" | "new walk" => {}
+                "moved box" => {
+                    // Inject a layout change independently of the object move API,
+                    // which protects occupied points.
+                    let mut objects = world.query::<(&DomainId, &mut Position)>();
+                    let (_, mut bench) = objects
+                        .iter_mut(world)
+                        .find(|(id, _)| **id == DomainId(44))
+                        .unwrap();
+                    bench.0 = ANCHOR;
+                }
+                "dead" => {
+                    let mut dead = saved.checkpoint;
+                    dead.vitals.health = 0;
+                    world
+                        .resource_mut::<PlayerRegistry>()
+                        .edit(key, saved.revision, dead)
+                        .unwrap();
+                }
+                "leaving" => {
+                    world
+                        .resource_mut::<PlayerRegistry>()
+                        .request_leave(
+                            key,
+                            epoch,
+                            saved.revision,
+                            Instant::now(),
+                            Duration::from_secs(2),
+                        )
+                        .unwrap();
+                }
+                _ => {
+                    let mut lab = world.resource_mut::<PeerLab>();
+                    let entry = lab.peers.get_mut(&address).unwrap();
+                    match reason {
+                        "unidentified" => entry.auth_identity = None,
+                        "no anchor" => {
+                            entry.placement = None;
+                            entry.pawn_moves.location = None;
+                        }
+                        _ => entry.pawn_moves.location = Some(([2_000_000.; 3], walk.start)),
+                    }
+                }
+            }
+            walk.client.send(&[]);
+            walk.receive(120);
+            assert!(!walk.moves().deferred && !walk.moves().unacked);
+            let replies = walk.read();
+            match reason {
+                "retry" => assert_eq!(replies, [correction(0.04)]),
+                "new walk" => assert_eq!(replies, [MoveResponse::Ack(0.11)]),
+                _ => assert!(replies.is_empty(), "{reason}"),
+            }
+            let counts = walk.server.sessions();
+            assert_eq!(
+                counts.pawn_move_corrections_sent,
+                Some(u64::from(reason == "retry"))
+            );
+            assert_eq!(
+                counts.pawn_move_corrections_withheld,
+                Some(u64::from(replies.is_empty()))
+            );
+        }
+    }
+
+    #[test]
+    fn disabled_keeps_the_good_move_block_even_for_refusals() {
+        let mut walk = Walk::open(false);
+        walk.send(0, INSIDE);
+        let lab = walk.server.lab();
+        let plan = &lab.pawn_open.as_ref().unwrap().0;
+        let expected = compose_pawn_move_ack(plan, 0., ByteOrder::Little).unwrap();
+        let packets = drain(&walk.client.socket);
+        assert_eq!(packets.len(), 1);
+        let packet = read_packet(&packets[0], &walk.client.read).unwrap();
+        assert_eq!(packet.bunches.len(), 1);
+        assert_eq!(packet.bunches[0].payload, expected);
+        assert_eq!(walk.moves().counts.positions_rejected, 1);
+        let counts = serde_json::to_value(walk.server.sessions()).unwrap();
+        assert!(counts.get("pawn_move_corrections_sent").is_none());
+        assert!(counts.get("pawn_move_corrections_withheld").is_none());
+    }
+
+    // Authored prediction model. Push into the bench for 400 ms, then keep
+    // walking sideways. Replay every input after the echoed timestamp.
+    #[test]
+    fn replay_while_moving_agrees_after_the_turn() {
+        for (hz, delay) in [(60u64, 50u64), (60, 150), (10, 50), (10, 150)] {
+            let mut walk = Walk::start();
+            let mut position = ANCHOR;
+            let mut inputs = Vec::new();
+            let mut pending = std::collections::VecDeque::new();
+            let mut corrections = 0;
+            let step = 300. / hz as f32;
+            let round_trip = 2 * delay * hz / 1000;
+            for frame in 0..2 * hz {
+                let ms = 100 + 1000 * frame / hz;
+                let axis = usize::from(ms < 500);
+                position[axis] += step;
+                let timestamp = ms as f32 / 1000.;
+                inputs.push((timestamp, axis));
+                walk.client
+                    .send(&[authored_move(timestamp, position, None)]);
+                // Advance the server clock by the one-way delay. Deliver its
+                // datagrams to the predictor after the full round trip.
+                walk.receive(ms + delay);
+                assert_eq!(walk.moves().location.unwrap().0[1], f64::from(ANCHOR[1]));
+                pending.push_back(drain(&walk.client.socket));
+                if frame < round_trip {
+                    continue;
+                }
+                for bytes in pending.pop_front().unwrap() {
+                    walk.client.receive(Some(walk.server.lab()), &bytes);
+                }
+                for response in std::mem::take(&mut walk.client.seen.responses) {
+                    if let MoveResponse::Correction(value) = response {
+                        corrections += 1;
+                        let at = inputs
+                            .iter()
+                            .position(|(t, _)| *t == value.timestamp)
+                            .unwrap();
+                        assert_eq!(inputs.len() - at - 1, round_trip as usize);
+                        position = value.location;
+                        for &(_, axis) in &inputs[at + 1..] {
+                            position[axis] += step;
+                        }
+                    }
+                }
+            }
+            assert_eq!(walk.moves().location.unwrap().0, position.map(f64::from));
+            assert!(position[0] > CORNER[0]);
+            assert_eq!(corrections, walk.moves().counts.corrections_sent);
+            assert_eq!(corrections, 2);
+            println!(
+                "{hz} Hz, {delay} ms each way, {corrections} corrections, agreed at {position:?} cm"
+            );
+        }
+    }
 }
 
 #[test]

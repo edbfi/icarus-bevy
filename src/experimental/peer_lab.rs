@@ -1045,10 +1045,18 @@ pub struct PeerLabStats {
     /// Good-move acknowledgements (pawn field 30) sent unreliable, at most
     /// one per connection per [`MOVE_ACK_INTERVAL`]; never resent.
     pub pawn_move_acks_sent: u64,
-    /// Acknowledgements held back by drainable transport pressure.
+    /// Refused walks only. Withheld counts reports that are too soon or
+    /// ineligible as they arrive, and replies that turn out unusable when
+    /// sent. A due correction that a newer report replaces counts in neither.
+    #[serde(skip_serializing_if = "crate::config::is_zero")]
+    pub pawn_move_corrections_sent: u64,
+    #[serde(skip_serializing_if = "crate::config::is_zero")]
+    pub pawn_move_corrections_withheld: u64,
+    /// Good acknowledgements and refused-walk corrections held back by
+    /// drainable transport pressure.
     pub pawn_move_ack_sends_deferred: u64,
-    /// Composition or framing refusals that cannot drain; that newest move
-    /// goes unacknowledged.
+    /// Composition or framing failures that cannot drain for either response.
+    /// A failed walk correction also counts in `pawn_move_corrections_withheld`.
     pub pawn_move_ack_errors: u64,
     /// Client-reported locations stored, refused by the authored checks
     /// (F-1128; the stored one kept), or skipped because the move has a
@@ -1404,6 +1412,10 @@ pub struct SessionCounts {
     pub pawn_moves_received: u64,
     pub pawn_moves_malformed: u64,
     pub pawn_move_acks_sent: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pawn_move_corrections_sent: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pawn_move_corrections_withheld: Option<u64>,
     pub pawn_move_ack_sends_deferred: u64,
     pub pawn_move_ack_errors: u64,
     pub pawn_move_positions_accepted: u64,
@@ -1968,6 +1980,10 @@ impl FrozenMovementRelease {
 /// Shortest interval between two move acknowledgements on one connection
 /// (F-1127): at most ten a second, as the original's cadence allows.
 pub const MOVE_ACK_INTERVAL: Duration = Duration::from_millis(100);
+/// Shortest wait after a correction before a refusal earns another. The
+/// original allows ordinary corrections just over 100 ms apart (F-1735).
+/// At 100 ms, late corrections cost a walking player distance in replay (F-1737).
+const REFUSED_WALK_INTERVAL: Duration = Duration::from_millis(500);
 /// Authored world bound for a client-reported location: each component
 /// within this many centimetres of the origin (the engine's default half
 /// world extent), F-1128.
@@ -2044,6 +2060,9 @@ struct PawnMoves {
     latest_timestamp: Option<f32>,
     /// A move arrived since the last acknowledgement.
     unacked: bool,
+    /// The response due is a correction. Only a new positional move can replace it.
+    correct: bool,
+    accepted_mode: Option<u8>,
     last_ack_at: Option<Instant>,
     /// Held back by drainable transport pressure until ACK/NAK progress.
     deferred: bool,
@@ -2075,12 +2094,24 @@ struct PawnMoves {
     yaw: Option<f32>,
 }
 
+impl PawnMoves {
+    fn withhold_correction(&mut self, stats: &mut PeerLabStats) {
+        self.unacked = false;
+        bump(&mut self.counts.corrections_withheld);
+        bump(&mut stats.pawn_move_corrections_withheld);
+    }
+}
+
 /// One session's pawn move counters; counts and the movement mode only.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct PawnMoveCounts {
     pub moves: u64,
     pub malformed: u64,
     pub acks_sent: u64,
+    #[serde(skip_serializing_if = "crate::config::is_zero")]
+    pub corrections_sent: u64,
+    #[serde(skip_serializing_if = "crate::config::is_zero")]
+    pub corrections_withheld: u64,
     pub positions_accepted: u64,
     pub positions_rejected: u64,
     pub positions_skipped: u64,
@@ -3046,7 +3077,8 @@ fn count_placement(stats: &mut PeerLabStats, resolution: &Resolution) {
 /// Apply one client unreliable pawn bunch's moves to its session
 /// ([`PeerLab::enable_pawn_move_acks`]): each well-formed move with a
 /// finite, nonnegative timestamp becomes the newest (by arrival) and due for
-/// acknowledgement, and its location is stored after the authored checks;
+/// acknowledgement unless a skipped move would displace a pending walk
+/// correction. Its location is stored after the authored checks;
 /// anything else is counted malformed and skipped. Returns, for diagnostics
 /// only, which field-39 payloads were taken as moves.
 fn receive_pawn_moves(
@@ -3057,19 +3089,21 @@ fn receive_pawn_moves(
     now: Instant,
     policy: located::MovePolicy<'_>,
 ) -> MoveOutcomes {
-    use super::character_move::MOVEMENT_MODE_NONE;
+    use super::character_move::{
+        MOVEMENT_MODE_NONE, MOVEMENT_MODE_WALKING, PACKED_MOVEMENT_MODE_GROUND_BIT,
+    };
     let connection = entry.connection_id;
-    let state = &mut entry.pawn_moves;
     let malformed = |state: &mut PawnMoves, stats: &mut PeerLabStats| {
         state.counts.malformed = state.counts.malformed.saturating_add(1);
         bump(&mut stats.pawn_moves_malformed);
     };
     let Ok(moves) = pawn_bunch_moves(bunch, codec) else {
-        malformed(state, stats);
+        malformed(&mut entry.pawn_moves, stats);
         return MoveOutcomes::Refused;
     };
     let mut outcomes = Vec::with_capacity(moves.len());
     for packed in moves {
+        let state = &mut entry.pawn_moves;
         let Some(packed) = packed.ok().filter(|packed| {
             let timestamp = packed.new.fields.timestamp;
             timestamp.is_finite() && timestamp >= 0.0
@@ -3080,8 +3114,14 @@ fn receive_pawn_moves(
         };
         outcomes.push(true);
         let mode = packed.new.movement_mode();
-        state.latest_timestamp = Some(packed.new.fields.timestamp);
-        state.unacked = true;
+        let skipped = packed.new.base.is_some()
+            || mode & !PACKED_MOVEMENT_MODE_GROUND_BIT == MOVEMENT_MODE_NONE;
+        let walk_correction_due = state.unacked && state.correct && state.relocation.is_none();
+        if !skipped || !walk_correction_due {
+            state.latest_timestamp = Some(packed.new.fields.timestamp);
+            state.unacked = true;
+            state.correct = false;
+        }
         state.counts.moves = state.counts.moves.saturating_add(1);
         state.counts.mode = packed.new.mode;
         bump(&mut stats.pawn_moves_received);
@@ -3090,15 +3130,17 @@ fn receive_pawn_moves(
             relocation.due = true;
         }
         // Only a world location counts: no base, and a movement mode.
-        if packed.new.base.is_some() || mode == MOVEMENT_MODE_NONE {
+        if skipped {
             state.counts.positions_skipped = state.counts.positions_skipped.saturating_add(1);
             bump(&mut stats.pawn_move_positions_skipped);
             continue;
         }
         let location = packed.new.fields.location_cm();
+        let accepted_mode = (mode != MOVEMENT_MODE_WALKING).then_some(mode);
         if state.relocation.is_some() {
             located::relocating_move(state, stats, location, now, policy);
             if state.relocation.is_none() {
+                state.accepted_mode = accepted_mode;
                 state.yaw = Some(packed.new.fields.rotation.degrees()[1]);
             }
             continue;
@@ -3115,6 +3157,7 @@ fn receive_pawn_moves(
             {
                 state.remaining_slack_cm = policy.share_slack.then_some(remaining);
                 state.location = Some((location, now));
+                state.accepted_mode = accepted_mode;
                 state.yaw = Some(packed.new.fields.rotation.degrees()[1]);
                 state.counts.positions_accepted = state.counts.positions_accepted.saturating_add(1);
                 bump(&mut stats.pawn_move_positions_accepted);
@@ -3137,6 +3180,17 @@ fn receive_pawn_moves(
                          the stored location is kept ({} refused so far)",
                         state.counts.positions_rejected
                     );
+                }
+                if policy.correct_refused {
+                    // Suppress at arrival. An idle poll must never retry this report.
+                    state.correct = true;
+                    if state
+                        .last_correction_at
+                        .is_some_and(|at| now.saturating_duration_since(at) < REFUSED_WALK_INTERVAL)
+                        || !policy.may_correct(entry)
+                    {
+                        entry.pawn_moves.withhold_correction(stats);
+                    }
                 }
             }
         }
@@ -3809,6 +3863,7 @@ pub struct PeerLab {
     frozen_movement_release: Option<Duration>,
     /// Opt-in pawn move acknowledgements ([`PeerLab::enable_pawn_move_acks`]).
     pawn_move_acks: bool,
+    refused_walk_correction: bool,
     /// Opt-in bridge from accepted pawn moves to live Bevy player entities.
     authoritative_movement: bool,
     /// Opt-in opens of each player on every other player's connection
@@ -4947,6 +5002,7 @@ impl PeerLab {
             possession_abandoned: false,
             frozen_movement_release: None,
             pawn_move_acks: false,
+            refused_walk_correction: false,
             authoritative_movement: false,
             remote_player_pawns: false,
             spawn: SpawnResolver::default(),
@@ -7889,7 +7945,7 @@ impl PeerLab {
     /// With declared boxes the path must also clear their live positions.
     /// Authoritative movement, saved locations and remote pawns each
     /// enable one shared jitter allowance per pawn across reports.
-    /// A refusal alone sends no correction. Malformed moves are counted
+    /// Corrections require a separate opt-in. Malformed moves are counted
     /// and skipped without closing the session. Needs the pawn
     /// open before admission. Unqualified with a stock client.
     pub fn enable_pawn_move_acks(&mut self) -> Result<()> {
@@ -7921,6 +7977,10 @@ impl PeerLab {
             !self.remote_player_pawns,
             "remote player pawns follow pawn moves"
         );
+        ensure!(
+            !self.refused_walk_correction,
+            "refused walk correction reads pawn moves"
+        );
         self.pawn_move_acks = false;
         Ok(())
     }
@@ -7950,6 +8010,22 @@ impl PeerLab {
     /// Whether accepted pawn locations are bridged into live Bevy entities.
     pub fn has_authoritative_movement(&self) -> bool {
         self.authoritative_movement
+    }
+
+    pub(crate) fn enable_refused_walk_correction(&mut self) -> Result<()> {
+        ensure!(
+            self.peers.is_empty()
+                && self.peak_peers == 0
+                && self.pawn_move_acks
+                && self.authoritative_movement,
+            "network.refused_walk_correction requires network.pawn_move_acks and network.authoritative_movement before admission"
+        );
+        self.refused_walk_correction = true;
+        Ok(())
+    }
+
+    pub(crate) fn has_refused_walk_correction(&self) -> bool {
+        self.refused_walk_correction
     }
 
     /// The configured wait for Begin ([`PeerLabConfig::begin_timeout`]);
@@ -8379,6 +8455,12 @@ impl PeerLab {
             pawn_moves_received: self.stats.pawn_moves_received,
             pawn_moves_malformed: self.stats.pawn_moves_malformed,
             pawn_move_acks_sent: self.stats.pawn_move_acks_sent,
+            pawn_move_corrections_sent: self
+                .refused_walk_correction
+                .then_some(self.stats.pawn_move_corrections_sent),
+            pawn_move_corrections_withheld: self
+                .refused_walk_correction
+                .then_some(self.stats.pawn_move_corrections_withheld),
             pawn_move_ack_sends_deferred: self.stats.pawn_move_ack_sends_deferred,
             pawn_move_ack_errors: self.stats.pawn_move_ack_errors,
             pawn_move_positions_accepted: self.stats.pawn_move_positions_accepted,
@@ -11003,14 +11085,19 @@ impl PeerLab {
         }
     }
 
-    /// Acknowledge each session's newest move, as of `now` (the poll's
+    #[cfg(test)]
+    fn retry_pawn_move_acks(&mut self, now: Instant) {
+        self.retry_pawn_move_responses(now, self.move_policy(None));
+    }
+
+    /// Answer each session's newest move, as of `now` (the poll's
     /// clock): when a move arrived since the last acknowledgement, at least
     /// [`MOVE_ACK_INTERVAL`] after it, and with the pawn channel open and its
     /// reliable bunches all ACKed. Transport pressure holds it back until
     /// ACK/NAK progress. A pending relocation answers with corrections
     /// instead ([`Self::retry_relocations`]); no move is acknowledged as good
     /// while it is pending.
-    fn retry_pawn_move_acks(&mut self, now: Instant) {
+    fn retry_pawn_move_responses(&mut self, now: Instant, policy: located::MovePolicy<'_>) {
         if !self.pawn_move_acks {
             return;
         }
@@ -11041,11 +11128,16 @@ impl PeerLab {
             })
             .collect();
         for address in ready {
-            self.send_pawn_move_ack(address, now);
+            self.send_pawn_move_response(address, now, policy);
         }
     }
 
-    fn send_pawn_move_ack(&mut self, address: SocketAddrV4, now: Instant) {
+    fn send_pawn_move_response(
+        &mut self,
+        address: SocketAddrV4,
+        now: Instant,
+        policy: located::MovePolicy<'_>,
+    ) {
         let Some((plan, channel, _)) = &self.pawn_open else {
             return;
         };
@@ -11057,15 +11149,35 @@ impl PeerLab {
             return;
         };
         // Unreliable and alone in its datagram, as the original sends it.
-        let sent = compose_pawn_move_ack(plan, timestamp, entry.peer.connection_byte_order())
-            .and_then(|payload| entry.peer.actor_update_datagrams(channel, payload));
+        let order = entry.peer.connection_byte_order();
+        let correct = entry.pawn_moves.correct;
+        let payload = if correct {
+            use super::character_move::{compose_move_correction_block, move_response_codec};
+            let Some(value) = policy.walk_correction(entry, timestamp, now) else {
+                entry.pawn_moves.withhold_correction(&mut self.stats);
+                return;
+            };
+            compose_move_correction_block(
+                &value,
+                &move_response_codec(plan.engine_net_version, order),
+            )
+        } else {
+            compose_pawn_move_ack(plan, timestamp, order)
+        };
+        let sent = payload.and_then(|body| entry.peer.actor_update_datagrams(channel, body));
         match sent {
             Ok(datagrams) => {
                 let moves = &mut entry.pawn_moves;
                 moves.unacked = false;
-                moves.last_ack_at = Some(now);
-                moves.counts.acks_sent = moves.counts.acks_sent.saturating_add(1);
-                bump(&mut self.stats.pawn_move_acks_sent);
+                if correct {
+                    moves.last_correction_at = Some(now);
+                    bump(&mut moves.counts.corrections_sent);
+                    bump(&mut self.stats.pawn_move_corrections_sent);
+                } else {
+                    moves.last_ack_at = Some(now);
+                    bump(&mut moves.counts.acks_sent);
+                    bump(&mut self.stats.pawn_move_acks_sent);
+                }
                 entry.ack_pending = false;
                 for (datagram, _) in &datagrams {
                     self.send(datagram, address);
@@ -11076,7 +11188,11 @@ impl PeerLab {
                     entry.pawn_moves.deferred = true;
                     bump(&mut self.stats.pawn_move_ack_sends_deferred);
                 } else {
-                    entry.pawn_moves.unacked = false;
+                    if correct {
+                        entry.pawn_moves.withhold_correction(&mut self.stats);
+                    } else {
+                        entry.pawn_moves.unacked = false;
+                    }
                     bump(&mut self.stats.pawn_move_ack_errors);
                     if entry.peer.is_failed() {
                         self.remove_peer(address);
@@ -13308,7 +13424,7 @@ impl PeerLab {
         self.finalise_connected_players();
         self.retry_connected_player_records();
         self.retry_frozen_movement_release();
-        self.retry_pawn_move_acks(Instant::now());
+        self.retry_pawn_move_responses(Instant::now(), policy);
         self.replicate_remote_players(Instant::now());
         self.retry_pending_player_history();
         if self.checkpoint_initial_vitals.is_none() {

@@ -47,7 +47,8 @@
 //! creation is ACKed, as the original does (F-1099; the client's freeze
 //! rule, F-1100). With `[network] pawn_move_acks` on (default off), each
 //! client's packed moves are decoded and the newest is acknowledged at most
-//! every 100 ms, never corrected (F-1127, F-1128). With `[network.spawn]`
+//! every 100 ms (F-1127, F-1128). Corrections for refused positions and
+//! returning players have separate opt-ins. With `[network.spawn]`
 //! points, each joining player's controller and pawn open at the next point
 //! round-robin instead of [`SPAWN_LOCATION`] (F-1139, F-1140). Level
 //! visibility actors (dispatching the client's field-82 level visibility
@@ -2921,7 +2922,7 @@ fn player_inventory_projection(
 /// `controller_startup` and `checkpoint_pawn_before_identity` are not inputs,
 /// nor are `checkpoint_saved_locations` (it changes the stored location's
 /// value over time, as edits change vitals, not its meaning) and
-/// `checkpoint_location_correction`.
+/// `checkpoint_location_correction` or `refused_walk_correction`.
 fn player_inputs(
     network: &NetworkConfig,
     declaration: &crate::config::PlayerPersistenceConfig,
@@ -3171,6 +3172,9 @@ fn prepare_session_inputs(
     }
     // Outside the controller branch: without its opens this is refused, not
     // silently ignored.
+    if network.refused_walk_correction {
+        lab.enable_refused_walk_correction()?;
+    }
     if network.remote_player_pawns {
         lab.enable_remote_player_pawns()
             .context("network.remote_player_pawns")?;
@@ -3288,6 +3292,10 @@ fn validate_live_session(bound: &BoundNetwork, network: &NetworkConfig) -> Resul
         "shared objects or bounds changed after preparation"
     );
     let lab = &bound.lab;
+    ensure!(
+        lab.has_refused_walk_correction() == network.refused_walk_correction,
+        "network.refused_walk_correction changed after preparation"
+    );
     if network.shared_object_bounds.is_empty() {
         ensure!(
             !lab.requires_shared_object_bounds(),
@@ -3916,10 +3924,13 @@ mod authored_preparation_tests {
         let before = inputs(&network);
         network.checkpoint_saved_locations = true;
         network.checkpoint_location_correction = true;
+        network.authoritative_movement = true;
+        network.refused_walk_correction = true;
         assert!(inputs(&network) == before, "no player input");
         let (_directory, mut network) = projection_inputs(true);
         network.pawn_move_acks = true;
         network.checkpoint_pawn_before_identity = true;
+        network.authoritative_movement = true;
         let prepare = |network: &NetworkConfig| {
             let (session, players) =
                 prepare_run_with_tick_hz(network, peer_lab_config(network), 30).unwrap();
@@ -3929,6 +3940,7 @@ mod authored_preparation_tests {
         let without = prepare(&network);
         network.checkpoint_saved_locations = true;
         network.checkpoint_location_correction = true;
+        network.refused_walk_correction = true;
         let with = prepare(&network);
         assert!(with.context == without.context && with.inventory == without.inventory);
         assert_eq!(

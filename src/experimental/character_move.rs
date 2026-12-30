@@ -34,7 +34,7 @@
 //! serializer of 26425113 differs only in relocated displacements). It is
 //! written by [`write_move_correction`], read strictly by
 //! [`read_move_response`] and framed as a field-30 actor block by
-//! [`compose_move_correction_block`]. No session sends one yet.
+//! [`compose_move_correction_block`].
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 
