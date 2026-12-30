@@ -256,7 +256,9 @@ explain the close.
 `pawn_move_positions_{accepted,rejected,skipped}`. With `refused_walk_correction`,
 `pawn_move_corrections_sent` counts corrections, and
 `pawn_move_corrections_withheld` counts refusals that got none because the last
-correction was under 500 ms ago or the target or player did not qualify (F-1736).
+correction was under 500 ms ago, the target or player did not qualify, or the
+correction could not be sent (F-1736). A refusal that a newer report replaces
+before the reply goes out counts in neither.
 `unreliable_actor_bunches` (probe
 opt-in): client unreliable bunches since bind, all connections: per channel kind `bunches`,
 `last_payload_bits`; `controller_fields` (16 max) `index`/`count`; no payloads.
@@ -272,20 +274,23 @@ Server time adds 5,000 cm/s to the distance available since the last
 accepted position. At most 500 cm of unused distance carries forward.
 After a stall, the first accepted move can use the elapsed time. If more
 reports arrive together, even legitimate movement beyond the remaining
-allowance can be refused. The server may acknowledge those timestamps
-while its position lags until a later report passes the distance check.
+allowance can be refused. By default the server may acknowledge those
+timestamps while its position lags until a later report passes the
+distance check.
 A configured or saved position limits the first report's distance.
 Default placement omits this distance check. World limits and any
 declared box bounds still apply. A blocked path increments
 `pawn_move_positions_rejected` and leaves the previous move and
-its remaining allowance intact (F-1651, N-142). An ACK
+its remaining allowance intact (F-1651, N-142). By default an ACK
 confirms receipt even when the server refuses a position (N-116, F-1591).
 If a report on a detour goes missing, the straight line from the last
 accepted position to the next report can cross a box. Waiting restores
 distance allowance but cannot clear that line. The player must report
-a reachable point on a clear path. The server sends no correction for
-this refusal. Until it accepts another move, saves and reach still use
-the previous position.
+a reachable point on a clear path. By default the server sends no
+correction for this refusal. With `refused_walk_correction` it sends the
+player back to the last accepted position instead of an ACK (N-163).
+Until it accepts another move, saves and reach still use the previous
+position.
 The movement bridge and these limits both remain unverified with a
 stock client.
 `remote_players` (with `remote_player_pawns`): `player_states_opened`,

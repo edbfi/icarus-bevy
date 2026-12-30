@@ -36,7 +36,8 @@
 //! with a stock client.
 use super::super::character_move::{
     MOVEMENT_MODE_FALLING, MOVEMENT_MODE_NONE, MOVEMENT_MODE_WALKING, MoveCorrection,
-    PACKED_MOVEMENT_MODE_GROUND_BIT, compose_move_correction_block, move_response_codec,
+    PACKED_MOVEMENT_MODE_GROUND_BIT, compose_move_correction_block, is_packed_movement_mode,
+    move_response_codec,
 };
 use super::super::session_open::quantize_spawn_vector;
 use super::*;
@@ -225,19 +226,21 @@ impl MovePolicy<'_> {
         // Check the exact floats field 30 will carry, against the layout at send.
         let point = location.map(f64::from);
         check_move_location(None, point, now).ok()?;
-        (self.may_correct(entry) && self.clears(&[VerticalSpan::point(point)])).then_some(
-            MoveCorrection {
-                timestamp,
-                location,
-                velocity: [0.; 3],
-                rotation: None,
-                base: None,
-                bone: None,
-                mode,
-                base_relative: false,
-                root_motion: None,
-            },
-        )
+        // A client can report a mode that a correction cannot carry.
+        (mode.is_none_or(is_packed_movement_mode)
+            && self.may_correct(entry)
+            && self.clears(&[VerticalSpan::point(point)]))
+        .then_some(MoveCorrection {
+            timestamp,
+            location,
+            velocity: [0.; 3],
+            rotation: None,
+            base: None,
+            bone: None,
+            mode,
+            base_relative: false,
+            root_motion: None,
+        })
     }
 
     fn clears(self, spans: &[VerticalSpan]) -> bool {

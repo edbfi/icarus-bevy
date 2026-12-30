@@ -1045,8 +1045,9 @@ pub struct PeerLabStats {
     /// Good-move acknowledgements (pawn field 30) sent unreliable, at most
     /// one per connection per [`MOVE_ACK_INTERVAL`]; never resent.
     pub pawn_move_acks_sent: u64,
-    /// Refused walks only. Withheld counts suppressed reports and unsafe or
-    /// unusable replies, excluding reports superseded before the send pass.
+    /// Refused walks only. Withheld counts reports that are too soon or
+    /// ineligible as they arrive, and replies that turn out unusable when
+    /// sent. A due correction that a newer report replaces counts in neither.
     #[serde(skip_serializing_if = "crate::config::is_zero")]
     pub pawn_move_corrections_sent: u64,
     #[serde(skip_serializing_if = "crate::config::is_zero")]
@@ -3084,7 +3085,9 @@ fn receive_pawn_moves(
     now: Instant,
     policy: located::MovePolicy<'_>,
 ) -> MoveOutcomes {
-    use super::character_move::{MOVEMENT_MODE_NONE, MOVEMENT_MODE_WALKING};
+    use super::character_move::{
+        MOVEMENT_MODE_NONE, MOVEMENT_MODE_WALKING, PACKED_MOVEMENT_MODE_GROUND_BIT,
+    };
     let connection = entry.connection_id;
     let malformed = |state: &mut PawnMoves, stats: &mut PeerLabStats| {
         state.counts.malformed = state.counts.malformed.saturating_add(1);
@@ -3107,7 +3110,8 @@ fn receive_pawn_moves(
         };
         outcomes.push(true);
         let mode = packed.new.movement_mode();
-        let skipped = packed.new.base.is_some() || mode == MOVEMENT_MODE_NONE;
+        let skipped = packed.new.base.is_some()
+            || mode & !PACKED_MOVEMENT_MODE_GROUND_BIT == MOVEMENT_MODE_NONE;
         let walk_correction_due = state.unacked && state.correct && state.relocation.is_none();
         if !skipped || !walk_correction_due {
             state.latest_timestamp = Some(packed.new.fields.timestamp);

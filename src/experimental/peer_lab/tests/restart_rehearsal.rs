@@ -4619,11 +4619,18 @@ fn shared_object_bind_checks_return_settings_after_a_swap() {
     let mut config = Server::resolve_config(&inputs.config);
     add_fixed_bench(&mut config);
     config.network.checkpoint_location_correction = false;
-    let outcomes = [(false, false), (true, true)].map(|(early, correction)| {
+    config.network.authoritative_movement = true;
+    let cases = [
+        (false, false, false),
+        (true, true, false),
+        (true, false, true),
+    ];
+    let outcomes = cases.map(|(early, correction, refused)| {
         let (mut host, _app) = prepare_object_host(&config);
         let mut changed = config.clone();
         changed.network.checkpoint_pawn_before_identity = early;
         changed.network.checkpoint_location_correction = correction;
+        changed.network.refused_walk_correction = refused;
         let (mut donor, _) = prepare_object_session(&changed);
         std::mem::swap(host.session_mut(), donor.session_mut());
         host.bind_hosted::<()>(|| anyhow::bail!("backend callback reached"))
@@ -4636,6 +4643,7 @@ fn shared_object_bind_checks_return_settings_after_a_swap() {
         [
             "network.checkpoint_pawn_before_identity changed after preparation",
             "network.checkpoint_location_correction changed after preparation",
+            "network.refused_walk_correction changed after preparation",
         ]
     );
 
@@ -4986,6 +4994,12 @@ mod refused_walk {
             &self.server.lab().peers[&self.client.address].pawn_moves
         }
 
+        fn reach(&self) -> Option<[f64; 3]> {
+            let lab = self.server.lab();
+            let epoch = lab.peers[&self.client.address].checkpoint_epoch.unwrap();
+            lab.interaction_location(PlayerKey::new(ACCOUNT, SLOT).unwrap(), epoch)
+        }
+
         // Separate receiving from delivery so the next move can be in flight.
         fn send(&mut self, ms: u64, point: [f32; 3]) {
             self.client
@@ -5056,7 +5070,7 @@ mod refused_walk {
     }
 
     #[test]
-    fn clear_detour_gets_only_acks_and_a_late_packet_gains_nothing() {
+    fn clear_detour_gets_only_acks_and_a_late_packet_keeps_a_due_correction() {
         let mut walk = Walk::start();
         let late = walk.client.send(&[authored_move(0.1, CORNER, None)]);
         walk.receive(100);
@@ -5064,12 +5078,12 @@ mod refused_walk {
         walk.send(200, BESIDE);
         assert_eq!(walk.read(), [MoveResponse::Ack(0.2)]);
         assert_eq!(walk.moves().location.unwrap().0, BESIDE.map(f64::from));
-        let before = |m: &PawnMoves| (m.location, m.remaining_slack_cm, m.yaw, m.counts);
-        let accepted = before(walk.moves());
+        walk.send(250, INSIDE);
+        assert!(walk.read().is_empty());
         walk.client.socket.send(&late).unwrap();
         walk.receive(300);
-        assert_eq!(before(walk.moves()), accepted);
-        assert!(walk.read().is_empty());
+        assert_eq!(walk.moves().location.unwrap().0, BESIDE.map(f64::from));
+        assert_eq!(walk.read(), [expected(0.25, BESIDE, None)]);
     }
 
     #[test]
@@ -5077,6 +5091,8 @@ mod refused_walk {
         let mut walk = Walk::start();
         let state = |m: &PawnMoves| (m.location, m.remaining_slack_cm, m.yaw, m.saves_location);
         let before = state(walk.moves());
+        let reach = walk.reach();
+        assert_eq!(reach, Some(ANCHOR.map(f64::from)));
         walk.client
             .send(&[authored_move_with_yaw(0.1, INSIDE, None, 123)]);
         walk.receive(100);
@@ -5090,6 +5106,7 @@ mod refused_walk {
         assert_eq!(walk.moves().counts.positions_accepted, 1);
         assert_eq!(walk.moves().counts.corrections_sent, 1);
         assert_eq!(walk.moves().counts.corrections_withheld, 1);
+        assert_eq!(walk.reach(), reach);
         walk.server.app.world_mut().resource_scope(
             |world, mut lab: bevy::prelude::Mut<PeerLab>| lab.flush_saved_locations(world),
         );
@@ -5129,7 +5146,13 @@ mod refused_walk {
             (&[100], 200, ack.clone()),
             (&[100, 150], 200, ack),
         ] {
-            let replies = [(Some(0x7fff_fff1), Some(1)), (None, Some(0))].map(|(base, mode)| {
+            // A move on a base, and both packed forms of no movement.
+            let skipped = [
+                (Some(0x7fff_fff1), Some(1)),
+                (None, Some(0)),
+                (None, Some(8)),
+            ];
+            let replies = skipped.map(|(base, mode)| {
                 let mut walk = Walk::start();
                 for &ms in refusals {
                     walk.send(ms, INSIDE);
@@ -5147,7 +5170,7 @@ mod refused_walk {
             });
             assert_eq!(
                 replies,
-                [vec![expected.clone()], vec![expected]],
+                [(); 3].map(|()| vec![expected.clone()]),
                 "{refusals:?}"
             );
         }
@@ -5209,6 +5232,7 @@ mod refused_walk {
             if mode == 7 {
                 assert!(walk.read().is_empty());
                 assert_eq!(walk.moves().counts.corrections_withheld, 1);
+                assert_eq!(walk.server.lab().stats.pawn_move_ack_errors, 0);
             } else {
                 assert_eq!(
                     walk.read(),

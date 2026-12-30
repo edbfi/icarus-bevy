@@ -3334,6 +3334,26 @@ fn check_rejoin_correction(correct_walks: bool) {
     );
     let counts = lab.session_counts().checkpoint_relocation.unwrap();
     assert_eq!((counts.pending, counts.releases_held), (0, 0));
+    // Only the option changes the answer to a refusal after the return. This
+    // helper polls without the world, so the correction itself is withheld.
+    let refused = move_now(
+        &mut lab,
+        &join._socket,
+        &mut join._client,
+        Some(authored_move(2.9, [2_000_000.0, 0.0, 0.0], Some(3))),
+        start + Duration::from_millis(700),
+    );
+    assert_eq!(lab.stats.pawn_move_positions_rejected, 1);
+    let replies = move_responses(&lab, &refused);
+    if correct_walks {
+        assert!(replies.is_empty());
+    } else {
+        assert_eq!(replies, [MoveResponse::Ack(2.9)]);
+    }
+    assert_eq!(
+        lab.stats.pawn_move_corrections_withheld,
+        u64::from(correct_walks)
+    );
 }
 
 #[test]
