@@ -182,7 +182,7 @@ impl MovePolicy<'_> {
             || !entry.profiles.finalised
             || entry.character_slot.is_none_or(|slot| slot < 0)
             || entry.character_slot != entry.profiles.character_slot
-            || entry.controller_leave.is_some()
+            || entry.leave_started()
             || entry.pending_pawn_restore.is_some()
         {
             return false;
@@ -428,6 +428,9 @@ fn eligible_location(entry: &PeerEntry) -> Option<(u64, [f64; 3], i32)> {
 /// The save one session offers, withheld unless its pawn's position descends
 /// from the stored location, never while a relocation is pending.
 fn location_save(entry: &PeerEntry) -> Offer {
+    if entry.held_for_departure() {
+        return Offer::Nothing;
+    }
     let save = (|| {
         let (epoch, location_cm, slot) = eligible_location(entry)?;
         let identity = entry.auth_identity?;
@@ -455,10 +458,11 @@ pub(super) struct ClosedLocation {
 
 impl ClosedLocation {
     pub(super) fn from_peer(entry: &PeerEntry) -> Option<Self> {
-        if entry
-            .controller_leave
-            .as_ref()
-            .is_some_and(|leave| !leave.awaiting_cutoff())
+        if entry.leave_started()
+            && entry
+                .controller_leave
+                .as_ref()
+                .is_some_and(|leave| !leave.awaiting_cutoff())
         {
             return None;
         }
@@ -853,7 +857,7 @@ impl PeerLab {
         if self.authored_controller_leave.is_some()
             && let Some(mut registry) = world.get_resource_mut::<PlayerRegistry>()
         {
-            self.resume_controller_leaves(&mut registry);
+            self.prepare_controller_leaves(&mut registry, now);
         }
         let leaving = |entry: &PeerEntry| {
             entry
@@ -1016,6 +1020,9 @@ impl PeerLab {
         let mut corrections = Vec::new();
         let mut exhausted = Vec::new();
         for (address, entry) in &self.peers {
+            if entry.held_for_departure() {
+                continue;
+            }
             let moves = &entry.pawn_moves;
             let Some(relocation) = moves.relocation else {
                 continue;

@@ -3093,6 +3093,9 @@ fn receive_pawn_moves(
     use super::character_move::{
         MOVEMENT_MODE_NONE, MOVEMENT_MODE_WALKING, PACKED_MOVEMENT_MODE_GROUND_BIT,
     };
+    if entry.held_for_departure() {
+        return MoveOutcomes::NotRead;
+    }
     let connection = entry.connection_id;
     let malformed = |state: &mut PawnMoves, stats: &mut PeerLabStats| {
         state.counts.malformed = state.counts.malformed.saturating_add(1);
@@ -3781,6 +3784,7 @@ pub struct PeerLab {
     authored_controller_leave: Option<super::release::ControllerLeavePlan>,
     // At most one per live registry cutoff, drained before location saves.
     cancelled_leaves: BTreeMap<u64, PlayerKey>,
+    recent_leave_cutoffs: BTreeMap<PlayerKey, Instant>,
     /// Authored checkpoint experiment; absent keeps the qualified ordering.
     checkpoint_initial_vitals: Option<super::pawn_open::CharacterVitals>,
     /// Checkpoint mode only: open the pawn in its legacy position before the
@@ -4965,6 +4969,7 @@ impl PeerLab {
             private_expected_detach: None,
             authored_controller_leave: None,
             cancelled_leaves: BTreeMap::new(),
+            recent_leave_cutoffs: BTreeMap::new(),
             checkpoint_initial_vitals: None,
             checkpoint_early_pawn: false,
             checkpoint_saved_locations: false,
@@ -6221,7 +6226,7 @@ impl PeerLab {
                 entry.auth_accepted
                     && entry.auth_request.is_some()
                     && entry.admission.state == ClientLoginState::Joined
-                    && entry.controller_leave.is_none()
+                    && !entry.leave_started()
                     && entry
                         .checkpoint_epoch
                         .zip(registry)
@@ -8853,6 +8858,13 @@ impl PeerLab {
             .peers
             .iter_mut()
             .filter_map(|(address, entry)| {
+                if entry
+                    .controller_leave
+                    .as_ref()
+                    .is_some_and(|op| op.delivery_expired(now))
+                {
+                    return Some(*address);
+                }
                 if entry.peer.sequencer().notify().sent_records().is_empty() {
                     entry.delivery_progress_at = None;
                     return None;
@@ -11017,6 +11029,9 @@ impl PeerLab {
             .peers
             .iter_mut()
             .filter_map(|(address, entry)| {
+                if entry.held_for_departure() {
+                    return None;
+                }
                 let held = located::release_held(entry, now);
                 let release = &mut entry.frozen_release;
                 release.service_pass_reached = release.record_acked_at.is_some();
@@ -11119,6 +11134,7 @@ impl PeerLab {
             .filter_map(|(address, entry)| {
                 let moves = &entry.pawn_moves;
                 (moves.unacked
+                    && !entry.held_for_departure()
                     && !moves.deferred
                     && moves.relocation.is_none()
                     && moves
@@ -13430,9 +13446,23 @@ impl PeerLab {
         self.retry_pending_pawn_restores();
         self.finalise_connected_players();
         self.retry_connected_player_records();
+        // A ready leave completion carries the ACK. A move response or a
+        // standalone ACK could otherwise take the only slot freed each poll.
+        // The scheduled leave bridge finishes this pass after the cutoff.
+        if self.authored_controller_leave.is_none() || registry.is_none() {
+            self.finish_poll(registry, policy, Instant::now);
+        }
+    }
+
+    fn finish_poll(
+        &mut self,
+        registry: Option<&PlayerRegistry>,
+        policy: located::MovePolicy<'_>,
+        mut clock: impl FnMut() -> Instant,
+    ) {
         self.retry_frozen_movement_release();
-        self.retry_pawn_move_responses(Instant::now(), policy);
-        self.replicate_remote_players(Instant::now());
+        self.retry_pawn_move_responses(clock(), policy);
+        self.replicate_remote_players(clock());
         self.retry_pending_player_history();
         if self.checkpoint_initial_vitals.is_none() {
             // The bag projection requires checkpoints: no bag failure here.
@@ -13719,6 +13749,10 @@ pub(crate) fn poll_peer_lab(world: &mut bevy::prelude::World) {
             && let Some(mut registry) = world.get_resource_mut::<PlayerRegistry>()
         {
             lab.bridge_controller_leaves(&mut registry);
+            if lab.private_proof_ready() {
+                let policy = lab.move_policy(Some(world));
+                lab.finish_poll(world.get_resource::<PlayerRegistry>(), policy, Instant::now);
+            }
         }
         if !consuming
             && lab.checkpoint_initial_vitals.is_some()

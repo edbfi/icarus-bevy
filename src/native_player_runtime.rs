@@ -22,8 +22,7 @@ struct Attachment {
     // Controller leaves keep one possible continuation. Only the frozen
     // checkpoint is visible to projections, edits and the snapshot writer.
     resume: Option<PlayerRecord>,
-    last_leave_write: Option<std::time::Instant>,
-    completion_admitted: bool,
+    departing: bool,
 }
 #[derive(Resource)]
 pub struct PlayerRegistry {
@@ -268,8 +267,7 @@ impl PlayerRegistry {
                 is_new,
                 activated: false,
                 resume: None,
-                last_leave_write: None,
-                completion_admitted: false,
+                departing: false,
             },
         );
         let projection = self.projection(epoch).ok_or(PlayerError::Missing)?;
@@ -324,6 +322,17 @@ impl PlayerRegistry {
         self.projection(epoch).ok_or(PlayerError::Missing)
     }
     pub fn cancel(&mut self, epoch: u64) -> bool {
+        // A close can win the race with the next controller bridge. Resolve
+        // a failure already observed while attached. A pending write that
+        // fails after detach remains an operator-owned preservation barrier.
+        if let Some(held) = self.attachments.get(&epoch)
+            && held.resume.is_some()
+            && self
+                .leave_status(held.key, epoch)
+                .is_some_and(|s| matches!(s.phase, LeavePhase::Failed(_)))
+        {
+            self.resume_controller_leave(held.key, epoch);
+        }
         self.activation_requests.remove(&epoch);
         self.attachments.remove(&epoch).is_some()
     }
@@ -372,7 +381,12 @@ impl PlayerRegistry {
         if self.inventory.is_some() {
             return Err(PlayerError::InvalidState);
         }
-        if self.leaves.contains_key(&key) {
+        if self.leaves.contains_key(&key)
+            || self
+                .attachments
+                .values()
+                .any(|held| held.key == key && held.departing)
+        {
             return Err(PlayerError::Conflict);
         }
         checkpoint.validate()?;
@@ -733,6 +747,33 @@ mod consumption_tests {
             world.resource::<PlayerRegistry>().activated_epochs(),
             vec![1]
         );
+    }
+
+    #[test]
+    fn survival_width_covers_mixed_cancellations_at_decimal_boundaries() {
+        let mut registry = registry();
+        for epoch in [1, 2] {
+            attach(&mut registry, epoch, epoch);
+        }
+        let mut pinned = registry.snapshot();
+        pinned.records[0].revision = 9;
+        pinned.records[1].checkpoint.vitals.food = 10;
+        let mut resumed = pinned.clone();
+        for player in &mut resumed.records {
+            player.revision += 1;
+            player.checkpoint.vitals.food -= 1;
+        }
+        let bytes = |players: &PlayerSnapshot| serde_json::to_vec(players).unwrap().len();
+        assert_eq!(bytes(&pinned), bytes(&resumed));
+        let mut largest = pinned.clone();
+        for (record, resume) in largest.records.iter_mut().zip(&resumed.records) {
+            if survival_digits(resume) > survival_digits(record) {
+                *record = resume.clone();
+            }
+        }
+        assert_eq!(bytes(&largest), bytes(&pinned) + 1);
+        assert_eq!(largest.records[0].revision, 10);
+        assert_eq!(largest.records[1].checkpoint.vitals.food, 10);
     }
 
     #[test]
@@ -2287,6 +2328,19 @@ pub fn advance_player_survival(
     advance_player_survival_boundary(world, rates, damage, None)
 }
 
+// Only these unsigned decimal widths can change during survival. A
+// continuation can grow when its revision crosses a power of ten, or
+// shrink when a need or health crosses one in the opposite direction.
+fn survival_digits(record: &PlayerRecord) -> u32 {
+    let v = record.checkpoint.vitals;
+    record.revision.max(1).ilog10()
+        + 1
+        + [v.health, v.oxygen, v.water, v.food]
+            .into_iter()
+            .map(|n| n.max(1).ilog10() + 1)
+            .sum::<u32>()
+}
+
 fn advance_player_survival_boundary(
     world: &mut World,
     rates: ConsumptionRates,
@@ -2333,37 +2387,35 @@ fn advance_player_survival_boundary(
         if let Some(tick) = completed_tick {
             generation.tick = tick;
         }
+        // One preflight at the completed tick covers every subset of
+        // cancellations. Check each player's larger representation, then
+        // restore the exact cutoffs before publishing the live players.
+        let players = generation
+            .native_players
+            .as_mut()
+            .expect("preflight players");
+        let mut pinned = Vec::new();
+        for resume in staged
+            .attachments
+            .values()
+            .filter_map(|held| held.resume.as_ref())
+        {
+            let index = players
+                .records
+                .binary_search_by_key(&resume.key, |r| r.key)
+                .map_err(|_| PlayerError::Missing)?;
+            let record = &mut players.records[index];
+            if survival_digits(resume) > survival_digits(record) {
+                pinned.push((index, std::mem::replace(record, resume.clone())));
+            }
+        }
         crate::persistence::SnapshotStore::preflight(&generation)?;
-        // Preflight the continuation too, without publishing any waiting
-        // player's debits into the writer's exact cutoff.
-        if waiting_changed {
-            let players = generation
-                .native_players
-                .as_mut()
-                .expect("preflight players");
-            let mut pinned = Vec::new();
-            for record in staged
-                .attachments
-                .values()
-                .filter_map(|held| held.resume.as_ref())
-            {
-                let index = players
-                    .records
-                    .binary_search_by_key(&record.key, |r| r.key)
-                    .map_err(|_| PlayerError::Missing)?;
-                pinned.push((
-                    index,
-                    std::mem::replace(&mut players.records[index], record.clone()),
-                ));
-            }
-            crate::persistence::SnapshotStore::preflight(&generation)?;
-            let players = generation
-                .native_players
-                .as_mut()
-                .expect("preflight players");
-            for (index, record) in pinned {
-                players.records[index] = record;
-            }
+        let players = generation
+            .native_players
+            .as_mut()
+            .expect("preflight players");
+        for (index, record) in pinned {
+            players.records[index] = record;
         }
         let mut registry = world.resource_mut::<PlayerRegistry>();
         registry.attachments = staged.attachments;

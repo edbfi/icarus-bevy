@@ -94,6 +94,10 @@ impl Fixture {
     /// `network.player_inventory_projection` on, in either pawn order: the
     /// starter bag was projected before the record.
     fn projected(early: bool) -> Self {
+        Self::projected_with_locations(early, false)
+    }
+
+    fn projected_with_locations(early: bool, located: bool) -> Self {
         use super::bag_projection_tests as bags;
         let mut lab = lab();
         lab.config.packet.sent_capacity = 16;
@@ -106,6 +110,10 @@ impl Fixture {
         lab.enable_authored_controller_leave(plan.clone()).unwrap();
         if early {
             lab.enable_checkpoint_early_pawn().unwrap();
+        }
+        if located {
+            lab.enable_pawn_move_acks().unwrap();
+            lab.enable_checkpoint_saved_locations().unwrap();
         }
         lab.enable_player_inventory_projection(bags::projection())
             .unwrap();
@@ -251,6 +259,15 @@ impl Fixture {
         self.lab.bridge_saved_locations(self.app.world_mut());
         let mut registry = self.app.world_mut().resource_mut::<PlayerRegistry>();
         self.lab.bridge_controller_leaves(&mut registry);
+    }
+
+    fn elapse_cutoff_interval(&mut self) {
+        let last = self
+            .lab
+            .recent_leave_cutoffs
+            .get_mut(&PlayerKey::new(ACCOUNT, 3).unwrap())
+            .unwrap();
+        *last -= Duration::from_secs(1);
     }
 
     fn send(&mut self, request: Request) {
@@ -427,10 +444,10 @@ impl Fixture {
 
 #[test]
 fn normal_leave_freezes_without_ticks_and_waits_for_exact_receipt_then_reliable_ack() {
-    for kind in [
-        Kind::Quit,
-        Kind::ReturnToCharacterSelect,
-        Kind::ReturnToTitlescreen,
+    for (kind, replacement) in [
+        (Kind::Quit, Kind::ReturnToCharacterSelect),
+        (Kind::ReturnToCharacterSelect, Kind::ReturnToTitlescreen),
+        (Kind::ReturnToTitlescreen, Kind::Quit),
     ] {
         let mut f = Fixture::new(true);
         let (directory, mut writer) = f.writer();
@@ -469,7 +486,7 @@ fn normal_leave_freezes_without_ticks_and_waits_for_exact_receipt_then_reliable_
         let before_receipt = f.deliver(true);
         assert!(f.completions(&before_receipt).is_empty());
         // A new type replaces the destination, keeping the original cutoff.
-        let kind = Kind::ReturnToTitlescreen;
+        let kind = replacement;
         f.send(Request::Normal(Some(kind)));
         f.bridge();
         assert_eq!(f.registry().leave_counts().cutoffs_accepted, 1);
@@ -689,6 +706,10 @@ fn cancel_then_identical_leave_ignores_the_first_writers_receipt() {
         }
         f.send(normal);
         f.bridge();
+        assert!(f.registry().is_activated(f.epoch));
+        f.elapse_cutoff_interval();
+        f.bridge();
+        assert_eq!(f.phase(), Some(LeavePhase::Pending));
         writer
             .finish_before(f.app.world_mut(), Instant::now() + Duration::from_secs(5))
             .unwrap()
@@ -771,6 +792,7 @@ fn repeated_leave_changes_type_without_extending_deadline_and_can_retry_on_expir
             .resource_mut::<PlayerRegistry>()
             .checkpoint_save_needed(expired)
     );
+    f.elapse_cutoff_interval();
     f.send(Request::Normal(Some(Kind::ReturnToTitlescreen)));
     f.bridge();
     assert_eq!(f.phase(), Some(LeavePhase::Pending));
@@ -783,20 +805,22 @@ fn repeated_leave_changes_type_without_extending_deadline_and_can_retry_on_expir
 
 #[test]
 fn without_save_requires_the_registry_attachment_to_match_the_join() {
-    for different_account in [false, true] {
+    for (account, slot) in [(ACCOUNT, 3), (ACCOUNT + 1, 3), (ACCOUNT, 4)] {
         let mut f = Fixture::new(true);
         let entry = f.lab.peers.get_mut(&f.address).unwrap();
-        if different_account {
-            entry.auth_identity = Some(ACCOUNT + 1);
-        } else {
-            entry.profiles.character_slot = Some(4);
-            entry.character_slot = Some(4);
-        }
+        entry.auth_identity = Some(account);
+        entry.profiles.character_slot = Some(slot);
+        entry.character_slot = Some(slot);
         f.send(Request::WithoutSave);
         f.bridge();
         let received = f.deliver(true);
-        assert!(f.completions(&received).is_empty());
-        assert!(f.registry().is_activated(f.epoch));
+        if (account, slot) == (ACCOUNT, 3) {
+            assert_eq!(f.completions(&received), [Kind::ReturnToTitlescreen as u32]);
+            assert!(!f.registry().is_activated(f.epoch));
+        } else {
+            assert!(f.completions(&received).is_empty());
+            assert!(f.registry().is_activated(f.epoch));
+        }
     }
 }
 
@@ -841,19 +865,315 @@ fn without_save_queues_titlescreen_immediately_even_during_normal_write() {
 }
 
 #[test]
-fn cancel_flood_coalesces_prompt_writes_and_never_skips_food() {
+fn cancel_retries_death_staged_behind_a_pawn_update() {
+    let mut f = Fixture::early();
+    let key = PlayerKey::new(ACCOUNT, 3).unwrap();
+    // An earlier change still owns the channel when the final debit lands.
+    for health in [1, 0] {
+        let mut registry = f.app.world_mut().resource_mut::<PlayerRegistry>();
+        let current = registry.projection(f.epoch).unwrap();
+        let mut checkpoint = current.checkpoint;
+        checkpoint.vitals.health = health;
+        registry.edit(key, current.revision, checkpoint).unwrap();
+        f.lab.bridge_player_checkpoints(&mut registry);
+    }
+    assert!(f.lab.peers[&f.address].pawn_property_retry_ready);
+    let intent = f.leave_bunch(Request::Normal(Some(Kind::Quit)), false);
+    let first =
+        deliver_bunches_and_reply(&mut f.lab, &f.socket, &mut f.client, |_| true, vec![intent]);
+    assert_eq!(pawn_updates(&first).len(), 1);
+    f.bridge();
+    f.lab.bridge_world_checkpoints(f.app.world_mut());
+    assert!(pawn_updates(&f.deliver(true)).is_empty());
+    f.send(Request::Cancel);
+    f.bridge();
+    f.lab.bridge_world_checkpoints(f.app.world_mut());
+    let received = f.deliver(true);
+    let [update] = pawn_updates(&received).try_into().unwrap();
+    let dead = f.registry().projection(f.epoch).unwrap().checkpoint.vitals;
+    assert_eq!(dead.health, 0);
+    assert_eq!(
+        update_values(&f.lab, &update.payload, ByteOrder::Little),
+        with_alive(dead)
+    );
+}
+
+#[test]
+fn without_save_under_pressure_keeps_the_bag_frozen_despite_cancel() {
+    use super::bag_projection_tests::{act_at, bag_deltas, bridge, endpoint};
+    use crate::native_player_inventory::PlayerInventoryActionV1;
+    let mut f = Fixture::projected(true);
+    let player = f.registry().projection(f.epoch).unwrap().player_id;
+    let source = endpoint(&f.app, player, "bag", 0);
+    act_at(
+        &mut f.app,
+        &f.lab,
+        f.address,
+        PlayerInventoryActionV1::Use { source },
+    );
+    f.pressure();
+    f.send(Request::WithoutSave);
+    f.bridge();
+    bridge(&mut f.lab, &mut f.app);
+    assert!(
+        f.lab.peers[&f.address]
+            .bag_projection
+            .as_ref()
+            .unwrap()
+            .is_frozen()
+    );
+    f.deliver(true);
+    f.send(Request::Cancel);
+    f.bridge();
+    bridge(&mut f.lab, &mut f.app);
+    let received = f.deliver(true);
+    assert!(bag_deltas(&f.lab, 1, &received).is_empty());
+    assert_eq!(f.completions(&received), [Kind::ReturnToTitlescreen as u32]);
+}
+
+#[test]
+fn without_save_is_final_even_while_the_completion_waits_for_space() {
+    let mut f = Fixture::located();
+    f.pressure();
+    f.send(Request::WithoutSave);
+    f.bridge();
+    assert!(f.registry().is_leaving(f.epoch));
+    let before = f.registry().projection(f.epoch).unwrap();
+    for request in [
+        Request::WithoutSave,
+        Request::Cancel,
+        Request::Normal(Some(Kind::Quit)),
+    ] {
+        f.send(request);
+        f.bridge();
+        assert_eq!(f.lab.stats.controller_leave.intents_accepted, 1);
+        assert!(f.registry().is_leaving(f.epoch));
+        assert_eq!(f.phase(), None);
+    }
+    let mut registry = f.app.world_mut().resource_mut::<PlayerRegistry>();
+    assert_eq!(
+        registry
+            .consume_activated(ConsumptionRates::new(1, 1, 1).unwrap())
+            .unwrap(),
+        0
+    );
+    assert!(
+        registry
+            .edit(
+                PlayerKey::new(ACCOUNT, 3).unwrap(),
+                before.revision,
+                before.checkpoint
+            )
+            .is_err()
+    );
+    f.deliver(true);
+    f.bridge();
+    let replies = f.deliver(true);
+    assert_eq!(f.completions(&replies), [Kind::ReturnToTitlescreen as u32]);
+}
+
+#[test]
+fn without_save_awaiting_capacity_expires_and_cannot_relocate() {
+    let mut f = Fixture::build(
+        true,
+        None,
+        true,
+        Some(Located {
+            returning: Some([5_000., 5_000., 600.]),
+            ..Located::default()
+        }),
+    );
+    f.pressure();
+    f.send(Request::WithoutSave);
+    f.bridge();
+    let before = f.lab.occupied_spans().collect::<Vec<_>>();
+    let later = Instant::now() + Duration::from_secs(60);
+    f.lab.retry_pawn_move_acks(later);
+    assert_eq!(f.lab.occupied_spans().collect::<Vec<_>>(), before);
+    let entry = f.lab.peers.get_mut(&f.address).unwrap();
+    entry.delivery_progress_at = Some(later);
+    f.lab.expire_stalled_delivery(later);
+    f.bridge();
+    assert!(!f.lab.has_peer(f.address));
+    assert!(f.registry().projection(f.epoch).is_none());
+    assert_eq!(f.registry().leave_counts().cutoffs_accepted, 0);
+    assert_eq!(f.lab.stats.controller_leave.completions_admitted, 0);
+}
+
+#[test]
+fn cutoff_limit_survives_a_new_attachment_for_the_same_player() {
     let mut f = Fixture::new(true);
+    let normal = Request::Normal(Some(Kind::Quit));
+    f.send(normal);
+    f.bridge();
+    f.send(Request::Cancel);
+    f.bridge();
+    f.lab.remove_peer(f.address);
+    f.bridge();
+    let (socket, address, mut client, _) = peer(&mut f.lab, 2, ACCOUNT, true);
+    identify(&mut f.lab, &socket, &mut client, address, 3, 3);
+    let mut registry = f.app.world_mut().resource_mut::<PlayerRegistry>();
+    f.lab.bridge_player_checkpoints(&mut registry);
+    deliver_bunches(&mut f.lab, &socket, &mut client, |_| true);
+    finish(&mut f.lab, &mut registry, &socket, &mut client, address);
+    let epoch = f.lab.peers[&address].checkpoint_epoch.unwrap();
+    assert_ne!(epoch, f.epoch);
+    f.lab.stage_authored_controller_leave(address, normal);
+    f.lab.bridge_controller_leaves(&mut registry);
+    assert_eq!(registry.leave_counts().cutoffs_accepted, 1);
+    assert!(registry.is_activated(epoch));
+    assert!(f.lab.peers[&address].controller_leave.is_some());
+}
+
+#[test]
+fn completion_gets_the_one_slot_freed_before_a_standalone_ack() {
+    use super::super::move_acks::{
+        authored_move, client_packet, move_bunch_payload, unreliable_bunch,
+    };
+    use crate::experimental::packet::{PacketConfig, Receiver, read_packet};
+    let normal = Request::Normal(Some(Kind::Quit));
+    for (request, moving) in [
+        (normal, false),
+        (Request::WithoutSave, false),
+        (normal, true),
+    ] {
+        let mut f = Fixture::located();
+        f.lab.game_state_open = None;
+        f.send(request);
+        f.pressure();
+        f.bridge();
+        if request != Request::WithoutSave {
+            let (_directory, mut writer) = f.writer();
+            f.save(&mut writer);
+            f.bridge();
+        }
+        assert_eq!(f.lab.stats.controller_leave.completions_admitted, 0);
+        // ACK just the oldest packet. All later packets remain in the ring.
+        let mut buffer = [0; 2048];
+        let length = f.socket.recv(&mut buffer).unwrap();
+        let packet = read_packet(
+            &buffer[..length],
+            &PacketConfig {
+                receiver: Receiver::Client,
+                ..f.lab.config.packet.packet
+            },
+        )
+        .unwrap();
+        let received = f.client.receive(&packet.header).unwrap().unwrap();
+        f.client.ack_seq(received.sequence, true).unwrap();
+        let bunches = if moving {
+            let engine = f.lab.pawn_open.as_ref().unwrap().0.engine_net_version;
+            let walk = authored_move(4., [110., 200., 300.], Some(1));
+            vec![unreliable_bunch(
+                PAWN_CHANNEL_INDEX,
+                move_bunch_payload(walk, engine),
+            )]
+        } else {
+            Vec::new()
+        };
+        let ack = client_packet(&f.lab, &mut f.client, bunches);
+        f.socket.send(&ack).unwrap();
+        f.app.insert_resource(f.lab);
+        poll_peer_lab(f.app.world_mut());
+        let lab = f.app.world().resource::<PeerLab>();
+        assert_eq!(
+            lab.stats.controller_leave.completions_admitted, 1,
+            "{request:?} moving {moving}"
+        );
+        assert!(!lab.peers[&f.address].ack_pending);
+    }
+}
+
+#[test]
+fn admitted_completion_stops_moves_replies_and_occupancy_changes() {
+    use super::super::move_acks::authored_move;
+    for request in [Request::Normal(Some(Kind::Quit)), Request::WithoutSave] {
+        let mut f = Fixture::located();
+        let start = Instant::now();
+        super::move_now(
+            &mut f.lab,
+            &f.socket,
+            &mut f.client,
+            Some(authored_move(4., [110., 200., 300.], Some(1))),
+            start,
+        );
+        f.send(request);
+        f.bridge();
+        if request != Request::WithoutSave {
+            let (_directory, mut writer) = f.writer();
+            f.save(&mut writer);
+            f.bridge();
+        }
+        assert_eq!(f.lab.stats.controller_leave.completions_admitted, 1);
+        let before = f.lab.occupied_spans().collect::<Vec<_>>();
+        let replies = super::move_now(
+            &mut f.lab,
+            &f.socket,
+            &mut f.client,
+            Some(authored_move(5., [120., 200., 300.], Some(1))),
+            start + Duration::from_secs(1),
+        );
+        assert_eq!(f.lab.occupied_spans().collect::<Vec<_>>(), before);
+        assert!(super::move_responses(&f.lab, &replies).is_empty());
+        assert_eq!(f.completions(&replies).len(), 1);
+    }
+}
+
+#[test]
+fn incomplete_delivery_expires_despite_other_packet_progress() {
+    for request in [Request::Normal(Some(Kind::Quit)), Request::WithoutSave] {
+        let mut f = Fixture::new(true);
+        f.send(request);
+        f.bridge();
+        if request != Request::WithoutSave {
+            let (_directory, mut writer) = f.writer();
+            f.save(&mut writer);
+            f.bridge();
+        }
+        let replies = f.deliver(false);
+        assert_eq!(f.completions(&replies).len(), 1);
+        let later = Instant::now() + Duration::from_secs(60);
+        let entry = f.lab.peers.get_mut(&f.address).unwrap();
+        entry.last_seen = later;
+        entry.delivery_progress_at = Some(later);
+        f.lab.expire_idle(later);
+        f.lab.expire_stalled_delivery(later);
+        f.bridge();
+        assert!(!f.lab.has_peer(f.address));
+        assert!(f.registry().projection(f.epoch).is_none());
+        assert_eq!(f.lab.stats.controller_leave.completion_prefix_acked, 0);
+        assert_eq!(
+            f.registry().leave_counts().detached_settled,
+            u64::from(request != Request::WithoutSave)
+        );
+    }
+}
+
+#[test]
+fn cancel_flood_limits_cutoffs_location_saves_and_writes_without_skipping_food() {
+    use super::super::move_acks::authored_move;
+    let mut f = Fixture::projected_with_locations(true, true);
     let (_directory, mut writer) = f.writer();
     let before = f.registry().projection(f.epoch).unwrap();
     let mut writes = 0;
     let now = Instant::now();
-    for _ in 0..10 {
+    for step in 1..=10_u16 {
+        let at = f32::from(step);
+        super::move_now(
+            &mut f.lab,
+            &f.socket,
+            &mut f.client,
+            Some(authored_move(at, [100. + at, 200., 300.], Some(1))),
+            now,
+        );
         f.send(Request::Normal(Some(Kind::Quit)));
         f.bridge();
+        crate::native_player_runtime::consume_player_vitals(
+            f.app.world_mut(),
+            ConsumptionRates::new(0, 0, 1).unwrap(),
+        )
+        .unwrap();
         let mut registry = f.app.world_mut().resource_mut::<PlayerRegistry>();
-        registry
-            .consume_activated(ConsumptionRates::new(0, 0, 1).unwrap())
-            .unwrap();
         if registry.checkpoint_save_needed(now) {
             f.save(&mut writer);
             writes += 1;
@@ -862,6 +1182,9 @@ fn cancel_flood_coalesces_prompt_writes_and_never_skips_food() {
         f.bridge();
         f.deliver(true);
     }
+    assert_eq!(f.lab.stats.pawn_move_positions_accepted, 10);
+    assert_eq!(f.registry().leave_counts().cutoffs_accepted, 1);
+    assert_eq!(f.lab.stats.checkpoint_saved_locations.saved_at_leave, 1);
     assert_eq!(writes, 1);
     assert_eq!(
         f.registry()
@@ -874,6 +1197,18 @@ fn cancel_flood_coalesces_prompt_writes_and_never_skips_food() {
     );
     f.send(Request::Normal(Some(Kind::Quit)));
     f.bridge();
+    assert!(f.registry().is_activated(f.epoch));
+    f.elapse_cutoff_interval();
+    f.bridge();
+    assert_eq!(f.registry().leave_counts().cutoffs_accepted, 2);
+    assert_eq!(
+        f.registry()
+            .projection(f.epoch)
+            .unwrap()
+            .checkpoint
+            .location_cm,
+        [110., 200., 300.]
+    );
     assert!(
         f.app
             .world_mut()
@@ -951,6 +1286,7 @@ fn storage_failure_resumes_without_completion_and_allows_a_new_request() {
     assert_eq!(f.registry().snapshot(), before);
     assert_eq!(f.registry().leave_counts().storage_failed, 1);
     std::fs::remove_dir(directory.path().join("manifest.json")).unwrap();
+    f.elapse_cutoff_interval();
     f.send(Request::Normal(Some(Kind::ReturnToCharacterSelect)));
     f.bridge();
     assert_eq!(f.phase(), Some(LeavePhase::Pending));
@@ -2154,9 +2490,12 @@ fn a_leave_that_cannot_be_cut_off_saves_once_not_every_poll() {
     assert_eq!(f.registry().leave_counts().cutoffs_accepted, 64);
     assert_eq!(location(&f), [110.0, 200.0, 300.0]);
     assert_eq!(counts(&f), (1, 1));
-    // A new intent restages it: one more leave save, refused again.
+    // Refused attempts are limited too, since they still ran preflight.
     f.send(Request::Normal(Some(Kind::Quit)));
     move_and_bridge(&mut f);
+    assert_eq!(counts(&f), (1, 1));
+    f.elapse_cutoff_interval();
+    f.bridge();
     assert_eq!(location(&f), [170.0, 200.0, 300.0]);
     assert_eq!(counts(&f), (2, 2));
     assert!(f.lab.peers[&f.address].controller_leave.is_none());

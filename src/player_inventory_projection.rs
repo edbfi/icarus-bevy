@@ -545,7 +545,7 @@ pub struct PeerBagProjection {
     enqueued: Option<u64>,
     /// The player record revision last checked for a bag change.
     seen_player_revision: Option<u64>,
-    /// Set once the player's leave cut-off exists; never cleared.
+    /// Suppress updates until a reversible leave resumes or the peer departs.
     frozen: bool,
 }
 
@@ -642,7 +642,7 @@ impl PeerBagProjection {
         self.target.as_ref().map(|(revision, _)| *revision)
     }
 
-    /// Whether the latest bag still has to be enqueued; never once frozen.
+    /// Whether the latest bag needs sending. Suppressed while frozen.
     pub fn due(&self) -> bool {
         !self.frozen
             && self

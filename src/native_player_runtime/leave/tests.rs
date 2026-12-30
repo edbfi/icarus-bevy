@@ -61,6 +61,55 @@ fn reopen_after_writer(writer: CheckpointWriter, directory: &tempfile::TempDir) 
 }
 
 #[test]
+fn operator_cannot_borrow_a_reversible_controller_cutoff() {
+    let mut app = app();
+    let mut registry = app.world_mut().resource_mut::<PlayerRegistry>();
+    registry.request_controller_leave(key(1), 1).unwrap();
+    let revision = registry.projection(1).unwrap().revision;
+    assert_eq!(
+        registry.request_leave(key(1), 1, revision, Instant::now(), MAX_ATTEMPT),
+        Err(PlayerError::Conflict)
+    );
+    registry.expire_leaves(Instant::now() + MAX_ATTEMPT);
+    assert_eq!(
+        registry.retry_leave(key(1), 1, Instant::now(), MAX_ATTEMPT),
+        Err(PlayerError::Conflict)
+    );
+    assert!(registry.resume_controller_leave(key(1), 1));
+}
+
+#[test]
+fn detach_resolves_only_controller_failures_observed_while_attached() {
+    let mut app = app();
+    let mut registry = app.world_mut().resource_mut::<PlayerRegistry>();
+    for epoch in [1, 2] {
+        registry
+            .request_controller_leave(key(epoch), epoch)
+            .unwrap();
+    }
+    let before = registry.projection(1).unwrap();
+    registry
+        .consume_activated(ConsumptionRates::new(1, 1, 1).unwrap())
+        .unwrap();
+    assert!(registry.detach(2));
+    registry.expire_leaves(Instant::now() + MAX_ATTEMPT);
+    assert!(registry.detach(1));
+    assert!(registry.leave_status(key(1), 1).is_none());
+    assert_eq!(
+        registry.snapshot().projection(key(1)).unwrap().revision,
+        before.revision + 1
+    );
+    assert_eq!(
+        registry.leave_status(key(2), 2).unwrap().phase,
+        LeavePhase::Failed(LeaveFailure::Deadline)
+    );
+    registry
+        .retry_leave(key(2), 2, Instant::now(), MAX_ATTEMPT)
+        .unwrap();
+    assert!(registry.checkpoint_save_needed(Instant::now()));
+}
+
+#[test]
 fn older_inflight_equal_tick_and_duplicate_cutoff_do_not_ack_later_leave() {
     let mut app = app();
     let (_directory, mut writer) = writer();

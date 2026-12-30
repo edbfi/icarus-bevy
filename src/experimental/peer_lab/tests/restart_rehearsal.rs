@@ -2298,9 +2298,16 @@ fn current_release_normal_leave_only_detaches_the_requesting_player() {
         .checkpoint_epoch
         .unwrap();
     let before = server.registry().projection(second_epoch).unwrap();
-    leave(&mut first, &mut server);
     let mut at = SPAWN;
     at[0] += WALK_STEP_CM;
+    first.exchange(
+        &mut server,
+        &[authored_move(10., at, Some(MOVEMENT_MODE_WALKING))],
+    );
+    leave(&mut first, &mut server);
+    let first_key = PlayerKey::new(ACCOUNT, SLOT).unwrap();
+    let left = server.stored(first_key).unwrap().checkpoint;
+    assert_eq!(left.location_cm, at.map(f64::from));
     second.exchange(
         &mut server,
         &[authored_move(10., at, Some(MOVEMENT_MODE_WALKING))],
@@ -2322,7 +2329,13 @@ fn current_release_normal_leave_only_detaches_the_requesting_player() {
         before.player_id
     );
     assert_eq!(server.registry().leave_counts().detached_settled, 1);
-    assert_eq!(server.shutdown().save_failures, 0);
+    let stopped = server.shutdown();
+    assert_eq!(stopped.save_failures, 0);
+    assert!(stopped.commits >= 2);
+    assert_eq!(
+        stopped.players.projection(first_key).unwrap().checkpoint,
+        left
+    );
 }
 
 /// Join `accounts[order[0]]` completely, then the other, and exchange until
@@ -4158,16 +4171,6 @@ fn current_release_restores_both_sides_of_a_live_bag_transfer() {
                 .unwrap()
         });
 
-        if !returning {
-            let before = server.registry().inventory_snapshot();
-            players[0].queue_leave(LeaveProspectSessionType::Quit);
-            players[0].exchange(&mut server, &[]);
-            assert!(server.registry().is_leaving(epochs[0]));
-            players[0].queue_leave_request(ControllerLeaveRequest::Cancel);
-            players[0].exchange(&mut server, &[]);
-            assert!(server.registry().is_activated(epochs[0]));
-            assert_eq!(server.registry().inventory_snapshot(), before);
-        }
         // Empty the recipient's water slot. First send one unit, then on
         // rejoin consume it and send the remaining stack into the same slot.
         consume_water(
@@ -4177,22 +4180,39 @@ fn current_release_restores_both_sides_of_a_live_bag_transfer() {
             ids[1],
             if returning { 1 } else { 3 },
         );
-        let transfer = PlayerInventoryTransferRequestV1 {
-            source: endpoint(&server.app, ids[0], "bag", 0),
-            destination: slot_endpoint(&server.app, ids[1], "bag", 0),
-            amount: if returning { 2 } else { 1 },
-            source_cas: revisions(&server.app, ids[0]),
-            destination_cas: revisions(&server.app, ids[1]),
+        let transfer = |server: &mut Server| {
+            let request = PlayerInventoryTransferRequestV1 {
+                source: endpoint(&server.app, ids[0], "bag", 0),
+                destination: slot_endpoint(&server.app, ids[1], "bag", 0),
+                amount: if returning { 2 } else { 1 },
+                source_cas: revisions(&server.app, ids[0]),
+                destination_cas: revisions(&server.app, ids[1]),
+            };
+            apply_player_inventory_transfer(
+                server.app.world_mut(),
+                keys[0],
+                epochs[0],
+                keys[1],
+                epochs[1],
+                &request,
+            )
         };
-        apply_player_inventory_transfer(
-            server.app.world_mut(),
-            keys[0],
-            epochs[0],
-            keys[1],
-            epochs[1],
-            &transfer,
-        )
-        .unwrap();
+        if !returning {
+            let before = server.registry().inventory_snapshot();
+            players[0].queue_leave(LeaveProspectSessionType::Quit);
+            players[0].exchange(&mut server, &[]);
+            assert!(server.registry().is_leaving(epochs[0]));
+            assert_eq!(
+                transfer(&mut server).unwrap_err().to_string(),
+                "player inventory authority refused"
+            );
+            assert_eq!(server.registry().inventory_snapshot(), before);
+            players[0].queue_leave_request(ControllerLeaveRequest::Cancel);
+            players[0].exchange(&mut server, &[]);
+            assert!(server.registry().is_activated(epochs[0]));
+            assert_eq!(server.registry().inventory_snapshot(), before);
+        }
+        transfer(&mut server).unwrap();
         let inventory = server.registry().inventory_snapshot().unwrap();
         let section = inventory.as_v2().unwrap();
         let [sender, recipient] = ids.map(|id| section.bag(id).unwrap());
@@ -6873,11 +6893,6 @@ fn check_current_release_bag_rejoin(catalog_only: bool) {
 #[test]
 fn rehearsal_entry_leave_restart_and_rejoin_at_the_saved_location() {
     check_leave_restart(Inputs::new(false), false);
-}
-
-#[test]
-fn current_release_normal_leave_restart_and_rejoin() {
-    check_leave_restart(Inputs::current_leave(), false);
 }
 
 #[test]

@@ -190,7 +190,11 @@ impl PlayerRegistry {
     ) -> Result<LeaveStatus, PlayerError> {
         self.proof_health()?;
         if let Some(op) = self.leaves.get(&key) {
-            return if op.epoch == epoch && op.record.revision == expected_revision {
+            // An operator must never inherit a barrier the client can cancel.
+            return if op.epoch == epoch
+                && op.record.revision == expected_revision
+                && !self.reversible_cutoff(epoch)
+            {
                 Ok(op.status())
             } else {
                 Err(PlayerError::Conflict)
@@ -302,25 +306,30 @@ impl PlayerRegistry {
         true
     }
 
+    fn reversible_cutoff(&self, epoch: u64) -> bool {
+        self.attachments
+            .get(&epoch)
+            .is_some_and(|held| held.resume.is_some())
+    }
+
     pub(crate) fn can_leave_without_save(&self, key: PlayerKey, epoch: u64) -> bool {
         self.private_leave_proof.is_none()
             && !self.leaves.contains_key(&key)
-            && self
-                .attachments
-                .get(&epoch)
-                .is_some_and(|held| held.key == key && held.activated && held.pending.is_none())
+            && self.attachments.get(&epoch).is_some_and(|held| {
+                held.key == key && (held.activated || held.departing) && held.pending.is_none()
+            })
     }
 
-    /// The reliable channel now owns the completion. Leave the attachment
-    /// quiescent through ACK or disconnect, even without a writer obligation.
-    pub(crate) fn controller_completion_admitted(&mut self, epoch: u64) {
+    /// Irrevocable at normal completion admission or acceptance of no-save.
+    /// No new activation or edit is permitted through ACK or disconnect.
+    pub(crate) fn hold_departing_player(&mut self, epoch: u64) {
         let held = self
             .attachments
             .get_mut(&epoch)
             .expect("validated attachment");
         held.activated = false;
         held.resume = None;
-        held.completion_admitted = true;
+        held.departing = true;
     }
 
     pub fn leave_status(&self, key: PlayerKey, epoch: u64) -> Option<LeaveStatus> {
@@ -335,7 +344,7 @@ impl PlayerRegistry {
             || self
                 .attachments
                 .get(&epoch)
-                .is_some_and(|held| held.completion_admitted)
+                .is_some_and(|held| held.departing)
     }
 
     /// Explicit operator/domain retry; never reactivates or edits the cutoff.
@@ -356,6 +365,9 @@ impl PlayerRegistry {
         let deadline = attempt_deadline(now, timeout)?;
         if self.writer_failed {
             return Err(PlayerError::InvalidState);
+        }
+        if self.reversible_cutoff(epoch) {
+            return Err(PlayerError::Conflict);
         }
         let op = self.leaves.get_mut(&key).ok_or(PlayerError::Missing)?;
         if op.epoch != epoch || !matches!(op.phase, LeavePhase::Failed(_)) {
@@ -436,17 +448,10 @@ impl PlayerRegistry {
                 now.saturating_duration_since(failed) >= CHECKPOINT_RETRY_INTERVAL
             });
         close_due
-            || self.leaves.values().any(|op| {
-                op.phase == LeavePhase::Pending
-                    && self
-                        .attachments
-                        .get(&op.epoch)
-                        .filter(|held| held.resume.is_some())
-                        .and_then(|held| held.last_leave_write)
-                        .is_none_or(|last| {
-                            now.saturating_duration_since(last) >= Duration::from_secs(1)
-                        })
-            })
+            || self
+                .leaves
+                .values()
+                .any(|op| op.phase == LeavePhase::Pending)
     }
 
     fn fail_pending(&mut self, failure: LeaveFailure) {
@@ -679,16 +684,6 @@ impl CheckpointWriter {
         }
         if let Some(mut registry) = world.get_resource_mut::<PlayerRegistry>() {
             registry.checkpoint_capture_refused_at = None;
-            // Each client can prompt at most one write per second. A new
-            // request is accepted immediately and can ride any other save.
-            let now = Instant::now();
-            for included in &submission.leaves {
-                if let Some(held) = registry.attachments.get_mut(&included.epoch)
-                    && held.resume.is_some()
-                {
-                    held.last_leave_write = Some(now);
-                }
-            }
         }
         self.submission = Some(submission);
         Ok(())
