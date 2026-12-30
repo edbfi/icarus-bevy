@@ -3189,6 +3189,7 @@ fn current_release_keeps_a_second_box_off_a_blocked_default_body() {
         half_width_cm: 34,
         below_actor_cm: 90,
         above_actor_cm: 90,
+        step_height_cm: None,
     });
     let mut server = Server::start_config(config, None, SnapshotMode::InMemory);
     let _client = enter(&mut server, &inputs, Duration::from_secs(5));
@@ -4581,6 +4582,7 @@ fn shared_object_session_and_app_pin_the_same_player_body() {
         half_width_cm: 34,
         below_actor_cm: 90,
         above_actor_cm: 90,
+        step_height_cm: None,
     };
     config.network.player_body = Some(body);
     for replacement in [
@@ -4914,12 +4916,7 @@ fn check_shared_object_permission_pin(
     );
 }
 
-#[test]
-fn current_release_restores_a_walk_beside_a_bench_and_protects_the_live_body() {
-    use crate::{
-        native_player_runtime::{SharedObjectMove, move_shared_object},
-        simulation::{DomainId, Position},
-    };
+fn body_bench(step_height_cm: Option<u32>) -> (Inputs, ServerConfig) {
     let release = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
     let inputs = Inputs::with_release(false, None, &release, &[]);
     let mut config = Server::resolve_config(&inputs.config);
@@ -4931,16 +4928,131 @@ fn current_release_restores_a_walk_beside_a_bench_and_protects_the_live_body() {
         half_width_cm: 34,
         below_actor_cm: 90,
         above_actor_cm: 90,
+        step_height_cm,
     });
     add_fixed_bench(&mut config);
+    (inputs, config)
+}
+
+fn join_body_bench(server: &mut Server, inputs: &Inputs) -> StockClient {
+    let mut client = reserve_gated_pawn(server, inputs, false);
+    client.until(server, Duration::from_secs(5), "pawn release", |seen, _| {
+        seen.released
+    });
+    client
+}
+
+#[test]
+fn current_release_restores_a_lowered_pose_and_tracks_falls_off_a_tall_box() {
+    let (inputs, mut config) = body_bench(Some(65));
+    config.network.shared_objects[0].position_cm = [0, 0, 60];
+    config.network.shared_object_bounds[0].half_extents_cm = [40, 25, 60];
+    let spawn = &mut config.network.spawn.points[0];
+    (spawn.x, spawn.y, spawn.z) = (30., 0., 212.);
+    let mut server = Server::start_config(config.clone(), None, SnapshotMode::Durable);
+    let mut client = join_body_bench(&mut server, &inputs);
+    let edge = [56., 0., 208.];
+    client.exchange(
+        &mut server,
+        &[authored_move(1., edge, Some(MOVEMENT_MODE_WALKING))],
+    );
+    client.until(
+        &mut server,
+        Duration::from_secs(5),
+        "lowered pose",
+        |seen, _| seen.acks().last() == Some(&1.),
+    );
+    let stopped = server.shutdown();
+    assert_eq!(stopped.save_failures, 0);
+    let saved = stopped
+        .players
+        .projection(PlayerKey::new(ACCOUNT, SLOT).unwrap())
+        .unwrap();
+    assert_eq!(saved.checkpoint.location_cm, edge.map(f64::from));
+    let mut server = Server::start_config(config, None, SnapshotMode::Durable);
+    assert!(server.reopened);
+    let client = join_body_bench(&mut server, &inputs);
+    assert_eq!(client.seen.pawn_location.unwrap().decode(), edge);
+
+    // Replay packed moves with explicit arrivals, independent of the server tick.
+    server
+        .app
+        .world_mut()
+        .resource_scope(|world, mut lab: bevy::prelude::Mut<PeerLab>| {
+            let policy = lab.move_policy(Some(world));
+            let entry = lab.peers.get_mut(&client.address).unwrap();
+            let mut stats = PeerLabStats::default();
+            let codec = move_response_codec(client.engine, ByteOrder::Little);
+            for hz in [60., 20., 10.] {
+                for (corner, jump) in [(false, false), (true, false), (false, true)] {
+                    // Walk 500 cm/s with 2.15 cm of floor clearance. Lower along
+                    // the 34 cm arc before falling, or land 16 cm past the edge.
+                    let point = |over: f64, z| {
+                        if corner {
+                            let d = over * std::f64::consts::FRAC_1_SQRT_2;
+                            [40. + d, 25. + d, z]
+                        } else {
+                            [40. + over, 0., z]
+                        }
+                    };
+                    let mut over = if jump { 16. - 500. / hz } else { -10. };
+                    let mut z = if jump { 208. + 400. / hz } else { 212.15 };
+                    let start = Instant::now();
+                    entry.pawn_moves = PawnMoves {
+                        location: Some((point(over, z).map(|v| (v * 100.).round() / 100.), start)),
+                        ..Default::default()
+                    };
+                    let mut fall = None;
+                    for tick in 1..=60 {
+                        let t = f64::from(tick) / hz;
+                        let on_floor = z == 92.15;
+                        over += 500. / hz;
+                        let mut mode = MOVEMENT_MODE_WALKING;
+                        if jump && tick == 1 {
+                            z = 208.;
+                            mode = MOVEMENT_MODE_FALLING;
+                        } else if over < 24.87 {
+                            z = 212.15 - 34. + (34_f64.powi(2) - over.max(0.).powi(2)).sqrt();
+                        } else if !on_floor {
+                            let (at, height) = *fall.get_or_insert((tick - 1, z));
+                            z = (height - 490. * (f64::from(tick - at) / hz).powi(2)).max(92.15);
+                            mode = MOVEMENT_MODE_FALLING;
+                        }
+                        let p = point(over, z).map(|v| v as f32);
+                        let field = authored_move(t as f32, p, Some(mode));
+                        let bunch = unreliable_bunch(
+                            PAWN_CHANNEL_INDEX,
+                            move_bunch_payload(field, client.engine),
+                        );
+                        let now = start + Duration::from_secs_f64(t);
+                        receive_pawn_moves(entry, &mut stats, &bunch, &codec, now, policy);
+                        let packed = p.map(|v| f64::from((v * 100.).round()) / 100.);
+                        assert_eq!(
+                            entry.pawn_moves.location,
+                            Some((packed, now)),
+                            "{hz} Hz corner={corner} jump={jump} tick={tick}"
+                        );
+                        if on_floor {
+                            break;
+                        }
+                    }
+                    assert_eq!(entry.pawn_moves.location.unwrap().0[2], 92.15);
+                }
+            }
+        });
+    assert_eq!(server.shutdown().save_failures, 0);
+}
+
+#[test]
+fn current_release_restores_a_walk_beside_a_bench_and_protects_the_live_body() {
+    use crate::{
+        native_player_runtime::{SharedObjectMove, move_shared_object},
+        simulation::{DomainId, Position},
+    };
+    let (inputs, mut config) = body_bench(None);
     config.network.shared_objects[0].movable = true;
     let key = PlayerKey::new(ACCOUNT, SLOT).unwrap();
     let limit = Duration::from_secs(5);
-    let join = |server: &mut Server| {
-        let mut client = reserve_gated_pawn(server, &inputs, false);
-        client.until(server, limit, "pawn release", |seen, _| seen.released);
-        client
-    };
     let step = |server: &mut Server, client: &mut StockClient, time, point| {
         client.exchange(
             server,
@@ -4952,7 +5064,7 @@ fn current_release_restores_a_walk_beside_a_bench_and_protects_the_live_body() {
     };
     let mut server = Server::start_config(config.clone(), None, SnapshotMode::Durable);
     assert!(!server.reopened);
-    let mut client = join(&mut server);
+    let mut client = join_body_bench(&mut server, &inputs);
     // The bench ends at X=1008. Walk past it with one centimetre to
     // spare, then try to put the left side of the body one cm inside.
     let beside = [1043., -1940., 300.];
@@ -4980,7 +5092,7 @@ fn current_release_restores_a_walk_beside_a_bench_and_protects_the_live_body() {
     let mut server = Server::start_config(config, None, SnapshotMode::Durable);
     assert!(server.reopened);
     assert_eq!(server.registry().snapshot(), stopped.players);
-    let mut client = join(&mut server);
+    let mut client = join_body_bench(&mut server, &inputs);
     assert_eq!(client.seen.pawn_location.unwrap().decode(), beside);
     step(&mut server, &mut client, 10., [1043., -1890., 300.]);
     let epoch = server.lab().peers[&client.address]

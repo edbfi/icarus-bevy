@@ -3110,6 +3110,7 @@ fn receive_pawn_moves(
                     state.location.map(|(at, _)| at),
                     entry.placement,
                     location,
+                    mode,
                 ) =>
             {
                 state.remaining_slack_cm = policy.share_slack.then_some(remaining);

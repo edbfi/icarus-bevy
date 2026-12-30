@@ -993,8 +993,15 @@ fn offline_player_body_is_bound_and_checked_on_capture_and_reopen() {
         half_width_cm: 34,
         below_actor_cm: 90,
         above_actor_cm: 90,
+        step_height_cm: None,
     };
-    for original in [None, Some(body)] {
+    let stepping = |height| {
+        Some(PlayerBody {
+            step_height_cm: Some(height),
+            ..body
+        })
+    };
+    for original in [None, Some(body), stepping(65)] {
         let (directory, mut config) = shared_object_inputs();
         config
             .network
@@ -1028,6 +1035,8 @@ fn offline_player_body_is_bound_and_checked_on_capture_and_reopen() {
         for replacement in [
             None,
             Some(body),
+            stepping(65),
+            stepping(64),
             Some(PlayerBody {
                 half_width_cm: 33,
                 ..body

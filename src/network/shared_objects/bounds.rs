@@ -64,6 +64,27 @@ pub(super) struct PlayerBox {
     low: [f64; 3],
     high: [f64; 3],
     open_top: bool,
+    radius: i128,
+}
+
+// Exact wire hundredths and 32 more fractional bits. Scaling a widened f32
+// takes at most 29 significant bits. Enclose finer values toward refusal.
+// Even three squared world diameters fit in i128 (less than 2^124).
+const CM: i128 = 100 << 32;
+
+fn floor_units(v: f64) -> i128 {
+    if f64::from(v as f32) == v {
+        return (v * CM as f64).floor() as i128;
+    }
+    let hundredths = (v * 100.).round();
+    if hundredths / 100. == v {
+        return (hundredths as i128) << 32;
+    }
+    (v.next_down() * CM as f64).next_down().floor() as i128
+}
+
+pub(super) fn within_step(low: f64, high: f64, step: u32) -> bool {
+    -floor_units(-high) - floor_units(low) <= i128::from(step) * CM
 }
 
 impl PlayerBox {
@@ -88,7 +109,14 @@ impl PlayerBox {
             low,
             high,
             open_top: body.is_some(),
+            radius: body
+                .filter(|b| b.step_height_cm.is_some())
+                .map_or(0, |b| i128::from(b.half_width_cm) * CM),
         }
+    }
+
+    pub(super) fn standing_z(&self) -> f64 {
+        self.high[2]
     }
 
     fn beside(&self, span: VerticalSpan) -> bool {
@@ -96,10 +124,50 @@ impl PlayerBox {
     }
 
     pub(super) fn clears(&self, span: VerticalSpan) -> bool {
-        self.beside(span)
+        self.clearance(span, false)
+    }
+
+    // Permission to escape an existing overlap needs proof of penetration.
+    // A gap smaller than the grid must grant neither permission.
+    pub(super) fn possibly_clear(&self, span: VerticalSpan) -> bool {
+        self.clearance(span, true)
+    }
+
+    fn clearance(&self, span: VerticalSpan, outward: bool) -> bool {
+        if self.beside(span)
             || span.top_z < self.low[2]
             || span.base[2] > self.high[2]
             || (self.open_top && span.base[2] == self.high[2])
+        {
+            return true;
+        }
+        if self.radius == 0 {
+            return false;
+        }
+        let [x, y, z] = self.foot_offsets(span.base, outward);
+        z > 0 && x * x + y * y + z * z >= self.radius * self.radius
+    }
+
+    // Vector from the nearest point of the unexpanded top rectangle to
+    // the centre of the rounded foot. The shaft and head stay square.
+    fn foot_offsets(&self, point: [f64; 3], outward: bool) -> [i128; 3] {
+        let units = |v: f64| {
+            if outward {
+                -floor_units(-v)
+            } else {
+                floor_units(v)
+            }
+        };
+        let horizontal = |i: usize| {
+            let right = units(point[i]) - (self.high[i] as i128 * CM - self.radius);
+            let left = units(-point[i]) + (self.low[i] as i128 * CM + self.radius);
+            right.max(0) - left.max(0)
+        };
+        [
+            horizontal(0),
+            horizontal(1),
+            units(point[2]) - self.high[2] as i128 * CM + self.radius,
+        ]
     }
 
     fn supports(&self, span: VerticalSpan) -> bool {
@@ -109,12 +177,20 @@ impl PlayerBox {
         // A reserved correction drop alone is not a standing player. Rounding
         // can lift a point inside the box onto its top, so ask the original.
         const SUPPORT_GAP_CM: f64 = 3.;
-        self.open_top
-            && !span.rounded
-            && span.base[2] == span.top_z
-            && span.base[2] >= self.high[2]
-            && span.base[2] <= self.high[2] + SUPPORT_GAP_CM
-            && !self.beside(span)
+        if !self.open_top || span.rounded || span.base[2] != span.top_z || self.beside(span) {
+            return false;
+        }
+        if span.base[2] >= self.high[2] {
+            return span.base[2] <= self.high[2] + SUPPORT_GAP_CM;
+        }
+        if self.radius == 0 || !self.clears(span) {
+            return false;
+        }
+        let [x, y, z] = self.foot_offsets(span.base, false);
+        let above = (z - SUPPORT_GAP_CM as i128 * CM).max(0);
+        let horizontal = x * x + y * y;
+        horizontal < self.radius * self.radius
+            && horizontal + above * above <= self.radius * self.radius
     }
 }
 
@@ -130,6 +206,18 @@ fn player_coordinate(value: f64) -> (f64, f64) {
 }
 
 impl PlayerBox {
+    pub(super) fn clears_step(&self, start: [f64; 3], end: [f64; 3], height: f64) -> bool {
+        let rise = |point| {
+            self.clears(VerticalSpan {
+                top_z: height,
+                ..VerticalSpan::point(point)
+            })
+        };
+        rise(start)
+            && rise(end)
+            && self.clears_path([start[0], start[1], height], [end[0], end[1], height])
+    }
+
     /// A walk may land on the top face, start there or stay on it. If the
     /// segment goes below it, retain closed side and underside contacts.
     pub(super) fn clears_path(&self, start: [f64; 3], end: [f64; 3]) -> bool {
@@ -139,6 +227,20 @@ impl PlayerBox {
         if !self.clears(VerticalSpan::point(start)) || !self.clears(VerticalSpan::point(end)) {
             return false;
         }
+        if self.misses_box(start, end) {
+            return true;
+        }
+        if self.radius == 0 {
+            return false;
+        }
+        // The shaft is square even at the seam where the foot centre
+        // reaches the box top. A plane separating the foot cannot prove this.
+        let mut shaft = *self;
+        shaft.high[2] -= (self.radius / CM) as f64;
+        shaft.misses_box(start, end) && self.clears_foot(start, end)
+    }
+
+    fn misses_box(&self, start: [f64; 3], end: [f64; 3]) -> bool {
         let mut enter = 0.0_f64;
         let mut leave = 1.0_f64;
         for axis in 0..3 {
@@ -169,6 +271,45 @@ impl PlayerBox {
             }
             if enter > leave {
                 return true;
+            }
+        }
+        false
+    }
+
+    // Seek a separating plane at either end, then bisect toward the
+    // smaller projection. Only the integer proof can accept: for every
+    // offset d from the top rectangle, |d|² >= 2 n·d - |n|². The lower
+    // bound is linear along the path, so checking both ends suffices.
+    fn clears_foot(&self, start: [f64; 3], end: [f64; 3]) -> bool {
+        let (mut a, mut b) = (start, end);
+        for attempt in 0..=50 {
+            let point = match attempt {
+                0 => start,
+                1 => end,
+                // Also try an exact hundredth for tangencies between samples.
+                50 => a.map(|v| (v * 100.).round() / 100.),
+                _ => std::array::from_fn(|i| a[i].midpoint(b[i])),
+            };
+            let mut n = self.foot_offsets(point, false);
+            n[2] = n[2].max(0);
+            let required = self.radius * self.radius + n.iter().map(|v| v * v).sum::<i128>();
+            let outside = |p: [f64; 3]| {
+                let mut dot = 0;
+                for i in 0..3 {
+                    let (v, face) = if n[i] < 0 {
+                        (-p[i], -self.low[i])
+                    } else {
+                        (p[i], self.high[i])
+                    };
+                    dot += n[i].abs() * (floor_units(v) - face as i128 * CM + self.radius);
+                }
+                2 * dot >= required
+            };
+            match (outside(start), outside(end)) {
+                (true, true) => return true,
+                (false, false) => return false,
+                (true, false) => a = point,
+                (false, true) => b = point,
             }
         }
         false
@@ -282,7 +423,9 @@ pub(crate) fn check_bounds(
             let faces = PlayerBox::new(*center, shape.half_extents_cm, body);
             ensure!(
                 faces.clears(VerticalSpan::point(location.map(f64::from)))
-                    && faces.clears(VerticalSpan::point(packed.decode().map(f64::from))),
+                    && faces.clears(VerticalSpan::point(packed.decode().map(f64::from)))
+                    && (faces.radius == 0
+                        || faces.clears(VerticalSpan::point(packed.encoded_cm()))),
                 "network.shared_object_bounds[{i}] blocks network.spawn.points[{j}]"
             );
         }
@@ -309,7 +452,9 @@ pub(crate) fn check_bounds(
                         Obstacle::Player(location, body),
                     )
             } else {
-                location.base[2] == location.top_z && end.clears(location)
+                location.base[2] == location.top_z
+                    && !start.possibly_clear(location)
+                    && end.clears(location)
             };
             ensure!(
                 clear,
@@ -412,6 +557,7 @@ mod tests {
         half_width_cm: 1,
         below_actor_cm: 2,
         above_actor_cm: 3,
+        step_height_cm: None,
     };
 
     #[test]
@@ -436,7 +582,36 @@ mod tests {
         assert!(!faces.clears(VerticalSpan::correction([0., 0., -54.], -4.)));
     }
 
+    #[test]
+    fn falling_past_a_rounded_edge_still_checks_the_shaft_and_head() {
+        let body = PlayerBody {
+            half_width_cm: 34,
+            below_actor_cm: 90,
+            above_actor_cm: 90,
+            step_height_cm: Some(65),
+        };
+        let faces = PlayerBox::new(Position([0., 0., 60.]), [40, 25, 60], Some(body));
+        for (start, end, clear) in [
+            // Tangent at the midpoint (16² + 30² = 34²) and a 0.01 cm cut.
+            ([41., 0., 214.], [71., 0., 198.], true),
+            ([49.85, 0., 209.28], [56.3, 0., 205.84], true),
+            ([41., 0., 213.99], [71., 0., 197.99], false),
+            ([80., 0., 190.], [70., 0., 160.], false),
+            // A plane separates the sphere, but the square shaft hits at Z=176.
+            ([70., 55., 184.], [68., 62., 168.], false),
+            ([80., 0., 92.], [30., 0., 212.], false),
+            ([80., 0., -70.], [70., 0., -100.], false),
+        ] {
+            assert_eq!(faces.clears_path(start, end), clear, "{start:?} to {end:?}");
+            assert_eq!(faces.clears_path(end, start), clear, "{end:?} to {start:?}");
+        }
+    }
+
     fn moving(span: VerticalSpan, end: [f32; 3]) -> Result<()> {
+        moving_with_body(span, end, BODY)
+    }
+
+    fn moving_with_body(span: VerticalSpan, end: [f32; 3], body: PlayerBody) -> Result<()> {
         let shape = SharedObjectBounds {
             id: 1,
             half_extents_cm: [1; 3],
@@ -445,7 +620,7 @@ mod tests {
             &[shape],
             &[Position(end)],
             &[],
-            Some(BODY),
+            Some(body),
             Some(ObjectMotion {
                 id: DomainId(1),
                 start: Position([0.; 3]),
@@ -496,6 +671,46 @@ mod tests {
             moving(VerticalSpan::point([2.01, 0., z]), away).unwrap();
         }
         moving(VerticalSpan::correction([0., 0., 5.15], 55.15), away).unwrap();
+    }
+
+    #[test]
+    fn a_box_cannot_move_through_a_rounded_base_or_out_from_under_it() {
+        let body = PlayerBody {
+            half_width_cm: 34,
+            below_actor_cm: 90,
+            above_actor_cm: 90,
+            step_height_cm: Some(65),
+        };
+        let faces = PlayerBox::new(Position([0.; 3]), [1; 3], Some(body));
+        // 16² + 30² = 34² at Z = 87. The last two poses are above
+        // support range but still inside the old square clearance box.
+        for (x, z, held) in [
+            (17., 87., true),
+            (17., 90., true),
+            (17., 90.01, false),
+            (31., 83., false),
+        ] {
+            let span = VerticalSpan::point([x, 0., z]);
+            assert!(faces.clears(span));
+            let error = moving_with_body(span, [100., 0., 0.], body).unwrap_err();
+            let reason = if held {
+                "supports a standing player"
+            } else {
+                "blocks a live player position"
+            };
+            assert!(error.to_string().contains(reason), "{error}");
+        }
+        assert!(!faces.supports(VerticalSpan::rounded([17., 0., 87.])));
+        assert!(!faces.supports(VerticalSpan::correction([17., 0., 87.], 137.)));
+        assert!(!faces.clears(VerticalSpan::point([17., 0., 86.99])));
+
+        // The distances 16-e and 30+e straddle the grid. A refusal here
+        // cannot grant permission to move through a pre-existing overlap.
+        let shifted = PlayerBox::new(Position([-17., 0., -87.]), [1; 3], Some(body));
+        let e = 2_f64.powi(-60);
+        let tiny = VerticalSpan::point([-e, 0., e]);
+        assert!(!shifted.clears(tiny));
+        assert!(shifted.possibly_clear(tiny));
     }
 
     #[test]
