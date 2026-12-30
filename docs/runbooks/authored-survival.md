@@ -458,7 +458,8 @@ server also checks the straight lines from the player's reported and
 simulation positions for the last accepted move to the object's current
 and proposed centres. Touching any other declared
 box blocks the interaction, even when the object itself would move
-freely. A player can step around the obstruction and try again after
+freely. An open door does not block these lines, but nothing can be moved into
+its place. A player can step around the obstruction and try again after
 the server accepts the new position (F-1602, N-124). The check includes
 corner contact at fractional player positions (F-1653, N-144).
 At floating-point precision, rounding outwards to keep corner
@@ -675,7 +676,7 @@ point checks apply. Without a step height, the body stays square.
 ### Placing a door
 
 A shared object can be a wooden door that players open and close. It is off
-unless you declare one. Scripted players have used it (F-1753). No stock client
+unless you declare one. Scripted players have used it (F-1754). No stock client
 has. It may show no prompt, or the wrong one, until a trial has confirmed the
 three row names.
 
@@ -739,8 +740,9 @@ open one. Each player and each door can be used about three times a second.
 
 **Saving.** The state is saved with the door. The first change is saved at once,
 later ones about every three seconds. A crash can lose the changes since the
-last completed save. After a failed save the doors stay as they are until a
-save succeeds. A use asks for a new attempt, at most every five seconds.
+last completed save. After a failed write the doors stay as they are until a
+write succeeds. A use asks for a new attempt, at most every five seconds. An
+autosave that waits for an object without a position does not block doors.
 
 **What a trial shows.** The `status` and `stopped` records count what clients
 report under `pawn_receive.fields`, without names or positions:
@@ -750,7 +752,7 @@ report under `pawn_receive.fields`, without names or positions:
 | `door_expected_primitive`, `door_known_component`, `door_other_name`, `door_null_component` | Which part of a door the client named |
 | `door_other_target` | The client looked at something else |
 | `door_used` | A use that opened or closed a door |
-| `door_no_target` | A press before the client said what it looks at |
+| `door_no_target` | A press while the last look was not at a door, or before any look |
 | `door_too_far`, `door_obstructed` | Out of reach, or no clear line |
 | `door_supporting`, `door_occupied`, `door_blocks_return` | Somebody stands on it, is in the doorway, or would return there |
 | `door_player_state` | The player is dead, leaving or has no accepted position yet |
