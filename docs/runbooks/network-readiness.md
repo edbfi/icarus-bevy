@@ -257,7 +257,9 @@ explain the close.
 `pawn_move_corrections_sent` counts corrections handed to the socket, and
 `pawn_move_corrections_withheld` counts refusals that got none because the last
 correction was under 500 ms ago, the target or player did not qualify, or the
-correction could not be built (F-1737). A socket failure counts as sent and in
+correction could not be built (F-1737). Corrections also count in
+`pawn_move_ack_sends_deferred` and `pawn_move_ack_errors`. One that cannot be
+built counts as withheld and as an error. A socket failure counts as sent and in
 `io_errors`. A refusal that a newer report replaces
 before the reply goes out counts in neither.
 `unreliable_actor_bunches` (probe
@@ -277,7 +279,10 @@ After a stall, the first accepted move can use the elapsed time. If more
 reports arrive together, even legitimate movement beyond the remaining
 allowance can be refused. By default the server may acknowledge those
 timestamps while its position lags until a later report passes the
-distance check.
+distance check. With `refused_walk_correction` the player is pulled back
+instead. A server stall of more than about a second can do this to every
+walking player at once. In a test of 1.5 s of walking at 500 cm/s, the
+pullback was 225 cm (N-166).
 A configured or saved position limits the first report's distance.
 Default placement omits this distance check. World limits and any
 declared box bounds still apply. A blocked path increments
