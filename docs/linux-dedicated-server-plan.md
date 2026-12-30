@@ -252,8 +252,12 @@ In priority order.
    stall, buffered reports are followed step by step (F-1742). Verify
    terrain support and clearance before matched stock-client trials
    (CP-041, CP-043).
-   The server still needs to accept the interaction from stock clients
-   and let both players resume play in a shared region (CP-037).
+   A placed wooden door is the first object that players can use. It
+   follows the request and state fields of the original server (F-1747,
+   F-1748). Scripted players open and close it, and it keeps its state
+   over a restart (F-1752). A stock client still has to confirm the three
+   row names, the prompt and the part of the door it reports, and both
+   players still have to resume play in a shared region (CP-037).
    For the 3.1.0 offline entry case, the native publisher rebuilt the row catalog
    from a verified copy of build 27305548. In an isolated filesystem and
    network namespace without the package or checkout, the generator reproduced
