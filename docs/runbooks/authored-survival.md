@@ -676,7 +676,7 @@ point checks apply. Without a step height, the body stays square.
 ### Placing a door
 
 A shared object can be a wooden door that players open and close. It is off
-unless you declare one. Scripted players have used it (F-1756). No stock client
+unless you declare one. Scripted players have used it (F-1757). No stock client
 has. It may show no prompt, or the wrong one, until a trial has confirmed the
 three row names.
 

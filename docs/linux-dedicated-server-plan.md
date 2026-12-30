@@ -255,7 +255,7 @@ In priority order.
    A placed wooden door is the first object that players can use. It
    follows the request and state fields of the original server (F-1747,
    F-1748). Scripted players open and close it, and it keeps its state
-   over a restart (F-1756). A stock client still has to confirm the three
+   over a restart (F-1757). A stock client still has to confirm the three
    row names, the prompt and the part of the door it reports, and both
    players still have to resume play in a shared region (CP-037).
    For the 3.1.0 offline entry case, the native publisher rebuilt the row catalog

@@ -385,7 +385,7 @@ If a position is missing during normal autosave and the other captured state is 
 the server reports `save_failed`, keeps the last published generation and continues
 the simulation. With `player_consumption` and a player inventory on, a tick that
 changes an active player's vitals meanwhile still stops the server
-(F-1756). Each refused attempt, including a retry, increments the
+(F-1757). Each refused attempt, including a retry, increments the
 `save_failures` status counter. A refused prompt save leaves the periodic deadline in place.
 A refused final capture makes shutdown fail (F-1410, N-049).
 If the incomplete entity has a zero or duplicate domain ID, capture fails
