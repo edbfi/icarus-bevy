@@ -576,9 +576,10 @@ Limits to plan for:
   that a round body would fit through.
 - With a step height, a player can use the corner rule to slip between two
   boxes that are closer than the body is wide. For a 34 cm radius, gaps of
-  48 cm or less stay blocked. Wider gaps can pass between walls about 20 cm
-  thick, or thicker as the gap grows. Leave at least 68 cm where players
-  should pass, and 48 cm or less where they should not.
+  48 cm or less stay blocked. A gap just over 48 cm lets a player through
+  walls up to about 20 cm thick, and wider gaps let them through thicker
+  walls. Leave at least 68 cm where players should pass, and 48 cm or less
+  where they should not.
 - The corner rule does not limit how much height a player gains beside a box.
   Open air does not limit it either.
 - A walk that steps up under a low ceiling can be refused if the whole route
