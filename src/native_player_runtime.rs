@@ -661,8 +661,12 @@ pub fn apply_player_inventory_transfer(
         );
     }
     let generation = crate::simulation::capture(world)?;
-    let (prepared, result) =
-        crate::native_player_inventory::prepare_transfer_owned(generation, request)?;
+    let (mut prepared, result) =
+        crate::native_player_inventory::stage_transfer_owned(generation, request)?;
+    preflight_live(
+        &mut prepared,
+        &world.resource::<PlayerRegistry>().attachments,
+    )?;
     let players = prepared.native_players.expect("preflight players");
     let inventory = prepared.player_inventory.expect("preflight inventory");
     let mut registry = world.resource_mut::<PlayerRegistry>();
@@ -766,11 +770,7 @@ mod consumption_tests {
         let bytes = |players: &PlayerSnapshot| serde_json::to_vec(players).unwrap().len();
         assert_eq!(bytes(&pinned), bytes(&resumed));
         let mut largest = pinned.clone();
-        for (record, resume) in largest.records.iter_mut().zip(&resumed.records) {
-            if survival_digits(resume) > survival_digits(record) {
-                *record = resume.clone();
-            }
-        }
+        stage_wider_records(&mut largest, resumed.records.iter()).unwrap();
         assert_eq!(bytes(&largest), bytes(&pinned) + 1);
         assert_eq!(largest.records[0].revision, 10);
         assert_eq!(largest.records[1].checkpoint.vitals.food, 10);
@@ -2231,7 +2231,7 @@ pub fn activate_player(world: &mut World, epoch: u64) -> anyhow::Result<PlayerPr
     }
     generation.native_players = Some(players);
     generation.player_inventory = Some(inventory);
-    crate::persistence::SnapshotStore::preflight(&generation)?;
+    preflight_live(&mut generation, &registry.attachments)?;
     let players = generation.native_players.expect("preflight players");
     let inventory = generation.player_inventory.expect("preflight inventory");
     // No allocation, validation, callbacks or fallible work beyond this point.
@@ -2286,8 +2286,9 @@ pub fn apply_player_inventory_action(
         projection.player_id == request.player_id,
         "player inventory authority refused"
     );
-    let (prepared, outcome) = crate::native_player_inventory::prepare_owned(generation, request)?;
+    let (mut prepared, outcome) = crate::native_player_inventory::stage_owned(generation, request)?;
     if outcome == crate::native_inventory::InventoryActionOutcomeV1::Applied {
+        preflight_live(&mut prepared, &registry.attachments)?;
         let players = prepared.native_players.expect("preflight players");
         let inventory = prepared.player_inventory.expect("preflight inventory");
         let mut registry = world.resource_mut::<PlayerRegistry>();
@@ -2341,6 +2342,49 @@ fn survival_digits(record: &PlayerRecord) -> u32 {
             .sum::<u32>()
 }
 
+fn stage_wider_records<'a>(
+    players: &mut PlayerSnapshot,
+    resumes: impl Iterator<Item = &'a PlayerRecord>,
+) -> Result<Vec<(usize, PlayerRecord)>, PlayerError> {
+    let mut pinned = Vec::new();
+    for resume in resumes {
+        let index = players
+            .records
+            .binary_search_by_key(&resume.key, |r| r.key)
+            .map_err(|_| PlayerError::Missing)?;
+        let record = &mut players.records[index];
+        if survival_digits(resume) > survival_digits(record) {
+            pinned.push((index, std::mem::replace(record, resume.clone())));
+        }
+    }
+    Ok(pinned)
+}
+
+// Any subset of waiting players may cancel after another player's edit.
+// Check each player's larger representation in one pass, then restore the
+// exact cutoffs before publishing. Failed generations are discarded.
+fn preflight_live(
+    generation: &mut crate::simulation::WorldSnapshot,
+    attachments: &BTreeMap<u64, Attachment>,
+) -> anyhow::Result<()> {
+    let pinned = stage_wider_records(
+        generation
+            .native_players
+            .as_mut()
+            .ok_or(PlayerError::Missing)?,
+        attachments.values().filter_map(|held| held.resume.as_ref()),
+    )?;
+    crate::persistence::SnapshotStore::preflight(generation)?;
+    let players = generation
+        .native_players
+        .as_mut()
+        .expect("preflight players");
+    for (index, record) in pinned {
+        players.records[index] = record;
+    }
+    Ok(())
+}
+
 fn advance_player_survival_boundary(
     world: &mut World,
     rates: ConsumptionRates,
@@ -2387,36 +2431,7 @@ fn advance_player_survival_boundary(
         if let Some(tick) = completed_tick {
             generation.tick = tick;
         }
-        // One preflight at the completed tick covers every subset of
-        // cancellations. Check each player's larger representation, then
-        // restore the exact cutoffs before publishing the live players.
-        let players = generation
-            .native_players
-            .as_mut()
-            .expect("preflight players");
-        let mut pinned = Vec::new();
-        for resume in staged
-            .attachments
-            .values()
-            .filter_map(|held| held.resume.as_ref())
-        {
-            let index = players
-                .records
-                .binary_search_by_key(&resume.key, |r| r.key)
-                .map_err(|_| PlayerError::Missing)?;
-            let record = &mut players.records[index];
-            if survival_digits(resume) > survival_digits(record) {
-                pinned.push((index, std::mem::replace(record, resume.clone())));
-            }
-        }
-        crate::persistence::SnapshotStore::preflight(&generation)?;
-        let players = generation
-            .native_players
-            .as_mut()
-            .expect("preflight players");
-        for (index, record) in pinned {
-            players.records[index] = record;
-        }
+        preflight_live(&mut generation, &staged.attachments)?;
         let mut registry = world.resource_mut::<PlayerRegistry>();
         registry.attachments = staged.attachments;
         registry.snapshot = generation.native_players.expect("preflight players");
@@ -2463,7 +2478,7 @@ pub fn edit_player_checkpoint(
     record.revision = revision;
     record.checkpoint = checkpoint;
     let projection = record.projection(false);
-    crate::persistence::SnapshotStore::preflight(&generation)?;
+    preflight_live(&mut generation, &registry.attachments)?;
     world.resource_mut::<PlayerRegistry>().snapshot =
         generation.native_players.expect("preflight players");
     Ok(projection)
@@ -2752,7 +2767,10 @@ pub(crate) fn retry_close_locations(world: &mut World) -> (u64, u64) {
 fn commit_inventory_locations(world: &mut World, players: PlayerSnapshot) -> anyhow::Result<()> {
     let mut generation = crate::simulation::capture(world)?;
     generation.native_players = Some(players);
-    crate::persistence::SnapshotStore::preflight(&generation)?;
+    preflight_live(
+        &mut generation,
+        &world.resource::<PlayerRegistry>().attachments,
+    )?;
     world.resource_mut::<PlayerRegistry>().snapshot =
         generation.native_players.expect("preflight players");
     Ok(())

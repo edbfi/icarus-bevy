@@ -458,11 +458,10 @@ pub(super) struct ClosedLocation {
 
 impl ClosedLocation {
     pub(super) fn from_peer(entry: &PeerEntry) -> Option<Self> {
-        if entry.leave_started()
-            && entry
-                .controller_leave
-                .as_ref()
-                .is_some_and(|leave| !leave.awaiting_cutoff())
+        if entry
+            .controller_leave
+            .as_ref()
+            .is_some_and(controller_leave::Operation::blocks_close_location)
         {
             return None;
         }

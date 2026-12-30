@@ -9951,7 +9951,7 @@ impl PeerLab {
             self.prune_incarnation_guids();
         }
         for call in staged_calls {
-            self.controller_call(address, call);
+            self.controller_call_at(address, call, now);
         }
         self.answer_with_policy(address, &messages, policy);
         if acknowledge_queued_close {
@@ -10199,6 +10199,10 @@ impl PeerLab {
     }
 
     fn controller_call(&mut self, address: SocketAddrV4, call: ControllerCall) {
+        self.controller_call_at(address, call, Instant::now());
+    }
+
+    fn controller_call_at(&mut self, address: SocketAddrV4, call: ControllerCall, now: Instant) {
         if !self.private_proof_ready() {
             return;
         }
@@ -10207,7 +10211,7 @@ impl PeerLab {
         };
         match call {
             ControllerCall::Leave(request) => {
-                self.stage_authored_controller_leave(address, request);
+                self.stage_authored_controller_leave(address, request, now);
             }
             // The bounded field diagnostics retain recognition. Timeout policy
             // and the original callback's effects are not qualified here.
@@ -13795,6 +13799,14 @@ pub(crate) fn poll_peer_lab(world: &mut bevy::prelude::World) {
             // Preserve the checkpoint owner guard even without consumption.
             lab.shutdown();
             return;
+        }
+        // A save may have failed between polls. Resume the player
+        // before a control close can remove the peer and its last position.
+        if lab.checkpoint_saved_locations
+            && lab.authored_controller_leave.is_some()
+            && let Some(mut registry) = world.get_resource_mut::<PlayerRegistry>()
+        {
+            lab.prepare_controller_leaves(&mut registry, Instant::now());
         }
         // A transport retry can open a reserved pawn even on a frame with
         // no fixed tick. Refresh that placement before polling, leaving

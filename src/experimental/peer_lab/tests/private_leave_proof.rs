@@ -157,13 +157,7 @@ fn private_proof_close_ack_is_abandonment_even_when_it_acks_completion() {
 fn private_proof_wire_admission_exhaustion_is_terminal_before_second_player_mutation() {
     use super::super::super::private_join_budget::{packet, peer};
     let (_directory, proof) = proof();
-    let mut lab = lab();
-    let selected = ReleaseProfile::fixture("3.0.36");
-    lab.config.local_network_version = Some(selected.pin.network_checksum);
-    lab.player_controller_open = selected
-        .player_controller_open_plan(PeerLabAdmission::default().map_url, [0.; 3])
-        .unwrap();
-    lab.enable_authored_controller_leave(plan()).unwrap();
+    let (mut lab, _) = leave_lab(true);
     lab.enable_private_leave_proof(proof.clone()).unwrap();
     let (one, first, mut client_one, mut raw_one) = peer(&mut lab);
     let (two, second, mut client_two, mut raw_two) = peer(&mut lab);
@@ -192,14 +186,9 @@ fn private_proof_wire_admission_exhaustion_is_terminal_before_second_player_muta
 fn private_proof_first_pawn_pressure_prevents_activation_and_checks_actual_retry_arguments() {
     for mismatch in [false, true] {
         let (directory, proof) = proof();
-        let (mut lab, mut registry) = (lab(), registry());
+        let (mut lab, _) = leave_lab(true);
+        let mut registry = registry();
         lab.config.packet.sent_capacity = 16;
-        let selected = ReleaseProfile::fixture("3.0.36");
-        lab.config.local_network_version = Some(selected.pin.network_checksum);
-        lab.player_controller_open = selected
-            .player_controller_open_plan(PeerLabAdmission::default().map_url, [0.; 3])
-            .unwrap();
-        lab.enable_authored_controller_leave(plan()).unwrap();
         lab.enable_private_leave_proof(proof.clone()).unwrap();
         registry.enable_private_leave_proof(proof.clone()).unwrap();
         proof.joined(1, ProofJoinKind::Join).unwrap();
@@ -261,18 +250,8 @@ fn private_proof_first_pawn_pressure_prevents_activation_and_checks_actual_retry
 /// any reservation exists, so the two refuse each other in either order.
 #[test]
 fn early_checkpoint_pawn_and_private_proof_refuse_each_other() {
-    let leave_lab = || {
-        let mut lab = lab();
-        let selected = ReleaseProfile::fixture("3.0.36");
-        lab.config.local_network_version = Some(selected.pin.network_checksum);
-        lab.player_controller_open = selected
-            .player_controller_open_plan(PeerLabAdmission::default().map_url, [0.0; 3])
-            .unwrap();
-        lab.enable_authored_controller_leave(plan()).unwrap();
-        lab
-    };
     let (_first_directory, first) = proof();
-    let mut lab = leave_lab();
+    let (mut lab, _) = leave_lab(true);
     lab.enable_private_leave_proof(first.clone()).unwrap();
     assert!(
         lab.enable_checkpoint_early_pawn()
@@ -283,7 +262,7 @@ fn early_checkpoint_pawn_and_private_proof_refuse_each_other() {
     assert!(!lab.has_checkpoint_early_pawn());
     first.health().unwrap();
     let (_second_directory, second) = proof();
-    let mut lab = leave_lab();
+    let (mut lab, _) = leave_lab(true);
     lab.enable_checkpoint_early_pawn().unwrap();
     assert!(
         lab.enable_private_leave_proof(second.clone())
@@ -303,19 +282,13 @@ fn early_checkpoint_pawn_and_private_proof_refuse_each_other() {
 /// proof before taking its join budget.
 #[test]
 fn begin_timeout_and_private_proof_refuse_each_other() {
-    let leave_lab = |limit: Option<Duration>| {
-        let mut lab = lab();
-        let selected = ReleaseProfile::fixture("3.0.36");
-        lab.config.local_network_version = Some(selected.pin.network_checksum);
+    let timed_lab = |limit: Option<Duration>| {
+        let (mut lab, _) = leave_lab(true);
         lab.config.begin_timeout = limit;
-        lab.player_controller_open = selected
-            .player_controller_open_plan(PeerLabAdmission::default().map_url, [0.0; 3])
-            .unwrap();
-        lab.enable_authored_controller_leave(plan()).unwrap();
         lab
     };
     let (_first_directory, first) = proof();
-    let mut lab = leave_lab(Some(Duration::from_secs(5)));
+    let mut lab = timed_lab(Some(Duration::from_secs(5)));
     assert_eq!(
         lab.enable_private_leave_proof(first.clone())
             .unwrap_err()
@@ -326,7 +299,7 @@ fn begin_timeout_and_private_proof_refuse_each_other() {
     assert_eq!(lab.private_join_remaining, None);
     first.health().unwrap();
     let (_second_directory, second) = proof();
-    let mut lab = leave_lab(None);
+    let mut lab = timed_lab(None);
     lab.enable_private_leave_proof(second.clone()).unwrap();
     assert_eq!(lab.private_join_remaining, Some(1));
     second.health().unwrap();
@@ -337,19 +310,13 @@ fn begin_timeout_and_private_proof_refuse_each_other() {
 /// order, and the registry's location save refuses a proof registry.
 #[test]
 fn saved_locations_and_private_proof_refuse_each_other() {
-    let leave_lab = || {
-        let mut lab = lab();
-        let selected = ReleaseProfile::fixture("3.0.36");
-        lab.config.local_network_version = Some(selected.pin.network_checksum);
-        lab.player_controller_open = selected
-            .player_controller_open_plan(PeerLabAdmission::default().map_url, [0.0; 3])
-            .unwrap();
-        lab.enable_authored_controller_leave(plan()).unwrap();
+    let moving_lab = || {
+        let (mut lab, _) = leave_lab(true);
         lab.enable_pawn_move_acks().unwrap();
         lab
     };
     let (_first_directory, first) = proof();
-    let mut lab = leave_lab();
+    let mut lab = moving_lab();
     lab.enable_private_leave_proof(first.clone()).unwrap();
     assert!(
         lab.enable_checkpoint_saved_locations()
@@ -360,7 +327,7 @@ fn saved_locations_and_private_proof_refuse_each_other() {
     assert!(!lab.has_checkpoint_saved_locations());
     first.health().unwrap();
     let (_second_directory, second) = proof();
-    let mut lab = leave_lab();
+    let mut lab = moving_lab();
     lab.enable_checkpoint_saved_locations().unwrap();
     assert!(
         lab.enable_private_leave_proof(second.clone())
@@ -389,20 +356,14 @@ fn saved_locations_and_private_proof_refuse_each_other() {
 /// refused enabling call leaves the other side as it was.
 #[test]
 fn location_correction_and_private_proof_refuse_each_other() {
-    let leave_lab = || {
-        let mut lab = lab();
-        let selected = ReleaseProfile::fixture("3.0.36");
-        lab.config.local_network_version = Some(selected.pin.network_checksum);
-        lab.player_controller_open = selected
-            .player_controller_open_plan(PeerLabAdmission::default().map_url, [0.0; 3])
-            .unwrap();
-        lab.enable_authored_controller_leave(plan()).unwrap();
+    let moving_lab = || {
+        let (mut lab, _) = leave_lab(true);
         lab.enable_pawn_move_acks().unwrap();
         lab
     };
     let refusal = "the private leave proof refuses checkpoint location correction";
     let (_first_directory, first) = proof();
-    let mut lab = leave_lab();
+    let mut lab = moving_lab();
     lab.enable_private_leave_proof(first.clone()).unwrap();
     assert_eq!(
         lab.enable_checkpoint_location_correction()
@@ -414,7 +375,7 @@ fn location_correction_and_private_proof_refuse_each_other() {
     assert!(lab.private_leave_proof.is_some());
     first.health().unwrap();
     let (_second_directory, second) = proof();
-    let mut lab = leave_lab();
+    let mut lab = moving_lab();
     lab.enable_checkpoint_early_pawn().unwrap();
     lab.enable_checkpoint_location_correction().unwrap();
     assert_eq!(
@@ -429,7 +390,7 @@ fn location_correction_and_private_proof_refuse_each_other() {
     second.health().unwrap();
     // Both on: saving is named first.
     let (_third_directory, third) = proof();
-    let mut lab = leave_lab();
+    let mut lab = moving_lab();
     lab.enable_checkpoint_early_pawn().unwrap();
     lab.enable_checkpoint_saved_locations().unwrap();
     lab.enable_checkpoint_location_correction().unwrap();

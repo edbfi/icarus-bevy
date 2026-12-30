@@ -1515,20 +1515,8 @@ fn stock_lab(early: bool) -> PeerLab {
     lab
 }
 
-/// The authored checkpoint harness bound to the pinned release profile.
-/// The older `stock_lab` remains a fixture for historical protocol tests.
-fn current_stock_lab(early: bool) -> PeerLab {
-    use crate::experimental::{game_state_open::GAME_STATE_CHANNEL_INDEX, release::ReleaseProfile};
-
-    let profile = ReleaseProfile::load(
-        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml"),
-    )
-    .unwrap();
-    assert_eq!(
-        (profile.pin.build_id, profile.pin.network_checksum),
-        (27_490_109, 1_206_370_309),
-        "this qualification is scoped to REL-3.1.2"
-    );
+fn current_checkpoint_lab(profile: &ReleaseProfile) -> PeerLab {
+    use crate::experimental::game_state_open::GAME_STATE_CHANNEL_INDEX;
     let map = PeerLabAdmission::default().map_url;
     let mut lab = PeerLab::prepare(PeerLabConfig {
         local_network_version: Some(profile.pin.network_checksum),
@@ -1565,6 +1553,14 @@ fn current_stock_lab(early: bool) -> PeerLab {
         PawnContent::default(),
     )
     .unwrap();
+    lab
+}
+
+/// The authored checkpoint harness bound to the pinned release profile.
+/// The older `stock_lab` remains a fixture for historical protocol tests.
+fn current_stock_lab(early: bool) -> PeerLab {
+    let profile = current_release_profile();
+    let mut lab = current_checkpoint_lab(&profile);
     lab.enable_connected_player_records(profile.connected_players_plan().unwrap().unwrap())
         .unwrap();
     lab.enable_spawn_points(&spawn_points()).unwrap();
@@ -2199,17 +2195,15 @@ fn checkpoint_vitals_get_the_slot_before_the_standalone_ack() {
         (true, false, OtherProperties),
         (true, true, FixedTick),
     ] {
-        let (mut lab, mut registry) = (early_lab(), registry());
+        let mut registry = registry();
+        let mut lab = if work == LeaveIntent {
+            let (mut lab, _) = controller_leave_tests::leave_lab(true);
+            lab.enable_checkpoint_early_pawn().unwrap();
+            lab
+        } else {
+            early_lab()
+        };
         lab.config.packet.sent_capacity = 16;
-        if work == LeaveIntent {
-            let release = ReleaseProfile::fixture("3.0.36");
-            lab.config.local_network_version = Some(release.pin.network_checksum);
-            lab.player_controller_open = release
-                .player_controller_open_plan(PeerLabAdmission::default().map_url, [0.0; 3])
-                .unwrap();
-            lab.enable_authored_controller_leave(release.controller_leave_plan().unwrap().unwrap())
-                .unwrap();
-        }
         let (socket, address, mut client, _) = peer(&mut lab, 1, ACCOUNT, true);
         identify(&mut lab, &socket, &mut client, address, 3, 3);
         lab.bridge_player_checkpoints(&mut registry);
@@ -2247,6 +2241,7 @@ fn checkpoint_vitals_get_the_slot_before_the_standalone_ack() {
                 lab.stage_authored_controller_leave(
                     address,
                     ControllerLeaveRequest::Normal(Some(LeaveProspectSessionType::Quit)),
+                    Instant::now(),
                 );
                 assert!(
                     lab.peers[&address]

@@ -5,7 +5,7 @@ use crate::{
     experimental::{
         actor_channel::{ActorBunchBody, BlockTarget, ContentBlock, encode_actor_bunch_body},
         packet::{BunchHeader, Name, Packet, write_packet},
-        release::{ControllerLeavePlan, ReleaseProfile},
+        release::ControllerLeavePlan,
         rep_rpc::{
             ControllerLeaveRequest as Request, LeaveProspectSessionType as Kind,
             encode_controller_leave_request, write_field_header,
@@ -21,11 +21,18 @@ use bevy::{prelude::App, time::TimeUpdateStrategy};
 #[path = "private_leave_proof.rs"]
 mod private_proof_tests;
 
-fn plan() -> ControllerLeavePlan {
-    ReleaseProfile::fixture("3.0.36")
-        .controller_leave_plan()
-        .unwrap()
-        .unwrap()
+pub(super) fn leave_lab(enabled: bool) -> (PeerLab, ControllerLeavePlan) {
+    let profile = current_release_profile();
+    let plan = profile.controller_leave_plan().unwrap().unwrap();
+    let mut lab = current_checkpoint_lab(&profile);
+    lab.enable_spawn_points(&spawn_points()).unwrap();
+    lab.enable_player_checkpoints(vitals()).unwrap();
+    if enabled {
+        lab.enable_authored_controller_leave(plan.clone()).unwrap();
+    }
+    lab.attach_listener(SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, 0), None)
+        .unwrap();
+    (lab, plan)
 }
 
 /// The location options of a [`Fixture`]: saved locations always, with
@@ -99,15 +106,8 @@ impl Fixture {
 
     fn projected_with_locations(early: bool, located: bool) -> Self {
         use super::bag_projection_tests as bags;
-        let mut lab = lab();
+        let (mut lab, plan) = leave_lab(true);
         lab.config.packet.sent_capacity = 16;
-        let selected = ReleaseProfile::fixture("3.0.36");
-        lab.config.local_network_version = Some(selected.pin.network_checksum);
-        lab.player_controller_open = selected
-            .player_controller_open_plan(PeerLabAdmission::default().map_url, [0.0; 3])
-            .unwrap();
-        let plan = plan();
-        lab.enable_authored_controller_leave(plan.clone()).unwrap();
         if early {
             lab.enable_checkpoint_early_pawn().unwrap();
         }
@@ -141,7 +141,8 @@ impl Fixture {
         early: bool,
         located: Option<Located>,
     ) -> Self {
-        let (mut lab, mut registry) = (lab(), registry());
+        let (mut lab, plan) = leave_lab(enabled);
+        let mut registry = registry();
         if let Some(Located {
             returning: Some(stored),
             ..
@@ -183,17 +184,6 @@ impl Fixture {
             assert!(registry.detach(epoch));
         }
         lab.config.packet.sent_capacity = 16;
-        // Retain the checkpoint fixture's authored opens, selecting the
-        // controller identity/layout bound by this test's explicit leave plan.
-        let selected = ReleaseProfile::fixture("3.0.36");
-        lab.config.local_network_version = Some(selected.pin.network_checksum);
-        lab.player_controller_open = selected
-            .player_controller_open_plan(PeerLabAdmission::default().map_url, [0.0; 3])
-            .unwrap();
-        let plan = plan();
-        if enabled {
-            lab.enable_authored_controller_leave(plan.clone()).unwrap();
-        }
         if early {
             lab.enable_checkpoint_early_pawn().unwrap();
         }
@@ -984,10 +974,20 @@ fn without_save_awaiting_capacity_expires_and_cannot_relocate() {
         }),
     );
     f.pressure();
-    f.send(Request::WithoutSave);
+    let received = Instant::now() + Duration::from_secs(5);
+    let bytes = f.datagram(Request::WithoutSave, false);
+    receive_authored_at(&mut f.lab, &f.socket, &bytes, received);
     f.bridge();
     let before = f.lab.occupied_spans().collect::<Vec<_>>();
-    let later = Instant::now() + Duration::from_secs(60);
+    let later = received + Duration::from_secs(60);
+    let just_before = later - Duration::from_millis(1);
+    f.lab
+        .peers
+        .get_mut(&f.address)
+        .unwrap()
+        .delivery_progress_at = Some(just_before);
+    f.lab.expire_stalled_delivery(just_before);
+    assert!(f.lab.has_peer(f.address));
     f.lab.retry_pawn_move_acks(later);
     assert_eq!(f.lab.occupied_spans().collect::<Vec<_>>(), before);
     let entry = f.lab.peers.get_mut(&f.address).unwrap();
@@ -1018,7 +1018,8 @@ fn cutoff_limit_survives_a_new_attachment_for_the_same_player() {
     finish(&mut f.lab, &mut registry, &socket, &mut client, address);
     let epoch = f.lab.peers[&address].checkpoint_epoch.unwrap();
     assert_ne!(epoch, f.epoch);
-    f.lab.stage_authored_controller_leave(address, normal);
+    f.lab
+        .stage_authored_controller_leave(address, normal, Instant::now());
     f.lab.bridge_controller_leaves(&mut registry);
     assert_eq!(registry.leave_counts().cutoffs_accepted, 1);
     assert!(registry.is_activated(epoch));
@@ -1117,6 +1118,83 @@ fn admitted_completion_stops_moves_replies_and_occupancy_changes() {
         assert!(super::move_responses(&f.lab, &replies).is_empty());
         assert_eq!(f.completions(&replies).len(), 1);
     }
+}
+
+#[test]
+fn durable_window_wait_and_delivery_share_one_deadline_despite_other_acks() {
+    use crate::experimental::packet_lab::MAX_PENDING_RELIABLE;
+    for (cancel, drain) in [(false, false), (true, false), (false, true)] {
+        let mut f = Fixture::new(true);
+        let (_directory, mut writer) = f.writer();
+        f.send(Request::Normal(Some(Kind::Quit)));
+        f.bridge();
+        f.save(&mut writer);
+        fill_controller_window(&mut f.lab, &f.socket, &mut f.client, f.address);
+        f.bridge();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        // Reject the oldest repair but acknowledge the other packets.
+        f.pressure();
+        let packets = deliver_bunches(&mut f.lab, &f.socket, &mut f.client, |index| index != 0);
+        assert!(f.completions(&packets).is_empty());
+        let entry = &f.lab.peers[&f.address];
+        let channel = entry.player_controller_channel.unwrap();
+        assert_eq!(
+            entry.peer.pending_actor_reliable(channel),
+            Some(MAX_PENDING_RELIABLE)
+        );
+        assert!(entry.peer.sequencer().notify().sent_records().is_empty());
+        f.send(Request::Normal(Some(Kind::ReturnToCharacterSelect)));
+        f.bridge();
+        assert!(!f.lab.peers[&f.address].held_for_departure());
+        if cancel {
+            f.send(Request::Cancel);
+            f.bridge();
+            assert!(f.registry().is_activated(f.epoch));
+            assert_eq!(f.phase(), None);
+            continue;
+        }
+        if drain {
+            f.pressure();
+            f.deliver(true);
+            f.bridge();
+            assert!(f.lab.peers[&f.address].held_for_departure());
+        }
+        let entry = f.lab.peers.get_mut(&f.address).unwrap();
+        entry.last_seen = deadline;
+        entry.delivery_progress_at = Some(deadline);
+        f.lab.expire_idle(deadline);
+        f.lab.expire_stalled_delivery(deadline);
+        f.bridge();
+        assert!(!f.lab.has_peer(f.address));
+        assert_eq!(f.lab.stats.peers_delivery_stalled, 1);
+        assert_eq!(f.lab.stats.controller_leave.completion_prefix_acked, 0);
+        assert_eq!(f.registry().leave_counts().detached_settled, 1);
+    }
+}
+
+#[test]
+fn operator_request_after_completion_admission_is_refused() {
+    let mut f = Fixture::new(true);
+    let (_directory, mut writer) = f.writer();
+    f.send(Request::Normal(Some(Kind::Quit)));
+    f.bridge();
+    f.save(&mut writer);
+    f.bridge();
+    assert!(f.lab.peers[&f.address].held_for_departure());
+    let revision = f.registry().projection(f.epoch).unwrap().revision;
+    assert_eq!(
+        f.app
+            .world_mut()
+            .resource_mut::<PlayerRegistry>()
+            .request_leave(
+                PlayerKey::new(ACCOUNT, 3).unwrap(),
+                f.epoch,
+                revision,
+                Instant::now(),
+                Duration::from_secs(60)
+            ),
+        Err(crate::native_players::PlayerError::Conflict)
+    );
 }
 
 #[test]
@@ -1373,14 +1451,14 @@ fn revoked_disconnected_or_reused_destinations_never_receive_late_completion() {
 
 #[test]
 fn dispatch_cannot_be_enabled_without_checkpoints_or_reconfigured_with_live_peers() {
-    let mut unprepared = record_lab(false);
-    assert!(unprepared.enable_authored_controller_leave(plan()).is_err());
-    let mut mismatched = lab();
-    let selected = ReleaseProfile::fixture("3.0.36");
-    mismatched.config.local_network_version = Some(selected.pin.network_checksum);
-    mismatched.player_controller_open = selected
-        .player_controller_open_plan(PeerLabAdmission::default().map_url, [0.0; 3])
-        .unwrap();
+    let selected = current_release_profile();
+    let mut unprepared = current_checkpoint_lab(&selected);
+    let (mut mismatched, plan) = leave_lab(false);
+    assert!(
+        unprepared
+            .enable_authored_controller_leave(plan.clone())
+            .is_err()
+    );
     mismatched
         .player_controller_open
         .as_mut()
@@ -1388,22 +1466,23 @@ fn dispatch_cannot_be_enabled_without_checkpoints_or_reconfigured_with_live_peer
         .profile
         .archetype[0]
         .checksum ^= 1;
-    assert!(mismatched.enable_authored_controller_leave(plan()).is_err());
+    assert!(
+        mismatched
+            .enable_authored_controller_leave(plan.clone())
+            .is_err()
+    );
     for version in [None, Some(selected.pin.network_checksum ^ 1)] {
-        let mut wrong_version = lab();
-        wrong_version.player_controller_open = selected
-            .player_controller_open_plan(PeerLabAdmission::default().map_url, [0.0; 3])
-            .unwrap();
+        let (mut wrong_version, _) = leave_lab(false);
         wrong_version.config.local_network_version = version;
         assert!(
             wrong_version
-                .enable_authored_controller_leave(plan())
+                .enable_authored_controller_leave(plan.clone())
                 .is_err()
         );
     }
     let mut f = Fixture::new(false);
     let before = f.registry().snapshot();
-    assert!(f.lab.enable_authored_controller_leave(plan()).is_err());
+    assert!(f.lab.enable_authored_controller_leave(plan).is_err());
     f.send(Request::Normal(Some(Kind::Quit)));
     f.bridge();
     assert_eq!(f.phase(), None);
@@ -1760,13 +1839,8 @@ fn early_pawn_leave_keeps_types_ack_detach_and_cancel_suppression() {
 
 #[test]
 fn early_pawn_leave_before_identity_is_ignored() {
-    let (mut lab, mut registry) = (lab(), registry());
-    let selected = ReleaseProfile::fixture("3.0.36");
-    lab.config.local_network_version = Some(selected.pin.network_checksum);
-    lab.player_controller_open = selected
-        .player_controller_open_plan(PeerLabAdmission::default().map_url, [0.0; 3])
-        .unwrap();
-    lab.enable_authored_controller_leave(plan()).unwrap();
+    let (mut lab, _) = leave_lab(true);
+    let mut registry = registry();
     lab.enable_checkpoint_early_pawn().unwrap();
     let (socket, address, mut client, _) = peer(&mut lab, 1, ACCOUNT, true);
     assert!(
@@ -2001,6 +2075,51 @@ fn a_bag_change_pending_at_the_leave_cutoff_waits_for_cancellation() {
 }
 
 /// A close cannot reopen the location cut-off or rescue a transport the server ended.
+#[test]
+fn failed_leave_close_in_next_poll_preserves_survival_and_location() {
+    let mut f = Fixture::located();
+    let (auth, _backend) = AuthClient::test_bridge(8);
+    f.lab.authenticator = Some(auth);
+    f.lab
+        .peers
+        .get_mut(&f.address)
+        .unwrap()
+        .auth_ticket_expires_at = Some(u64::MAX);
+    f.send(Request::Normal(Some(Kind::Quit)));
+    f.bridge();
+    let mut before = stored_checkpoint(f.app.world());
+    super::move_now(
+        &mut f.lab,
+        &f.socket,
+        &mut f.client,
+        Some(super::super::move_acks::authored_move(
+            4.0,
+            [110.0, 200.0, 300.0],
+            Some(1),
+        )),
+        Instant::now(),
+    );
+    let mut registry = f.app.world_mut().resource_mut::<PlayerRegistry>();
+    registry
+        .consume_activated(ConsumptionRates::new(0, 0, 1).unwrap())
+        .unwrap();
+    registry.expire_leaves(Instant::now() + Duration::from_secs(60));
+    assert!(matches!(f.phase(), Some(LeavePhase::Failed(_))));
+    before.revision += 1;
+    before.checkpoint.vitals.food -= 1;
+    let close = client_close_bunch(&f.lab.peers[&f.address].peer, CLOSE_REASON_DESTROYED);
+    let bytes = super::super::move_acks::client_packet(&f.lab, &mut f.client, vec![close]);
+    f.socket.send(&bytes).unwrap();
+    f.app.insert_resource(f.lab);
+    poll_peer_lab(f.app.world_mut());
+    let lab = f.app.world().resource::<PeerLab>();
+    assert!(!lab.has_peer(f.address));
+    assert_close_location(lab, f.app.world(), before, true);
+    let mut registry = f.app.world_mut().resource_mut::<PlayerRegistry>();
+    assert!(registry.projection(f.epoch).is_none());
+    assert!(registry.checkpoint_save_needed(Instant::now()));
+}
+
 #[test]
 fn client_close_only_offers_location_for_an_open_session_before_its_cutoff() {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -770,12 +770,15 @@ pub fn prepare_offline(
     snapshot: &crate::simulation::WorldSnapshot,
     request: &PlayerInventoryRequestV1,
 ) -> Result<(crate::simulation::WorldSnapshot, InventoryActionOutcomeV1)> {
-    prepare_generation(std::borrow::Cow::Borrowed(snapshot), request)
+    let (next, outcome) = prepare_generation(std::borrow::Cow::Borrowed(snapshot), request)?;
+    if outcome == InventoryActionOutcomeV1::Applied {
+        crate::persistence::SnapshotStore::preflight(&next)?;
+    }
+    Ok((next, outcome))
 }
 
-// The exclusive runtime adapter already owns its coherent capture. Reuse it
-// rather than retaining a second full aggregate through final preflight.
-pub(crate) fn prepare_owned(
+// The live adapter preflights this owned generation with its waiting players.
+pub(crate) fn stage_owned(
     snapshot: crate::simulation::WorldSnapshot,
     request: &PlayerInventoryRequestV1,
 ) -> Result<(crate::simulation::WorldSnapshot, InventoryActionOutcomeV1)> {
@@ -891,7 +894,6 @@ fn prepare_generation(
                 bag.inventories = inventories;
             }
         }
-        crate::persistence::SnapshotStore::preflight(&next)?;
     }
     Ok((next, outcome))
 }
@@ -1318,9 +1320,13 @@ pub fn prepare_transfer_offline(
     crate::simulation::WorldSnapshot,
     AppliedPlayerInventoryTransfer,
 )> {
-    prepare_transfer_generation(std::borrow::Cow::Borrowed(snapshot), request)
+    let (next, result) =
+        prepare_transfer_generation(std::borrow::Cow::Borrowed(snapshot), request)?;
+    crate::persistence::SnapshotStore::preflight(&next)?;
+    Ok((next, result))
 }
-pub(crate) fn prepare_transfer_owned(
+// As for stage_owned, preflight belongs to the exclusive live adapter.
+pub(crate) fn stage_transfer_owned(
     snapshot: crate::simulation::WorldSnapshot,
     request: &PlayerInventoryTransferRequestV1,
 ) -> Result<(
@@ -1573,7 +1579,6 @@ fn prepare_transfer_with_reserve(
     let players = next.native_players.as_mut().expect("validated players");
     players.records[si].revision = result.source_player_revision;
     players.records[di].revision = result.destination_player_revision;
-    crate::persistence::SnapshotStore::preflight(&next)?;
     Ok((next, result))
 }
 
@@ -1698,7 +1703,7 @@ pub(crate) mod transfer_staging_tests {
         }
     }
 
-    fn two_player_snapshot() -> WorldSnapshot {
+    pub(crate) fn two_player_snapshot() -> WorldSnapshot {
         let inventory = |key: &str, slots| InventoryDefinitionV1 {
             key: key.into(),
             initial_slots: slots,

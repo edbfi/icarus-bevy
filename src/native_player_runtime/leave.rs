@@ -190,10 +190,10 @@ impl PlayerRegistry {
     ) -> Result<LeaveStatus, PlayerError> {
         self.proof_health()?;
         if let Some(op) = self.leaves.get(&key) {
-            // An operator must never inherit a barrier the client can cancel.
+            // An operator cannot take over a leave the controller still owns.
             return if op.epoch == epoch
                 && op.record.revision == expected_revision
-                && !self.reversible_cutoff(epoch)
+                && !self.controller_cutoff(epoch)
             {
                 Ok(op.status())
             } else {
@@ -306,10 +306,10 @@ impl PlayerRegistry {
         true
     }
 
-    fn reversible_cutoff(&self, epoch: u64) -> bool {
-        self.attachments
-            .get(&epoch)
-            .is_some_and(|held| held.resume.is_some())
+    fn controller_cutoff(&self, epoch: u64) -> bool {
+        self.attachments.get(&epoch).is_some_and(|held| {
+            held.resume.is_some() || held.departing || self.private_leave_proof.is_some()
+        })
     }
 
     pub(crate) fn can_leave_without_save(&self, key: PlayerKey, epoch: u64) -> bool {
@@ -366,7 +366,7 @@ impl PlayerRegistry {
         if self.writer_failed {
             return Err(PlayerError::InvalidState);
         }
-        if self.reversible_cutoff(epoch) {
+        if self.controller_cutoff(epoch) {
             return Err(PlayerError::Conflict);
         }
         let op = self.leaves.get_mut(&key).ok_or(PlayerError::Missing)?;

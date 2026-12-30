@@ -34,6 +34,8 @@ enum Stage {
     // A repeat keeps the exact cutoff and deadline unless this attempt
     // has already failed when the bridge observes the new request.
     Saving { repeated: bool },
+    // Durable but still cancellable until reliable admission.
+    Ready { since: Instant },
     // Irrevocable. No-save enters here immediately, even under pressure.
     Delivering { since: Instant },
 }
@@ -63,9 +65,16 @@ impl PeerEntry {
 impl Operation {
     pub(super) fn delivery_expired(&self, now: Instant) -> bool {
         // Unrelated ACKs and repeated NAKs count as transport progress.
-        // Bound the final hold separately, like the 60 s writer attempt.
-        matches!(self.stage, Stage::Delivering { since }
+        // One budget from observed durability through admission and ACK.
+        matches!(self.stage, Stage::Ready { since } | Stage::Delivering { since }
             if !self.receipt.settled && now.saturating_duration_since(since) >= Duration::from_secs(60))
+    }
+
+    pub(super) fn blocks_close_location(&self) -> bool {
+        matches!(
+            self.stage,
+            Stage::Saving { .. } | Stage::Ready { .. } | Stage::Delivering { .. }
+        )
     }
 
     /// A staged normal leave whose registry cut-off is not taken yet.
@@ -129,6 +138,7 @@ impl PeerLab {
         &mut self,
         address: SocketAddrV4,
         request: ControllerLeaveRequest,
+        now: Instant,
     ) {
         if !self.private_proof_ready() {
             return;
@@ -187,7 +197,7 @@ impl PeerLab {
                     return;
                 }
                 if let Some(operation) = &entry.controller_leave {
-                    if matches!(operation.stage, Stage::Saving { .. }) {
+                    if matches!(operation.stage, Stage::Saving { .. } | Stage::Ready { .. }) {
                         // A close later in this very packet removes the peer.
                         // Retain only its already validated cutoff identity.
                         self.cancelled_leaves.insert(epoch, key);
@@ -202,9 +212,7 @@ impl PeerLab {
                 }
                 (
                     LeaveProspectSessionType::ReturnToTitlescreen,
-                    Stage::Delivering {
-                        since: Instant::now(),
-                    },
+                    Stage::Delivering { since: now },
                 )
             }
             _ => {
@@ -292,6 +300,8 @@ impl PeerLab {
         if self.authored_controller_leave.is_none() {
             return;
         }
+        // The location pass already made the cutoff decision. Promoting a
+        // waiting request here could skip that pass as its throttle expires.
         if !self.checkpoint_saved_locations {
             self.prepare_controller_leaves(registry, Instant::now());
         }
@@ -362,6 +372,11 @@ impl PeerLab {
             let durable = registry
                 .leave_status(operation.key, epoch)
                 .is_some_and(|status| matches!(status.phase, LeavePhase::Durable { .. }));
+            if durable && matches!(operation.stage, Stage::Saving { .. }) {
+                operation.stage = Stage::Ready {
+                    since: Instant::now(),
+                };
+            }
             if (durable || without_save)
                 && operation.receipt.channel.is_none()
                 && let Some(channel) = entry.player_controller_channel
@@ -394,10 +409,8 @@ impl PeerLab {
                 })();
                 match sent {
                     Ok(sent) => {
-                        if !without_save {
-                            operation.stage = Stage::Delivering {
-                                since: Instant::now(),
-                            };
+                        if let Stage::Ready { since } = operation.stage {
+                            operation.stage = Stage::Delivering { since };
                             registry.hold_departing_player(epoch);
                         }
                         // An ACK can cover a queued completion before an earlier

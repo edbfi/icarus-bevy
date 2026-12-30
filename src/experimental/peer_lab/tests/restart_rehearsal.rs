@@ -160,7 +160,7 @@ impl Inputs {
         Self::with_options(
             bag,
             begin,
-            &ReleaseProfile::fixture_path("3.0.36"),
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml"),
             &[],
             true,
         )
@@ -173,11 +173,6 @@ impl Inputs {
         extra_tables: &[(&str, Vec<u8>)],
     ) -> Self {
         Self::with_options(bag, begin, release, extra_tables, false)
-    }
-
-    fn current_leave() -> Self {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
-        Self::with_options(false, None, &path, &[], true)
     }
 
     fn with_options(
@@ -2289,7 +2284,7 @@ fn opened_character_state(
 
 #[test]
 fn current_release_normal_leave_only_detaches_the_requesting_player() {
-    let inputs = Inputs::current_leave();
+    let inputs = Inputs::new(false);
     let mut config = Server::resolve_config(&inputs.config);
     config.network.remote_player_pawns = true;
     let mut server = Server::start_config(config, None, SnapshotMode::Durable);
@@ -7179,7 +7174,7 @@ fn rehearsal_entry_leave_restart_and_rejoin_at_the_saved_location() {
 
 #[test]
 fn current_release_cancel_resume_leave_restart_and_rejoin() {
-    check_leave_restart(Inputs::current_leave(), true);
+    check_leave_restart(Inputs::new(false), true);
 }
 
 fn check_leave_restart(inputs: Inputs, cancel: bool) {

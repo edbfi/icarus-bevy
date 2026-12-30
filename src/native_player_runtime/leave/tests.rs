@@ -61,6 +61,79 @@ fn reopen_after_writer(writer: CheckpointWriter, directory: &tempfile::TempDir) 
 }
 
 #[test]
+fn live_edit_reserves_the_last_byte_for_a_waiting_players_cancel() {
+    use crate::{
+        native_player_inventory::transfer_staging_tests as fixture,
+        native_player_runtime::{activate_player, consume_player_vitals, edit_player_checkpoint},
+        simulation::{DomainId, EntityRecord, Position},
+    };
+
+    let mut state = fixture::two_player_snapshot();
+    let players = &mut state.native_players.as_mut().unwrap().records;
+    players[0].revision = 9;
+    players[0].checkpoint.vitals.food = 99;
+    players[1].checkpoint.vitals.food = 0;
+    let mut app = build_app(&ServerConfig::default(), &state).unwrap();
+    let world = app.world_mut();
+    for id in [1, 2] {
+        world
+            .resource_mut::<PlayerRegistry>()
+            .reserve(fixture::key(id), id, fixture::checkpoint())
+            .unwrap();
+        activate_player(world, id).unwrap();
+    }
+    world
+        .resource_mut::<PlayerRegistry>()
+        .request_controller_leave(fixture::key(1), 1)
+        .unwrap();
+    // Only the waiting player's revision grows (9 -> 10).
+    consume_player_vitals(world, ConsumptionRates::new(0, 0, 1).unwrap()).unwrap();
+
+    // Leave one byte free in the pinned generation. Each extra digit
+    // of an entity ID contributes exactly one byte of padding.
+    const LIMIT: usize = 64 * 1024 * 1024;
+    let room = LIMIT - serde_json::to_vec(&capture(world).unwrap()).unwrap().len();
+    let base = 1_000_000_000_000_000_000;
+    let position = Position([-1.2345678e-20; 3]);
+    let entity = EntityRecord {
+        id: DomainId(base),
+        position,
+    };
+    let stride = serde_json::to_vec(&entity).unwrap().len() + 1;
+    // Include a comma per entry except the first.
+    world.spawn_batch((0..room / stride).map(|i| {
+        let start = if i < room % stride { 10 * base } else { base };
+        (DomainId(start + i as u64), position)
+    }));
+
+    let other = world.resource::<PlayerRegistry>().projection(2).unwrap();
+    let mut edit = other.checkpoint;
+    edit.location_cm[0] = 100.;
+    let err = edit_player_checkpoint(world, fixture::key(2), 2, other.revision, edit).unwrap_err();
+    assert!(err.to_string().contains("exceeds 64 MiB"), "{err:#}");
+    assert_eq!(
+        world.resource::<PlayerRegistry>().projection(2).unwrap(),
+        other
+    );
+    assert!(
+        world
+            .resource_mut::<PlayerRegistry>()
+            .resume_controller_leave(fixture::key(1), 1)
+    );
+    let state = capture(world).unwrap();
+    assert_eq!(
+        state.native_players.as_ref().unwrap().records[0].revision,
+        10
+    );
+    assert_eq!(serde_json::to_vec(&state).unwrap().len(), LIMIT);
+    let directory = tempfile::tempdir().unwrap();
+    SnapshotStore::open(directory.path())
+        .unwrap()
+        .save(&state)
+        .unwrap();
+}
+
+#[test]
 fn operator_cannot_borrow_a_reversible_controller_cutoff() {
     let mut app = app();
     let mut registry = app.world_mut().resource_mut::<PlayerRegistry>();
