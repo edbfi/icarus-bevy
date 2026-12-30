@@ -1554,7 +1554,7 @@ mod return_clearance {
         }
 
         #[test]
-        fn side_corner_checks_the_radius_at_both_ends_and_limits_the_whole_chord() {
+        fn side_corner_checks_both_ends_and_limits_horizontal_travel() {
             for origin in [0, 1_000_000] {
                 let center = [origin - 10, origin - 10, 0];
                 let o = f64::from(origin);
@@ -1580,7 +1580,8 @@ mod return_clearance {
                     (side, [o + 15.99, o + 30., 0.], false),
                     (side, [o + 34., o, 20.], true),
                     (side, [o + 34., o, -20.], true),
-                    (side, [o + 34., o, 49.], false),
+                    (side, [o + 34., o, 49.], true),
+                    (side, [o + 34., o, -2000.], true),
                     // A 68 cm chord over the end of the box is at the limit.
                     (across, [o + 23.99, o + 25., 0.], true),
                     (across, [o + 24., o + 25., 0.], true),
