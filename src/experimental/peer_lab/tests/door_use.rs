@@ -295,6 +295,8 @@ fn door_press_uses_live_position_reuses_target_and_survives_loss_and_restart() {
         .lab()
         .pawn_field_diagnostics(peers[0].address)
         .unwrap();
+    assert_eq!(counts.door_used, 2);
+    assert_eq!(server.lab().pawn_receive_diagnostics().fields.door_used, 2);
     assert_eq!(
         (
             counts.door_too_far,
@@ -749,7 +751,21 @@ fn door_ordinary_autosave_failure_blocks_toggles_until_a_successful_write() {
         |_, s| s.save_failures == 1,
     );
     std::fs::remove_dir(blocked).unwrap();
+    walk(&mut peer, &mut server, 2., 800.);
     queue_hit_and_press(&mut peer, actor);
+    peer.exchange(&mut server, &[]);
+    let fields = server.lab().pawn_field_diagnostics(peer.address).unwrap();
+    assert_eq!((fields.door_too_far, fields.door_storage), (1, 0));
+    assert!(
+        !server
+            .app
+            .world_mut()
+            .resource_mut::<PlayerRegistry>()
+            .checkpoint_save_needed(Instant::now() + Duration::from_secs(6))
+    );
+    pump(&mut server, std::slice::from_mut(&mut peer));
+    walk(&mut peer, &mut server, 3., 1005.);
+    press(&mut peer);
     peer.exchange(&mut server, &[]);
     assert_eq!(state(&server), DoorState::Closed);
     assert_eq!(
@@ -884,7 +900,7 @@ fn door_use_stops_at_cutoff_and_resumes_on_cancel_even_with_a_waiting_request() 
     peer.exchange(&mut server, &[]);
     let entry = &server.lab().peers[&peer.address];
     assert!(entry.controller_leave.is_some() && !entry.leave_started());
-    queue_hit_and_press(&mut peer, actor);
+    press(&mut peer);
     peer.exchange(&mut server, &[]);
     assert!(server.registry().is_activated(epoch));
     assert_eq!(state(&server), DoorState::OpenA);
@@ -918,7 +934,7 @@ fn door_press_during_a_zero_tick_leave_cannot_replay_after_cancellation() {
             .door_player_state,
         1
     );
-    queue_hit_and_press(&mut peer, actor);
+    press(&mut peer);
     peer.exchange(&mut server, &[]);
     assert_eq!(state(&server), DoorState::OpenA);
 }
@@ -973,6 +989,9 @@ fn door_use_after_a_failed_leave_needs_a_healthy_writer_and_survives_departure()
     let epoch = server.lab().peers[&peer.address].checkpoint_epoch.unwrap();
     let blocked = config.data_dir.join("snapshot-1.json");
     std::fs::create_dir(&blocked).unwrap();
+    // The hit arrives with the leave. Its press must be discarded,
+    // but a new press after the failed save can use the same target.
+    queue_hit_and_press(&mut peer, actor);
     peer.queue_leave(LeaveProspectSessionType::Quit);
     peer.until(
         &mut server,
@@ -982,7 +1001,7 @@ fn door_use_after_a_failed_leave_needs_a_healthy_writer_and_survives_departure()
     );
     std::fs::remove_dir(blocked).unwrap();
     assert!(peer.seen.completions.is_empty());
-    queue_hit_and_press(&mut peer, actor);
+    press(&mut peer);
     peer.exchange(&mut server, &[]);
     assert_eq!(state(&server), DoorState::Closed);
     assert_eq!(
@@ -1021,6 +1040,108 @@ fn door_use_after_a_failed_leave_needs_a_healthy_writer_and_survives_departure()
     let reopened = start(config, SnapshotMode::Durable);
     assert_eq!(state(&reopened), DoorState::OpenA);
     assert_eq!(reopened.shutdown().save_failures, 0);
+}
+
+#[test]
+fn door_missing_position_defers_autosave_and_keeps_the_original_leave() {
+    use crate::simulation::{IncompleteDomainEntity, Position};
+
+    let (inputs, mut config, _) = usable();
+    config.network.authored_controller_leave = true;
+    let mut server = start(config, SnapshotMode::Durable);
+    let mut peer = join_first(&mut server, &inputs);
+    let key = PlayerKey::new(ACCOUNT, SLOT).unwrap();
+    let epoch = server.lab().peers[&peer.address].checkpoint_epoch.unwrap();
+    // Drive the autosave by hand after the bridge pins the leave.
+    let mut writer = server.writer.take().unwrap();
+    peer.queue_leave(LeaveProspectSessionType::ReturnToTitlescreen);
+    peer.exchange(&mut server, &[]);
+    let cutoff = server.registry().leave_status(key, epoch).unwrap();
+    assert_eq!(cutoff.phase, LeavePhase::Pending);
+    let world = server.app.world_mut();
+    let (door, position) =
+        network::shared_objects::resolve(world, &server.config.network).unwrap()[0];
+    world.entity_mut(door).remove::<Position>();
+    let error = writer.submit_autosave(world).unwrap_err();
+    assert!(error.is::<IncompleteDomainEntity>(), "{error:#}");
+    assert!(!writer.is_busy());
+    let mut registry = world.resource_mut::<PlayerRegistry>();
+    assert_eq!(registry.leave_status(key, epoch), Some(cutoff));
+    assert!(!registry.checkpoint_save_needed(Instant::now()));
+    assert!(registry.checkpoint_save_needed(Instant::now() + Duration::from_secs(6)));
+    world.entity_mut(door).insert(position);
+    writer.submit_autosave(world).unwrap();
+    let receipt = writer
+        .settle_before(world, Instant::now() + Duration::from_secs(5))
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let registry = world.resource::<PlayerRegistry>();
+    let saved = registry.leave_status(key, epoch).unwrap();
+    assert_eq!(saved.revision, cutoff.revision);
+    assert!(
+        matches!(saved.phase, LeavePhase::Durable { generation, .. } if generation == receipt.generation)
+    );
+    let counts = registry.leave_counts();
+    assert_eq!(
+        (
+            counts.cutoffs_accepted,
+            counts.retries_accepted,
+            counts.capture_failed
+        ),
+        (1, 0, 0)
+    );
+    server.writer = Some(writer);
+    finish_leave(&mut peer, &mut server);
+    assert_eq!(server.shutdown().save_failures, 0);
+}
+
+#[test]
+fn door_capture_rejects_bad_state_even_while_positions_are_missing() {
+    use crate::simulation::{IncompleteDomainEntity, Position};
+
+    let (_inputs, mut config, _) = usable();
+    add_fixed_bench(&mut config);
+    let mut server = start(config, SnapshotMode::Durable);
+    let world = server.app.world_mut();
+    let objects = network::shared_objects::resolve(world, &server.config.network).unwrap();
+    let (door, position) = objects[0];
+    let (bench, bench_position) = objects[1];
+    let fatal = |world: &mut bevy::prelude::World| {
+        let error = capture(world).unwrap_err();
+        assert!(!error.is::<IncompleteDomainEntity>(), "{error:#}");
+    };
+
+    world
+        .entity_mut(door)
+        .remove::<Position>()
+        .remove::<DoorState>();
+    fatal(world);
+    world
+        .entity_mut(door)
+        .insert((DoorState::Closed, DomainId(43)));
+    fatal(world);
+    world.entity_mut(door).insert(DomainId(42));
+    let other = world.spawn((DomainId(42), position)).id();
+    fatal(world);
+    world
+        .entity_mut(other)
+        .insert((DomainId(43), Position([f32::NAN; 3])));
+    fatal(world);
+    world.despawn(other);
+    world.entity_mut(bench).insert(position);
+    fatal(world);
+
+    // Repairing only the bench leaves a retryable world for autosaves.
+    // The final save must still return the error without queuing a write.
+    world.entity_mut(bench).insert(bench_position);
+    let writer = server.writer.as_mut().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let error = writer.submit_before(world, deadline).unwrap_err();
+    assert!(error.is::<IncompleteDomainEntity>(), "{error:#}");
+    assert!(!writer.is_busy());
+    world.entity_mut(door).insert(position);
+    assert_eq!(server.shutdown().save_failures, 0);
 }
 
 #[test]
@@ -1186,13 +1307,24 @@ fn door_supports_a_capsule_and_the_hinge_plane_opens_for_a_late_viewer() {
 
 #[test]
 fn door_logout_in_the_opening_preserves_the_last_clear_return() {
+    check_door_logout(true);
+}
+
+#[test]
+fn door_logout_in_the_opening_without_a_flush_keeps_the_older_return() {
+    check_door_logout(false);
+}
+
+fn check_door_logout(flush: bool) {
     let (inputs, config, profile) = usable();
     let mut server = start(config, SnapshotMode::Durable);
     let mut peers = join_both(&mut server, &inputs, [ACCOUNT, ACCOUNT + 1], [0, 1]);
     let actor = check_open(&peers[0], &profile, 0);
     walk(&mut peers[0], &mut server, 1., 1005.);
     walk(&mut peers[1], &mut server, 1., 1008.);
-    flush_locations(&mut server);
+    if flush {
+        flush_locations(&mut server);
+    }
     queue_hit_and_press(&mut peers[0], actor);
     pump(&mut server, &mut peers);
     assert_eq!(state(&server), DoorState::OpenA);
@@ -1206,7 +1338,7 @@ fn door_logout_in_the_opening_preserves_the_last_clear_return() {
     let key = PlayerKey::new(ACCOUNT + 1, SLOT).unwrap();
     assert_eq!(
         server.registry().stored_location(key),
-        Some([1008., -2000., 300.])
+        Some(if flush { [1008., -2000., 300.] } else { SPAWN })
     );
     press(&mut peers[0]);
     peers[0].exchange(&mut server, &[]);

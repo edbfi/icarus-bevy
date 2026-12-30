@@ -471,12 +471,14 @@ fn subobject_blocks_report_bounded_relations_and_no_identifier() {
         &serde_json::to_value(session.lab.pawn_receive_diagnostics()).unwrap(),
         &mut found,
     );
-    const ALLOWED: [&str; 50] = [
+    const ALLOWED: [&str; 52] = [
         "door_expected_primitive",
         "door_known_component",
         "door_other_name",
         "door_null_component",
         "door_other_target",
+        "door_no_target",
+        "door_used",
         "door_too_far",
         "door_obstructed",
         "door_supporting",
@@ -982,6 +984,8 @@ fn malformed_door_requests_are_counted_and_the_next_press_is_read() {
     }]);
     let first = session.reliable(body);
     session.send(vec![first]);
+    assert_eq!(session.live().door_no_target, 1);
+    assert_eq!(session.lifetime().door_no_target, 1);
     let rows = session.live().entries;
     for (index, disposition) in [
         (74, PawnFieldDisposition::Malformed),

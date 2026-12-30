@@ -43,12 +43,13 @@ impl Input {
         }
     }
 
-    /// Drain the press even if the pawn is still waiting for activation.
-    /// The hit remains usable after activation, unless the peer is leaving.
-    fn take_press(&mut self, leaving: bool) -> Option<u32> {
-        if leaving {
-            self.target = None;
-        }
+    pub(super) fn has_target(&self) -> bool {
+        self.target.is_some()
+    }
+
+    /// The leave cutoff drains the press, but the latest hit remains
+    /// available for a fresh press after a cancel or a failed save.
+    fn take_press(&mut self) -> Option<u32> {
         self.pending.take()
     }
 
@@ -98,7 +99,7 @@ impl super::PeerEntry {
     /// A poll can run without a fixed tick. Never carry a press across
     /// the leave cutoff or replay one after a cancel or failed save.
     pub(super) fn discard_departing_input(&mut self, lifetime: &mut super::PawnFieldDiagnostics) {
-        if self.door_input.take_press(true).is_some() {
+        if self.door_input.take_press().is_some() {
             DoorRefusal::PlayerState.record(&mut self.pawn_field_diagnostics);
             DoorRefusal::PlayerState.record(lifetime);
         }
@@ -143,7 +144,7 @@ impl super::PeerLab {
     pub(crate) fn take_door_presses(&mut self) -> Vec<DoorPress> {
         let mut presses = Vec::new();
         for entry in self.peers.values_mut() {
-            let press = entry.door_input.take_press(entry.leave_started());
+            let press = entry.door_input.take_press();
             if let Some(actor) = press {
                 match resolve_press(entry, actor) {
                     Ok(press) => presses.push(press),
@@ -158,14 +159,18 @@ impl super::PeerLab {
         presses
     }
 
-    pub(crate) fn refuse_door_press(&mut self, epoch: u64, reason: DoorRefusal) {
-        reason.record(&mut self.lifetime_pawn_fields);
+    pub(crate) fn record_door_press(&mut self, epoch: u64, result: Result<(), DoorRefusal>) {
+        let record = |fields: &mut super::PawnFieldDiagnostics| match result {
+            Ok(()) => super::bump(&mut fields.door_used),
+            Err(reason) => reason.record(fields),
+        };
+        record(&mut self.lifetime_pawn_fields);
         if let Some(peer) = self
             .peers
             .values_mut()
             .find(|p| p.checkpoint_epoch == Some(epoch))
         {
-            reason.record(&mut peer.pawn_field_diagnostics);
+            record(&mut peer.pawn_field_diagnostics);
         }
     }
 
@@ -436,16 +441,13 @@ mod tests {
             input.receive(Some(&Request::Use(action)));
             assert_eq!(input.pending, None);
         }
-        // A press rejected before activation is consumed. The cached hit
-        // survives for a fresh press after activation.
+        // A leave cutoff or refusal drains the press, but a fresh press
+        // still uses the actor from the last hit.
         input.receive(Some(&Request::Use(1)));
-        assert_eq!(input.take_press(false), Some(2));
-        assert_eq!(input.take_press(false), None);
+        assert_eq!(input.take_press(), Some(2));
+        assert_eq!(input.take_press(), None);
         input.receive(Some(&Request::Use(1)));
-        assert_eq!(input.take_press(false), Some(2));
-        assert_eq!(input.take_press(true), None);
-        input.receive(Some(&Request::Use(1)));
-        assert_eq!(input.take_press(false), None);
+        assert_eq!(input.take_press(), Some(2));
         for miss in [Some(&Request::ClearHit), Some(&Request::OtherTarget), None] {
             input.receive(Some(&hit));
             input.receive(miss);

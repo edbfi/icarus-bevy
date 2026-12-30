@@ -162,8 +162,13 @@ pub struct PawnFieldDiagnostics {
     pub door_known_component: u64,
     pub door_other_name: u64,
     pub door_null_component: u64,
-    /// A complete hit on a non-door, then refusal counts by reason.
+    /// A complete hit on a non-door.
     pub door_other_target: u64,
+    /// Reliable primary presses received without a cached door target.
+    pub door_no_target: u64,
+    /// Successful state changes committed on a fixed tick.
+    pub door_used: u64,
+    /// Refusals by reason.
     pub door_too_far: u64,
     pub door_obstructed: u64,
     pub door_supporting: u64,
@@ -205,13 +210,15 @@ struct HitCounts {
     other_name: u64,
     null: u64,
     other_target: u64,
+    no_target: u64,
 }
 
 impl HitCounts {
-    fn record(&mut self, request: &interaction::Request) {
+    fn record(&mut self, request: &interaction::Request, input: &interaction::Input) {
         use interaction::{Component, Request};
         let count = match request {
             Request::OtherTarget => &mut self.other_target,
+            Request::Use(1) if !input.has_target() => &mut self.no_target,
             Request::Hit { component, .. } => match component {
                 Component::InlinePrimitive => &mut self.primitive,
                 Component::Mapped(_) => &mut self.known,
@@ -229,6 +236,7 @@ impl HitCounts {
         d.door_other_name = d.door_other_name.saturating_add(self.other_name);
         d.door_null_component = d.door_null_component.saturating_add(self.null);
         d.door_other_target = d.door_other_target.saturating_add(self.other_target);
+        d.door_no_target = d.door_no_target.saturating_add(self.no_target);
     }
 }
 
@@ -256,6 +264,8 @@ impl PawnFieldDiagnostics {
             (&mut self.door_other_name, other.door_other_name),
             (&mut self.door_null_component, other.door_null_component),
             (&mut self.door_other_target, other.door_other_target),
+            (&mut self.door_no_target, other.door_no_target),
+            (&mut self.door_used, other.door_used),
             (&mut self.door_too_far, other.door_too_far),
             (&mut self.door_obstructed, other.door_obstructed),
             (&mut self.door_supporting, other.door_supporting),
@@ -611,7 +621,7 @@ pub(super) fn observe_pawn_bunch(
                 {
                     match interaction::decode(&field, actor, doors.values()) {
                         Ok(request) => {
-                            hits.record(&request);
+                            hits.record(&request, staged);
                             staged.receive(Some(&request));
                             PawnFieldDisposition::Recognized
                         }

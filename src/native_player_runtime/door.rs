@@ -104,7 +104,7 @@ fn apply_presses(world: &mut World, mut cooldowns: Local<Cooldowns>) {
     {
         if let Some(mut lab) = world.get_resource_mut::<PeerLab>() {
             for press in presses {
-                lab.refuse_door_press(press.epoch, DoorRefusal::Unavailable);
+                lab.record_door_press(press.epoch, Err(DoorRefusal::Unavailable));
             }
         }
         return;
@@ -115,25 +115,22 @@ fn apply_presses(world: &mut World, mut cooldowns: Local<Cooldowns>) {
     let storage = OnceCell::new();
     for press in presses {
         let until = now.saturating_add(COOLDOWN);
-        let reason = if cooldowns.players.contains_key(&press.key)
+        let result = if cooldowns.players.contains_key(&press.key)
             || cooldowns.doors.contains_key(&press.door)
         {
-            DoorRefusal::Cooldown
+            Err(DoorRefusal::Cooldown)
         } else {
             // A refused attempt can still require a full capture. Limit
             // that work without locking out other players on this door.
             cooldowns.players.insert(press.key, until);
-            match toggle(world, press, &storage) {
-                Ok(()) => {
-                    cooldowns.doors.insert(press.door, until);
-                    continue;
-                }
-                Err(reason) => reason,
-            }
+            toggle(world, press, &storage)
         };
+        if result.is_ok() {
+            cooldowns.doors.insert(press.door, until);
+        }
         world
             .resource_mut::<PeerLab>()
-            .refuse_door_press(press.epoch, reason);
+            .record_door_press(press.epoch, result);
     }
 }
 
@@ -156,12 +153,7 @@ fn toggle(
     storage: &OnceCell<Result<(), DoorRefusal>>,
 ) -> Result<(), DoorRefusal> {
     use DoorRefusal::{PlayerState, Storage, Unavailable};
-    let mut registry = world
-        .get_resource_mut::<PlayerRegistry>()
-        .ok_or(Unavailable)?;
-    if registry.writer_failed || !registry.door_saves.writable() {
-        return Err(Storage);
-    }
+    let registry = world.get_resource::<PlayerRegistry>().ok_or(Unavailable)?;
     let player = registry.projection(press.epoch).ok_or(PlayerState)?;
     if registry.private_leave_proof.is_some()
         || player.checkpoint.vitals.health <= 0
@@ -177,6 +169,11 @@ fn toggle(
         .interaction_location(press.key, press.epoch)
         .ok_or(PlayerState)?;
     let (entity, next) = checked_toggle(world, lab, press.door, position)?;
+    // Only an otherwise valid use can request a recovery write.
+    let mut registry = world.resource_mut::<PlayerRegistry>();
+    if registry.writer_failed || !registry.door_saves.writable() {
+        return Err(Storage);
+    }
     // Geometry sees all previous toggles. In this exclusive step only
     // door states change, which preserves both the set of declared IDs
     // and the byte count ("closed", "open_a", "open_b"). One candidate
