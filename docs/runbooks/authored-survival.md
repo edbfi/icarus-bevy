@@ -313,7 +313,9 @@ position to the destination. A blocked move leaves the object in place
 Keep each configured `network.spawn.points` location outside every box.
 Both the resolved location and the single-precision location decoded
 from the opening packet must clear the box. A point on a face counts
-as blocked. Startup, capture and restart check the layout. A move
+as blocked. With a [player body](#player-body-clearance), the whole body
+must clear the box and its feet may rest on top. Startup, capture and
+restart check the layout. A move
 checks its destination against these points and may pass through an
 unoccupied point on the way (F-1604, N-125). Separate checks cover
 [connected players' saved returns](#moving-a-shared-object), the default
@@ -534,10 +536,13 @@ Limits to plan for:
   so it refuses a crouched position on top of a box.
 - A path that only grazes a top edge partway is refused, for walks and
   moving objects alike. Contacts round towards refusal so that no real
-  collision is missed. Landing on the edge or starting from it is allowed.
-- An object cannot move while a player's opening or last accepted position
-  is on it or up to 3 cm above its top. The refusal reads
-  `supports a standing player`. A falling player can briefly hold the
+  collision is missed. A walk may still start or end on the edge.
+- An object cannot move while a player's feet are on it or up to 3 cm
+  above its top. The refusal reads `supports a standing player`. The feet
+  are `below_actor_cm` under the opening or last accepted position. If
+  that value is more than 3 cm short of the real standing height, the
+  server cannot tell that the player is standing there, and the object
+  can be moved from under them. A falling player can briefly hold the
   object too. Moves a client reports relative to the object it stands on
   are not accepted as positions, so they do not hold it.
 
