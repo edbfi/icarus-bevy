@@ -188,7 +188,7 @@ are removed when that session leaves. They are session state, excluded from
 native snapshot capture, and unqualified with a stock client.
 Optional `refused_walk_correction` defaults off and requires `pawn_move_acks`
 and `authoritative_movement`. When the server refuses a position, it sends the
-player back to the last accepted one instead of acknowledging the move (F-1736).
+player back to the last accepted one instead of acknowledging the move (F-1737).
 It leaves at least 500 ms between corrections to one player. The original
 server allows one about every 100 ms (F-1735), but in a replay model that pulled
 a walking player back more often and cost them distance. Each later refused

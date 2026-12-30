@@ -243,7 +243,8 @@ In priority order.
    from a tall box (F-1734). There is no posture input, so crouching is still
    checked at standing size. An optional correction sends a player back
    after a refused walk, including after a lost report on a detour
-   (F-1736). A player who stops reporting is not corrected. Verify
+   (F-1737). A player who stops reporting is not corrected. Round
+   the whole body, so that tall corners do not refuse a player (N-165). Verify
    terrain support and clearance before matched stock-client trials
    (CP-041, CP-043).
    The server still needs to accept the interaction from stock clients

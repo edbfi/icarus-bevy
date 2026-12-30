@@ -257,7 +257,7 @@ explain the close.
 `pawn_move_corrections_sent` counts corrections, and
 `pawn_move_corrections_withheld` counts refusals that got none because the last
 correction was under 500 ms ago, the target or player did not qualify, or the
-correction could not be sent (F-1736). A refusal that a newer report replaces
+correction could not be sent (F-1737). A refusal that a newer report replaces
 before the reply goes out counts in neither.
 `unreliable_actor_bunches` (probe
 opt-in): client unreliable bunches since bind, all connections: per channel kind `bunches`,
@@ -288,7 +288,7 @@ accepted position to the next report can cross a box. Waiting restores
 distance allowance but cannot clear that line. The player must report
 a reachable point on a clear path. By default the server sends no
 correction for this refusal. With `refused_walk_correction` it sends the
-player back to the last accepted position instead of an ACK (N-163).
+player back to the last accepted position instead of an ACK (N-164).
 Until it accepts another move, saves and reach still use the previous
 position.
 The movement bridge and these limits both remain unverified with a
