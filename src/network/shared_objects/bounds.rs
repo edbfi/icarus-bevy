@@ -687,15 +687,17 @@ mod tests {
         let faces = ClearanceFaces::new(Position([0.; 3]), [1; 3], Some(body));
         // 16² + 30² = 34² at Z = 87. The last two poses are above
         // support range but still inside the old square clearance box.
-        for (x, z, held) in [
-            (17., 87., true),
-            (17., 90., true),
-            (17., 90.01, false),
-            (31., 83., false),
+        for (x, z, end, held) in [
+            (17., 87., 100., true),
+            (17., 90., 100., true),
+            (17., 90.01, 100., false),
+            (31., 83., 100., false),
+            // The square sweep also refuses to pull a box straight away.
+            (31., 83., -100., false),
         ] {
             let span = VerticalSpan::point([x, 0., z]);
             assert!(faces.clears(span));
-            let error = moving_with_body(span, [100., 0., 0.], body).unwrap_err();
+            let error = moving_with_body(span, [end, 0., 0.], body).unwrap_err();
             let reason = if held {
                 "supports a standing player"
             } else {

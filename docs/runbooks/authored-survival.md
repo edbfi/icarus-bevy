@@ -549,9 +549,13 @@ When the server refuses a walk or fall, the player stays at the last
 accepted position. Later positions on the floor can be refused too, because
 the straight path from the old one still cuts the box. Their save and reach
 stay there until they report a clear path, for example by jumping on or
-off. Without a step height, every step up and lowered edge causes this
-(N-162). With one it is rare, but it can still happen when reports are
-200 ms or more apart and a fall passes close to a corner.
+off. Without a step height, a step up or a lowered edge can cause this
+(N-162). With one, two cases remain:
+
+- A player who brushes round the corner of a tall box. The original
+  character is round, but above its base the body here is square, so the
+  corner is refused however often the player reports.
+- A fall that passes close to a corner when reports are 200 ms or more apart.
 
 The server sends no correction after a refusal. No stock client has
 been tried with a body yet, so leave both settings out of a trial unless
@@ -570,8 +574,13 @@ Limits to plan for:
 - A path that only grazes a top edge partway is refused with a square body,
   and always for a moving object. Contacts round towards refusal so that no
   real collision is missed. A walk may still start or end on the edge.
+- With a step height, an object also cannot move straight away from a player
+  whose rounded base leans over its edge. The path of a moving object is
+  checked against the square body. The refusal reads
+  `blocks a live player position`.
 - An object cannot move while a player's feet are on it or up to 3 cm
-  above its top. The refusal reads `supports a standing player`. The feet
+  above its top. With a step height this includes a player lowered over
+  its edge. The refusal reads `supports a standing player`. The feet
   are `below_actor_cm` under the opening or last accepted position. If
   that value is more than 3 cm short of the real standing height, the
   server cannot tell that the player is standing there, and the object
