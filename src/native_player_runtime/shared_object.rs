@@ -7,7 +7,6 @@ use bevy::prelude::{Component, Entity, With, Without, World};
 use super::{PlayerKey, PlayerRegistry, reconcile_consumption_runtime};
 use crate::{
     experimental::peer_lab::{MOVE_WORLD_BOUND_CM, PeerLab},
-    persistence::SnapshotStore,
     simulation::{DomainId, PlayerEpoch, Position, capture},
 };
 
@@ -123,7 +122,7 @@ pub fn move_shared_object(
         }),
     )?;
     crate::network::shared_objects::check_player_returns(world, lab, request)?;
-    SnapshotStore::preflight(&generation)?;
+    crate::persistence::SnapshotStore::preflight_live_edit(&generation)?;
     *world
         .get_mut::<Position>(entity)
         .context("missing shared object position")? = request.destination;

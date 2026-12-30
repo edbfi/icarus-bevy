@@ -21,6 +21,10 @@ struct Attachment {
     pending: Option<PlayerRecord>,
     is_new: bool,
     activated: bool,
+    // Controller leaves keep one possible continuation. Only the frozen
+    // checkpoint is visible to projections, edits and the snapshot writer.
+    resume: Option<PlayerRecord>,
+    departing: bool,
 }
 #[derive(Resource)]
 pub struct PlayerRegistry {
@@ -266,6 +270,8 @@ impl PlayerRegistry {
                 pending,
                 is_new,
                 activated: false,
+                resume: None,
+                departing: false,
             },
         );
         let projection = self.projection(epoch).ok_or(PlayerError::Missing)?;
@@ -320,6 +326,17 @@ impl PlayerRegistry {
         self.projection(epoch).ok_or(PlayerError::Missing)
     }
     pub fn cancel(&mut self, epoch: u64) -> bool {
+        // A close can win the race with the next controller bridge. Resolve
+        // a failure already observed while attached. A pending write that
+        // fails after detach remains an operator-owned preservation barrier.
+        if let Some(held) = self.attachments.get(&epoch)
+            && held.resume.is_some()
+            && self
+                .leave_status(held.key, epoch)
+                .is_some_and(|s| matches!(s.phase, LeavePhase::Failed(_)))
+        {
+            self.resume_controller_leave(held.key, epoch);
+        }
         self.activation_requests.remove(&epoch);
         self.attachments.remove(&epoch).is_some()
     }
@@ -368,7 +385,12 @@ impl PlayerRegistry {
         if self.inventory.is_some() {
             return Err(PlayerError::InvalidState);
         }
-        if self.leaves.contains_key(&key) {
+        if self.leaves.contains_key(&key)
+            || self
+                .attachments
+                .values()
+                .any(|held| held.key == key && held.departing)
+        {
             return Err(PlayerError::Conflict);
         }
         checkpoint.validate()?;
@@ -414,7 +436,10 @@ impl PlayerRegistry {
         }
         let mut edits = Vec::with_capacity(self.attachments.len());
         let mut selected_ids = std::collections::BTreeSet::new();
-        for held in self.attachments.values().filter(|held| held.activated) {
+        for (&epoch, held) in &self.attachments {
+            if !held.activated && held.resume.is_none() {
+                continue;
+            }
             if held.pending.is_some() {
                 return Err(PlayerError::InvalidState);
             }
@@ -423,7 +448,10 @@ impl PlayerRegistry {
                 .records
                 .binary_search_by_key(&held.key, |record| record.key)
                 .map_err(|_| PlayerError::Missing)?;
-            let record = &self.snapshot.records[index];
+            let record = held
+                .resume
+                .as_ref()
+                .unwrap_or(&self.snapshot.records[index]);
             validate_selected_record(record, self.snapshot.high_water)?;
             self.snapshot.context().check_rows(&record.checkpoint)?;
             if !selected_ids.insert(record.id) {
@@ -448,31 +476,41 @@ impl PlayerRegistry {
                 continue;
             }
             let revision = prepare_checkpoint_edit(record, record.revision, &next)?;
-            edits.push((index, record.revision, revision, next));
+            edits.push((epoch, index, record.revision, revision, next));
         }
         // Validate the complete prepared CAS set before the first commit.
-        for (index, expected, _, _) in &edits {
-            if self.snapshot.records[*index].revision != *expected {
+        for (epoch, index, expected, _, _) in &edits {
+            let record = self.attachments[epoch]
+                .resume
+                .as_ref()
+                .unwrap_or(&self.snapshot.records[*index]);
+            if record.revision != *expected {
                 return Err(PlayerError::StaleRevision);
             }
         }
-        let changed = edits.len();
+        // Only published edits count. A continuation becomes visible on resume.
+        let mut changed = 0;
         let proof_context = self
             .private_leave_proof
             .as_ref()
             .map(|_| self.snapshot.context().clone());
-        for (index, _, revision, checkpoint) in edits {
+        for (epoch, index, _, revision, checkpoint) in edits {
+            if let Some(resume) = &mut self
+                .attachments
+                .get_mut(&epoch)
+                .expect("selected attachment")
+                .resume
+            {
+                resume.checkpoint = checkpoint;
+                resume.revision = revision;
+                continue;
+            }
+            changed += 1;
             let record = &mut self.snapshot.records[index];
             let before = self.private_leave_proof.as_ref().map(|_| record.clone());
             record.checkpoint = checkpoint;
             record.revision = revision;
             if let (Some(proof), Some(before)) = (&self.private_leave_proof, before) {
-                let epoch = self
-                    .attachments
-                    .iter()
-                    .find(|(_, a)| a.key == record.key)
-                    .map(|(epoch, _)| *epoch)
-                    .ok_or(PlayerError::Missing)?;
                 proof
                     .consumed(
                         epoch,
@@ -628,7 +666,8 @@ pub fn apply_player_inventory_transfer(
     }
     let generation = crate::simulation::capture(world)?;
     let (prepared, result) =
-        crate::native_player_inventory::prepare_transfer_owned(generation, request)?;
+        crate::native_player_inventory::stage_transfer_owned(generation, request)?;
+    crate::persistence::SnapshotStore::preflight_live_edit(&prepared)?;
     let players = prepared.native_players.expect("preflight players");
     let inventory = prepared.player_inventory.expect("preflight inventory");
     let mut registry = world.resource_mut::<PlayerRegistry>();
@@ -2170,7 +2209,7 @@ pub fn activate_player(world: &mut World, epoch: u64) -> anyhow::Result<PlayerPr
     }
     generation.native_players = Some(players);
     generation.player_inventory = Some(inventory);
-    crate::persistence::SnapshotStore::preflight(&generation)?;
+    crate::persistence::SnapshotStore::preflight_live_edit(&generation)?;
     let players = generation.native_players.expect("preflight players");
     let inventory = generation.player_inventory.expect("preflight inventory");
     // No allocation, validation, callbacks or fallible work beyond this point.
@@ -2225,8 +2264,9 @@ pub fn apply_player_inventory_action(
         projection.player_id == request.player_id,
         "player inventory authority refused"
     );
-    let (prepared, outcome) = crate::native_player_inventory::prepare_owned(generation, request)?;
+    let (prepared, outcome) = crate::native_player_inventory::stage_owned(generation, request)?;
     if outcome == crate::native_inventory::InventoryActionOutcomeV1::Applied {
+        crate::persistence::SnapshotStore::preflight_live_edit(&prepared)?;
         let players = prepared.native_players.expect("preflight players");
         let inventory = prepared.player_inventory.expect("preflight inventory");
         let mut registry = world.resource_mut::<PlayerRegistry>();
@@ -2251,8 +2291,10 @@ pub(crate) fn drain_inventory_activations(world: &mut World) -> Vec<u64> {
     failed
 }
 
-/// Schemas 15–17 keep survival in the same exclusive full-generation admission
-/// boundary. Schema 14 retains its original registry and proof behavior.
+/// In schemas 15–17 a change to any active player requires a full generation
+/// check for the entire batch. A step that changes only the private records
+/// of players waiting for a leave save skips that check. Schema 14 retains
+/// its original registry and proof behavior.
 pub fn consume_player_vitals(world: &mut World, rates: ConsumptionRates) -> anyhow::Result<usize> {
     advance_player_survival(world, rates, DepletionDamageRates::ZERO)
 }
@@ -2289,7 +2331,10 @@ fn advance_player_survival_boundary(
     crate::network::authored_clock_runtime_health(world)?;
     consumption_runtime_health(world)?;
     if ((rates.oxygen == 0 && rates.water == 0 && rates.food == 0) && damage.is_zero())
-        || !registry.attachments.values().any(|held| held.activated)
+        || !registry
+            .attachments
+            .values()
+            .any(|held| held.activated || held.resume.is_some())
     {
         return Ok(0);
     }
@@ -2307,8 +2352,17 @@ fn advance_player_survival_boundary(
             generation.tick = tick;
         }
         crate::persistence::SnapshotStore::preflight(&generation)?;
-        world.resource_mut::<PlayerRegistry>().snapshot =
-            generation.native_players.expect("preflight players");
+        let mut registry = world.resource_mut::<PlayerRegistry>();
+        registry.attachments = staged.attachments;
+        registry.snapshot = generation.native_players.expect("preflight players");
+    } else if staged
+        .attachments
+        .iter()
+        .any(|(epoch, held)| held.resume != registry.attachments[epoch].resume)
+    {
+        // Private continuations leave the stored generation unchanged.
+        // An incomplete entity may delay the writer without stopping survival.
+        world.resource_mut::<PlayerRegistry>().attachments = staged.attachments;
     }
     Ok(changed)
 }
@@ -2352,7 +2406,7 @@ pub fn edit_player_checkpoint(
     record.revision = revision;
     record.checkpoint = checkpoint;
     let projection = record.projection(false);
-    crate::persistence::SnapshotStore::preflight(&generation)?;
+    crate::persistence::SnapshotStore::preflight_live_edit(&generation)?;
     world.resource_mut::<PlayerRegistry>().snapshot =
         generation.native_players.expect("preflight players");
     Ok(projection)
@@ -2543,7 +2597,7 @@ fn commit_deferred_locations(
         }
     }
     if refused < registry.deferred_close_locations.len() as u64 {
-        commit_inventory_locations(world, players)?;
+        commit_inventory_locations(world, players, true)?;
         world
             .resource_mut::<PlayerRegistry>()
             .request_orderly_close_save();
@@ -2603,7 +2657,13 @@ pub(crate) fn save_location_batch(
         return Ok(outcomes);
     };
     commit(&mut players);
-    if let Err(error) = commit_inventory_locations(world, players) {
+    let eligible_close = outcomes[..close_count].iter().any(|outcome| {
+        matches!(
+            outcome,
+            LocationSaveOutcome::Saved | LocationSaveOutcome::Unchanged
+        )
+    });
+    if let Err(error) = commit_inventory_locations(world, players, eligible_close) {
         let mut registry = world.resource_mut::<PlayerRegistry>();
         if error.is::<crate::simulation::IncompleteDomainEntity>() {
             registry.defer_prepared_closes(&saves[..close_count], &outcomes);
@@ -2638,10 +2698,22 @@ pub(crate) fn retry_close_locations(world: &mut World) -> (u64, u64) {
     retry_location_batch(world, unbounded)
 }
 
-fn commit_inventory_locations(world: &mut World, players: PlayerSnapshot) -> anyhow::Result<()> {
+fn commit_inventory_locations(
+    world: &mut World,
+    players: PlayerSnapshot,
+    eligible_close: bool,
+) -> anyhow::Result<()> {
     let mut generation = crate::simulation::capture(world)?;
     generation.native_players = Some(players);
-    crate::persistence::SnapshotStore::preflight(&generation)?;
+    // Incomplete captures are retried. A refused batch instead keeps the old
+    // positions, but earlier changes by a closing player still need a write.
+    crate::persistence::SnapshotStore::preflight_live_edit(&generation).inspect_err(|_| {
+        if eligible_close {
+            world
+                .resource_mut::<PlayerRegistry>()
+                .request_orderly_close_save();
+        }
+    })?;
     world.resource_mut::<PlayerRegistry>().snapshot =
         generation.native_players.expect("preflight players");
     Ok(())

@@ -853,6 +853,217 @@ fn door_closed_between_walk_reports_corrects_the_walker_to_the_near_side() {
 }
 
 #[test]
+fn door_use_stops_at_cutoff_and_resumes_on_cancel_even_with_a_waiting_request() {
+    let (inputs, mut config, profile) = usable();
+    config.network.authored_controller_leave = true;
+    let mut server = start(config, SnapshotMode::InMemory);
+    let mut peer = join_first(&mut server, &inputs);
+    let actor = check_open(&peer, &profile, 0);
+    let epoch = server.lab().peers[&peer.address].checkpoint_epoch.unwrap();
+
+    peer.queue_leave(LeaveProspectSessionType::Quit);
+    peer.exchange(&mut server, &[]);
+    assert!(server.registry().is_leaving(epoch));
+    queue_hit_and_press(&mut peer, actor);
+    peer.exchange(&mut server, &[]);
+    assert_eq!(state(&server), DoorState::Closed);
+    assert_eq!(
+        server
+            .lab()
+            .pawn_field_diagnostics(peer.address)
+            .unwrap()
+            .door_player_state,
+        1
+    );
+
+    peer.queue_leave_request(ControllerLeaveRequest::Cancel);
+    peer.exchange(&mut server, &[]);
+    assert!(server.registry().is_activated(epoch));
+    // A repeat inside the interval has no cut-off yet.
+    peer.queue_leave(LeaveProspectSessionType::Quit);
+    peer.exchange(&mut server, &[]);
+    let entry = &server.lab().peers[&peer.address];
+    assert!(entry.controller_leave.is_some() && !entry.leave_started());
+    queue_hit_and_press(&mut peer, actor);
+    peer.exchange(&mut server, &[]);
+    assert!(server.registry().is_activated(epoch));
+    assert_eq!(state(&server), DoorState::OpenA);
+}
+
+#[test]
+fn door_press_during_a_zero_tick_leave_cannot_replay_after_cancellation() {
+    let (inputs, mut config, profile) = usable();
+    config.network.authored_controller_leave = true;
+    let mut server = start(config, SnapshotMode::InMemory);
+    let mut peer = join_first(&mut server, &inputs);
+    let actor = check_open(&peer, &profile, 0);
+    server
+        .app
+        .insert_resource(TimeUpdateStrategy::FixedTimesteps(0));
+    peer.queue_leave(LeaveProspectSessionType::Quit);
+    peer.exchange(&mut server, &[]);
+    queue_hit_and_press(&mut peer, actor);
+    peer.exchange(&mut server, &[]);
+    peer.queue_leave_request(ControllerLeaveRequest::Cancel);
+    server
+        .app
+        .insert_resource(TimeUpdateStrategy::FixedTimesteps(1));
+    peer.exchange(&mut server, &[]);
+    assert_eq!(state(&server), DoorState::Closed);
+    assert_eq!(
+        server
+            .lab()
+            .pawn_field_diagnostics(peer.address)
+            .unwrap()
+            .door_player_state,
+        1
+    );
+    queue_hit_and_press(&mut peer, actor);
+    peer.exchange(&mut server, &[]);
+    assert_eq!(state(&server), DoorState::OpenA);
+}
+
+#[test]
+fn door_cannot_close_on_a_pawn_held_for_departure() {
+    let (inputs, mut config, profile) = usable();
+    config.network.authored_controller_leave = true;
+    let mut server = start(config, SnapshotMode::InMemory);
+    let mut peers = join_both(&mut server, &inputs, [ACCOUNT, ACCOUNT + 1], [0, 1]);
+    let actor = check_open(&peers[0], &profile, 0);
+    walk(&mut peers[0], &mut server, 1., 1005.);
+    walk(&mut peers[1], &mut server, 1., 1008.);
+    queue_hit_and_press(&mut peers[0], actor);
+    pump(&mut server, &mut peers);
+    assert_eq!(state(&server), DoorState::OpenA);
+    walk(&mut peers[1], &mut server, 2., 1060.);
+    peers[1].queue_leave_request(ControllerLeaveRequest::WithoutSave);
+    queue_hit_and_press(&mut peers[1], actor);
+    peers[1].exchange(&mut server, &[]);
+    let departing = peers[1].address;
+    assert!(server.lab().peers[&departing].held_for_departure());
+    assert_eq!(
+        server
+            .lab()
+            .pawn_field_diagnostics(departing)
+            .unwrap()
+            .door_player_state,
+        1
+    );
+    // Withhold the acknowledgement so the departing body is still there.
+    press(&mut peers[0]);
+    peers[0].exchange(&mut server, &[]);
+    assert_eq!(state(&server), DoorState::OpenA);
+    assert_eq!(
+        server
+            .lab()
+            .pawn_field_diagnostics(peers[0].address)
+            .unwrap()
+            .door_occupied,
+        1
+    );
+}
+
+#[test]
+fn door_use_after_a_failed_leave_needs_a_healthy_writer_and_survives_departure() {
+    let (inputs, mut config, profile) = usable();
+    config.network.authored_controller_leave = true;
+    let mut server = start(config.clone(), SnapshotMode::Durable);
+    let mut peer = join_first(&mut server, &inputs);
+    let actor = check_open(&peer, &profile, 0);
+    let epoch = server.lab().peers[&peer.address].checkpoint_epoch.unwrap();
+    let blocked = config.data_dir.join("snapshot-1.json");
+    std::fs::create_dir(&blocked).unwrap();
+    peer.queue_leave(LeaveProspectSessionType::Quit);
+    peer.until(
+        &mut server,
+        Duration::from_secs(5),
+        "leave failure and resumption",
+        |_, s| s.save_failures == 1 && s.registry().is_activated(epoch),
+    );
+    std::fs::remove_dir(blocked).unwrap();
+    assert!(peer.seen.completions.is_empty());
+    queue_hit_and_press(&mut peer, actor);
+    peer.exchange(&mut server, &[]);
+    assert_eq!(state(&server), DoorState::Closed);
+    assert_eq!(
+        server
+            .lab()
+            .pawn_field_diagnostics(peer.address)
+            .unwrap()
+            .door_storage,
+        1
+    );
+
+    // One ordinary successful save restores the writer for door changes.
+    server.config.autosave_seconds = 0;
+    peer.exchange(&mut server, &[]);
+    server.config.autosave_seconds = 600;
+    peer.until(
+        &mut server,
+        Duration::from_secs(5),
+        "writer recovery",
+        |_, s| s.commits == 1,
+    );
+    pump(&mut server, std::slice::from_mut(&mut peer));
+    press(&mut peer);
+    peer.exchange(&mut server, &[]);
+    assert_eq!(state(&server), DoorState::OpenA);
+    leave(&mut peer, &mut server);
+    assert_eq!(
+        server
+            .sessions()
+            .controller_leave
+            .unwrap()
+            .completion_prefix_acked,
+        1
+    );
+    assert_eq!(server.shutdown().save_failures, 1);
+    let reopened = start(config, SnapshotMode::Durable);
+    assert_eq!(state(&reopened), DoorState::OpenA);
+    assert_eq!(reopened.shutdown().save_failures, 0);
+}
+
+#[test]
+fn door_respects_the_survival_reserve_and_leave_startup_check() {
+    let (inputs, mut config, profile) = usable();
+    config.network.player_consumption = None;
+    config.network.authored_controller_leave = true;
+    // Counting and loading the padded 64 MiB generation interrupts polling.
+    config.network.session_timeout_seconds = 120;
+    let mut server = start(config.clone(), SnapshotMode::InMemory);
+    let mut peer = join_first(&mut server, &inputs);
+    let actor = check_open(&peer, &profile, 0);
+    flush_locations(&mut server);
+    pad_inventory_world(server.app.world_mut(), 2800);
+    let snapshot = capture(server.app.world_mut()).unwrap();
+    SnapshotStore::preflight(&snapshot).unwrap();
+    let error = build_app(&config, &snapshot).expect_err("leave needs room for survival");
+    assert!(error.to_string().contains("2842"), "{error:#}");
+    config.network.authored_controller_leave = false;
+    drop(build_app(&config, &snapshot).unwrap());
+    drop(snapshot);
+
+    queue_hit_and_press(&mut peer, actor);
+    peer.exchange(&mut server, &[]);
+    assert_eq!(state(&server), DoorState::Closed);
+    assert_eq!(
+        server
+            .lab()
+            .pawn_field_diagnostics(peer.address)
+            .unwrap()
+            .door_storage,
+        1
+    );
+    assert!(
+        !server
+            .app
+            .world_mut()
+            .resource_mut::<PlayerRegistry>()
+            .checkpoint_save_needed(Instant::now())
+    );
+}
+
+#[test]
 fn door_use_is_blocked_by_a_wall_and_a_leaving_player() {
     for wall in [true, false] {
         let (inputs, mut config, profile) = usable();

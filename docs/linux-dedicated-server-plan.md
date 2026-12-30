@@ -180,7 +180,11 @@ In priority order.
    bags (F-1615). In separate native tests with historical fixtures,
    the server counted the pawn's opening position before its first move,
    both endpoints of a pending correction and the live position during
-   a staged leave (F-1616, N-132). Leave on 3.1.2 remains unqualified.
+   a staged leave (F-1616, N-132). The messages for a normal leave are now
+   qualified for 3.1.2 (F-1743). In authored tests a player can leave,
+   cancel, retry and return to the saved state (F-1751). A stock client has
+   not tried it. A save that fails after its player has disconnected still
+   keeps them out until a restart (N-175).
    After restart and reverse rejoin, the server also refused to move
    the cart through the other player's unsaved position even when both
    ends of the path were clear. The snapshot stayed unchanged. The cart
@@ -241,7 +245,8 @@ In priority order.
    including on a return and while an object moves (F-1731). An
    optional step height rounds the body and lets players step up, lower over
    an edge, slide round a corner and fall from a tall box (F-1734, F-1739).
-   There is no posture input, so crouching is still checked at standing size. An optional correction sends a player back
+   There is no posture input, so crouching is still checked at standing
+   size. An optional correction sends a player back
    after a refused walk, including after a lost report on a detour
    (F-1737). A player who stops reporting is not corrected. After a server
    stall, buffered reports are followed step by step (F-1742). Verify
@@ -1126,7 +1131,7 @@ In priority order.
    Verify ownership, linked contents and all retained fields through
    continued play after restart on supported saves (CP-039).
    Stock-client qualification remains open.
-4. Network bounds F-841/F-975/F-1015/F-1016; restore F-973/F-978 to F-993/F-1054 to F-1056/F-1063/F-1064/F-1066; ticks F-995 to F-1000. Entry F-1185; failed leave F-1186. F-1197 conditional leave codec retains inherited-layout/old-trace limits. F-1188 adds default-off private leave/restart checks; client proof remains open. F-1265 compares both entry paths through the first record ACK. Authored REL-3.0.38 food consumption is qualified by F-1311. Leave/rejoin need a codec bound for the current 3.1.2 profile. F-1280 covers 3.0.37 only; Begin limit F-1209; membership F-1171. F-1177 active; preserved-world hosting refuses; U-069/U-070/U-076 open.
+4. Network bounds F-841/F-975/F-1015/F-1016; restore F-973/F-978 to F-993/F-1054 to F-1056/F-1063/F-1064/F-1066; ticks F-995 to F-1000. Entry F-1185; failed leave F-1186. F-1197 conditional leave codec retains inherited-layout/old-trace limits. F-1188 adds default-off private leave/restart checks; client proof remains open. F-1265 compares both entry paths through the first record ACK. Authored REL-3.0.38 food consumption is qualified by F-1311. The leave codec is bound for 3.1.2 (F-1743). F-1280 covers 3.0.37 only; Begin limit F-1209; membership F-1171. F-1177 active; preserved-world hosting refuses; U-069/U-070/U-076 open.
 5. Replication replay/scheduling F-762/F-761, lifecycle/costs F-938/F-952. Authored speed stats accompany stock-client locomotion F-1185; authoritative motion/physics, collision, audio and stat UI remain unqualified (U-025/U-080). Corrections: layout F-1204, codec F-1205. REL-3.0.38 authored spawn placement reaches both controller and pawn opens, with invalid points refused before admission (F-1316). The authored checkpoint path persists an accepted location, withholds pre-correction moves, applies one correction and accepts a later replacement (F-1318). An authored pawn-channel field reaches the production receive path and its bounded diagnostic metadata survives client close and server shutdown (F-1319). These findings cover native placement, checkpoint and parser accounting. Inventory-action field semantics and stock-client behavior remain open. Protocol: REF-001; [configuration](runbooks/native-server.md#network-sessions-experimental).
    On REL-3.1.0, an authored report 1 ms before the relocation deadline
    applied. The same position at the deadline previously overwrote the

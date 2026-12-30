@@ -1343,10 +1343,11 @@ fn full_generation_transfer_preflight_failure_preserves_both_players_and_clock()
     }
     assert!(cap - length < gain);
     SnapshotStore::preflight(&s).unwrap();
-    let mut app = build_app(&ServerConfig::default(), &s).unwrap();
-    for id in 1..=3 {
-        attach(&mut app, id, id);
-    }
+    let mut app = super::native_player_inventory::active_padded_app(
+        &ServerConfig::default(),
+        &mut s,
+        &[(1, 1), (2, 2), (3, 3)],
+    );
     let before = state(&mut app);
     assert!(apply_player_inventory_transfer(app.world_mut(), key(1), 1, key(2), 2, &req).is_err());
     assert!(state(&mut app) == before);

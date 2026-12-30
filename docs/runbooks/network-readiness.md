@@ -277,9 +277,10 @@ Server time adds 5,000 cm/s to the distance available since the last
 accepted position. At most 500 cm of unused distance carries forward,
 except after a stall of the server itself.
 The server checks its clock at every attempt to read from the socket. When
-more than 100 ms pass between two attempts, each player can spread the
-distance they earned in that pause over the reports that arrive together
-afterwards. Every step of the way is charged and must clear boxes and the
+more than 100 ms pass between two attempts, each player who already has a
+position can spread the distance they earned in that pause over the reports
+that arrive together afterwards. A player placed or returned while the
+backlog is being read starts with 500 cm. Every step of the way is charged and must clear boxes and the
 world limits, so the total stays within the same speed limit. The extra
 ends when the backlog is read, or one second after the latest pause. If the
 server pauses again while it is still reading the backlog, each player keeps
@@ -287,7 +288,9 @@ what they have not used, but never more than the longest single pause
 allows (F-1742, N-172). On a server that reads less than ten times a second,
 this can apply to ordinary traffic too, within the same speed limit.
 Silence from a client earns nothing extra, and neither does a delay in the
-network while the server keeps polling. If reports then arrive together,
+network while the server keeps polling. Only if the server keeps pausing
+before it has read the backlog can unused distance build up again, to what
+the longest of those pauses allows. If reports then arrive together,
 movement beyond the remaining allowance can still be refused. By default
 the server may acknowledge those timestamps while its position lags until a
 later report passes the distance check. With `refused_walk_correction` the

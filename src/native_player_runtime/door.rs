@@ -184,7 +184,7 @@ fn toggle(
     (*storage.get_or_init(|| {
         let mut candidate = capture(world).map_err(|_| Storage)?;
         candidate.tick = candidate.tick.checked_add(1).ok_or(Storage)?;
-        SnapshotStore::preflight(&candidate).map_err(|_| Storage)
+        SnapshotStore::preflight_live_edit(&candidate).map_err(|_| Storage)
     }))?;
     *world.get_mut::<DoorState>(entity).ok_or(Unavailable)? = next;
     world

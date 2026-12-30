@@ -1,5 +1,18 @@
 use super::*;
 
+fn current_release_profile() -> ReleaseProfile {
+    let profile = ReleaseProfile::load(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml"),
+    )
+    .unwrap();
+    assert_eq!(
+        (profile.pin.build_id, profile.pin.network_checksum),
+        (27_490_109, 1_206_370_309),
+        "this qualification is scoped to REL-3.1.2"
+    );
+    profile
+}
+
 // Transport-only fixtures have no live world. As in PeerLab::poll,
 // a pinned layout must fail closed when it cannot be checked.
 impl PeerLab {
@@ -3528,7 +3541,6 @@ fn held_possession_peer(
     SocketAddrV4,
     super::super::sequencing::PacketSequencer,
 ) {
-    use super::super::packet_lab::MAX_PENDING_RELIABLE;
     let (socket, address, mut client) = possession_identity_peer(lab, 1, user);
     assert!(matches!(
         lab.send_initial_controller_open(address),
@@ -3552,6 +3564,37 @@ fn held_possession_peer(
     lab.controller_call(address, ControllerCall::FriendsList);
     deliver_bunches(lab, &socket, &mut client, |_| true);
     assert!(!lab.peers[&address].profiles.completed, "no pawn yet");
+    fill_controller_window(lab, &socket, &mut client, address);
+    assert!(matches!(
+        lab.send_pawn_open(address, controller, player_state),
+        InitialOpenOutcome::Committed(_)
+    ));
+    assert_eq!(lab.stats.controller_possession_sends_deferred, 1);
+    assert_eq!(lab.stats.controller_possession_updates_sent, 0);
+    assert!(
+        lab.peers[&address].profiles.completed,
+        "completion went out"
+    );
+    lab.finalise_connected_players();
+    assert_eq!(lab.stats.players_finalised, 1);
+    assert_eq!(lab.stats.connected_player_record_creations_sent, 0);
+    assert_eq!(
+        lab.readiness_counts().controller_possession,
+        ControllerPossessionReadiness {
+            pending_send: 1,
+            ..Default::default()
+        }
+    );
+    (socket, address, client)
+}
+
+fn fill_controller_window(
+    lab: &mut PeerLab,
+    socket: &UdpSocket,
+    client: &mut super::super::sequencing::PacketSequencer,
+    address: SocketAddrV4,
+) {
+    use super::super::packet_lab::MAX_PENDING_RELIABLE;
     let channel = lab.peers[&address].player_controller_channel.unwrap();
     let ring = |lab: &PeerLab| {
         lab.peers[&address]
@@ -3574,39 +3617,18 @@ fn held_possession_peer(
             )
             .unwrap();
         assert!(lab.send(&datagram, address));
-        if ring(lab) >= 32 {
-            notify_startup_packets(lab, &socket, &mut client, |_| false);
+        if ring(lab) >= 32.min(lab.peers[&address].peer.config().sent_capacity) {
+            notify_startup_packets(lab, socket, client, |_| false);
         }
     }
     if ring(lab) > 0 {
-        notify_startup_packets(lab, &socket, &mut client, |_| false);
+        notify_startup_packets(lab, socket, client, |_| false);
     }
     assert_eq!(
         lab.peers[&address].peer.pending_actor_reliable(channel),
         Some(MAX_PENDING_RELIABLE)
     );
     assert_eq!(ring(lab), 0);
-    assert!(matches!(
-        lab.send_pawn_open(address, controller, player_state),
-        InitialOpenOutcome::Committed(_)
-    ));
-    assert_eq!(lab.stats.controller_possession_sends_deferred, 1);
-    assert_eq!(lab.stats.controller_possession_updates_sent, 0);
-    assert!(
-        lab.peers[&address].profiles.completed,
-        "completion went out"
-    );
-    lab.finalise_connected_players();
-    assert_eq!(lab.stats.players_finalised, 1);
-    assert_eq!(lab.stats.connected_player_record_creations_sent, 0);
-    assert_eq!(
-        lab.readiness_counts().controller_possession,
-        ControllerPossessionReadiness {
-            pending_send: 1,
-            ..Default::default()
-        }
-    );
-    (socket, address, client)
 }
 
 /// ACK progress for [`held_possession_peer`]: the client acknowledges

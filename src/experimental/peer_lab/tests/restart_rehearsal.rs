@@ -157,7 +157,13 @@ impl Inputs {
 
     /// [`Self::new`], with `network.begin_timeout_seconds` when `begin` is set.
     fn with_begin_timeout(bag: bool, begin: Option<Duration>) -> Self {
-        Self::with_release(bag, begin, &ReleaseProfile::fixture_path("3.0.36"), &[])
+        Self::with_options(
+            bag,
+            begin,
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml"),
+            &[],
+            true,
+        )
     }
 
     fn with_release(
@@ -165,6 +171,16 @@ impl Inputs {
         begin: Option<Duration>,
         release: &Path,
         extra_tables: &[(&str, Vec<u8>)],
+    ) -> Self {
+        Self::with_options(bag, begin, release, extra_tables, false)
+    }
+
+    fn with_options(
+        bag: bool,
+        begin: Option<Duration>,
+        release: &Path,
+        extra_tables: &[(&str, Vec<u8>)],
+        controller_leave: bool,
     ) -> Self {
         use crate::pak_writer::{fresh_join_pak_with, table_json};
         let release_profile = ReleaseProfile::load(release).unwrap();
@@ -311,7 +327,6 @@ difficulty = 2
             autosave = AUTOSAVE.as_secs(),
             timeout = SESSION_TIMEOUT.as_secs(),
             release = quoted(release),
-            controller_leave = leave.is_some(),
             pak = quoted(&pak),
             gameplay = quoted(&gameplay),
             x = SPAWN[0],
@@ -1098,18 +1113,17 @@ impl StockClient {
 
     /// A normal leave of `kind` on the pinned controller layout.
     fn queue_leave(&mut self, kind: LeaveProspectSessionType) {
+        self.queue_leave_request(ControllerLeaveRequest::Normal(Some(kind)));
+    }
+
+    fn queue_leave_request(&mut self, request: ControllerLeaveRequest) {
         let leave = self.leave.as_ref().expect("a qualified leave fixture");
         let codec = RepLayoutCodec {
             actor: actor_codec(leave.engine_net_version(), ByteOrder::Little),
             checksums: false,
             limits: Default::default(),
         };
-        let field = encode_controller_leave_request(
-            ControllerLeaveRequest::Normal(Some(kind)),
-            leave,
-            &codec,
-        )
-        .unwrap();
+        let field = encode_controller_leave_request(request, leave, &codec).unwrap();
         let bound = leave.field_index_bound();
         self.queue_rpc(BlockTarget::Actor, &field, bound);
         self.note("leave");
@@ -2279,6 +2293,57 @@ fn opened_character_state(
     let values = parse_rep_properties(&state.payload, layout, codec).unwrap();
     let values = values.entries.into_iter();
     (guid, values.map(|e| (e.handle, e.value)).collect())
+}
+
+#[test]
+fn current_release_normal_leave_only_detaches_the_requesting_player() {
+    let inputs = Inputs::new(false);
+    let mut config = Server::resolve_config(&inputs.config);
+    config.network.remote_player_pawns = true;
+    let mut server = Server::start_config(config, None, SnapshotMode::Durable);
+    let [mut first, mut second] = join_both(&mut server, &inputs, [ACCOUNT, ACCOUNT + 1], [0, 1]);
+    let second_epoch = server.lab().peers[&second.address]
+        .checkpoint_epoch
+        .unwrap();
+    let before = server.registry().projection(second_epoch).unwrap();
+    let mut at = SPAWN;
+    at[0] += WALK_STEP_CM;
+    first.exchange(
+        &mut server,
+        &[authored_move(10., at, Some(MOVEMENT_MODE_WALKING))],
+    );
+    leave(&mut first, &mut server);
+    let first_key = PlayerKey::new(ACCOUNT, SLOT).unwrap();
+    let left = server.stored(first_key).unwrap().checkpoint;
+    assert_eq!(left.location_cm, at.map(f64::from));
+    second.exchange(
+        &mut server,
+        &[authored_move(10., at, Some(MOVEMENT_MODE_WALKING))],
+    );
+    second.until(
+        &mut server,
+        Duration::from_secs(5),
+        "the remaining player to walk alone",
+        |seen, _| seen.listed.len() == 1 && seen.acks().contains(&10.),
+    );
+    assert!(second.seen.completions.is_empty());
+    assert_eq!(server.registry().activated_epochs(), [second_epoch]);
+    assert_eq!(
+        server
+            .registry()
+            .projection(second_epoch)
+            .unwrap()
+            .player_id,
+        before.player_id
+    );
+    assert_eq!(server.registry().leave_counts().detached_settled, 1);
+    let stopped = server.shutdown();
+    assert_eq!(stopped.save_failures, 0);
+    assert!(stopped.commits >= 2);
+    assert_eq!(
+        stopped.players.projection(first_key).unwrap().checkpoint,
+        left
+    );
 }
 
 /// Join `accounts[order[0]]` completely, then the other, and exchange until
@@ -3627,7 +3692,7 @@ fn check_current_release_checkpoint_return(bench: ReturnBench) {
     let release = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
     let inputs = Inputs::with_release(false, None, &release, &[]);
     assert_eq!(inputs.network_version, 1_206_370_309, "REL-3.1.2");
-    assert!(inputs.leave.is_none());
+    assert!(inputs.leave.is_some());
     let key = PlayerKey::new(ACCOUNT, SLOT).unwrap();
     let limit = Duration::from_secs(5);
 
@@ -4075,6 +4140,7 @@ fn current_release_restores_both_sides_of_a_live_bag_transfer() {
     let mut config = Server::resolve_config(&inputs.config);
     config.network.remote_player_pawns = true;
     config.network.player_inventory_transfers = true;
+    config.network.authored_controller_leave = true;
     let data_dir = config.data_dir.clone();
     let accounts = [ACCOUNT, ACCOUNT + 1];
     let keys = accounts.map(|account| PlayerKey::new(account, SLOT).unwrap());
@@ -4122,22 +4188,39 @@ fn current_release_restores_both_sides_of_a_live_bag_transfer() {
             ids[1],
             if returning { 1 } else { 3 },
         );
-        let transfer = PlayerInventoryTransferRequestV1 {
-            source: endpoint(&server.app, ids[0], "bag", 0),
-            destination: slot_endpoint(&server.app, ids[1], "bag", 0),
-            amount: if returning { 2 } else { 1 },
-            source_cas: revisions(&server.app, ids[0]),
-            destination_cas: revisions(&server.app, ids[1]),
+        let transfer = |server: &mut Server| {
+            let request = PlayerInventoryTransferRequestV1 {
+                source: endpoint(&server.app, ids[0], "bag", 0),
+                destination: slot_endpoint(&server.app, ids[1], "bag", 0),
+                amount: if returning { 2 } else { 1 },
+                source_cas: revisions(&server.app, ids[0]),
+                destination_cas: revisions(&server.app, ids[1]),
+            };
+            apply_player_inventory_transfer(
+                server.app.world_mut(),
+                keys[0],
+                epochs[0],
+                keys[1],
+                epochs[1],
+                &request,
+            )
         };
-        apply_player_inventory_transfer(
-            server.app.world_mut(),
-            keys[0],
-            epochs[0],
-            keys[1],
-            epochs[1],
-            &transfer,
-        )
-        .unwrap();
+        if !returning {
+            let before = server.registry().inventory_snapshot();
+            players[0].queue_leave(LeaveProspectSessionType::Quit);
+            players[0].exchange(&mut server, &[]);
+            assert!(server.registry().is_leaving(epochs[0]));
+            assert_eq!(
+                transfer(&mut server).unwrap_err().to_string(),
+                "player inventory authority refused"
+            );
+            assert_eq!(server.registry().inventory_snapshot(), before);
+            players[0].queue_leave_request(ControllerLeaveRequest::Cancel);
+            players[0].exchange(&mut server, &[]);
+            assert!(server.registry().is_activated(epochs[0]));
+            assert_eq!(server.registry().inventory_snapshot(), before);
+        }
+        transfer(&mut server).unwrap();
         let inventory = server.registry().inventory_snapshot().unwrap();
         let section = inventory.as_v2().unwrap();
         let [sender, recipient] = ids.map(|id| section.bag(id).unwrap());
@@ -5284,6 +5367,8 @@ mod refused_walk {
                 authored_move(i as f32 / hz as f32, p, mode)
             })
             .collect();
+        // Reports per datagram: all in one, a whole backlog that fits one
+        // pass, or one each so that a pass ends after `pass` reports.
         let packet = match (pass, first_gap) {
             (1, _) => reports.len(),
             (32, 1) => reports.len().div_ceil(32),
@@ -6876,7 +6961,7 @@ fn check_current_release_bag_rejoin(catalog_only: bool) {
     let pin = ReleaseProfile::load(&release).unwrap().pin;
     assert_eq!(pin.build_id, 27_490_109, "REL-3.1.2");
     assert_eq!(inputs.network_version, 1_206_370_309, "REL-3.1.2");
-    assert!(inputs.leave.is_none());
+    assert!(inputs.leave.is_some());
     let key = PlayerKey::new(ACCOUNT, SLOT).unwrap();
     let limit = Duration::from_secs(5);
     let expected_bag = (bag_literal(2), 2 * WATER_ITEM_WEIGHT + RATION_ITEM_WEIGHT);
@@ -7102,7 +7187,15 @@ fn check_current_release_bag_rejoin(catalog_only: bool) {
 /// vitals of the first session.
 #[test]
 fn rehearsal_entry_leave_restart_and_rejoin_at_the_saved_location() {
-    let inputs = Inputs::new(false);
+    check_leave_restart(Inputs::new(false), false);
+}
+
+#[test]
+fn current_release_cancel_resume_leave_restart_and_rejoin() {
+    check_leave_restart(Inputs::new(false), true);
+}
+
+fn check_leave_restart(inputs: Inputs, cancel: bool) {
     let key = PlayerKey::new(ACCOUNT, SLOT).unwrap();
 
     // ---- first process
@@ -7125,6 +7218,28 @@ fn rehearsal_entry_leave_restart_and_rejoin_at_the_saved_location() {
             SPAWN[1],
             SPAWN[2],
         ];
+        if cancel && step == WALK_MOVES / 2 {
+            let epoch = server.lab().peers[&client.address]
+                .checkpoint_epoch
+                .unwrap();
+            let before = server.stored(key).unwrap().checkpoint.vitals;
+            client.queue_leave(LeaveProspectSessionType::Quit);
+            client.exchange(&mut server, &[]);
+            assert_eq!(
+                server.registry().leave_status(key, epoch).unwrap().phase,
+                LeavePhase::Pending
+            );
+            client.queue_leave_request(ControllerLeaveRequest::Cancel);
+            client.exchange(&mut server, &[]);
+            assert!(client.seen.completions.is_empty());
+            assert!(server.registry().is_activated(epoch));
+            client.until(
+                &mut server,
+                Duration::from_secs(3),
+                "food to decrease after cancel",
+                |_, server| server.stored(key).unwrap().checkpoint.vitals.food < before.food,
+            );
+        }
         timestamp += MOVE_SECONDS;
         client.exchange(
             &mut server,
@@ -7163,7 +7278,8 @@ fn rehearsal_entry_leave_restart_and_rejoin_at_the_saved_location() {
     assert_eq!(sessions.frozen_movement_releases_sent, 1);
     assert_eq!(sessions.checkpoint_locations_unapplied, Some(0));
     let saved = sessions.checkpoint_saved_locations.unwrap();
-    assert_eq!((saved.saved_at_leave, saved.refused), (1, 0));
+    let attempts = 1 + u64::from(cancel);
+    assert_eq!((saved.saved_at_leave, saved.refused), (attempts, 0));
     assert_eq!(sessions.checkpoint_relocation.unwrap().started, 0);
     let transport = sessions.controller_leave.unwrap();
     assert_eq!(
@@ -7172,38 +7288,54 @@ fn rehearsal_entry_leave_restart_and_rejoin_at_the_saved_location() {
             transport.completions_admitted,
             transport.completion_prefix_acked
         ),
-        (1, 1, 1)
+        (attempts, 1, 1)
     );
+    assert_eq!(transport.cancel_suppressions, u64::from(cancel));
     let begin = controller_field(&status, SERVER_BEGIN_PLAYER_INITIALISATION_FIELD_INDEX);
     assert_eq!(begin["disposition"], "Recognized");
     assert_eq!(begin["count"], 1);
     assert!(movement_row(&status)["count"].as_u64().unwrap() >= u64::from(WALK_MOVES));
-    assert_eq!(status["player_leave"]["cutoffs_accepted"], 1);
+    assert_eq!(status["player_leave"]["cutoffs_accepted"], attempts);
     assert_eq!(status["player_leave"]["durable"], 1);
     assert_eq!(status["save_failures"], 0);
-    let stopped = server.shutdown();
-    drop(client);
-    assert_eq!(stopped.save_failures, 0);
-    assert!(stopped.commits >= 2, "the leave's save and the final save");
-    let record = &stopped.record;
-    assert_eq!(
-        record["sessions"]["closed_by_shutdown"], 0,
-        "no session left"
-    );
-    assert_eq!(record["player_leave"]["detached_settled"], 1);
-    assert_eq!(record["player_leave"]["pending"], 0);
-    assert_eq!(record["player_leave"]["failed"], 0);
-    assert_eq!(
-        movement_row(record)["count"],
-        movement_row(&status)["count"],
-        "pawn_receive survives teardown"
-    );
-    assert_eq!(
-        stopped.players.projection(key).unwrap().checkpoint,
-        left,
-        "the final save keeps the leave's checkpoint"
-    );
-
+    if cancel {
+        // Reopen the leave generation itself. A final save could hide a stale cutoff.
+        let data_dir = server.config.data_dir.clone();
+        let receipt = server.registry().leave_counts().last_durable.unwrap();
+        drop(client);
+        drop(server);
+        wait_for_store_unlock(&data_dir);
+        let loaded = SnapshotStore::open_existing(&data_dir)
+            .unwrap()
+            .load()
+            .unwrap()
+            .unwrap();
+        assert_eq!(loaded.selected_generation, receipt.generation);
+        assert_eq!(loaded.snapshot.tick, receipt.tick);
+    } else {
+        let stopped = server.shutdown();
+        drop(client);
+        assert_eq!(stopped.save_failures, 0);
+        assert!(stopped.commits >= 2, "the leave's save and the final save");
+        let record = &stopped.record;
+        assert_eq!(
+            record["sessions"]["closed_by_shutdown"], 0,
+            "no session left"
+        );
+        assert_eq!(record["player_leave"]["detached_settled"], 1);
+        assert_eq!(record["player_leave"]["pending"], 0);
+        assert_eq!(record["player_leave"]["failed"], 0);
+        assert_eq!(
+            movement_row(record)["count"],
+            movement_row(&status)["count"],
+            "pawn_receive survives teardown"
+        );
+        assert_eq!(
+            stopped.players.projection(key).unwrap().checkpoint,
+            left,
+            "the final save keeps the leave's checkpoint"
+        );
+    }
     // ---- second process, reading everything from the data directory
     let mut server = Server::start(&inputs.config);
     assert!(server.reopened);

@@ -118,6 +118,23 @@ pub(super) fn attach(app: &mut bevy::prelude::App, n: u64, epoch: u64) -> u64 {
         .unwrap();
     activate_player(app.world_mut(), epoch).unwrap().player_id
 }
+// Exercise edit and survival boundaries independently of the activation
+// check. Add the exact serialized padding only after the players are active.
+pub(super) fn active_padded_app(
+    config: &ServerConfig,
+    state: &mut WorldSnapshot,
+    players: &[(u64, u64)],
+) -> bevy::prelude::App {
+    let entities = std::mem::take(&mut state.entities);
+    let mut app = build_app(config, state).unwrap();
+    for &(account, epoch) in players {
+        attach(&mut app, account, epoch);
+    }
+    app.world_mut()
+        .spawn_batch(entities.iter().map(|record| (record.id, record.position)));
+    state.entities = entities;
+    app
+}
 fn snapshot(app: &mut bevy::prelude::App) -> WorldSnapshot {
     capture(app.world_mut()).unwrap()
 }
@@ -771,8 +788,7 @@ fn full_generation_split_capacity_rejection_preserves_every_domain() {
         InventoryActionOutcomeV1::Applied
     );
     drop(small);
-    let mut app = build_app(&ServerConfig::default(), &state).unwrap();
-    attach(&mut app, 1, 10);
+    let mut app = active_padded_app(&ServerConfig::default(), &mut state, &[(1, 10)]);
     let before = snapshot(&mut app);
     assert!(apply_player_inventory_action(app.world_mut(), key(1), 10, &req).is_err());
     assert_eq!(snapshot(&mut app), before);
@@ -2840,8 +2856,7 @@ mod consumables {
         );
         drop(small);
         assert!(prepare_offline(&state, &req).is_err());
-        let mut app = build_app(&ServerConfig::default(), &state).unwrap();
-        attach(&mut app, 1, 10);
+        let mut app = active_padded_app(&ServerConfig::default(), &mut state, &[(1, 10)]);
         let before = snapshot(&mut app);
         assert!(apply_player_inventory_action(app.world_mut(), key(1), 10, &req).is_err());
         assert_eq!(snapshot(&mut app), before);
@@ -3032,6 +3047,57 @@ mod depletion_damage {
         assert_eq!(after.player_inventory, state.player_inventory);
     }
 
+    fn check_full_world_startup(config: &ServerConfig, state: &mut WorldSnapshot) {
+        // A pre-existing full generation can still run and save with
+        // controller leave off, but cannot start with that setting on.
+        let mut startup = config.clone();
+        startup.network.authored_controller_leave = true;
+        let error =
+            build_app(&startup, state).expect_err("full world must refuse controller leave");
+        let text = format!("{error:#}");
+        for expected in [
+            "network.authored_controller_leave",
+            "2842",
+            "64 MiB",
+            "offline",
+            "leave off",
+            "join",
+            "edit",
+            "4 KiB",
+        ] {
+            assert!(text.contains(expected), "{text}");
+        }
+        state.tick = 8;
+        let mut reopened = build_app(config, state).unwrap();
+        reopened
+            .world_mut()
+            .run_schedule(bevy::prelude::FixedUpdate);
+        state.tick = 9;
+        let mut saved = snapshot(&mut reopened);
+        assert!(saved == *state);
+        drop(reopened);
+        assert!(reload(&saved) == *state);
+
+        // A world admitted with 4 KiB free can spend at most 1,254 bytes
+        // on tick, high_water and revisions. Reopen at that exact limit.
+        let minimum = 4096 - 1254;
+        let mut free = 0;
+        while free < minimum {
+            free += serde_json::to_vec(&saved.entities.pop().unwrap())
+                .unwrap()
+                .len()
+                + 1;
+        }
+        // Each trailing 0.0 replaced by 0.25 adds exactly one byte.
+        for record in saved.entities.iter_mut().rev().take(free - minimum) {
+            assert_eq!(record.position.0[0], 0.);
+            record.position.0[0] = 0.25;
+        }
+        drop(build_app(&startup, &saved).unwrap());
+        saved.tick = 10;
+        assert!(build_app(&startup, &saved).is_err());
+    }
+
     #[test]
     fn depletion_damage_batch_rejection_is_atomic_at_completed_tick_size_boundary() {
         let mut app = app();
@@ -3095,8 +3161,8 @@ mod depletion_damage {
             },
             ..Default::default()
         };
-        let mut direct = build_app(&ServerConfig::default(), &state).unwrap();
-        attach(&mut direct, 1, 10);
+        check_full_world_startup(&config, &mut state);
+        let mut direct = active_padded_app(&ServerConfig::default(), &mut state, &[(1, 10)]);
         assert_eq!(
             advance_player_survival(
                 direct.world_mut(),
@@ -3114,8 +3180,7 @@ mod depletion_damage {
         assert!(SnapshotStore::preflight(&direct_after).is_err());
         drop(direct_after);
         drop(direct);
-        let mut scheduled = build_app(&config, &state).unwrap();
-        attach(&mut scheduled, 1, 10);
+        let mut scheduled = active_padded_app(&config, &mut state, &[(1, 10)]);
         let before = scheduled.world().resource::<PlayerRegistry>().snapshot();
         let bags = scheduled
             .world()

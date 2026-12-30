@@ -3016,11 +3016,12 @@ mod leave_diagnostics_tests {
     fn status_and_stopped_counts_are_opt_in_aggregate_and_survive_teardown() {
         const ACCOUNT: u64 = 76561197960265770;
         for enabled in [false, true] {
-            let profile = ReleaseProfile::fixture("3.0.36");
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
+            let profile = ReleaseProfile::load(&path).unwrap();
             let network = NetworkConfig {
                 enabled: true,
                 port: 0,
-                release_profile: Some(ReleaseProfile::fixture_path("3.0.36")),
+                release_profile: Some(path),
                 ..Default::default()
             };
             let mut lab = network::prepare_session(&network, network::peer_lab_config(&network))

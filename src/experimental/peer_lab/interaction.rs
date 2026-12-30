@@ -94,9 +94,20 @@ impl DoorRefusal {
     }
 }
 
+impl super::PeerEntry {
+    /// A poll can run without a fixed tick. Never carry a press across
+    /// the leave cutoff or replay one after a cancel or failed save.
+    pub(super) fn discard_departing_input(&mut self, lifetime: &mut super::PawnFieldDiagnostics) {
+        if self.door_input.take_press(true).is_some() {
+            DoorRefusal::PlayerState.record(&mut self.pawn_field_diagnostics);
+            DoorRefusal::PlayerState.record(lifetime);
+        }
+    }
+}
+
 fn resolve_press(entry: &super::PeerEntry, actor: u32) -> Result<DoorPress, DoorRefusal> {
     use DoorRefusal::{PlayerState, Unavailable};
-    if entry.controller_leave.is_some()
+    if entry.leave_started()
         || !entry.checkpoint_active
         || !entry.auth_accepted
         || entry.frozen_release.acked_at.is_none()
@@ -132,9 +143,7 @@ impl super::PeerLab {
     pub(crate) fn take_door_presses(&mut self) -> Vec<DoorPress> {
         let mut presses = Vec::new();
         for entry in self.peers.values_mut() {
-            let press = entry
-                .door_input
-                .take_press(entry.controller_leave.is_some());
+            let press = entry.door_input.take_press(entry.leave_started());
             if let Some(actor) = press {
                 match resolve_press(entry, actor) {
                     Ok(press) => presses.push(press),
