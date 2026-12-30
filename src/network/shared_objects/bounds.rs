@@ -181,8 +181,8 @@ impl ClearanceFaces {
             return false;
         }
         if self.radius == 0 {
-            let gap = span.base[2] - self.high[2];
-            return (0. ..=SUPPORT_GAP_CM).contains(&gap);
+            // Compare the faces directly. A subtraction could round the gap.
+            return span.base[2] >= self.high[2] && span.base[2] <= self.high[2] + SUPPORT_GAP_CM;
         }
         if !self.clears(span) {
             return false;
@@ -724,6 +724,13 @@ mod tests {
         let tiny = VerticalSpan::point([-e, 0., e]);
         assert!(!shifted.clears(tiny));
         assert!(shifted.possibly_clear(tiny));
+    }
+
+    #[test]
+    fn the_support_gap_is_not_rounded() {
+        let faces = ClearanceFaces::new(Position([0., 0., -6.]), [1; 3], Some(BODY));
+        assert!(faces.supports(VerticalSpan::point([0.; 3])));
+        assert!(!faces.supports(VerticalSpan::point([0., 0., 2_f64.powi(-60)])));
     }
 
     #[test]

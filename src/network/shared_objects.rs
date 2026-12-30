@@ -526,9 +526,11 @@ fn clears_declared_paths(
     let Some(mut height) = obstruction else {
         return true;
     };
+    let Some(limit) = step else {
+        return false;
+    };
     // A report can span the edge of a tall box and the start of a fall.
-    if step.is_some()
-        && paths.iter().all(|(start, end)| end[2] <= start[2])
+    if paths.iter().all(|(start, end)| end[2] <= start[2])
         && all_live_boxes(world, layout, |_, faces| {
             paths
                 .iter()
@@ -545,7 +547,7 @@ fn clears_declared_paths(
         height = height.max(a[2]).max(b[2]);
     }
     detour == Detour::Step
-        && step.is_some_and(|limit| bounds::within_step(low, height, limit))
+        && bounds::within_step(low, height, limit)
         && all_live_boxes(world, layout, |_, faces| {
             paths
                 .iter()

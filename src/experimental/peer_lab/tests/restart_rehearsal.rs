@@ -4990,7 +4990,7 @@ fn current_release_restores_a_lowered_pose_and_tracks_falls_off_a_tall_box() {
             {
                 for (corner, jump) in [(false, false), (true, false), (false, true)] {
                     // Walk 500 cm/s with 2.15 cm of floor clearance. Lower along
-                    // the 34 cm arc before falling, or land 16 cm past the edge.
+                    // the 34 cm arc before falling, or land on it from a jump.
                     let point = |over: f64, z| {
                         if corner {
                             let d = over * std::f64::consts::FRAC_1_SQRT_2;
@@ -4999,14 +4999,19 @@ fn current_release_restores_a_lowered_pose_and_tracks_falls_off_a_tall_box() {
                             [40. + over, 0., z]
                         }
                     };
-                    let first = if jump { 16. - 500. / hz } else { -10. - lead };
-                    let mut z = if jump { 208. + 400. / hz } else { 212.15 };
+                    let arc = |over: f64| 178.15 + (34_f64.powi(2) - over.max(0.).powi(2)).sqrt();
+                    // Jumps land 0 to 18 cm past the edge.
+                    let landing = lead * hz / 25.;
+                    let (first, mut z) = if jump {
+                        (landing - 500. / hz, arc(landing) + 400. / hz)
+                    } else {
+                        (-10. - lead, 212.15)
+                    };
                     let start = Instant::now();
                     entry.pawn_moves = PawnMoves {
                         location: Some((point(first, z).map(|v| (v * 100.).round() / 100.), start)),
                         ..Default::default()
                     };
-                    let arc = |over: f64| 178.15 + (34_f64.powi(2) - over.max(0.).powi(2)).sqrt();
                     let edge = (24.87 - first) / 500.;
                     for tick in 1..=60 {
                         let t = f64::from(tick) / hz;
@@ -5014,7 +5019,7 @@ fn current_release_restores_a_lowered_pose_and_tracks_falls_off_a_tall_box() {
                         let over = first + 500. * t;
                         let mut mode = MOVEMENT_MODE_WALKING;
                         if jump && tick == 1 {
-                            z = 208.;
+                            z = arc(landing);
                             mode = MOVEMENT_MODE_FALLING;
                         } else if over < 24.87 {
                             z = arc(over);

@@ -1567,16 +1567,13 @@ mod return_clearance {
 
             let now = Instant::now();
             let mut stats = PeerLabStats::default();
-            for (center, landing, clear) in [
-                ([50, 0, -80], across, false),
-                ([0, 0, -102], [26.01, 0., -4.], true),
+            // The first two replies would need a raised route and a drop.
+            for (center, stored, landing, clear) in [
+                ([50, 0, -80], [0., 0., -50.], across, false),
+                ([50, 0, -80], [0., 0., -30.], across, false),
+                ([0, 0, -102], [26.01, 0., -4.], [26.01, 0., -4.], true),
             ] {
                 let (_, _, app, lab) = step_scene(Mode::EarlyCorrection, center);
-                let stored = if clear {
-                    landing.map(|v| v as f32)
-                } else {
-                    [0., 0., -50.]
-                };
                 let target = saved_location_target(stored).unwrap();
                 let mut moves = PawnMoves {
                     relocation: Some(Relocation {
@@ -1595,7 +1592,7 @@ mod return_clearance {
                 assert_eq!(moves.location.is_some(), clear);
                 assert_eq!(moves.relocation.is_none(), clear);
             }
-            assert_eq!(stats.checkpoint_relocation.landings_blocked, 1);
+            assert_eq!(stats.checkpoint_relocation.landings_blocked, 2);
         }
 
         #[test]
