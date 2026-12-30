@@ -70,19 +70,43 @@ durability and original detachment.
 
 `network.authored_controller_leave` defaults false; needs qualified
 codec/controller/checksum and checkpoints; declarations grant no dispatch.
-Quit (1), CharacterSelect (2), Titlescreen (4) cut off before fixed ticks, even
-zero-tick updates. Missing/None, dropship, disconnected, no-save do nothing.
-Missing projection/refused cutoff drops intent; no retry. Duplicates keep
-first type/cutoff/deadline.
+The 3.1.2 profile is qualified for these messages (F-1743).
 
-Matching writer receipt alone permits reliable completion; pressure/loss retains
-it. Entire-prefix ACK allows detach, excluding later traffic. Connection/epoch
-checks prevent redirection after revocation/reuse. Detached durable barriers settle;
-pending/failed remain. Pre-admission Cancel suppresses completion, keeping the
-frozen obligation; admitted traffic cannot retract. Failed/suppressed leaves stay
-connected/frozen until disconnect/revocation/expiry, without automatic retry,
-failure-close or resume. ACKs can prolong freezing. Transport ACK/authored tests
-prove neither full player-save nor client menus.
+What a player's request does (F-1745):
+
+- **Quit (1), character select (2) and title screen (4)** freeze the player's
+  record before the next fixed tick and save it. The server confirms the
+  leave only once that exact save is on disk. If the player picks another of
+  these destinations while waiting, the newest one counts. The save and its
+  deadline stay the same.
+- **Cancel** lets the player carry on from where they are. Hunger, thirst,
+  oxygen and damage keep counting while they wait, so asking to leave does
+  not pause them. A save that finishes afterwards is kept but no longer ends
+  the session. They can ask again at once. A repeat within a second of the
+  last attempt waits for that second to pass while they keep playing.
+- **A failed save, or one that takes longer than 60 seconds,** also lets the
+  player carry on and try again. The client is not told, so its menu may
+  still show that it is saving until the player cancels or retries.
+- **Leaving without saving** takes effect at once and cannot be cancelled. No
+  extra save is made. The record stays as it was, and the next ordinary save
+  includes it.
+- **Leaving by dropship (3)** and any other value do nothing.
+
+A confirmation that has been queued cannot be taken back. From then on, or
+from the request when leaving without saving, the player is held still: no
+moves, hunger, item changes or location saves. The session ends when the
+client has received everything up to the confirmation, or after 60 seconds.
+
+If the connection drops while a save is still pending, the save finishes on
+its own. If that save then fails, the player cannot come back until the
+server restarts (N-175). They return with their last durable state. After the
+save worker is lost, a player who is waiting stays frozen until they
+disconnect, and the server needs a restart. An operator request for a player
+who is already leaving is refused.
+
+Connection and epoch checks prevent a leave from reaching someone else after
+a slot is reused. The receipt shows delivery only. No stock client has shown
+that its menu then closes (U-038).
 
 ## Saved locations
 

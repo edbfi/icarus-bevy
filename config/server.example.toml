@@ -46,7 +46,8 @@ session_timeout_seconds = 30
 # begin_timeout_seconds = 0
 
 # OPTIONAL authored leave; requires player_persistence, authenticated hosting
-# and a qualified release. Stock-client leave remains unqualified.
+# and a qualified release (3.1.2 is). Players can then leave, cancel and return
+# to their saved state. No stock client has tried it on this release.
 # authored_controller_leave = false
 
 # OPTIONAL with player_persistence: open the pawn right after the controller,

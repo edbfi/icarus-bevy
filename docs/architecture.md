@@ -62,11 +62,12 @@ A complete profile carries protocol values; its build id selects none.
   production refusal and the [visibility gate](gates.md#before-enabling-visibility-dispatch-or-effects).
   Inbound `fixed_component_bounds_v1` on 3.0.32/3.0.34 keeps complete identity/
   framing checks and bounds 149/27/8 (F-1015, F-1016, M-1197); output is metadata
-  only, unknown components opaque. The 3.1.2 profile omits these capabilities.
+  only, unknown components opaque. The 3.1.2 profile omits these three
+  capabilities and declares only `controller_leave`.
 - Controller `selected_controller_v1` binds identity/pin/versions/bounds.
-  F-1197 qualifies the 3.0.36 codec only. The
+  F-1197 qualifies the 3.0.36 codec and F-1743 the 3.1.2 codec. The
   [default-off leave experiment](runbooks/authored-survival.md#checkpoint-leave)
-  follows F-1188. Live archive/cache/OnRep/menu behavior, coverage and original
+  follows F-1188 and F-1745. Live archive/cache/OnRep/menu behavior, coverage and original
   durability remain unproved.
 - Historical profiles under `tests/fixtures/releases/` are loaded explicitly
   with `ReleaseProfile::fixture` or `fixture_path`. No release gets a fixture
