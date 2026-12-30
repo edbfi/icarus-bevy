@@ -300,7 +300,11 @@ A fixed box can block every attempt to return, even after restart.
 For a movable object,
 a Rust host can call `move_shared_object` for another eligible player
 within reach. There is no client command for this. To test temporary
-access on a copy of the store, follow these steps.
+access on a copy of the store, follow these steps. They do not work in a world
+that has a [door](#placing-a-door) with a box, because such a door needs the
+correction that step 2 turns off. Use a verified backup with a clear return
+there, or have a helper on the test copy move the object while the correction
+stays on.
 
 1. Stop the server and back up the store and configuration. Keep the world,
    spawn list, object declarations and bounds unchanged. Use this procedure
@@ -548,8 +552,8 @@ A different current position or a failed snapshot preflight refuses the
 move. The position check cannot detect an intervening move away and back.
 Issue commands immediately and discard them on session changes. Success
 updates memory. Require a later save receipt for durability. Only the ID
-and position persist for each object. The server exposes no client command
-for this operation.
+and position persist for each object, and the state of a door. The server
+exposes no client command for this operation.
 
 ### Player body clearance
 
@@ -671,7 +675,7 @@ point checks apply. Without a step height, the body stays square.
 ### Placing a door
 
 A shared object can be a wooden door that players open and close. It is off
-unless you declare one. Scripted players have used it (F-1752). No stock client
+unless you declare one. Scripted players have used it (F-1753). No stock client
 has. It may show no prompt, or the wrong one, until a trial has confirmed the
 three row names.
 
@@ -700,7 +704,8 @@ leave out `archetype`, `package`, `checksum` and `movable`.
 `install-official-data` again if the server asks for it. Which three rows
 belong together for this door is not known yet (F-1748). The names are not part
 of the store binding, so you can correct them and restart the same world.
-Changing the ID, position, yaw or box needs a fresh store.
+Adding or removing a door, or changing its ID, position, yaw or box, needs a
+fresh store.
 
 **Yaw** is 0, 90, 180 or 270 degrees. The box stays aligned to the world. Its
 thin horizontal side is X for 0 and 180, and Y for 90 and 270.
@@ -708,11 +713,12 @@ thin horizontal side is X for 0 and 180, and Y for 90 and 270.
 **Requirements.** A door without a box is only shown. A door with a box needs
 these settings, and the server says at startup what is missing:
 
-- `authoritative_movement`, `refused_walk_correction`, `player_body` and
-  configured spawn points
+- `pawn_move_acks`, `authoritative_movement`, `refused_walk_correction`,
+  `player_body` and configured spawn points
 - `server_frozen_movement_release` and `connected_player_records`
 - `checkpoint_location_correction`, if `checkpoint_pawn_before_identity` is on
-- no spawn point whose correction drop crosses the door
+- with `checkpoint_pawn_before_identity`, no spawn point whose 50 cm
+  correction drop crosses the door
 
 **Use.** A player within 200 cm of the box and with a clear line to it can use
 the door. The server goes by the accepted position. The client only says which
@@ -724,8 +730,10 @@ open one. Each player and each door can be used about three times a second.
 - A door does not close on a player, on somebody who is joining, or on the spot
   where a saved player will return. It does not open under a player who stands
   on it.
-- A player who logs out in the doorway is saved at their last position outside
-  it.
+- A player who logs out in the doorway keeps their last saved position. With
+  `checkpoint_saved_locations` that is about ten seconds old, or older if they
+  stood in the doorway longer. Without it, their earlier position stays, which
+  can be the spawn.
 - Nobody can use a door once their leave has started. After a cancel they can.
 - A refused use gets no answer, as on the original server (F-1747).
 
@@ -734,20 +742,26 @@ later ones about every three seconds. A crash can lose the changes since the
 last completed save. After a failed save the doors stay as they are until a
 save succeeds. A use asks for a new attempt, at most every five seconds.
 
-**What a trial shows.** `pawn_receive` counts what clients report, without names
-or positions:
+**What a trial shows.** The `status` and `stopped` records count what clients
+report under `pawn_receive.fields`, without names or positions:
 
 | Counter | Meaning |
 | --- | --- |
 | `door_expected_primitive`, `door_known_component`, `door_other_name`, `door_null_component` | Which part of a door the client named |
 | `door_other_target` | The client looked at something else |
+| `door_used` | A use that opened or closed a door |
+| `door_no_target` | A press before the client said what it looks at |
 | `door_too_far`, `door_obstructed` | Out of reach, or no clear line |
 | `door_supporting`, `door_occupied`, `door_blocks_return` | Somebody stands on it, is in the doorway, or would return there |
 | `door_player_state` | The player is dead, leaving or has no accepted position yet |
 | `door_storage`, `door_cooldown`, `door_unavailable` | The last save failed or there is no room, too soon, or the server is not ready |
 
-If the prompt never appears, check the row names first. If it appears and none
-of these counters moves, the client sends something the server does not know yet.
+If the prompt never appears, check the row names first. If it appears but
+nothing happens, look at the door itself, at these counters, and in
+`fields.entries` at index 74 (what the client looks at) and 73 (the press),
+with their `disposition`. If neither index is there, check the counts of
+unframed blocks and dropped rows before you conclude that the client sent
+something else.
 
 ## Player inventory
 
