@@ -517,7 +517,7 @@ below leaves a small gap. The server assumes no size by itself.
 The body applies to spawn points, openings, saved returns, correction
 drops, walks and moving objects. Reach still uses the player's point.
 A player can stand on top of a box and walk across it. Touching a side
-or the underside is a collision.
+or the underside is a collision, unless you also set a step height.
 
 #### Steps and edges
 
@@ -531,8 +531,11 @@ step_height_cm = 65
 ```
 
 It must be a positive whole number, and neither it nor `half_width_cm` may
-exceed `below_actor_cm`. The base of the body is then rounded, so a player
-can rest lowered over an edge, and that position can be saved. When a box
+exceed `below_actor_cm`. `half_width_cm` may not exceed `above_actor_cm`
+either. The body is then an upright capsule with that radius, for players and
+for the path of a moving object. A player can touch walls, corners and
+ceilings and rest lowered over an edge, and such a position can be saved.
+When a box
 blocks a walk, the server tries one route: straight up, across and down
 again. The rise is measured from the lower end of the walk, and the whole
 body must clear every box on the way.
@@ -540,6 +543,13 @@ body must clear every box on the way.
 A walk or fall that ends no higher than it began can also go straight
 across at its starting height and then down, however far that is. This
 follows a player who runs off a tall box between two reports (F-1734).
+
+A player who slides round a corner moves on a curve, but the straight line
+between two reports cuts the corner. The server allows that if both reports
+are beside the box and clear it fully, they are at most twice the radius
+apart, and the line stays at least 71% of the radius away. With a 34 cm
+radius that covers up to 53 cm between reports. It never applies over or
+under a box, to a correction reply or to a moving object (F-1738).
 
 The step height only limits the route over a box. The server knows no
 terrain, so it accepts any clear straight walk, even a steep one. It cannot
@@ -549,14 +559,9 @@ When the server refuses a walk or fall, the player stays at the last
 accepted position. Later positions on the floor can be refused too, because
 the straight path from the old one still cuts the box. Their save and reach
 stay there until they report a clear path, for example by jumping on or
-off. Without a step height, a step up or a lowered edge can cause this
-(N-162). With one, two cases remain:
-
-- A player who brushes round the corner of a tall box. The original
-  character is round, but above its base the body here is square, so the
-  corner is refused however often the player reports (N-165). With
-  corrections on they are pulled back each time.
-- A fall that passes close to a corner when reports are 200 ms or more apart.
+off. Without a step height, a step up, a lowered edge or a brushed corner
+can cause this (N-162, N-167). With one it is rare, but a walk or fall close
+to a corner can still be refused when its reports are far apart.
 
 By default the server does not tell the player about a refusal. To send
 them back to the last accepted position instead, turn on
@@ -566,21 +571,23 @@ settings out of a trial unless the trial is meant to test them.
 
 Limits to plan for:
 
-- The body is square above its base, so it can refuse a diagonal gap that a
-  round body would fit through.
+- Without a step height the body is square, so it can refuse a diagonal gap
+  that a round body would fit through.
+- With a step height, a player can use the corner rule to slip between two
+  thin boxes that are closer than the body is wide. For a 34 cm radius, gaps
+  under 48.1 cm stay blocked. Leave at least 68 cm where players should pass,
+  and less than 48 cm where they should not.
+- The corner rule does not check height. A player can gain height while
+  rounding a corner, as they can in open air beside a box.
 - A walk that steps up under a low ceiling can be refused if the whole route
   does not fit at one height. A report from partway usually settles it.
 - The rise is measured from the actor, which floats about 2 cm above the
   floor. A box up to that much taller than the step height can pass.
 - The server has no trusted posture. It always checks the standing size,
   so it refuses a crouched position on top of a box.
-- A path that only grazes a top edge partway is refused with a square body,
-  and always for a moving object. Contacts round towards refusal so that no
-  real collision is missed. A walk may still start or end on the edge.
-- With a step height, an object also cannot move straight away from a player
-  whose rounded base leans over its edge. The path of a moving object is
-  checked against the square body. The refusal reads
-  `blocks a live player position`.
+- A path that only grazes a top edge partway is refused with a square body.
+  Contacts round towards refusal so that no real collision is missed. A walk
+  may still start or end on the edge.
 - An object cannot move while a player's feet are on it or up to 3 cm
   above its top. With a step height this includes a player lowered over
   its edge. The refusal reads `supports a standing player`. The feet
