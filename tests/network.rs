@@ -915,6 +915,7 @@ fn production_run_admits_a_probe_session_and_saves_on_sigterm() {
     assert_eq!(listening["version_check"], false);
     assert_eq!(listening["release_build_id"], Value::Null);
     assert_eq!(listening["spawn_points"], 0);
+    assert!(listening.get("refused_walk_correction").is_none());
 
     let client = join(address);
     let status = server.wait_for("status with a joined session", |record| {
@@ -9526,9 +9527,13 @@ fn controller_startup_production_reports_periodic_and_pre_shutdown_readiness() {
     let config = pinned_server_config(directory.path(), &release_toml());
     let mut text = fs::read_to_string(&config).unwrap();
     text.push_str("controller_startup = ['flush-level-streaming', 'restart-pawn']\n");
+    text.push_str(
+        "pawn_move_acks = true\nauthoritative_movement = true\nrefused_walk_correction = true\n",
+    );
     fs::write(&config, text).unwrap();
     let mut server = spawn_run(&config, &directory.path().join("state"));
     let (address, listening) = listening_address(&mut server);
+    assert_eq!(listening["refused_walk_correction"], true);
     assert_eq!(
         listening["controller_startup"],
         serde_json::json!(["flush-level-streaming", "restart-pawn"])

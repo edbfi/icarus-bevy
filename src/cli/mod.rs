@@ -2577,6 +2577,9 @@ fn run(
             if config.network.checkpoint_location_correction {
                 record["checkpoint_location_correction"] = json!(true);
             }
+            if config.network.refused_walk_correction {
+                record["refused_walk_correction"] = json!(true);
+            }
             if config.network.player_inventory_projection.is_some() {
                 record["player_inventory_projection"] = json!(true);
             }

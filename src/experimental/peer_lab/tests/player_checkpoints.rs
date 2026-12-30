@@ -3176,7 +3176,7 @@ fn rejoin_is_corrected_once_in_answer_to_the_first_move_then_applied() {
 }
 
 fn check_rejoin_correction(correct_walks: bool) {
-    use super::move_acks::authored_move;
+    use super::move_acks::{authored_move, client_packet, move_bunch_payload, unreliable_bunch};
     let mut lab = saving_lab(true);
     let mut world = registry_world(registry());
     let mut first = stock_join(&mut lab, &mut world.resource_mut::<PlayerRegistry>(), 1, 24);
@@ -3290,12 +3290,13 @@ fn check_rejoin_correction(correct_walks: bool) {
     // Still frozen while pending.
     lab.retry_frozen_movement_release();
     assert_eq!(lab.stats.frozen_movement_releases_sent, 0);
-    // The client now reports the target: applied, then acknowledged.
+    // The client has already fallen 10 cm when it applies the correction.
+    let applied_at = [12_100., 200., 340.];
     let applied = move_now(
         &mut lab,
         &join._socket,
         &mut join._client,
-        Some(authored_move(2.7, target, Some(3))),
+        Some(authored_move(2.7, applied_at, Some(MOVEMENT_MODE_FALLING))),
         start + Duration::from_millis(300),
     );
     assert_eq!(move_responses(&lab, &applied), [MoveResponse::Ack(2.7)]);
@@ -3309,13 +3310,45 @@ fn check_rejoin_correction(correct_walks: bool) {
     // The release follows the applied correction (F-1134's order).
     lab.retry_frozen_movement_release();
     assert_eq!(lab.stats.frozen_movement_releases_sent, 1);
+    deliver_bunches(&mut lab, &join._socket, &mut join._client, |_| true);
+
+    // Give both receive and retry the live registry. A refused walking
+    // report must use the applied location and mode, even before another step.
+    let field = authored_move(2.8, [2_000_000., 0., 0.], None);
+    let bytes = client_packet(
+        &lab,
+        &mut join._client,
+        vec![unreliable_bunch(
+            PAWN_CHANNEL_INDEX,
+            move_bunch_payload(field, engine),
+        )],
+    );
+    join._socket.send(&bytes).unwrap();
+    let (length, from) = lab.socket.recv_from(&mut lab.buffer).unwrap();
+    assert_eq!(from, SocketAddr::V4(address));
+    let now = start + Duration::from_millis(550);
+    let policy = lab.move_policy(Some(&world));
+    lab.data_with_policy(address, length, now, policy);
+    lab.retry_pawn_move_responses(now, policy);
+    let refused = deliver_bunches(&mut lab, &join._socket, &mut join._client, |_| true);
+    assert_eq!(lab.stats.pawn_move_positions_rejected, 1);
+    let reply = if correct_walks {
+        MoveResponse::Correction(MoveCorrection {
+            timestamp: 2.8,
+            location: applied_at,
+            ..expected
+        })
+    } else {
+        MoveResponse::Ack(2.8)
+    };
+    assert_eq!(move_responses(&lab, &refused), [reply]);
     // Ordinary bounds resume from the client's report; saving continues.
     move_now(
         &mut lab,
         &join._socket,
         &mut join._client,
-        Some(authored_move(2.8, [12_100.0, 200.0, 310.0], Some(3))),
-        start + Duration::from_millis(450),
+        Some(authored_move(2.9, [12_100.0, 200.0, 310.0], Some(3))),
+        start + Duration::from_millis(700),
     );
     assert_eq!(
         lab.peers[&address].pawn_moves.location.map(|(at, _)| at),
@@ -3334,26 +3367,6 @@ fn check_rejoin_correction(correct_walks: bool) {
     );
     let counts = lab.session_counts().checkpoint_relocation.unwrap();
     assert_eq!((counts.pending, counts.releases_held), (0, 0));
-    // Only the option changes the answer to a refusal after the return. This
-    // helper polls without the world, so the correction itself is withheld.
-    let refused = move_now(
-        &mut lab,
-        &join._socket,
-        &mut join._client,
-        Some(authored_move(2.9, [2_000_000.0, 0.0, 0.0], Some(3))),
-        start + Duration::from_millis(700),
-    );
-    assert_eq!(lab.stats.pawn_move_positions_rejected, 1);
-    let replies = move_responses(&lab, &refused);
-    if correct_walks {
-        assert!(replies.is_empty());
-    } else {
-        assert_eq!(replies, [MoveResponse::Ack(2.9)]);
-    }
-    assert_eq!(
-        lab.stats.pawn_move_corrections_withheld,
-        u64::from(correct_walks)
-    );
 }
 
 #[test]

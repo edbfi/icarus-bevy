@@ -1052,10 +1052,11 @@ pub struct PeerLabStats {
     pub pawn_move_corrections_sent: u64,
     #[serde(skip_serializing_if = "crate::config::is_zero")]
     pub pawn_move_corrections_withheld: u64,
-    /// Acknowledgements held back by drainable transport pressure.
+    /// Good acknowledgements and refused-walk corrections held back by
+    /// drainable transport pressure.
     pub pawn_move_ack_sends_deferred: u64,
-    /// Composition or framing refusals that cannot drain; that newest move
-    /// goes unacknowledged.
+    /// Composition or framing failures that cannot drain for either response.
+    /// A failed walk correction also counts in `pawn_move_corrections_withheld`.
     pub pawn_move_ack_errors: u64,
     /// Client-reported locations stored, refused by the authored checks
     /// (F-1128; the stored one kept), or skipped because the move has a
@@ -1979,6 +1980,9 @@ impl FrozenMovementRelease {
 /// Shortest interval between two move acknowledgements on one connection
 /// (F-1127): at most ten a second, as the original's cadence allows.
 pub const MOVE_ACK_INTERVAL: Duration = Duration::from_millis(100);
+/// Shortest wait after a correction before a refusal earns another. The
+/// original allows ordinary corrections just over 100 ms apart (F-1735).
+/// At 100 ms, late corrections cost a walking player distance in replay (F-1737).
 const REFUSED_WALK_INTERVAL: Duration = Duration::from_millis(500);
 /// Authored world bound for a client-reported location: each component
 /// within this many centimetres of the origin (the engine's default half

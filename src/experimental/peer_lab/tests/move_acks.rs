@@ -132,6 +132,15 @@ pub(super) fn send_at(
     bunches: Vec<Bunch>,
     now: Instant,
 ) {
+    let bytes = client_packet(lab, client, bunches);
+    receive_authored_at(lab, socket, &bytes, now);
+}
+
+pub(super) fn client_packet(
+    lab: &PeerLab,
+    client: &mut PacketSequencer,
+    bunches: Vec<Bunch>,
+) -> Vec<u8> {
     let bytes = write_packet(
         &Packet {
             magic: 0,
@@ -143,7 +152,7 @@ pub(super) fn send_at(
     )
     .unwrap();
     client.commit().unwrap();
-    receive_authored_at(lab, socket, &bytes, now);
+    bytes
 }
 
 /// The authored move sequence of the digest sessions, `(milliseconds after
