@@ -44,6 +44,16 @@ pub(crate) fn validate(network: &NetworkConfig) -> Result<()> {
                 "network.player_body.{field} must be positive and within the world bound"
             );
         }
+        if let Some(step) = body.step_height_cm {
+            ensure!(
+                step > 0 && step <= body.below_actor_cm,
+                "network.player_body.step_height_cm must be positive and at most below_actor_cm"
+            );
+            ensure!(
+                body.half_width_cm <= body.below_actor_cm,
+                "network.player_body.half_width_cm must be at most below_actor_cm when step_height_cm is set"
+            );
+        }
     }
     ensure!(
         bounds.is_empty() || bounds.iter().map(|b| b.id).eq(objects.iter().map(|o| o.id)),
@@ -115,7 +125,11 @@ pub(crate) fn world_digest(network: &NetworkConfig) -> Result<[u8; 32]> {
     // Preserve the exact input bytes of every pre-existing player store.
     let bytes = if let Some(body) = network.player_body {
         serde_json::to_vec(&(
-            "authored_player_body_v1",
+            if body.step_height_cm.is_some() {
+                "authored_player_body_v2"
+            } else {
+                "authored_player_body_v1"
+            },
             &network.authored_world,
             &network.shared_objects,
             &network.shared_object_bounds,
@@ -424,12 +438,27 @@ pub(crate) fn clears_player_spans(
     clears_declared_objects(world, layout, spans, view)
 }
 
+/// What a player with a rounded base may try when a box blocks the
+/// straight path between two reports.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Detour {
+    None,
+    /// Cross at the starting height, then drop. This can never climb.
+    Drop,
+    /// Also rise by at most the step height, cross and descend.
+    Step,
+}
+
 /// Every representation of a walk must clear the same live boxes.
-pub(crate) fn clears_player_paths(world: &World, paths: &[([f64; 3], [f64; 3])]) -> bool {
+pub(crate) fn clears_player_paths(
+    world: &World,
+    paths: &[([f64; 3], [f64; 3])],
+    detour: Detour,
+) -> bool {
     let Some(layout) = crate::simulation::shared_object_declaration(world) else {
         return false;
     };
-    clears_declared_paths(world, layout, paths)
+    clears_declared_paths(world, layout, paths, detour)
 }
 
 fn clears_declared_objects(
@@ -449,13 +478,18 @@ fn clears_declared_objects(
             let faces = moving
                 .filter(|view| view.at_destination)
                 .map_or(faces, |view| {
-                    bounds::PlayerBox::new(
+                    bounds::ClearanceFaces::new(
                         view.request.destination,
                         shape.half_extents_cm,
                         layout.body,
                     )
                 });
-            spans.iter().all(|&span| faces.clears(span))
+            // Only a proven old obstruction may remain blocked after a move.
+            if moving.is_some_and(|view| !view.at_destination) {
+                spans.iter().all(|&span| faces.possibly_clear(span))
+            } else {
+                spans.iter().all(|&span| faces.clears(span))
+            }
         })
 }
 
@@ -463,22 +497,68 @@ fn clears_declared_paths(
     world: &World,
     layout: SharedObjectLayout<'_>,
     paths: &[([f64; 3], [f64; 3])],
+    detour: Detour,
 ) -> bool {
-    !paths.is_empty()
-        && paths.iter().all(|&(start, end)| {
-            VerticalSpan::point(start).in_world() && VerticalSpan::point(end).in_world()
+    if paths.is_empty()
+        || paths.iter().any(|&(start, end)| {
+            !VerticalSpan::point(start).in_world() || !VerticalSpan::point(end).in_world()
         })
+    {
+        return false;
+    }
+    let step = layout
+        .body
+        .and_then(|b| b.step_height_cm)
+        .filter(|_| detour != Detour::None);
+    let mut obstruction: Option<f64> = None;
+    if !all_live_boxes(world, layout, |_, faces| {
+        paths.iter().all(|&(start, end)| {
+            if faces.clears_path(start, end) {
+                return true;
+            }
+            let top = faces.standing_z();
+            obstruction = Some(obstruction.map_or(top, |z| z.max(top)));
+            step.is_some()
+        })
+    }) {
+        return false;
+    }
+    let Some(mut height) = obstruction else {
+        return true;
+    };
+    let Some(limit) = step else {
+        return false;
+    };
+    // A report can span the edge of a tall box and the start of a fall.
+    if paths.iter().all(|(start, end)| end[2] <= start[2])
         && all_live_boxes(world, layout, |_, faces| {
             paths
                 .iter()
-                .all(|&(start, end)| faces.clears_path(start, end))
+                .all(|&(start, end)| faces.clears_step(start, end, start[2]))
+        })
+    {
+        return true;
+    }
+    // One level for all boxes and all representations. This pass checks
+    // both vertical legs and headroom even over a skipped step.
+    let mut low = MOVE_WORLD_BOUND_CM;
+    for (a, b) in paths {
+        low = low.min(a[2]).min(b[2]);
+        height = height.max(a[2]).max(b[2]);
+    }
+    detour == Detour::Step
+        && bounds::within_step(low, height, limit)
+        && all_live_boxes(world, layout, |_, faces| {
+            paths
+                .iter()
+                .all(|&(start, end)| faces.clears_step(start, end, height))
         })
 }
 
 fn all_live_boxes(
     world: &World,
     layout: SharedObjectLayout<'_>,
-    clear: impl Fn(&SharedObjectBounds, bounds::PlayerBox) -> bool,
+    mut clear: impl FnMut(&SharedObjectBounds, bounds::ClearanceFaces) -> bool,
 ) -> bool {
     let SharedObjectLayout {
         objects,
@@ -636,6 +716,7 @@ mod tests {
             half_width_cm: 34,
             below_actor_cm: 90,
             above_actor_cm: 90,
+            step_height_cm: None,
         };
         network.player_body = Some(body);
         assert!(
@@ -650,6 +731,23 @@ mod tests {
         });
         validate(&network).unwrap();
         let written = toml::to_string(&network).unwrap();
+        for (width, height, reason) in [
+            (34, 0, "step_height_cm"),
+            (34, 91, "step_height_cm"),
+            (91, 65, "half_width_cm"),
+        ] {
+            network.player_body = Some(crate::config::PlayerBody {
+                half_width_cm: width,
+                step_height_cm: Some(height),
+                ..body
+            });
+            let err = validate(&network).unwrap_err();
+            assert!(
+                err.to_string()
+                    .contains(&format!("network.player_body.{reason}"))
+            );
+        }
+        network.player_body = Some(body);
         assert_eq!(
             toml::from_str::<NetworkConfig>(&written)
                 .unwrap()
@@ -737,12 +835,21 @@ mod tests {
             half_width_cm: 34,
             below_actor_cm: 90,
             above_actor_cm: 91,
+            step_height_cm: None,
         });
         assert_eq!(
             world_digest(&network).unwrap(),
             [
                 65, 85, 25, 40, 2, 229, 154, 1, 99, 128, 200, 74, 223, 44, 18, 220, 81, 152, 120,
                 143, 57, 141, 20, 197, 249, 231, 5, 16, 254, 62, 141, 185
+            ]
+        );
+        network.player_body.as_mut().unwrap().step_height_cm = Some(65);
+        assert_eq!(
+            world_digest(&network).unwrap(),
+            [
+                151, 81, 132, 56, 243, 120, 178, 19, 140, 137, 55, 99, 61, 194, 129, 191, 42, 86,
+                149, 107, 209, 2, 212, 188, 115, 34, 56, 122, 28, 177, 118, 148
             ]
         );
         network.player_body = None;
@@ -907,7 +1014,7 @@ mod tests {
             }),
         ));
         let clear = |world: &World, paths: &[([f64; 3], [f64; 3])]| {
-            clears_declared_paths(world, layout, paths)
+            clears_declared_paths(world, layout, paths, Detour::Step)
         };
         let walk = |x| ([x, 30., 100.], [x, 50., 100.]);
         let gap = walk(35. + 1e-8);
@@ -925,7 +1032,7 @@ mod tests {
             assert!(!clear(&world, &[gap, (invalid, gap.1)]));
             assert!(!clear(&world, &[gap, (gap.0, invalid)]));
         }
-        assert!(!clears_player_paths(&world, &[gap])); // no pinned declaration
+        assert!(!clears_player_paths(&world, &[gap], Detour::Step)); // no pinned declaration
         world.entity_mut(cart).remove::<Position>();
         assert!(!clear(&world, &[gap]));
         world.resource_mut::<ActiveObjects>().0.pop();

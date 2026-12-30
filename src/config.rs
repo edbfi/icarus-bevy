@@ -86,6 +86,10 @@ pub struct PlayerBody {
     pub half_width_cm: u32,
     pub below_actor_cm: u32,
     pub above_actor_cm: u32,
+    /// Round the base and allow a walking step of at most this height.
+    /// Omit to keep the original square body and store binding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_height_cm: Option<u32>,
 }
 
 /// EXPERIMENTAL opt-in UDP session layer (`[network]`), built from the

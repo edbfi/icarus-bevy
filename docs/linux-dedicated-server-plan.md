@@ -239,10 +239,11 @@ In priority order.
    remain unprotected from moved objects.
    Verify recovery after a lost report on a detour.
    An optional player body now keeps a pawn's whole box clear of objects,
-   including on a return and while an object moves (F-1731). It has no
-   posture input, so crouching is still checked at standing size. It also
-   refuses a step up or a rounded base lowering over an edge, which can
-   leave the server's position stale (N-159). Settle both, then verify
+   including on a return and while an object moves (F-1731). An
+   optional step height lets players step up, lower over an edge and fall
+   from a tall box (F-1734). There is no posture input, so crouching is still
+   checked at standing size. A refused walk gets no correction, so the
+   server's position can still go stale. Settle both, then verify
    terrain support and clearance before matched stock-client trials
    (CP-041, CP-043).
    The server still needs to accept the interaction from stock clients
