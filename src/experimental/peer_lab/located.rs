@@ -35,8 +35,8 @@
 //! past its due time (F-1134: correction first, unfreeze after). Unqualified
 //! with a stock client.
 use super::super::character_move::{
-    MOVEMENT_MODE_FALLING, MOVEMENT_MODE_WALKING, MoveCorrection, PACKED_MOVEMENT_MODE_GROUND_BIT,
-    compose_move_correction_block, move_response_codec,
+    MOVEMENT_MODE_FALLING, MOVEMENT_MODE_NONE, MOVEMENT_MODE_WALKING, MoveCorrection,
+    PACKED_MOVEMENT_MODE_GROUND_BIT, compose_move_correction_block, move_response_codec,
 };
 use super::super::session_open::quantize_spawn_vector;
 use super::*;
@@ -231,13 +231,17 @@ impl MovePolicy<'_> {
             return false;
         };
         let projected = |point: [f64; 3]| point.map(|v| f64::from(v as f32));
-        let walking = mode & !PACKED_MOVEMENT_MODE_GROUND_BIT == MOVEMENT_MODE_WALKING;
-        use crate::network::shared_objects::clears_player_paths;
+        use crate::network::shared_objects::{Detour, clears_player_paths};
+        let detour = match mode & !PACKED_MOVEMENT_MODE_GROUND_BIT {
+            MOVEMENT_MODE_WALKING => Detour::Step,
+            MOVEMENT_MODE_FALLING => Detour::Drop,
+            _ => Detour::None,
+        };
         if let Some(start) = previous {
             return clears_player_paths(
                 world,
                 &[(start, end), (projected(start), projected(end))],
-                walking,
+                detour,
             );
         }
         let Some(point) = opening.map(|p| p.location) else {
@@ -262,7 +266,7 @@ impl MovePolicy<'_> {
                 (raw, end),
                 (raw, live_end),
             ],
-            walking,
+            detour,
         )
     }
 }
@@ -300,7 +304,8 @@ pub(super) fn relocating_move(
             Some(relocation.target.map(f64::from)),
             None,
             location,
-            MOVEMENT_MODE_FALLING,
+            // A reply gets no detour, whatever mode it reports.
+            MOVEMENT_MODE_NONE,
         ) {
             bump(&mut stats.checkpoint_relocation.landings_blocked);
             bump(&mut stats.checkpoint_relocation.moves_held);
@@ -1448,14 +1453,26 @@ mod return_clearance {
             half_width_cm: 34,
             below_actor_cm: 90,
             above_actor_cm: 90,
-            step_height_cm: Some(65),
+            step_height_cm: None,
         };
+
+        const STEPPING: crate::config::PlayerBody = crate::config::PlayerBody {
+            step_height_cm: Some(65),
+            ..BODY
+        };
+
+        fn step_scene(
+            mode: Mode,
+            center: [i32; 3],
+        ) -> (ServerConfig, PreparedPlayers, App, PeerLab) {
+            setup_layout(mode, &[center], false, &[[0.; 3]], Some(STEPPING))
+        }
 
         // The opening puts the feet at Z = -90.
         #[test]
         fn step_up_and_down_include_the_limit() {
             let results = [20, 65].map(|rise| {
-                let (_, _, app, lab) = scene([50, 0, rise - 100]);
+                let (_, _, app, lab) = step_scene(Mode::IdentityFirst, [50, 0, rise - 100]);
                 let policy = lab.move_policy(Some(app.world()));
                 let opening = lab.spawn.peek(None, [0.; 3]).placement;
                 let top = [50., 0., f64::from(rise)];
@@ -1473,18 +1490,28 @@ mod return_clearance {
                 (100, [100., 0., 0.]),
                 (20, [50., 0., 0.]),
             ] {
-                let (_, _, app, lab) = scene([50, 0, rise - 100]);
+                let (_, _, app, lab) = step_scene(Mode::IdentityFirst, [50, 0, rise - 100]);
                 let policy = lab.move_policy(Some(app.world()));
                 assert!(!policy.clears_walk(Some([0.; 3]), None, end));
             }
             // Adding 65 to this negative f32 would round the excess away.
-            let (_, _, app, lab) = scene([50, 0, -35]);
+            let (_, _, app, lab) = step_scene(Mode::IdentityFirst, [50, 0, -35]);
             let start = [0., 0., -f64::from(f32::from_bits(1))];
             assert!(!lab.move_policy(Some(app.world())).clears_walk(
                 Some(start),
                 None,
                 [50., 0., 65.]
             ));
+        }
+
+        #[test]
+        fn a_lost_fall_can_end_in_a_walk_on_the_floor() {
+            // The top is 100 cm up, above the step limit in one direction.
+            let (_, _, app, lab) = step_scene(Mode::IdentityFirst, [50, 0, 0]);
+            let policy = lab.move_policy(Some(app.world()));
+            let (top, floor) = ([50., 0., 100.], [130., 0., 0.]);
+            assert!(policy.clears_walk(Some(top), None, floor));
+            assert!(!policy.clears_walk(Some(floor), None, top));
         }
 
         #[test]
@@ -1497,8 +1524,13 @@ mod return_clearance {
                 ([80, 0, -34], false),
             ] {
                 let boxes = [[50, 0, -80], second];
-                let (_, _, app, lab) =
-                    setup_layout(Mode::IdentityFirst, &boxes, false, &[[0.; 3]], Some(BODY));
+                let (_, _, app, lab) = setup_layout(
+                    Mode::IdentityFirst,
+                    &boxes,
+                    false,
+                    &[[0.; 3]],
+                    Some(STEPPING),
+                );
                 let policy = lab.move_policy(Some(app.world()));
                 assert_eq!(
                     policy.clears_walk(Some([0.; 3]), None, [130., 0., 0.]),
@@ -1510,7 +1542,7 @@ mod return_clearance {
 
         #[test]
         fn only_walks_can_take_the_raised_route() {
-            let (_, _, app, lab) = scene([50, 0, -80]);
+            let (_, _, app, lab) = step_scene(Mode::IdentityFirst, [50, 0, -80]);
             let policy = lab.move_policy(Some(app.world()));
             let across = [100., 0., 0.];
             for (mode, clear) in [(1, true), (9, true), (3, false), (17, false)] {
@@ -1518,17 +1550,11 @@ mod return_clearance {
                 // This graze of the square top clears the rounded foot directly.
                 assert!(policy.clears_move(Some([0., 0., 14.]), None, [12., 0., 26.], mode));
             }
-            let square = crate::config::PlayerBody {
-                step_height_cm: None,
-                ..BODY
-            };
-            let (_, _, old, lab) = setup_layout(
-                Mode::IdentityFirst,
-                &[[50, 0, -80]],
-                false,
-                &[[0.; 3]],
-                Some(square),
-            );
+            // A fall cannot climb onto the bench.
+            let top = [50., 0., 20.];
+            assert!(policy.clears_move(Some([0.; 3]), None, top, 1));
+            assert!(!policy.clears_move(Some([0.; 3]), None, top, 3));
+            let (_, _, old, lab) = scene([50, 0, -80]);
             assert!(
                 !lab.move_policy(Some(old.world()))
                     .clears_walk(Some([0.; 3]), None, across)
@@ -1545,7 +1571,7 @@ mod return_clearance {
                 ([50, 0, -80], across, false),
                 ([0, 0, -102], [26.01, 0., -4.], true),
             ] {
-                let (_, _, app, lab) = body_scene(Mode::EarlyCorrection, center);
+                let (_, _, app, lab) = step_scene(Mode::EarlyCorrection, center);
                 let stored = if clear {
                     landing.map(|v| v as f32)
                 } else {
@@ -1574,7 +1600,7 @@ mod return_clearance {
 
         #[test]
         fn step_off_an_edge_or_corner_then_reach_the_floor() {
-            let (_, _, app, lab) = scene([0, 0, -102]);
+            let (_, _, app, lab) = step_scene(Mode::IdentityFirst, [0, 0, -102]);
             let policy = lab.move_policy(Some(app.world()));
             // Start 2 cm above the top. After lowering 4 cm the base centre
             // is 32 cm above it, offset by 16 cm or by 10 cm on both axes.
@@ -1592,7 +1618,7 @@ mod return_clearance {
         }
 
         fn check_edge_save(mode: Mode) {
-            let (config, players, mut app, lab) = body_scene(mode, [0, 0, -102]);
+            let (config, players, mut app, lab) = step_scene(mode, [0, 0, -102]);
             let world = app.world_mut();
             let edge = [26., 0., -4.];
             let mut expected = capture(world).unwrap();
@@ -1632,7 +1658,7 @@ mod return_clearance {
                 &[[699_990, 0, 699_934]],
                 false,
                 &[[700_000., 0., 700_036.]],
-                Some(BODY),
+                Some(STEPPING),
             );
             let world = app.world_mut();
             let point = [700_003.60, 0., 700_033.84];
@@ -1659,14 +1685,6 @@ mod return_clearance {
                     .to_string()
                     .contains("blocks network.spawn.points[0]")
             );
-        }
-
-        #[test]
-        fn step_without_a_body_keeps_point_clearance() {
-            let (_, _, app, lab) = setup(Mode::IdentityFirst, [50, 0, -80], 0., false);
-            let policy = lab.move_policy(Some(app.world()));
-            assert!(policy.clears_walk(Some([0.; 3]), None, [50., 0., 0.]));
-            assert!(!policy.clears_walk(Some([0., 0., -80.]), None, [100., 0., -80.]));
         }
 
         #[test]
