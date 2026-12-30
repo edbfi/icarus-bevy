@@ -72,7 +72,7 @@ durability and original detachment.
 codec/controller/checksum and checkpoints; declarations grant no dispatch.
 The 3.1.2 profile is qualified for these messages (F-1743).
 
-What a player's request does (F-1745):
+What a player's request does (F-1746):
 
 - **Quit (1), character select (2) and title screen (4)** freeze the player's
   record before the next fixed tick and save it. The server confirms the
@@ -95,7 +95,9 @@ What a player's request does (F-1745):
 A confirmation that has been queued cannot be taken back. From then on, or
 from the request when leaving without saving, the player is held still: no
 moves, hunger, item changes or location saves. The session ends when the
-client has received everything up to the confirmation, or after 60 seconds.
+client has received everything up to the confirmation. If that takes too
+long, it ends 60 seconds after the save reached the disk, or 60 seconds after
+the request when leaving without saving.
 
 If the connection drops while a save is still pending, the save finishes on
 its own. If that save then fails, the player cannot come back until the

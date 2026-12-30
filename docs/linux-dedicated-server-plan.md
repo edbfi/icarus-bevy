@@ -182,7 +182,7 @@ In priority order.
    both endpoints of a pending correction and the live position during
    a staged leave (F-1616, N-132). The messages for a normal leave are now
    qualified for 3.1.2 (F-1743). In authored tests a player can leave,
-   cancel, retry and return to the saved state (F-1745). A stock client has
+   cancel, retry and return to the saved state (F-1746). A stock client has
    not tried it. A save that fails after its player has disconnected still
    keeps them out until a restart (N-175).
    After restart and reverse rejoin, the server also refused to move
