@@ -251,7 +251,7 @@ impl ClearanceFaces {
                 (-start[axis], -end[axis], -self.high[axis], -self.low[axis])
             };
             // Compare exact faces first, preserving even tiny parallel gaps.
-            // Only capsules can touch a face without an endpoint check.
+            // Square bodies check both ends first. A capsule may touch a face.
             if (from < low && to <= low) || (from >= high && to > high) {
                 return true;
             }
@@ -523,8 +523,8 @@ enum Obstacle {
 
 // Intersect the segment with the box expanded for the stationary obstacle.
 // A moving top can approach the feet from below without penetrating them.
-// With a body, the caller has checked both ends. A side reached only at
-// an end is then no contact, as in `ClearanceFaces::clears_path`.
+// With a square body, the caller has checked both ends. A side reached only
+// at an end is then no contact, as in `ClearanceFaces::clears_path`.
 fn intersects(start: Position, end: Position, half_extents: [u32; 3], obstacle: Obstacle) -> bool {
     let (span, faces) = match obstacle {
         Obstacle::Player(span, body) => (span, ClearanceFaces::new(start, half_extents, body)),
