@@ -1565,7 +1565,7 @@ fn check_assigned_split(
         changed.network.shared_objects[0].position_cm[1] += 1;
         assert_eq!(
             format!("{:#}", stage(&changed).unwrap_err()),
-            "checkpoint baselines and startup config differ at network.authored_world (check network.shared_objects and network.shared_object_bounds too)"
+            "checkpoint baselines and startup config differ at network.authored_world (check network.shared_objects, network.shared_object_bounds and network.player_body)"
         );
         changed.network.player_inventory_assignments = true;
         let error = stage(&changed).unwrap_err().to_string();

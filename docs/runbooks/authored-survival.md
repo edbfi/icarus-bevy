@@ -313,7 +313,9 @@ position to the destination. A blocked move leaves the object in place
 Keep each configured `network.spawn.points` location outside every box.
 Both the resolved location and the single-precision location decoded
 from the opening packet must clear the box. A point on a face counts
-as blocked. Startup, capture and restart check the layout. A move
+as blocked. With a [player body](#player-body-clearance), the whole body
+must clear the box and its feet may rest on top. Startup, capture and
+restart check the layout. A move
 checks its destination against these points and may pass through an
 unoccupied point on the way (F-1604, N-125). Separate checks cover
 [connected players' saved returns](#moving-a-shared-object), the default
@@ -331,17 +333,19 @@ If the initial declaration itself blocks the point, keep using the
 previous build. This build has no migration for that configuration.
 
 These boxes apply only to declared shared objects. They do not model
-pawn volumes, terrain or client meshes. If a Rust host marks a separate object
+terrain or client meshes, and they treat each player as a point unless
+you [set a player body](#player-body-clearance). If a Rust host marks a separate object
 as movable, the host checks its clearance (F-1597, N-120).
 
 `run` seeds the objects when it creates a store. The player context
-includes `network.shared_objects` and any `network.shared_object_bounds`
-in the `network.authored_world` digest. Keep initial positions, movement
-permissions and bounds unchanged across restarts.
+includes `network.shared_objects`, any `network.shared_object_bounds` and
+any `network.player_body` in the `network.authored_world` digest. Keep
+initial positions, movement permissions, bounds and the player body
+unchanged across restarts.
 If the world input differs, check `network.authored_world`,
-`network.shared_objects` (including movement permissions) and
-`network.shared_object_bounds`. Restart and offline staging name all
-three because they share one digest (F-1587, N-113, F-1598, N-121). A missing
+`network.shared_objects` (including movement permissions),
+`network.shared_object_bounds` and `network.player_body`. Restart and
+offline staging name all four because they share one digest (F-1587, N-113, F-1598, N-121). A missing
 object or a changed position on a fixed object stops startup. A movable
 object reopens at its saved position. Omitting `network.shared_objects`
 preserves the original world digest. Rust hosts that use no shared objects
@@ -349,13 +353,13 @@ can keep their own world bindings (F-1586, N-112).
 Native catalog replication and preserved
 prospects remain incompatible with player stores.
 
-Rust hosts must use the same objects and bounds for preparation, app
+Rust hosts must use the same objects, bounds and player body for preparation, app
 creation and installation (F-1585, N-111, F-1600, N-122). With bounds
 enabled, set the spawn points before preparing the session. Preparation
 pins the list, even when empty (F-1605, N-126). If you replace the lab
 after preparing the app, enable player checkpoints and use the same
 spawn points (F-1713, N-150). If you replace the whole session, keep
-the object declarations and bounds identical too. Either way keep the same
+the object declarations, bounds and player body identical too. Either way keep the same
 `checkpoint_pawn_before_identity` and `checkpoint_location_correction`
 settings and, without configured spawn points, the same default spawn.
 A lab prepared with bounds cannot be used on a host without them. Binding
@@ -436,18 +440,24 @@ protects that opening as a safeguard. The saved returns of players who
 are disconnected or have not chosen a character are not protected
 (F-1721, N-156).
 
-Touching a player point even at an edge or corner blocks the move.
+Touching a player point even at an edge or corner blocks the move. With
+a [player body](#player-body-clearance), the top face may meet the feet.
 The path check rounds outward, so a gap at the limit of floating-point
 precision can also block the move (F-1620, N-135).
 For each point already inside or touching the box, the server checks
 only that the destination clears it (F-1609, N-130, F-1615). The box
 can pass over that point as it moves clear, even if the overlap deepens
 first (F-1621). Every other point must stay clear throughout the move. The host
-still needs to check pawn volumes and terrain.
+still needs to check terrain, and pawn volumes if you leave out
+[`network.player_body`](#player-body-clearance).
 
 For a movable box, keep at least one half-extent below 200 cm. If all
 three are 200 cm or more, every destination within reach would leave
-the mover inside the box or on its surface.
+the mover inside the box or on its surface. With a player body, first add
+its size on that axis: `half_width_cm` for X and Y, and `below_actor_cm`
+or `above_actor_cm` for Z. At least one of these sums must be below 200 cm.
+If only the `below_actor_cm` sum is, keep it below 197 cm. Closer than
+that, a player above the box counts as standing on it.
 
 To move an object the pawn must have opened at a configured or saved
 position. A default opening gives no first-step distance limit and
@@ -462,7 +472,8 @@ decoded position clears it (F-1655, N-146).
 A refusal keeps the prior position, arrival time,
 facing and unused distance allowance. Acknowledgement confirms receipt.
 The same checks apply to a fall after a correction reply, even within
-one packet (F-1651, N-142). These checks treat players as points.
+one packet (F-1651, N-142). These checks use the player's point, or the
+whole [player body](#player-body-clearance) if you set one.
 The placement check covers the current opening.
 It does not verify how an earlier session obtained a saved position.
 
@@ -481,6 +492,62 @@ Issue commands immediately and discard them on session changes. Success
 updates memory. Require a later save receipt for durability. Only the ID
 and position persist for each object. The server exposes no client command
 for this operation.
+
+### Player body clearance
+
+Without this setting a player's shoulders can overlap a box as long as
+the actor position clears it. To keep the whole body clear, add an
+upright box around the actor position. It needs
+`network.shared_object_bounds`.
+
+```toml
+[network.player_body]
+half_width_cm = 34
+below_actor_cm = 90
+above_actor_cm = 90
+```
+
+Use positive whole centimetres. Each object box, widened by the body on
+every side, must still fit within the world bound. You choose the
+values. The example matches the standing size read from the 3.1.2 server
+files, with a 34 cm radius and a 90 cm half height (F-1727). There the
+actor should stand about 92 cm above a flat floor (F-1728), so 90 cm
+below leaves a small gap. The server assumes no size by itself.
+
+The body applies to spawn points, openings, saved returns, correction
+drops, walks and moving objects. Reach still uses the player's point.
+A player can stand on top of a box and walk across it. Touching a side
+or the underside is a collision.
+
+Leave this setting out of stock-client trials for now. The original
+character is set to step up as much as 65 cm without a jump (F-1729), and
+its rounded base should lower over an edge as it walks off (F-1730). The server
+refuses both, keeps the last accepted position and sends no correction.
+Later positions on the floor can be refused too, because the straight
+path from the old one still cuts the box. Until the player reports a
+clear path again, for example by jumping on or off, their save and reach
+stay at the old position (N-159).
+
+Limits to plan for:
+
+- The body is a square box, so it can refuse a diagonal gap that a round
+  body would fit through.
+- The server has no trusted posture. It always checks the standing size,
+  so it refuses a crouched position on top of a box.
+- A path that only grazes a top edge partway is refused, for walks and
+  moving objects alike. Contacts round towards refusal so that no real
+  collision is missed. A walk may still start or end on the edge.
+- An object cannot move while a player's feet are on it or up to 3 cm
+  above its top. The refusal reads `supports a standing player`. The feet
+  are `below_actor_cm` under the opening or last accepted position. If
+  that value is more than 3 cm short of the real standing height, the
+  server cannot tell that the player is standing there, and the object
+  can be moved from under them. A falling player can briefly hold the
+  object too. Moves a client reports relative to the object it stands on
+  are not accepted as positions, so they do not hold it.
+
+Adding, changing or removing the body changes the store binding, so use
+a fresh store. Leaving it out keeps the previous digest and point checks.
 
 ## Player inventory
 

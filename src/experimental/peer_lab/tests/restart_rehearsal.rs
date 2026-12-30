@@ -3162,6 +3162,55 @@ fn block_default_opening(server: &mut Server) {
     bench.0 = network::SPAWN_LOCATION;
 }
 
+#[test]
+fn current_release_keeps_a_second_box_off_a_blocked_default_body() {
+    use crate::{
+        native_player_runtime::SharedObjectMove,
+        simulation::{DomainId, Position},
+    };
+    let release = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
+    let inputs = Inputs::with_release(false, None, &release, &[]);
+    let mut config = Server::resolve_config(&inputs.config);
+    config.network.spawn.points.clear();
+    add_fixed_bench(&mut config);
+    let mut second = config.network.shared_objects[0].clone();
+    second.id = 45;
+    second.position_cm = [500, 0, 0];
+    config.network.shared_objects.push(second);
+    let mut shape = config.network.shared_object_bounds[0];
+    shape.id = 45;
+    config.network.shared_object_bounds.push(shape);
+    config
+        .network
+        .shared_objects
+        .iter_mut()
+        .for_each(|object| object.movable = true);
+    config.network.player_body = Some(crate::config::PlayerBody {
+        half_width_cm: 34,
+        below_actor_cm: 90,
+        above_actor_cm: 90,
+    });
+    let mut server = Server::start_config(config, None, SnapshotMode::InMemory);
+    let _client = enter(&mut server, &inputs, Duration::from_secs(5));
+    let world = server.app.world_mut();
+    let first = network::shared_objects::resolve(world, &server.config.network).unwrap()[0].0;
+    // Two boxes that never touch can press on one body from both sides.
+    world.entity_mut(first).insert(Position([-40., 0., 0.]));
+    let preserves = |x| {
+        world.resource::<PeerLab>().preserves_player_returns(
+            world,
+            &SharedObjectMove {
+                player_id: 1,
+                object: DomainId(45),
+                expected: Position([500., 0., 0.]),
+                destination: Position([x, 0., 0.]),
+            },
+        )
+    };
+    assert!(preserves(43.));
+    assert!(!preserves(42.));
+}
+
 fn early_default_server(inputs: &Inputs, health: Option<i32>) -> Server {
     let mut config = Server::resolve_config(&inputs.config);
     config.network.spawn.points.clear();
@@ -4240,6 +4289,7 @@ fn current_release_checks_the_cart_against_encoded_opening_tenths() {
             }],
             &[Position([7., y, 300.])],
             &[],
+            None,
             Some(ObjectMotion {
                 id: DomainId(42),
                 start: Position([0., 262_142., 300.]),
@@ -4519,6 +4569,45 @@ fn plain_bind_rejects_swapped_shared_objects_and_pinned_labs() {
             Some("pinned lab requires shared object bounds".into()),
         ]
     );
+}
+
+#[test]
+fn shared_object_session_and_app_pin_the_same_player_body() {
+    let release = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
+    let inputs = Inputs::with_release(false, None, &release, &[]);
+    let mut config = Server::resolve_config(&inputs.config);
+    add_fixed_bench(&mut config);
+    let body = crate::config::PlayerBody {
+        half_width_cm: 34,
+        below_actor_cm: 90,
+        above_actor_cm: 90,
+    };
+    config.network.player_body = Some(body);
+    for replacement in [
+        None,
+        Some(crate::config::PlayerBody {
+            above_actor_cm: 91,
+            ..body
+        }),
+    ] {
+        let (mut host, mut app) = prepare_object_host(&config);
+        let mut changed = config.clone();
+        changed.network.player_body = replacement;
+        let (mut donor, _) = prepare_object_session(&changed);
+        assert_eq!(
+            donor.prepare_app(&mut app).unwrap_err().to_string(),
+            "network.player_body differs from capture configuration"
+        );
+        std::mem::swap(host.session_mut(), donor.session_mut());
+        let error = host
+            .bind_hosted::<()>(|| anyhow::bail!("backend callback reached"))
+            .err()
+            .unwrap();
+        assert_eq!(
+            error.to_string(),
+            "network.player_body changed after preparation"
+        );
+    }
 }
 
 #[test]
@@ -4823,6 +4912,129 @@ fn check_shared_object_permission_pin(
         refusal.downcast_ref::<StoreRefusal>(),
         Some(&StoreRefusal::Inputs(vec!["network.authored_world"]))
     );
+}
+
+#[test]
+fn current_release_restores_a_walk_beside_a_bench_and_protects_the_live_body() {
+    use crate::{
+        native_player_runtime::{SharedObjectMove, move_shared_object},
+        simulation::{DomainId, Position},
+    };
+    let release = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
+    let inputs = Inputs::with_release(false, None, &release, &[]);
+    let mut config = Server::resolve_config(&inputs.config);
+    config.network.player_consumption = None;
+    config.network.authoritative_movement = true;
+    config.network.checkpoint_pawn_before_identity = false;
+    config.network.checkpoint_location_correction = false;
+    config.network.player_body = Some(crate::config::PlayerBody {
+        half_width_cm: 34,
+        below_actor_cm: 90,
+        above_actor_cm: 90,
+    });
+    add_fixed_bench(&mut config);
+    config.network.shared_objects[0].movable = true;
+    let key = PlayerKey::new(ACCOUNT, SLOT).unwrap();
+    let limit = Duration::from_secs(5);
+    let join = |server: &mut Server| {
+        let mut client = reserve_gated_pawn(server, &inputs, false);
+        client.until(server, limit, "pawn release", |seen, _| seen.released);
+        client
+    };
+    let step = |server: &mut Server, client: &mut StockClient, time, point| {
+        client.exchange(
+            server,
+            &[authored_move(time, point, Some(MOVEMENT_MODE_WALKING))],
+        );
+        client.until(server, limit, "walk receipt", |seen, _| {
+            seen.acks().last() == Some(&time)
+        });
+    };
+    let mut server = Server::start_config(config.clone(), None, SnapshotMode::Durable);
+    assert!(!server.reopened);
+    let mut client = join(&mut server);
+    // The bench ends at X=1008. Walk past it with one centimetre to
+    // spare, then try to put the left side of the body one cm inside.
+    let beside = [1043., -1940., 300.];
+    step(&mut server, &mut client, 10., [1043., -2000., 300.]);
+    step(&mut server, &mut client, 11., beside);
+    step(&mut server, &mut client, 12., [1041., -1940., 300.]);
+    let moves = &server.lab().peers[&client.address].pawn_moves;
+    assert_eq!(
+        (
+            moves.counts.positions_accepted,
+            moves.counts.positions_rejected
+        ),
+        (2, 1)
+    );
+    assert_eq!(moves.location.unwrap().0, beside.map(f64::from));
+    let stopped = server.shutdown();
+    assert_eq!(stopped.save_failures, 0);
+    assert_eq!(
+        stopped.players.written_under().unwrap().build_id,
+        27_490_109
+    );
+    let saved = stopped.players.projection(key).unwrap();
+    assert_eq!(saved.checkpoint.location_cm, beside.map(f64::from));
+
+    let mut server = Server::start_config(config, None, SnapshotMode::Durable);
+    assert!(server.reopened);
+    assert_eq!(server.registry().snapshot(), stopped.players);
+    let mut client = join(&mut server);
+    assert_eq!(client.seen.pawn_location.unwrap().decode(), beside);
+    step(&mut server, &mut client, 10., [1043., -1890., 300.]);
+    let epoch = server.lab().peers[&client.address]
+        .checkpoint_epoch
+        .unwrap();
+    // The centre clears both moves. First block the live body only,
+    // then the saved return only.
+    let mut request = SharedObjectMove {
+        player_id: saved.player_id,
+        object: DomainId(44),
+        expected: Position([1000., -1940., 300.]),
+        destination: Position([1002., -1890., 300.]),
+    };
+    let world = server.app.world_mut();
+    let before = capture(world).unwrap();
+    assert_eq!(
+        move_shared_object(world, key, epoch, &request)
+            .unwrap_err()
+            .to_string(),
+        "network.shared_object_bounds[0] blocks a live player position"
+    );
+    assert_eq!(capture(world).unwrap(), before);
+    request.destination = Position([1002., -1940., 300.]);
+    assert_eq!(
+        move_shared_object(world, key, epoch, &request)
+            .unwrap_err()
+            .to_string(),
+        "network.shared_object_bounds[0] blocks a player return"
+    );
+    assert_eq!(capture(world).unwrap(), before);
+    request.destination = Position([1000., -1890., 300.]);
+    move_shared_object(world, key, epoch, &request).unwrap();
+
+    // A host can place a bench directly against a live body. The layout
+    // still captures, and the normal move API must let it be pulled clear.
+    let (_, mut bench) = world
+        .query::<(&DomainId, &mut Position)>()
+        .iter_mut(world)
+        .find(|(id, _)| **id == request.object)
+        .unwrap();
+    request.expected = Position([1002., -1890., 300.]);
+    *bench = request.expected;
+    let overlap = capture(world).unwrap();
+    request.destination = Position([1001., -1890., 300.]);
+    assert_eq!(
+        move_shared_object(world, key, epoch, &request)
+            .unwrap_err()
+            .to_string(),
+        "network.shared_object_bounds[0] blocks a live player position"
+    );
+    assert_eq!(capture(world).unwrap(), overlap);
+    request.destination = Position([1000., -1890., 300.]);
+    move_shared_object(world, key, epoch, &request).unwrap();
+    assert_eq!(server.shutdown().save_failures, 0);
 }
 
 #[test]

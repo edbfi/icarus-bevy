@@ -76,6 +76,18 @@ pub struct SharedObjectBounds {
     pub half_extents_cm: [u32; 3],
 }
 
+/// Independently authored standing clearance around the actor position.
+/// Use positive whole centimetres. The box can block diagonal gaps that a
+/// capsule would fit through. A lowered actor still needs standing clearance.
+/// No game dimensions are assumed. Omission retains point clearance.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PlayerBody {
+    pub half_width_cm: u32,
+    pub below_actor_cm: u32,
+    pub above_actor_cm: u32,
+}
+
 /// EXPERIMENTAL opt-in UDP session layer (`[network]`), built from the
 /// loopback peer lab. It demonstrates no ICARUS compatibility and runs no
 /// gameplay; disabled by default.
@@ -92,6 +104,9 @@ pub struct NetworkConfig {
     /// Optional object collision. When enabled, cover every shared ID in order.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub shared_object_bounds: Vec<SharedObjectBounds>,
+    /// Optional player clearance against declared shared object bounds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub player_body: Option<PlayerBody>,
     /// Independently authored inventory recipe for fresh stores (schemas 15–17).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub player_inventory: Option<PathBuf>,
@@ -309,6 +324,7 @@ impl Default for NetworkConfig {
             player_persistence: None,
             shared_objects: Vec::new(),
             shared_object_bounds: Vec::new(),
+            player_body: None,
             player_inventory: None,
             player_inventory_transfers: false,
             player_inventory_assignments: false,

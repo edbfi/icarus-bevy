@@ -1770,6 +1770,7 @@ pub struct BoundNetwork {
     declaration: Option<crate::native_replication::AuthoredReplication>,
     shared_objects: Vec<crate::config::SharedObjectConfig>,
     shared_object_bounds: Vec<crate::config::SharedObjectBounds>,
+    player_body: Option<crate::config::PlayerBody>,
     player_context: Option<crate::native_players::PlayerContext>,
 }
 
@@ -3221,6 +3222,7 @@ fn prepare_session_inputs(
             player_context: None,
             shared_objects: network.shared_objects.clone(),
             shared_object_bounds: network.shared_object_bounds.clone(),
+            player_body: network.player_body,
             lab,
             release: profile.map(|profile| profile.pin),
             tables,
@@ -3240,7 +3242,7 @@ pub fn install(app: &mut App, lab: PeerLab) -> Result<SocketAddr> {
     ensure!(
         !lab.requires_shared_object_bounds()
             && crate::simulation::shared_object_declaration(app.world())
-                .is_none_or(|(_, bounds)| bounds.is_empty()),
+                .is_none_or(|layout| layout.bounds.is_empty()),
         "shared object bounds require install_configured with the same bounds"
     );
     install_lab(app, lab)
@@ -3276,6 +3278,10 @@ pub fn install_configured(
 // Static validation also runs before checkpoint setup and for offline stores.
 // Check replacements before pinning the lab or acquiring a listener.
 fn validate_live_session(bound: &BoundNetwork, network: &NetworkConfig) -> Result<()> {
+    ensure!(
+        bound.player_body == network.player_body,
+        "network.player_body changed after preparation"
+    );
     ensure!(
         bound.shared_objects == network.shared_objects
             && bound.shared_object_bounds == network.shared_object_bounds,

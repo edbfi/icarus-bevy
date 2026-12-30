@@ -2617,7 +2617,8 @@ pub(crate) fn save_location_batch(
 // Registry-only tests have no live lab. Never assume a bounded world is clear.
 #[cfg(test)]
 fn unbounded(world: &World, _: [f64; 3]) -> bool {
-    crate::simulation::shared_object_declaration(world).is_none_or(|(_, bounds)| bounds.is_empty())
+    crate::simulation::shared_object_declaration(world)
+        .is_none_or(|layout| layout.bounds.is_empty())
 }
 
 #[cfg(test)]
