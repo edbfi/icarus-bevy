@@ -259,7 +259,7 @@ impl MovePolicy<'_> {
     pub(super) fn clears_opening(self, point: [f32; 3]) -> bool {
         !self.bounds_required
             || quantize_spawn_vector(point).is_ok_and(|packed| {
-                let rounded_base = self
+                let capsule = self
                     .world
                     .and_then(crate::simulation::shared_object_declaration)
                     .and_then(|layout| layout.body?.step_height_cm)
@@ -269,7 +269,7 @@ impl MovePolicy<'_> {
                     packed.decode().map(f64::from),
                     packed.encoded_cm(),
                 ];
-                self.clears(&points.map(VerticalSpan::point)[..if rounded_base { 3 } else { 2 }])
+                self.clears(&points.map(VerticalSpan::point)[..if capsule { 3 } else { 2 }])
             })
     }
 
@@ -1554,6 +1554,63 @@ mod return_clearance {
         }
 
         #[test]
+        fn side_corner_checks_the_radius_at_both_ends_and_limits_the_whole_chord() {
+            for origin in [0, 1_000_000] {
+                let center = [origin - 10, origin - 10, 0];
+                let o = f64::from(origin);
+                let (_, _, app, lab) = setup_layout(
+                    Mode::IdentityFirst,
+                    &[center],
+                    false,
+                    &[[o, o + 34., 0.]],
+                    Some(STEPPING),
+                );
+                let policy = lab.move_policy(Some(app.world()));
+                let mut opening = lab.spawn.peek(None, [0.; 3]).placement;
+                let side = [o, o + 34., 0.];
+                let across = [o - 44., o + 25., 0.];
+                for (start, end, clear) in [
+                    // Minimum horizontal distance at the quarter turn is r/√2.
+                    (side, [o + 34., o - 0.01, 0.], false),
+                    (side, [o + 34., o, 0.], true),
+                    (side, [o + 34., o + 0.01, 0.], true),
+                    (side, [o + 34.02, o - 0.02, 0.], true),
+                    (side, [o + 33.99, o, 0.], false),
+                    // A point on the circle at Y = 30.005 rounded inward.
+                    (side, [o + 15.99, o + 30., 0.], false),
+                    (side, [o + 34., o, 20.], true),
+                    (side, [o + 34., o, -20.], true),
+                    (side, [o + 34., o, 49.], false),
+                    // A 68 cm chord over the end of the box is at the limit.
+                    (across, [o + 23.99, o + 25., 0.], true),
+                    (across, [o + 24., o + 25., 0.], true),
+                    (across, [o + 24.01, o + 25., 0.], false),
+                ] {
+                    opening.location = start.map(|v| v as f32);
+                    for mode in [MOVEMENT_MODE_WALKING, MOVEMENT_MODE_FALLING] {
+                        assert_eq!(
+                            policy.clears_move(Some(start), None, end, mode),
+                            clear,
+                            "{start:?} {end:?}"
+                        );
+                        assert_eq!(
+                            policy.clears_move(None, Some(opening), end, mode),
+                            clear,
+                            "opening {start:?} {end:?}"
+                        );
+                    }
+                    assert!(!policy.clears_move(Some(start), None, end, MOVEMENT_MODE_NONE));
+                }
+                // The raw chord is short enough. Encoding the opening in
+                // tenths puts its start too far from the reported end.
+                opening.location = [(o - 44.18) as f32, (o + 25.) as f32, 0.];
+                let end = [o + 23.81, o + 25., 0.];
+                assert!(policy.clears_walk(Some(opening.location.map(f64::from)), None, end));
+                assert!(!policy.clears_walk(None, Some(opening), end));
+            }
+        }
+
+        #[test]
         fn step_cannot_scale_a_taller_box_or_stop_inside_a_low_one() {
             for (rise, end) in [
                 (66, [50., 0., 66.]),
@@ -1588,7 +1645,8 @@ mod return_clearance {
         fn step_between_reports_needs_headroom_over_the_bench() {
             // The head is at 90 on the floor and 110 over the bench.
             for (second, clear) in [
-                ([50, 0, 120], false),
+                ([50, 0, 119], false),
+                ([50, 0, 120], true),
                 ([50, 0, 121], true),
                 ([80, 0, -35], true),
                 ([80, 0, -34], false),
@@ -1607,6 +1665,31 @@ mod return_clearance {
                     clear,
                     "{second:?}"
                 );
+            }
+        }
+
+        #[test]
+        fn a_step_must_clear_both_vertical_legs() {
+            // A spherical body clears the rear box both at Z=0 and at
+            // the crossing height of 65, but clips its side mid-rise.
+            let sphere = crate::config::PlayerBody {
+                half_width_cm: 65,
+                below_actor_cm: 65,
+                above_actor_cm: 65,
+                ..STEPPING
+            };
+            for (x, clear) in [(-74, false), (-75, true)] {
+                let (_, _, app, lab) = setup_layout(
+                    Mode::IdentityFirst,
+                    &[[90, 0, -10], [x, 0, 32]],
+                    false,
+                    &[[0.; 3]],
+                    Some(sphere),
+                );
+                let policy = lab.move_policy(Some(app.world()));
+                let (a, b) = ([0.; 3], [180., 0., 0.]);
+                assert_eq!(policy.clears_walk(Some(a), None, b), clear);
+                assert_eq!(policy.clears_walk(Some(b), None, a), clear);
             }
         }
 
@@ -1637,10 +1720,11 @@ mod return_clearance {
 
             let now = Instant::now();
             let mut stats = PeerLabStats::default();
-            // The first two replies would need a raised route and a drop.
+            // Replies cannot take a raised route, a drop or a side corner.
             for (center, stored, landing, clear) in [
                 ([50, 0, -80], [0., 0., -50.], across, false),
                 ([50, 0, -80], [0., 0., -30.], across, false),
+                ([44, 10, 0], [0., 0., -50.], [34., -34., 0.], false),
                 ([0, 0, -102], [26.01, 0., -4.], [26.01, 0., -4.], true),
             ] {
                 let (_, _, app, lab) = step_scene(Mode::EarlyCorrection, center);
@@ -1662,7 +1746,7 @@ mod return_clearance {
                 assert_eq!(moves.location.is_some(), clear);
                 assert_eq!(moves.relocation.is_none(), clear);
             }
-            assert_eq!(stats.checkpoint_relocation.landings_blocked, 2);
+            assert_eq!(stats.checkpoint_relocation.landings_blocked, 3);
         }
 
         #[test]
