@@ -253,7 +253,11 @@ explain the close.
 `pawn_move_acks` (F-1127, F-1128): `sessions_moving`, `awaiting_ack`,
 `deferred`, `positions_held`. Counters `pawn_moves_{received,malformed}`,
 `pawn_move_acks_sent`, `pawn_move_ack_{sends_deferred,errors}`,
-`pawn_move_positions_{accepted,rejected,skipped}`. `unreliable_actor_bunches` (probe
+`pawn_move_positions_{accepted,rejected,skipped}`. With `refused_walk_correction`,
+`pawn_move_corrections_sent` counts corrections, and
+`pawn_move_corrections_withheld` counts refusals that got none because the last
+correction was under 500 ms ago or the target or player did not qualify (F-1736).
+`unreliable_actor_bunches` (probe
 opt-in): client unreliable bunches since bind, all connections: per channel kind `bunches`,
 `last_payload_bits`; `controller_fields` (16 max) `index`/`count`; no payloads.
 `authoritative_movement` (default off) applies accepted locations to live

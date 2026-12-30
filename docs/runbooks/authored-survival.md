@@ -549,13 +549,15 @@ When the server refuses a walk or fall, the player stays at the last
 accepted position. Later positions on the floor can be refused too, because
 the straight path from the old one still cuts the box. Their save and reach
 stay there until they report a clear path, for example by jumping on or
-off. Without a step height, every step up and lowered edge causes this
+off. Without a step height, a step up or a lowered edge can cause this
 (N-162). With one it is rare, but it can still happen when reports are
 200 ms or more apart and a fall passes close to a corner.
 
-The server sends no correction after a refusal. No stock client has
-been tried with a body yet, so leave both settings out of a trial unless
-the trial is meant to test them.
+By default the server does not tell the player about a refusal. To send
+them back to the last accepted position instead, turn on
+[`network.refused_walk_correction`](native-server.md). No stock client has
+been tried with a body or with these corrections yet, so leave these
+settings out of a trial unless the trial is meant to test them.
 
 Limits to plan for:
 
