@@ -519,24 +519,49 @@ drops, walks and moving objects. Reach still uses the player's point.
 A player can stand on top of a box and walk across it. Touching a side
 or the underside is a collision.
 
-Leave this setting out of stock-client trials for now. The original
-character is set to step up as much as 65 cm without a jump (F-1729), and
-its rounded base should lower over an edge as it walks off (F-1730). The server
-refuses both, keeps the last accepted position and sends no correction.
-Later positions on the floor can be refused too, because the straight
-path from the old one still cuts the box. Until the player reports a
-clear path again, for example by jumping on or off, their save and reach
-stay at the old position (N-159).
+#### Steps and edges
+
+The original character is set to step up as much as 65 cm without a jump
+(F-1729), and its rounded base should lower over an edge as it walks off
+(F-1730). A plain square body refuses both. To allow them, also set a step
+height:
+
+```toml
+step_height_cm = 65
+```
+
+It must be a positive whole number, and neither it nor `half_width_cm` may
+exceed `below_actor_cm`. The base of the body is then rounded, so a player
+can rest lowered over an edge, and that position can be saved. When a box
+blocks a walk, the server tries one route: straight up, across and down
+again. The rise is measured from the lower end of the walk, and the whole
+body must clear every box on the way. Falls and jump landings get no such
+route and no height limit. They only have to clear every box with the
+rounded base (F-1732).
+
+Without a step height, a player who steps up or lowers over an edge stays
+at the last accepted position. Later positions on the floor can be refused
+too, because the straight path from the old one still cuts the box. Their
+save and reach stay there until they report a clear path, for example by
+jumping on or off (N-160).
+
+The server sends no correction after any refused walk. No stock client has
+been tried with a body yet, so leave both settings out of a trial unless
+the trial is meant to test them.
 
 Limits to plan for:
 
-- The body is a square box, so it can refuse a diagonal gap that a round
-  body would fit through.
+- The body is square above its base, so it can refuse a diagonal gap that a
+  round body would fit through.
+- A walk that steps up under a low ceiling can be refused if the whole route
+  does not fit at one height. A report from partway usually settles it.
+- The rise is measured from the actor, which floats about 2 cm above the
+  floor. A box up to that much taller than the step height can pass.
 - The server has no trusted posture. It always checks the standing size,
   so it refuses a crouched position on top of a box.
-- A path that only grazes a top edge partway is refused, for walks and
-  moving objects alike. Contacts round towards refusal so that no real
-  collision is missed. A walk may still start or end on the edge.
+- A path that only grazes a top edge partway is refused with a square body,
+  and always for a moving object. Contacts round towards refusal so that no
+  real collision is missed. A walk may still start or end on the edge.
 - An object cannot move while a player's feet are on it or up to 3 cm
   above its top. The refusal reads `supports a standing player`. The feet
   are `below_actor_cm` under the opening or last accepted position. If
@@ -546,8 +571,8 @@ Limits to plan for:
   object too. Moves a client reports relative to the object it stands on
   are not accepted as positions, so they do not hold it.
 
-Adding, changing or removing the body changes the store binding, so use
-a fresh store. Leaving it out keeps the previous digest and point checks.
+Adding, changing or removing the body or its step height changes the
+store binding, so use a fresh store. Leaving it out keeps the previous digest and point checks.
 
 ## Player inventory
 
