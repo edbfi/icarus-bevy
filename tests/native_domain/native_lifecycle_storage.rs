@@ -893,6 +893,7 @@ fn schema_seven_required_state_and_old_schema_lifecycle_exclusion_preflight_befo
     changed
         .entities
         .push(icarus_bevy::simulation::EntityRecord {
+            door: None,
             id: DomainId(99),
             position: icarus_bevy::simulation::Position([0.0; 3]),
         });

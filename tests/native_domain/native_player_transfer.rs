@@ -1330,6 +1330,7 @@ fn full_generation_transfer_preflight_failure_preserves_both_players_and_clock()
     let mut length = serde_json::to_vec(&s).unwrap().len();
     for id in 1.. {
         let e = EntityRecord {
+            door: None,
             id: DomainId(id),
             position: Position([0.; 3]),
         };

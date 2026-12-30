@@ -471,7 +471,21 @@ fn subobject_blocks_report_bounded_relations_and_no_identifier() {
         &serde_json::to_value(session.lab.pawn_receive_diagnostics()).unwrap(),
         &mut found,
     );
-    const ALLOWED: [&str; 36] = [
+    const ALLOWED: [&str; 50] = [
+        "door_expected_primitive",
+        "door_known_component",
+        "door_other_name",
+        "door_null_component",
+        "door_other_target",
+        "door_too_far",
+        "door_obstructed",
+        "door_supporting",
+        "door_occupied",
+        "door_blocks_return",
+        "door_player_state",
+        "door_storage",
+        "door_cooldown",
+        "door_unavailable",
         "reliable_bunches",
         "unreliable_bunches",
         "fields",
@@ -858,6 +872,8 @@ fn random_payload_bits_never_panic_and_stay_bounded() {
             &bunch,
             &actor,
             mapping,
+            &Default::default(),
+            &mut Default::default(),
             &moves,
             &mut [&mut fields, &mut lifetime],
         );
@@ -921,4 +937,153 @@ fn saturating_counts_never_wrap() {
     assert_eq!(fields.overflow, u64::MAX);
     assert_eq!(fields.body_parse_failures, u64::MAX);
     assert_eq!(fields.entries[0].count, u64::MAX);
+}
+
+#[test]
+fn malformed_door_requests_are_counted_and_the_next_press_is_read() {
+    let mut session = Session::new(true);
+    session
+        .lab
+        .peers
+        .get_mut(&session.address)
+        .unwrap()
+        .door_mappings
+        .insert(
+            42,
+            super::super::interaction::Mapping {
+                pending: None,
+                opened_through: 1,
+                actor: 2,
+                components: vec![4],
+                primitive: crate::experimental::release::ReleaseSubobject {
+                    name: "Latch".into(),
+                    checksum: 42,
+                },
+            },
+        );
+    let mut writer = BitWriter::new();
+    for (index, value, width) in [(74, 1, 1), (73, 15, 4), (73, 3, 4)] {
+        let mut payload = BitWriter::new();
+        payload.write_bits(value, width);
+        write_field_header(
+            &mut writer,
+            &FieldHeader {
+                index,
+                payload: Payload::from_writer(payload),
+            },
+            PAWN_FIELD_BOUND,
+        )
+        .unwrap();
+    }
+    let body = session.body(vec![ContentBlock {
+        has_rep_layout: false,
+        target: BlockTarget::Actor,
+        payload: Payload::from_writer(writer),
+    }]);
+    let first = session.reliable(body);
+    session.send(vec![first]);
+    let rows = session.live().entries;
+    for (index, disposition) in [
+        (74, PawnFieldDisposition::Malformed),
+        (73, PawnFieldDisposition::Malformed),
+        (73, PawnFieldDisposition::Recognized),
+    ] {
+        assert!(
+            rows.iter()
+                .any(|r| r.index == index && r.disposition == disposition && r.count == 1)
+        );
+    }
+    assert_eq!(session.lab.stats.peers_failed, 0);
+}
+
+#[test]
+fn door_hit_counts_only_valid_components_under_the_mapped_target() {
+    let mut session = Session::new(true);
+    for actor in [2, 6] {
+        session
+            .lab
+            .peers
+            .get_mut(&session.address)
+            .unwrap()
+            .door_mappings
+            .insert(
+                u64::from(actor),
+                super::super::interaction::Mapping {
+                    pending: None,
+                    opened_through: 1,
+                    actor,
+                    components: vec![actor + 2],
+                    primitive: crate::experimental::release::ReleaseSubobject {
+                        name: "Latch".into(),
+                        checksum: 42,
+                    },
+                },
+            );
+    }
+    let mut fields = BitWriter::new();
+    for (guid, name, outer) in [
+        (0, "", 0),
+        (4, "", 0),
+        (1, "Latch", 2),
+        (1, "UnloggedPart", 2),
+        (8, "", 0),
+        (1, "Latch", 6),
+        (20, "", 18),
+        (4, "", 18),
+        (1, "Nested.Name", 20),
+        (1, "Terrain", 22),
+    ] {
+        let mut hit = BitWriter::new();
+        hit.write_bits(3, 2);
+        hit.write_int_packed(match outer {
+            18 | 20 => 18,
+            22 => 0,
+            _ => 2,
+        });
+        hit.write_int_packed(guid);
+        if guid == 1 {
+            hit.write_bits(1, 8);
+            hit.write_int_packed(outer);
+            hit.write_u32(name.len() as u32 + 1);
+            hit.write_bytes(name.as_bytes());
+            hit.write_bits(0, 8);
+        }
+        hit.write_bits(0, 22);
+        write_field_header(
+            &mut fields,
+            &FieldHeader {
+                index: 74,
+                payload: Payload::from_writer(hit),
+            },
+            PAWN_FIELD_BOUND,
+        )
+        .unwrap();
+    }
+    let body = session.body(vec![ContentBlock {
+        has_rep_layout: false,
+        target: BlockTarget::Actor,
+        payload: Payload::from_writer(fields),
+    }]);
+    let first = session.reliable(body);
+    session.send(vec![first]);
+    for result in [session.live(), session.lifetime()] {
+        assert_eq!(
+            [
+                result.door_expected_primitive,
+                result.door_known_component,
+                result.door_other_name,
+                result.door_null_component
+            ],
+            [1; 4]
+        );
+        assert_eq!(result.door_other_target, 3);
+        assert!(result.entries.iter().any(|r| r.index == 74
+            && r.disposition == PawnFieldDisposition::Malformed
+            && r.count == 3));
+        assert!(
+            !serde_json::to_string(&result)
+                .unwrap()
+                .contains("UnloggedPart")
+        );
+    }
 }

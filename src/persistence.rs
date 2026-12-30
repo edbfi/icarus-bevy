@@ -1429,7 +1429,8 @@ impl SnapshotStore {
             entities: dto.entities,
             native_players: Some(dto.native_players),
             ..WorldSnapshot::default()
-        })
+        }
+        .with_stored_doors())
     }
 
     /// Decode checksummed generation bytes completely, including any referenced
@@ -1467,7 +1468,8 @@ impl SnapshotStore {
                     native_players: Some(dto.native_players),
                     player_inventory: Some(dto.player_inventory),
                     ..Default::default()
-                };
+                }
+                .with_stored_doors();
                 snapshot.validate()?;
                 return Ok((snapshot, None));
             }
@@ -3350,6 +3352,7 @@ mod crash_consistency_tests {
             tick,
             entities: (1..=tick / 10 + 1)
                 .map(|id| EntityRecord {
+                    door: None,
                     id: DomainId(id),
                     position: Position([id as f32, 0.5, -(tick as f32)]),
                 })

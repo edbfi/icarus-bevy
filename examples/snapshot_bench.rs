@@ -34,6 +34,7 @@ fn main() -> Result<()> {
     let mut snapshot = WorldSnapshot {
         entities: (1..=options.entities)
             .map(|id| EntityRecord {
+                door: None,
                 id: DomainId(id),
                 position: Position([1.25, (id % 100) as f32, -2.5]),
             })

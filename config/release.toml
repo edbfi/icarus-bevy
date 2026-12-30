@@ -10,8 +10,8 @@
 # derived and checked.
 
 # The public 27490109 install and version comparison are M-2559 and M-2560.
-# F-1611 and F-1612 qualify every section below for this build. Each matches
-# 27435261.
+# F-1611 and F-1612 qualify the sections carried from 27435261.
+# The optional door identities are specific to this build (F-1748).
 [release]
 app_id = 2089300
 build_id = 27490109
@@ -126,6 +126,29 @@ inventory_component = "InventoryComponent"
 inventory_class = [
     { path = "Inventory", checksum = 1798236809, no_load = false },
     { path = "/Script/Icarus", checksum = 0, no_load = false },
+]
+
+# Candidate stationary wooden door and one press behaviour (F-1748).
+# Only used for shared objects with operator-supplied door row names.
+[door]
+item_table = 137
+interactable_table = 254
+interaction_table = 125
+archetype = [
+    { path = "Default__BP_Door_Wood_C", checksum = 3943037141 },
+    { path = "/Game/BP/Objects/World/Items/Deployables/Doors/BP_Door_Wood", checksum = 0 },
+]
+stat_container = { name = "Stat Container", checksum = 4037894903 }
+actor_state = { name = "ActorState", checksum = 455559420 }
+shelter = { name = "BP_ShelteredComponent", checksum = 2435860737 }
+primitive = { name = "DeployableSK", checksum = 3618395815 }
+interaction_class = [
+    { path = "InteractableComponent", checksum = 46421488 },
+    { path = "/Script/Icarus", checksum = 0 },
+]
+behaviour_class = [
+    { path = "BP_Interactable_OpenClose_Door_C", checksum = 1184765869 },
+    { path = "/Game/BP/Behaviours/Interactable/BP_Interactable_OpenClose_Door", checksum = 0 },
 ]
 
 # World managers and retained class identities (F-1612).

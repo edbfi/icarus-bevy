@@ -197,6 +197,7 @@ fn preserved_snapshot(tick: u64, preserved: &Arc<PreservedSection>) -> WorldSnap
         schema_version: 3,
         tick,
         entities: vec![EntityRecord {
+            door: None,
             id: DomainId(7),
             position: Position([1.0, 2.0, 3.0]),
         }],

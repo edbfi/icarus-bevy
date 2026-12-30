@@ -1,9 +1,6 @@
-//! Bounded, numeric-only receive metadata for client bunches on a joined
-//! peer's pawn channel. Diagnostics only: framing runs after the bunches'
-//! existing handling, reads nothing it retains beyond field indices, sizes,
-//! counts and fixed enums, and never alters what the session applies,
-//! acknowledges, sends or persists. No GUIDs, names, addresses, payloads,
-//! sequences or timestamps are retained or reported.
+//! Bounded pawn receive diagnostics plus reliable door input. Only the
+//! private session input retains a mapped door GUID. Diagnostics report
+//! indices, sizes, counters and fixed enums.
 use super::super::{
     actor_channel::{ActorChannelCodec, BlockTarget, read_client_actor_bunch_body},
     actor_open::ComponentActorGuids,
@@ -15,6 +12,7 @@ use super::super::{
         read_field_header,
     },
 };
+use super::interaction;
 
 /// Distinct non-movement field rows retained per table.
 pub const PAWN_FIELD_ENTRIES: usize = 64;
@@ -47,11 +45,11 @@ pub enum PawnSubobjectRelation {
 /// What the server did with a framed field.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
 pub enum PawnFieldDisposition {
-    /// The existing move handling took it as a move.
+    /// A movement or interaction decoder accepted the payload.
     Recognized,
     /// Framed, not read by the server.
     Ignored,
-    /// The existing move handling refused it (alone or with its bunch).
+    /// A decoder refused the payload (alone or with its bunch).
     Malformed,
 }
 
@@ -159,6 +157,22 @@ impl PawnTransportDrops {
 /// absent row is never evidence of an absent call.
 #[derive(Clone, Debug, Default, Eq, PartialEq, serde::Serialize)]
 pub struct PawnFieldDiagnostics {
+    /// Hit components on mapped doors, independent of the field table cap.
+    pub door_expected_primitive: u64,
+    pub door_known_component: u64,
+    pub door_other_name: u64,
+    pub door_null_component: u64,
+    /// A complete hit on a non-door, then refusal counts by reason.
+    pub door_other_target: u64,
+    pub door_too_far: u64,
+    pub door_obstructed: u64,
+    pub door_supporting: u64,
+    pub door_occupied: u64,
+    pub door_blocks_return: u64,
+    pub door_player_state: u64,
+    pub door_storage: u64,
+    pub door_cooldown: u64,
+    pub door_unavailable: u64,
     pub entries: Vec<PawnFieldSummary>,
     /// Occurrences of field keys discarded because `entries` was full.
     pub overflow: u64,
@@ -184,6 +198,40 @@ pub struct PawnFieldDiagnostics {
     pub transport_drops: PawnTransportDrops,
 }
 
+#[derive(Default)]
+struct HitCounts {
+    primitive: u64,
+    known: u64,
+    other_name: u64,
+    null: u64,
+    other_target: u64,
+}
+
+impl HitCounts {
+    fn record(&mut self, request: &interaction::Request) {
+        use interaction::{Component, Request};
+        let count = match request {
+            Request::OtherTarget => &mut self.other_target,
+            Request::Hit { component, .. } => match component {
+                Component::InlinePrimitive => &mut self.primitive,
+                Component::Mapped(_) => &mut self.known,
+                Component::OtherName => &mut self.other_name,
+                Component::Null => &mut self.null,
+            },
+            _ => return,
+        };
+        super::bump(count);
+    }
+
+    fn commit(&self, d: &mut PawnFieldDiagnostics) {
+        d.door_expected_primitive = d.door_expected_primitive.saturating_add(self.primitive);
+        d.door_known_component = d.door_known_component.saturating_add(self.known);
+        d.door_other_name = d.door_other_name.saturating_add(self.other_name);
+        d.door_null_component = d.door_null_component.saturating_add(self.null);
+        d.door_other_target = d.door_other_target.saturating_add(self.other_target);
+    }
+}
+
 /// One framed field before commit.
 enum StagedRow {
     Field(PawnFieldSummary),
@@ -200,6 +248,23 @@ impl PawnFieldDiagnostics {
             .skipped_blocks_overflow
             .saturating_add(other.skipped_blocks_overflow);
         for (mine, theirs) in [
+            (
+                &mut self.door_expected_primitive,
+                other.door_expected_primitive,
+            ),
+            (&mut self.door_known_component, other.door_known_component),
+            (&mut self.door_other_name, other.door_other_name),
+            (&mut self.door_null_component, other.door_null_component),
+            (&mut self.door_other_target, other.door_other_target),
+            (&mut self.door_too_far, other.door_too_far),
+            (&mut self.door_obstructed, other.door_obstructed),
+            (&mut self.door_supporting, other.door_supporting),
+            (&mut self.door_occupied, other.door_occupied),
+            (&mut self.door_blocks_return, other.door_blocks_return),
+            (&mut self.door_player_state, other.door_player_state),
+            (&mut self.door_storage, other.door_storage),
+            (&mut self.door_cooldown, other.door_cooldown),
+            (&mut self.door_unavailable, other.door_unavailable),
             (&mut self.partial_bunches, other.partial_bunches),
             (&mut self.export_bunches, other.export_bunches),
             (
@@ -410,7 +475,7 @@ impl PawnSubobjectMapping {
 
 /// How the existing move handling treated one unreliable bunch's moves.
 pub(in super::super) enum MoveOutcomes {
-    /// Move handling is off: the server reads no field.
+    /// Move handling is off.
     NotRead,
     /// The move reader refused the whole bunch.
     Refused,
@@ -428,12 +493,13 @@ pub(in super::super) fn observe_pawn_transport_drop(
     }
 }
 
-/// Frame one client pawn bunch for metadata only, after its handling. Every
-/// read is bounded by the bunch; failures are counted and never propagate.
-pub(in super::super) fn observe_pawn_bunch(
+/// Commit interaction input only from fully framed reliable actor blocks.
+pub(super) fn observe_pawn_bunch(
     bunch: &Bunch,
     actor: &ActorChannelCodec,
     mapping: &PawnSubobjectMapping,
+    doors: &std::collections::BTreeMap<u64, interaction::Mapping>,
+    input: &mut interaction::Input,
     moves: &MoveOutcomes,
     diagnostics: &mut [&mut PawnFieldDiagnostics],
 ) {
@@ -452,6 +518,9 @@ pub(in super::super) fn observe_pawn_bunch(
         return;
     }
     let Ok(body) = read_client_actor_bunch_body(&mut bunch.payload.reader(), actor) else {
+        if reliable {
+            *input = Default::default();
+        }
         bump_all(diagnostics, |d| &mut d.body_parse_failures);
         return;
     };
@@ -508,6 +577,10 @@ pub(in super::super) fn observe_pawn_bunch(
         };
         // Stage the block's rows: only a completely framed block commits.
         let mut rows = Vec::new();
+        // Keep only a tentative input and counts for this block. A
+        // malformed field stream discards both with the metadata rows.
+        let mut door = (reliable && target == PawnFieldTarget::Actor && !doors.is_empty())
+            .then(|| (*input, HitCounts::default()));
         let mut reader = block.payload.reader();
         let mut framed = true;
         while !reader.at_end() {
@@ -533,6 +606,25 @@ pub(in super::super) fn observe_pawn_bunch(
                     payload_bits: field_bits,
                 });
             } else {
+                let disposition = if let Some((staged, hits)) = &mut door
+                    && matches!(field.index, interaction::HIT | interaction::USE)
+                {
+                    match interaction::decode(&field, actor, doors.values()) {
+                        Ok(request) => {
+                            hits.record(&request);
+                            staged.receive(Some(&request));
+                            PawnFieldDisposition::Recognized
+                        }
+                        Err(_) => {
+                            if field.index == interaction::HIT {
+                                staged.receive(None);
+                            }
+                            PawnFieldDisposition::Malformed
+                        }
+                    }
+                } else {
+                    PawnFieldDisposition::Ignored
+                };
                 rows.push(StagedRow::Field(PawnFieldSummary {
                     target,
                     relation,
@@ -541,12 +633,18 @@ pub(in super::super) fn observe_pawn_bunch(
                     min_payload_bits: field_bits,
                     max_payload_bits: field_bits,
                     reliable,
-                    disposition: PawnFieldDisposition::Ignored,
+                    disposition,
                     count: 1,
                 }));
             }
         }
         if framed {
+            if let Some((staged, hits)) = door {
+                *input = staged;
+                for d in diagnostics.iter_mut() {
+                    hits.commit(d);
+                }
+            }
             for diagnostics in diagnostics.iter_mut() {
                 diagnostics.commit(&rows, reliable);
             }
@@ -556,6 +654,9 @@ pub(in super::super) fn observe_pawn_bunch(
         }
     }
     if malformed {
+        if reliable {
+            *input = Default::default();
+        }
         bump_all(diagnostics, |d| &mut d.malformed_bunches);
     }
 }

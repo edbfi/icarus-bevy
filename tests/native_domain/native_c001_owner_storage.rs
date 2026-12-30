@@ -950,6 +950,7 @@ fn invalid_schema_eight_preflight_and_publication_leave_every_destination_unchan
     invalid.push(changed);
     let mut changed = initial.clone();
     changed.entities.push(EntityRecord {
+        door: None,
         id: DomainId(99),
         position: Position([0.0; 3]),
     });

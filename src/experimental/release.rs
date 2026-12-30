@@ -394,7 +394,7 @@ fn validate_archetype(section: &str, archetype: &[ReleasePathSegment]) -> Result
     Ok(())
 }
 
-fn session_segments(archetype: &[ReleasePathSegment]) -> Vec<PathSegment> {
+pub(super) fn session_segments(archetype: &[ReleasePathSegment]) -> Vec<PathSegment> {
     archetype
         .iter()
         .map(|segment| PathSegment::new(&segment.path, segment.checksum, segment.no_load))
@@ -517,6 +517,76 @@ impl ReleaseLevelActorsProfile {
         let mut chain = vec![PathSegment::new(name, self.checksum, true)];
         chain.extend(map_level_chain(package)?);
         Ok(chain)
+    }
+}
+
+/// Static identities for the experimental door opening (F-1748).
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ReleaseDoorProfile {
+    pub item_table: u16,
+    pub interactable_table: u16,
+    pub interaction_table: u16,
+    pub archetype: Vec<ReleasePathSegment>,
+    pub stat_container: ReleaseSubobject,
+    pub actor_state: ReleaseSubobject,
+    pub shelter: ReleaseSubobject,
+    pub primitive: ReleaseSubobject,
+    pub interaction_class: Vec<ReleasePathSegment>,
+    pub behaviour_class: Vec<ReleasePathSegment>,
+}
+
+impl ReleaseDoorProfile {
+    pub(super) fn validate_tables(&self, rows: &ReleaseRowHandleProfile) -> Result<()> {
+        ensure!(
+            rows.row_width_bytes(self.item_table)? == 2
+                && rows.row_width_bytes(self.interactable_table)? == 1
+                && rows.row_width_bytes(self.interaction_table)? == 1
+                && self.interactable_table != self.interaction_table,
+            "invalid door table indices or row widths"
+        );
+        Ok(())
+    }
+
+    fn validate(&self) -> Result<()> {
+        use crate::native_replication::{MAX_STRING_BYTES, path_part};
+        for chain in [
+            &self.archetype,
+            &self.interaction_class,
+            &self.behaviour_class,
+        ] {
+            validate_archetype("door", chain)?;
+            ensure!(
+                chain.len() == 2
+                    && chain
+                        .iter()
+                        .all(|s| !s.no_load && s.path.len() <= MAX_STRING_BYTES)
+                    && path_part(&chain[0].path)
+                    && chain[1].path.starts_with('/')
+                    && chain[1].path.split('/').skip(1).all(path_part),
+                "invalid door class path"
+            );
+        }
+        let mut names = std::collections::BTreeSet::new();
+        for part in [
+            &self.stat_container,
+            &self.actor_state,
+            &self.shelter,
+            &self.primitive,
+        ] {
+            ensure!(
+                part.checksum != 0
+                    && !part.name.trim().is_empty()
+                    && part.name.len() <= MAX_STRING_BYTES
+                    && part
+                        .name
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b' ' | b'_'))
+                    && names.insert(part.name.to_ascii_lowercase()),
+                "invalid or duplicate door component"
+            );
+        }
+        Ok(())
     }
 }
 
@@ -906,6 +976,7 @@ pub struct ReleaseProfile {
     pub player_state: Option<ReleasePlayerStateProfile>,
     pub game_state: Option<ReleaseGameStateProfile>,
     pub pawn: Option<ReleasePawnProfile>,
+    pub door: Option<ReleaseDoorProfile>,
     pub managers: Option<ReleaseManagersProfile>,
     /// Level visibility actor identities; `None` where not derived, which
     /// leaves [`super::peer_lab::PeerLab::enable_level_visibility_actors`]
@@ -988,6 +1059,8 @@ struct ReleaseFile {
     #[serde(default)]
     pawn: Option<ReleasePawnProfile>,
     #[serde(default)]
+    door: Option<ReleaseDoorProfile>,
+    #[serde(default)]
     managers: Option<ReleaseManagersProfile>,
     #[serde(default)]
     level_actors: Option<ReleaseLevelActorsProfile>,
@@ -1051,6 +1124,10 @@ impl ReleaseProfile {
         if let Some(pawn) = &self.pawn {
             pawn.validate()?;
         }
+        if let Some(door) = &self.door {
+            door.validate_tables(&self.row_handles)?;
+            door.validate()?;
+        }
         if let Some(managers) = &self.managers {
             managers.validate()?;
         }
@@ -1087,6 +1164,13 @@ impl ReleaseProfile {
         if let Some(pawn) = &self.pawn {
             chains.extend([pawn.archetype.as_slice(), pawn.inventory_class.as_slice()]);
         }
+        if let Some(door) = &self.door {
+            chains.extend([
+                door.archetype.as_slice(),
+                door.interaction_class.as_slice(),
+                door.behaviour_class.as_slice(),
+            ]);
+        }
         if let Some(managers) = &self.managers {
             chains.extend([
                 managers.quest_manager.as_slice(),
@@ -1116,8 +1200,8 @@ impl ReleaseProfile {
     /// row-handle widths from the other three; a file without one fails with
     /// an error naming it (pin-only files are no longer accepted).
     /// `[player_controller]`, `[player_state]`, `[game_state]`, `[pawn]`,
-    /// `[managers]` and `[level_actors]` are optional: absent means the
-    /// release does not carry that open, which stays off. `[qualifications]`
+    /// `[door]`, `[managers]` and `[level_actors]` are optional. An absent
+    /// section disables the corresponding open. `[qualifications]`
     /// separately binds reviewed capability revisions to identity and framing;
     /// missing declarations disable them, and unknown revisions are errors.
     ///
@@ -1148,6 +1232,7 @@ impl ReleaseProfile {
             player_state: parsed.player_state,
             game_state: parsed.game_state,
             pawn: parsed.pawn,
+            door: parsed.door,
             managers: parsed.managers,
             level_actors: parsed.level_actors,
         };

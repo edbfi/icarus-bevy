@@ -31,13 +31,14 @@ fn checksums_match_the_logged_formula() {
 /// Sections a release file must carry; the others are optional.
 const REQUIRED_SECTIONS: [&str; 4] = ["release", "tags", "class_net_cache", "row_handles"];
 /// Sections whose absence turns that open off.
-const OPTIONAL_SECTIONS: [&str; 6] = [
+const OPTIONAL_SECTIONS: [&str; 7] = [
     "player_controller",
     "player_state",
     "game_state",
     "pawn",
     "managers",
     "level_actors",
+    "door",
 ];
 
 fn release_table(text: &str) -> toml::Table {
@@ -263,7 +264,9 @@ fn release_profile_files_are_complete() {
             let error = ReleaseProfile::parse(&toml::to_string(&without).unwrap()).unwrap_err();
             assert_eq!(error.to_string(), missing_section(section), "{name}");
         }
-        for section in OPTIONAL_SECTIONS {
+        // Historic profiles predate the optional door section. Exercise its
+        // removal against the active profile below.
+        for section in OPTIONAL_SECTIONS.into_iter().filter(|name| *name != "door") {
             let mut without = table.clone();
             without.remove(section);
             let dependent_leave = section == "player_controller"
@@ -2011,4 +2014,43 @@ fn level_actors_are_carried_only_where_derived_and_overridable() {
         ]
     );
     assert!(actors.actor_chain(2, "/Game/Authored/Tile").is_err());
+}
+
+#[test]
+fn door_release_is_optional_strict_and_supplies_its_own_class_paths() {
+    let source = include_str!("../../config/release.toml");
+    let profile = ReleaseProfile::parse(source).unwrap();
+    assert!(
+        profile
+            .server_package_paths()
+            .iter()
+            .any(|name| name.ends_with("/BP_Door_Wood"))
+    );
+    let mut doc: toml::Value = toml::from_str(source).unwrap();
+    let door = doc.as_table_mut().unwrap().remove("door").unwrap();
+    let without = ReleaseProfile::parse(&toml::to_string(&doc).unwrap()).unwrap();
+    assert_eq!(
+        without,
+        ReleaseProfile {
+            door: None,
+            ..profile
+        }
+    );
+    for field in [
+        "archetype",
+        "interaction_class",
+        "behaviour_class",
+        "primitive",
+    ] {
+        let mut bad = door.clone();
+        bad.as_table_mut().unwrap().remove(field).unwrap();
+        doc.as_table_mut().unwrap().insert("door".into(), bad);
+        assert!(ReleaseProfile::parse(&toml::to_string(&doc).unwrap()).is_err());
+    }
+    for invalid in [
+        source.replace("3943037141", "0"),
+        source.replace("[door]", "[door]\nunknown = 1"),
+    ] {
+        assert!(ReleaseProfile::parse(&invalid).is_err());
+    }
 }

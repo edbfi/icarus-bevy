@@ -800,3 +800,38 @@ fn projection_publication_checks_the_whole_pair_and_never_resurrects_the_pak() {
     fs::rename(&pak, directory.path().join("preserved.pak")).unwrap();
     assert!(matches!(open().unwrap(), InstalledCatalog::Rows(_)));
 }
+
+#[test]
+fn door_catalog_projects_only_ordered_names_and_keeps_old_installs_readable() {
+    let profile = ReleaseProfile::parse(include_str!("../../../config/release.toml")).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let official = root.path().join(OFFICIAL_DIR);
+    fs::create_dir_all(&official).unwrap();
+    let staged = root.path().join("download.pak");
+    let table = br#"{"Rows":[{"Name":"Second","Other":"excluded"},{"Name":"First"}]}"#;
+    let bytes = crate::pak_writer::write_pak(&[
+        ("Door/D_Interactable.json", table, false),
+        ("Door/D_Interactions.json", table, false),
+    ]);
+    fs::write(&staged, &bytes).unwrap();
+    let receipt = crate::pak_writer::official_install_record(&bytes, &profile.pin);
+    let mut record = publish_official_row_catalog(&official, &staged, receipt).unwrap();
+    let path = official.join(OFFICIAL_ROW_CATALOG);
+    let raw = fs::read_to_string(&path).unwrap();
+    assert!(!raw.contains("excluded") && !raw.contains("Other"));
+    let mut legacy: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    let InstalledCatalog::Rows(rows) = open_installed_catalog(&official, &profile, true).unwrap()
+    else {
+        panic!()
+    };
+    for table in ["D_Interactable", "D_Interactions"] {
+        assert_eq!(rows.rows(table).unwrap(), ["Second", "First"]);
+        legacy["tables"].as_object_mut().unwrap().remove(table);
+    }
+    let bytes = serde_json::to_vec(&legacy).unwrap();
+    record["catalog"]["size"] = bytes.len().into();
+    record["catalog"]["sha256"] = crate::hex_lower(&Sha256::digest(&bytes)).into();
+    fs::write(path, bytes).unwrap();
+    write_install_record(&official, &record).unwrap();
+    assert!(open_installed_catalog(&official, &profile, true).is_ok());
+}

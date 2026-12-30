@@ -171,7 +171,7 @@ pub(super) struct MovePolicy<'w> {
     pub(super) correct_refused: bool,
     bounds_required: bool,
     world: Option<&'w bevy::prelude::World>,
-    /// Only for return clearance during a shared object move.
+    /// Override the live boxes for a location save, object move or door closure.
     view: Option<MoveView<'w>>,
 }
 
@@ -515,7 +515,10 @@ impl PeerLab {
     /// Recheck both the report and the simulation point, then the actual
     /// opening or correction the next join would use.
     fn clears_location_save(&self, world: &bevy::prelude::World, point: [f64; 3]) -> bool {
-        let policy = self.move_policy(Some(world));
+        let policy = MovePolicy {
+            view: Some(MoveView::Saving),
+            ..self.move_policy(Some(world))
+        };
         if !policy.bounds_required {
             return crate::simulation::shared_object_declaration(world)
                 .is_none_or(|layout| layout.bounds.is_empty());
@@ -577,7 +580,7 @@ impl PeerLab {
         };
         let policy = self.move_policy(Some(world));
         let view = |at_destination, alone| MovePolicy {
-            view: Some(MoveView {
+            view: Some(MoveView::Motion {
                 request,
                 at_destination,
                 alone,
@@ -621,6 +624,54 @@ impl PeerLab {
                         let stored = projection.checkpoint.location_cm.map(|v| v as f32);
                         preserves(stored)
                     })
+                })
+    }
+
+    pub(crate) fn door_returns_clear(
+        &self,
+        world: &bevy::prelude::World,
+        faces: &crate::network::shared_objects::ClearanceFaces,
+    ) -> bool {
+        let Some(registry) = world.get_resource::<PlayerRegistry>() else {
+            return false;
+        };
+        let view = |alone| MovePolicy {
+            view: Some(MoveView::Closing { faces, alone }),
+            ..self.move_policy(Some(world))
+        };
+        let door = view(true);
+        let after = view(false);
+        // Most returns are nowhere near this door. Recheck the whole
+        // layout only when closing would obstruct a possible route.
+        let clear = |point: [f64; 3]| {
+            let stored = point.map(|v| v as f32);
+            // As at admission, a historical position above the correction
+            // ceiling has no drop. Its opening must still be safe.
+            if self.checkpoint_early_pawn && saved_location_target(stored).is_none() {
+                return door.clears_opening(stored);
+            }
+            self.clears_return_routes(door, stored) == [true, true]
+                || self.clears_checkpoint_return(after, stored)
+        };
+        door.bounds_required
+            && (!self.checkpoint_early_pawn
+                || self.spawn.point_count() != 0
+                || self
+                    .default_spawn_location()
+                    .is_some_and(|point| door.clears_opening(point)))
+            // A placed early pawn without a reservation has no record
+            // yet. Preserve the opening and return required at reservation.
+            && (!self.checkpoint_early_pawn || self.peers.values()
+                .filter(|entry| entry.checkpoint_epoch.is_none())
+                .filter_map(|entry| entry.placement)
+                .all(|p| door.clears_opening(p.location) && clear(p.location.map(f64::from))))
+            && registry.door_return_points().all(clear)
+            && self
+                .closed_locations
+                .iter()
+                .all(|closed| match closed.offer {
+                    Offer::Save(save) => clear(save.location_cm),
+                    _ => true,
                 })
     }
 

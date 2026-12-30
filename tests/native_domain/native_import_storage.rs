@@ -446,6 +446,7 @@ fn semantic_metadata_and_payload_mismatches_fail_preflight_and_leave_store_uncha
     invalid.push(missing_native);
     let mut foundation = original.clone();
     foundation.entities.push(EntityRecord {
+        door: None,
         id: DomainId(1),
         position: Position([0.0; 3]),
     });

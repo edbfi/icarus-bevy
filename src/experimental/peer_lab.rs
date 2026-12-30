@@ -225,6 +225,8 @@ pub use located::{
 };
 mod remote_players;
 pub use remote_players::{REMOTE_MOVEMENT_INTERVAL, REMOTE_VITALS_INTERVAL, RemotePlayerCounts};
+mod interaction;
+pub(crate) use interaction::{DoorPress, DoorRefusal};
 mod pawn_receive;
 use pawn_receive::{
     MoveOutcomes, PawnSubobjectMapping, observe_pawn_bunch, observe_pawn_transport_drop,
@@ -2581,6 +2583,11 @@ impl GameStateReplica {
     }
 }
 
+enum ActorOpening<'a> {
+    Plain(ActorOpenSpec, u32),
+    Door(&'a super::door::DoorPlan, crate::simulation::DoorState),
+}
+
 /// Small, fixed-prefix actor state. Missing values are unknown/due. Packet
 /// records live only while a sent-ring notification can still arrive. Each
 /// field has its own latest logical update (the group's final packet ID).
@@ -3024,6 +3031,8 @@ struct PeerEntry {
     /// [`PeerLab::retry_pending_closes`]; their actors stay open meanwhile.
     pending_closes: BTreeMap<u64, u32>,
     actor_properties: BTreeMap<u64, ActorReplica>,
+    door_mappings: BTreeMap<u64, interaction::Mapping>,
+    door_input: interaction::Input,
     /// All parts of one logical update share its handles and identity. ACKs
     /// retire individual parts; any NAK repairs still-current fields only.
     /// Superseded records remain for NAK counting, bounded by the sent ring:
@@ -5496,6 +5505,10 @@ impl PeerLab {
             entry.closing_legacy_actors.insert(channel, key);
         }
         entry.actor_properties.remove(&key);
+        if let Some(door) = entry.door_mappings.remove(&key) {
+            entry.door_input.close(door.actor);
+            entry.exports.forget(&door.components);
+        }
         entry
             .actor_property_packets
             .retain(|_, packet| packet.key != key);
@@ -5528,9 +5541,8 @@ impl PeerLab {
             connection,
             key,
             None,
-            open,
+            ActorOpening::Plain(open, engine_net_version),
             first_channel,
-            engine_net_version,
         )
     }
 
@@ -5551,9 +5563,28 @@ impl PeerLab {
             connection,
             key,
             Some(incarnation),
-            open,
+            ActorOpening::Plain(open, engine_net_version),
             first_channel,
-            engine_net_version,
+        )
+    }
+
+    pub(crate) fn open_door(
+        &mut self,
+        connection: u32,
+        key: u64,
+        plan: &super::door::DoorPlan,
+        state: crate::simulation::DoorState,
+        first_channel: u32,
+    ) -> Option<u32> {
+        if self.highest_incarnations.contains_key(&key) || plan.open.key != ActorKey::World(key) {
+            return None;
+        }
+        self.open_actor_version(
+            connection,
+            key,
+            None,
+            ActorOpening::Door(plan, state),
+            first_channel,
         )
     }
 
@@ -5562,9 +5593,8 @@ impl PeerLab {
         connection: u32,
         key: u64,
         incarnation: Option<u64>,
-        mut open: ActorOpenSpec,
+        open: ActorOpening<'_>,
         first_channel: u32,
-        engine_net_version: u32,
     ) -> Option<u32> {
         let address = self
             .peers
@@ -5572,7 +5602,10 @@ impl PeerLab {
             .find(|(_, entry)| entry.connection_id == Some(connection))
             .map(|(address, _)| *address)?;
         let entry = self.peers.get_mut(&address)?;
-        if entry.opened_actors.contains_key(&key) || entry.retiring_incarnations.contains_key(&key)
+        if entry.opened_actors.contains_key(&key)
+            || entry.retiring_incarnations.contains_key(&key)
+            || (matches!(open, ActorOpening::Door(..))
+                && entry.closing_legacy_actors.values().any(|id| *id == key))
         {
             return None;
         }
@@ -5598,22 +5631,37 @@ impl PeerLab {
                 return None;
             }
         };
-        open.actor = guid;
         let mut exports = entry.exports.clone();
-        let (values, flags_managed) = initial_actor_properties(
-            &open.blocks,
-            engine_net_version,
-            entry.peer.connection_byte_order(),
-        );
-        let sent = compose_actor_open(
-            &mut cache,
-            &mut exports,
-            &open,
-            channel,
-            engine_net_version,
-            entry.peer.connection_byte_order(),
-        )
-        .and_then(|composed| {
+        let order = entry.peer.connection_byte_order();
+        let mut door = None;
+        let (values, flags_managed, composed) = match open {
+            ActorOpening::Plain(mut spec, engine) => {
+                spec.actor = guid;
+                let (values, flags) = initial_actor_properties(&spec.blocks, engine, order);
+                (
+                    values,
+                    flags,
+                    compose_actor_open(&mut cache, &mut exports, &spec, channel, engine, order),
+                )
+            }
+            ActorOpening::Door(plan, state) => {
+                let spec = plan.at_state(state);
+                let composed = super::actor_open::compose_oriented_open(
+                    &mut cache,
+                    &mut exports,
+                    &spec,
+                    channel,
+                    order,
+                    plan.rotation,
+                )
+                .map(|(open, guids)| {
+                    door = Some((guids, plan));
+                    open
+                });
+                (spec.values, false, composed)
+            }
+        };
+        let sent = composed.and_then(|composed| {
             let export_payloads: Vec<Payload> = composed.exports.into_iter().collect();
             entry
                 .peer
@@ -5633,6 +5681,25 @@ impl PeerLab {
         commit_exports(&mut exports, &sent);
         entry.exports = exports;
         entry.ack_pending = false;
+        if let Some((guids, plan)) = door
+            && let Some(opened_through) = entry.peer.actor_reliable_sequence(channel)
+        {
+            entry.door_mappings.insert(
+                key,
+                interaction::Mapping {
+                    pending: None,
+                    actor: guids.actor,
+                    opened_through,
+                    components: guids
+                        .components
+                        .into_iter()
+                        .flatten()
+                        .chain(guids.subobjects)
+                        .collect(),
+                    primitive: plan.primitive.clone(),
+                },
+            );
+        }
         entry.opened_actors.insert(key, channel);
         if let Some(incarnation) = incarnation {
             entry.opened_incarnations.insert(key, incarnation);
@@ -9172,6 +9239,8 @@ impl PeerLab {
                         closing_legacy_actors: BTreeMap::new(),
                         pending_closes: BTreeMap::new(),
                         actor_properties: BTreeMap::new(),
+                        door_mappings: BTreeMap::new(),
+                        door_input: Default::default(),
                         actor_property_packets: BTreeMap::new(),
                         game_state: None,
                         ping: PingEstimator::new(),
@@ -9767,9 +9836,8 @@ impl PeerLab {
                                     ));
                                 }
                             }
-                            // Pawn receive metadata only: it reads these bunches
-                            // after the move handling above and changes nothing
-                            // the session applies, acknowledges or sends.
+                            // Stage reliable door requests after move handling.
+                            // Live authority is checked on the fixed step.
                             let actor = actor_codec(
                                 plan.engine_net_version,
                                 entry.peer.connection_byte_order(),
@@ -9783,6 +9851,8 @@ impl PeerLab {
                                     bunch,
                                     &actor,
                                     &entry.pawn_subobject_mapping,
+                                    &entry.door_mappings,
+                                    &mut entry.door_input,
                                     &MoveOutcomes::NotRead,
                                     &mut targets,
                                 );
@@ -9795,6 +9865,8 @@ impl PeerLab {
                                     bunch,
                                     &actor,
                                     &entry.pawn_subobject_mapping,
+                                    &entry.door_mappings,
+                                    &mut entry.door_input,
                                     &moves,
                                     &mut targets,
                                 );
@@ -9805,6 +9877,7 @@ impl PeerLab {
                                 .filter(|drop| drop.channel_index == *pawn_channel)
                             {
                                 observe_pawn_transport_drop(drop, &mut targets);
+                                entry.door_input = Default::default();
                             }
                         }
                         // Header-only counts; these bunches stay dropped.
@@ -12874,6 +12947,7 @@ impl PeerLab {
         }
         entry.controller_startup_pawn_guid = cache.actor_guid(state.key).ok();
         entry.pawn_subobject_mapping = PawnSubobjectMapping::committed(&guids, plan);
+        entry.door_input = Default::default();
         entry.pawn_temperature = Some(temperature);
         entry.queued_pawn_temperature = Some(temperature);
         let stat_pairs = state
@@ -13511,6 +13585,7 @@ impl PeerLab {
             let permanent = self.update_pawn_properties(Some(registry), true);
             debug_assert!(permanent.is_empty());
         }
+        self.retry_door_updates();
         self.send_acks();
         self.update_game_state();
         // Lowest priority: after every other pass of this poll, bounded.
