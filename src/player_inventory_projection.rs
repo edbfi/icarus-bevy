@@ -573,13 +573,17 @@ impl PeerBagProjection {
     }
 
     /// Stop all further bag traffic for this connection: a leave cut-off
-    /// froze the player (the registry's `is_leaving`). Permanent; nothing
-    /// pending is ever enqueued afterwards.
+    /// froze the player (the registry's `is_leaving`).
     pub fn freeze(&mut self) {
         self.frozen = true;
     }
 
-    /// Whether [`Self::freeze`] was called.
+    /// Keep the client's acknowledged keys and any pending target.
+    pub(crate) fn resume(&mut self) {
+        self.frozen = false;
+    }
+
+    /// Whether the player is still frozen at a leave cutoff.
     pub fn is_frozen(&self) -> bool {
         self.frozen
     }

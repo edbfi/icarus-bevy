@@ -19,6 +19,11 @@ struct Attachment {
     pending: Option<PlayerRecord>,
     is_new: bool,
     activated: bool,
+    // Controller leaves keep one possible continuation. Only the frozen
+    // checkpoint is visible to projections, edits and the snapshot writer.
+    resume: Option<PlayerRecord>,
+    last_leave_write: Option<std::time::Instant>,
+    completion_admitted: bool,
 }
 #[derive(Resource)]
 pub struct PlayerRegistry {
@@ -262,6 +267,9 @@ impl PlayerRegistry {
                 pending,
                 is_new,
                 activated: false,
+                resume: None,
+                last_leave_write: None,
+                completion_admitted: false,
             },
         );
         let projection = self.projection(epoch).ok_or(PlayerError::Missing)?;
@@ -410,7 +418,10 @@ impl PlayerRegistry {
         }
         let mut edits = Vec::with_capacity(self.attachments.len());
         let mut selected_ids = std::collections::BTreeSet::new();
-        for held in self.attachments.values().filter(|held| held.activated) {
+        for (&epoch, held) in &self.attachments {
+            if !held.activated && held.resume.is_none() {
+                continue;
+            }
             if held.pending.is_some() {
                 return Err(PlayerError::InvalidState);
             }
@@ -419,7 +430,10 @@ impl PlayerRegistry {
                 .records
                 .binary_search_by_key(&held.key, |record| record.key)
                 .map_err(|_| PlayerError::Missing)?;
-            let record = &self.snapshot.records[index];
+            let record = held
+                .resume
+                .as_ref()
+                .unwrap_or(&self.snapshot.records[index]);
             validate_selected_record(record, self.snapshot.high_water)?;
             self.snapshot.context().check_rows(&record.checkpoint)?;
             if !selected_ids.insert(record.id) {
@@ -444,31 +458,41 @@ impl PlayerRegistry {
                 continue;
             }
             let revision = prepare_checkpoint_edit(record, record.revision, &next)?;
-            edits.push((index, record.revision, revision, next));
+            edits.push((epoch, index, record.revision, revision, next));
         }
         // Validate the complete prepared CAS set before the first commit.
-        for (index, expected, _, _) in &edits {
-            if self.snapshot.records[*index].revision != *expected {
+        for (epoch, index, expected, _, _) in &edits {
+            let record = self.attachments[epoch]
+                .resume
+                .as_ref()
+                .unwrap_or(&self.snapshot.records[*index]);
+            if record.revision != *expected {
                 return Err(PlayerError::StaleRevision);
             }
         }
-        let changed = edits.len();
+        // Only published edits count. A continuation becomes visible on resume.
+        let mut changed = 0;
         let proof_context = self
             .private_leave_proof
             .as_ref()
             .map(|_| self.snapshot.context().clone());
-        for (index, _, revision, checkpoint) in edits {
+        for (epoch, index, _, revision, checkpoint) in edits {
+            if let Some(resume) = &mut self
+                .attachments
+                .get_mut(&epoch)
+                .expect("selected attachment")
+                .resume
+            {
+                resume.checkpoint = checkpoint;
+                resume.revision = revision;
+                continue;
+            }
+            changed += 1;
             let record = &mut self.snapshot.records[index];
             let before = self.private_leave_proof.as_ref().map(|_| record.clone());
             record.checkpoint = checkpoint;
             record.revision = revision;
             if let (Some(proof), Some(before)) = (&self.private_leave_proof, before) {
-                let epoch = self
-                    .attachments
-                    .iter()
-                    .find(|(_, a)| a.key == record.key)
-                    .map(|(epoch, _)| *epoch)
-                    .ok_or(PlayerError::Missing)?;
                 proof
                     .consumed(
                         epoch,
@@ -2285,7 +2309,10 @@ fn advance_player_survival_boundary(
     crate::network::authored_clock_runtime_health(world)?;
     consumption_runtime_health(world)?;
     if ((rates.oxygen == 0 && rates.water == 0 && rates.food == 0) && damage.is_zero())
-        || !registry.attachments.values().any(|held| held.activated)
+        || !registry
+            .attachments
+            .values()
+            .any(|held| held.activated || held.resume.is_some())
     {
         return Ok(0);
     }
@@ -2296,15 +2323,51 @@ fn advance_player_survival_boundary(
     )?;
     staged.attachments = registry.attachments.clone();
     let changed = staged.advance_activated(rates, damage)?;
-    if changed > 0 {
+    let waiting_changed = staged
+        .attachments
+        .iter()
+        .any(|(epoch, held)| held.resume != registry.attachments[epoch].resume);
+    if changed > 0 || waiting_changed {
         let mut generation = crate::simulation::capture(world)?;
         generation.native_players = Some(staged.snapshot);
         if let Some(tick) = completed_tick {
             generation.tick = tick;
         }
         crate::persistence::SnapshotStore::preflight(&generation)?;
-        world.resource_mut::<PlayerRegistry>().snapshot =
-            generation.native_players.expect("preflight players");
+        // Preflight the continuation too, without publishing any waiting
+        // player's debits into the writer's exact cutoff.
+        if waiting_changed {
+            let players = generation
+                .native_players
+                .as_mut()
+                .expect("preflight players");
+            let mut pinned = Vec::new();
+            for record in staged
+                .attachments
+                .values()
+                .filter_map(|held| held.resume.as_ref())
+            {
+                let index = players
+                    .records
+                    .binary_search_by_key(&record.key, |r| r.key)
+                    .map_err(|_| PlayerError::Missing)?;
+                pinned.push((
+                    index,
+                    std::mem::replace(&mut players.records[index], record.clone()),
+                ));
+            }
+            crate::persistence::SnapshotStore::preflight(&generation)?;
+            let players = generation
+                .native_players
+                .as_mut()
+                .expect("preflight players");
+            for (index, record) in pinned {
+                players.records[index] = record;
+            }
+        }
+        let mut registry = world.resource_mut::<PlayerRegistry>();
+        registry.attachments = staged.attachments;
+        registry.snapshot = generation.native_players.expect("preflight players");
     }
     Ok(changed)
 }

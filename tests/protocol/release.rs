@@ -437,6 +437,20 @@ fn current_3_0_38_manager_metadata_does_not_enable_unqualified_quest_opens() {
 }
 
 #[test]
+fn current_profile_qualifies_only_the_selected_leave_codec() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
+    let profile = ReleaseProfile::load(&path).unwrap();
+    assert_eq!(profile.pin.build_id, 27_490_109);
+    let plan = profile.controller_leave_plan().unwrap().unwrap();
+    assert_eq!(plan.engine_net_version(), 17);
+    assert_eq!(plan.field_index_bound(), 183);
+    let qualifications = profile.qualifications.unwrap();
+    assert!(qualifications.quest_catalog.is_none());
+    assert!(qualifications.visibility_decode.is_none());
+    assert!(qualifications.inbound_controller.is_none());
+}
+
+#[test]
 fn controller_leave_capability_requires_an_explicit_complete_binding() {
     for name in [
         "3.0.31",

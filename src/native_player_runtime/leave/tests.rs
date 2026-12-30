@@ -149,6 +149,40 @@ fn older_inflight_equal_tick_and_duplicate_cutoff_do_not_ack_later_leave() {
 }
 
 #[test]
+fn cancelled_cutoff_ignores_a_failed_batch_but_its_neighbor_resumes() {
+    let mut app = app();
+    let mut registry = app.world_mut().resource_mut::<PlayerRegistry>();
+    for epoch in [1, 2] {
+        registry
+            .request_controller_leave(key(epoch), epoch)
+            .unwrap();
+    }
+    let snapshot = capture(app.world_mut()).unwrap();
+    let batch = Submission::capture(app.world(), &snapshot).unwrap();
+    let mut registry = app.world_mut().resource_mut::<PlayerRegistry>();
+    assert!(!registry.resume_controller_leave(key(1), 2));
+    assert!(registry.resume_controller_leave(key(1), 1));
+    registry.request_controller_leave(key(1), 1).unwrap();
+    batch.complete(app.world_mut(), Err(LeaveFailure::Storage), Instant::now());
+    assert_eq!(phase(&app, 1, 1), LeavePhase::Pending);
+    assert_eq!(phase(&app, 2, 2), LeavePhase::Failed(LeaveFailure::Storage));
+    let mut registry = app.world_mut().resource_mut::<PlayerRegistry>();
+    assert!(registry.resume_controller_leave(key(2), 2));
+    assert_eq!(registry.activated_epochs(), [2]);
+    assert_eq!(registry.leave_counts().storage_failed, 1);
+    let (_directory, mut writer) = writer();
+    writer.submit(app.world_mut()).unwrap();
+    let receipt = finish(&mut writer, &mut app);
+    assert_eq!(
+        phase(&app, 1, 1),
+        LeavePhase::Durable {
+            generation: receipt.generation,
+            tick: receipt.tick
+        }
+    );
+}
+
+#[test]
 fn concurrent_leaves_batch_and_restart_exact_acknowledged_authored_state() {
     let mut app = app();
     let checkpoint = {

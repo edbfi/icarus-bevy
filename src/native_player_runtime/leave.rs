@@ -76,6 +76,9 @@ pub struct LeaveStatus {
 }
 
 pub(super) struct LeaveOperation {
+    // A cancelled and immediately repeated leave may have the same
+    // epoch, attempt, revision, checkpoint and bag.
+    identity: std::sync::Arc<()>,
     epoch: u64,
     record: PlayerRecord,
     inventory: Option<PlayerInventoryPin>,
@@ -219,6 +222,7 @@ impl PlayerRegistry {
             return Err(PlayerError::StaleRevision);
         }
         let op = LeaveOperation {
+            identity: std::sync::Arc::new(()),
             epoch,
             record: record.clone(),
             inventory: inventory_pin(
@@ -246,6 +250,79 @@ impl PlayerRegistry {
         Ok(status)
     }
 
+    // The operator API keeps its non-cancellable barrier. A controller
+    // must own a fresh cutoff to have any right to release it.
+    pub(crate) fn request_controller_leave(
+        &mut self,
+        key: PlayerKey,
+        epoch: u64,
+    ) -> Result<(), PlayerError> {
+        if self.is_leaving(epoch) {
+            return Err(PlayerError::Conflict);
+        }
+        let projection = self.projection(epoch).ok_or(PlayerError::Missing)?;
+        self.request_leave(key, epoch, projection.revision, Instant::now(), MAX_ATTEMPT)?;
+        if self.private_leave_proof.is_none() {
+            self.attachments
+                .get_mut(&epoch)
+                .expect("validated attachment")
+                .resume = Some(self.leaves[&key].record.clone());
+        }
+        Ok(())
+    }
+
+    /// Keep any write already submitted. Its receipt belongs only to the
+    /// removed cutoff, even if an identical leave arrives in the same poll.
+    pub(crate) fn resume_controller_leave(&mut self, key: PlayerKey, epoch: u64) -> bool {
+        let Some(op) = self.leaves.get(&key) else {
+            return false;
+        };
+        let Some(held) = self.attachments.get_mut(&epoch) else {
+            return false;
+        };
+        if op.epoch != epoch
+            || held.key != key
+            || self.writer_failed
+            || self.private_leave_proof.is_some()
+        {
+            return false;
+        }
+        let Some(record) = self.snapshot.records.iter_mut().find(|r| r.key == key) else {
+            return false;
+        };
+        if *record != op.record {
+            return false;
+        }
+        let Some(resume) = held.resume.take() else {
+            return false;
+        };
+        *record = resume;
+        self.leaves.remove(&key);
+        held.activated = true;
+        true
+    }
+
+    pub(crate) fn can_leave_without_save(&self, key: PlayerKey, epoch: u64) -> bool {
+        self.private_leave_proof.is_none()
+            && !self.leaves.contains_key(&key)
+            && self
+                .attachments
+                .get(&epoch)
+                .is_some_and(|held| held.key == key && held.activated && held.pending.is_none())
+    }
+
+    /// The reliable channel now owns the completion. Leave the attachment
+    /// quiescent through ACK or disconnect, even without a writer obligation.
+    pub(crate) fn controller_completion_admitted(&mut self, epoch: u64) {
+        let held = self
+            .attachments
+            .get_mut(&epoch)
+            .expect("validated attachment");
+        held.activated = false;
+        held.resume = None;
+        held.completion_admitted = true;
+    }
+
     pub fn leave_status(&self, key: PlayerKey, epoch: u64) -> Option<LeaveStatus> {
         self.leaves
             .get(&key)
@@ -255,6 +332,10 @@ impl PlayerRegistry {
 
     pub fn is_leaving(&self, epoch: u64) -> bool {
         self.leaves.values().any(|op| op.epoch == epoch)
+            || self
+                .attachments
+                .get(&epoch)
+                .is_some_and(|held| held.completion_admitted)
     }
 
     /// Explicit operator/domain retry; never reactivates or edits the cutoff.
@@ -321,7 +402,7 @@ impl PlayerRegistry {
         settled
     }
 
-    fn expire_leaves(&mut self, now: Instant) {
+    pub(crate) fn expire_leaves(&mut self, now: Instant) {
         for op in self.leaves.values_mut() {
             if op.phase == LeavePhase::Pending && now >= op.deadline {
                 op.phase = LeavePhase::Failed(LeaveFailure::Deadline);
@@ -355,10 +436,17 @@ impl PlayerRegistry {
                 now.saturating_duration_since(failed) >= CHECKPOINT_RETRY_INTERVAL
             });
         close_due
-            || self
-                .leaves
-                .values()
-                .any(|op| op.phase == LeavePhase::Pending)
+            || self.leaves.values().any(|op| {
+                op.phase == LeavePhase::Pending
+                    && self
+                        .attachments
+                        .get(&op.epoch)
+                        .filter(|held| held.resume.is_some())
+                        .and_then(|held| held.last_leave_write)
+                        .is_none_or(|last| {
+                            now.saturating_duration_since(last) >= Duration::from_secs(1)
+                        })
+            })
     }
 
     fn fail_pending(&mut self, failure: LeaveFailure) {
@@ -385,6 +473,7 @@ fn attempt_deadline(now: Instant, timeout: Duration) -> Result<Instant, PlayerEr
 // Kept with the actual single writer, never matched by generation or tick.
 // At most 64 entries; each pins full authored contents as well as ID/revision.
 struct IncludedLeave {
+    identity: std::sync::Arc<()>,
     key: PlayerKey,
     epoch: u64,
     attempt: u64,
@@ -427,6 +516,7 @@ impl Submission {
             );
             if op.phase == LeavePhase::Pending {
                 included.push(IncludedLeave {
+                    identity: op.identity.clone(),
                     key: *key,
                     epoch: op.epoch,
                     attempt: op.attempt,
@@ -458,6 +548,7 @@ impl Submission {
         }
         for included in self.leaves {
             if let Some(op) = registry.leaves.get_mut(&included.key)
+                && std::sync::Arc::ptr_eq(&op.identity, &included.identity)
                 && op.epoch == included.epoch
                 && op.attempt == included.attempt
                 && op.record == included.record
@@ -588,6 +679,16 @@ impl CheckpointWriter {
         }
         if let Some(mut registry) = world.get_resource_mut::<PlayerRegistry>() {
             registry.checkpoint_capture_refused_at = None;
+            // Each client can prompt at most one write per second. A new
+            // request is accepted immediately and can ride any other save.
+            let now = Instant::now();
+            for included in &submission.leaves {
+                if let Some(held) = registry.attachments.get_mut(&included.epoch)
+                    && held.resume.is_some()
+                {
+                    held.last_leave_write = Some(now);
+                }
+            }
         }
         self.submission = Some(submission);
         Ok(())

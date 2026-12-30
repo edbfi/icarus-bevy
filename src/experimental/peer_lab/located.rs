@@ -405,7 +405,7 @@ enum Offer {
 }
 
 /// Authenticated, joined session with an active checkpoint and matching slot.
-fn eligible_checkpoint(entry: &PeerEntry) -> Option<(u64, i32)> {
+pub(super) fn eligible_checkpoint(entry: &PeerEntry) -> Option<(u64, i32)> {
     if !(entry.auth_accepted
         && entry.auth_request.is_some()
         && entry.admission.state == ClientLoginState::Joined
@@ -849,6 +849,11 @@ impl PeerLab {
         {
             self.closed_locations.clear();
             return;
+        }
+        if self.authored_controller_leave.is_some()
+            && let Some(mut registry) = world.get_resource_mut::<PlayerRegistry>()
+        {
+            self.resume_controller_leaves(&mut registry);
         }
         let leaving = |entry: &PeerEntry| {
             entry

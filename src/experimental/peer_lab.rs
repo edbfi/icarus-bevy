@@ -3779,6 +3779,8 @@ pub struct PeerLab {
     private_join_failed: bool,
     private_expected_detach: Option<u64>,
     authored_controller_leave: Option<super::release::ControllerLeavePlan>,
+    // At most one per live registry cutoff, drained before location saves.
+    cancelled_leaves: BTreeMap<u64, PlayerKey>,
     /// Authored checkpoint experiment; absent keeps the qualified ordering.
     checkpoint_initial_vitals: Option<super::pawn_open::CharacterVitals>,
     /// Checkpoint mode only: open the pawn in its legacy position before the
@@ -4271,10 +4273,13 @@ impl PeerLab {
             // nothing pending, split or new is enqueued after it.
             if let (Some(epoch), Some(bag)) =
                 (entry.checkpoint_epoch, entry.bag_projection.as_mut())
-                && !bag.is_frozen()
-                && registry.is_leaving(epoch)
             {
-                bag.freeze();
+                if registry.is_leaving(epoch) {
+                    bag.freeze();
+                } else if bag.is_frozen() && registry.is_activated(epoch) {
+                    bag.resume();
+                    entry.pawn_property_retry_ready = true;
+                }
             }
             let eligible = entry.auth_accepted
                 && entry.auth_request.is_some()
@@ -4959,6 +4964,7 @@ impl PeerLab {
             private_join_failed: false,
             private_expected_detach: None,
             authored_controller_leave: None,
+            cancelled_leaves: BTreeMap::new(),
             checkpoint_initial_vitals: None,
             checkpoint_early_pawn: false,
             checkpoint_saved_locations: false,

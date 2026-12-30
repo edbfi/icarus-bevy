@@ -258,7 +258,7 @@ impl Fixture {
         receive_authored_at(&mut self.lab, &self.socket, &bytes, Instant::now());
     }
 
-    fn datagram(&mut self, request: Request, malformed_tail: bool) -> Vec<u8> {
+    fn leave_bunch(&mut self, request: Request, malformed_tail: bool) -> Bunch {
         let codec = RepLayoutCodec {
             actor: actor_codec(self.plan.engine_net_version(), ByteOrder::Little),
             checksums: false,
@@ -284,37 +284,43 @@ impl Fixture {
             &codec.actor,
         )
         .unwrap();
+        let raw = self.raw;
+        self.raw += 1;
+        Bunch {
+            header: BunchHeader {
+                control: false,
+                open: false,
+                close: false,
+                close_reason: None,
+                paused: false,
+                reliable: true,
+                channel_index: self.lab.peers[&self.address]
+                    .player_controller_channel
+                    .unwrap(),
+                has_package_map_exports: false,
+                has_must_be_mapped_guids: false,
+                partial: false,
+                reliable_sequence_raw: Some(wire_reliable_sequence(raw)),
+                partial_initial: false,
+                partial_final: false,
+                channel_name: Some(Name::Hardcoded(ACTOR_CHANNEL_NAME_INDEX)),
+            },
+            payload,
+        }
+    }
+
+    fn datagram(&mut self, request: Request, malformed_tail: bool) -> Vec<u8> {
+        let bunch = self.leave_bunch(request, malformed_tail);
         let bytes = write_packet(
             &Packet {
                 magic: 0,
                 header: self.client.header().unwrap(),
                 info: None,
-                bunches: vec![Bunch {
-                    header: BunchHeader {
-                        control: false,
-                        open: false,
-                        close: false,
-                        close_reason: None,
-                        paused: false,
-                        reliable: true,
-                        channel_index: self.lab.peers[&self.address]
-                            .player_controller_channel
-                            .unwrap(),
-                        has_package_map_exports: false,
-                        has_must_be_mapped_guids: false,
-                        partial: false,
-                        reliable_sequence_raw: Some(wire_reliable_sequence(self.raw)),
-                        partial_initial: false,
-                        partial_final: false,
-                        channel_name: Some(Name::Hardcoded(ACTOR_CHANNEL_NAME_INDEX)),
-                    },
-                    payload,
-                }],
+                bunches: vec![bunch],
             },
             &self.lab.config.packet.packet,
         )
         .unwrap();
-        self.raw += 1;
         self.client.commit().unwrap();
         bytes
     }
@@ -462,8 +468,9 @@ fn normal_leave_freezes_without_ticks_and_waits_for_exact_receipt_then_reliable_
         assert_eq!(f.phase(), Some(LeavePhase::Pending));
         let before_receipt = f.deliver(true);
         assert!(f.completions(&before_receipt).is_empty());
-        // A distinct request cannot replace the first requested destination.
-        f.send(Request::Normal(Some(Kind::ReturnToTitlescreen)));
+        // A new type replaces the destination, keeping the original cutoff.
+        let kind = Kind::ReturnToTitlescreen;
+        f.send(Request::Normal(Some(kind)));
         f.bridge();
         assert_eq!(f.registry().leave_counts().cutoffs_accepted, 1);
         assert_eq!(
@@ -596,10 +603,10 @@ fn unsupported_requests_and_disabled_dispatch_do_not_cut_off_or_complete() {
             Request::Normal(Some(Kind::LeaveByDropship)),
             Request::Normal(Some(Kind::Disconnected)),
             Request::Cancel,
-            Request::WithoutSave,
         ];
         if !enabled {
             requests.push(Request::Normal(Some(Kind::Quit)));
+            requests.push(Request::WithoutSave);
         }
         for request in requests {
             f.send(request);
@@ -619,7 +626,7 @@ fn unsupported_requests_and_disabled_dispatch_do_not_cut_off_or_complete() {
 }
 
 #[test]
-fn cancel_before_admission_suppresses_completion_and_keeps_the_frozen_checkpoint() {
+fn cancel_before_admission_resumes_the_original_checkpoint() {
     for stage in ["staged", "pending", "durable"] {
         let mut f = Fixture::new(true);
         let (_directory, mut writer) = f.writer();
@@ -644,8 +651,8 @@ fn cancel_before_admission_suppresses_completion_and_keeps_the_frozen_checkpoint
             let received = f.deliver(true);
             assert!(f.completions(&received).is_empty());
             f.bridge();
-            assert!(matches!(f.phase(), Some(LeavePhase::Durable { .. })));
-            assert!(f.registry().activated_epochs().is_empty());
+            assert_eq!(f.phase(), None);
+            assert!(f.registry().is_activated(f.epoch));
             assert_eq!(f.registry().snapshot(), before);
             assert!(f.lab.peers.contains_key(&f.address));
         }
@@ -662,8 +669,217 @@ fn cancel_before_admission_suppresses_completion_and_keeps_the_frozen_checkpoint
             ),
             (1, 1, 0)
         );
-        assert_eq!(f.registry().leave_counts().detached_settled, 1);
+        assert_eq!(f.registry().leave_counts().detached_settled, 0);
     }
+}
+
+#[test]
+fn cancel_then_identical_leave_ignores_the_first_writers_receipt() {
+    for same_pass in [false, true] {
+        let mut f = Fixture::new(true);
+        let (_directory, mut writer) = f.writer();
+        let normal = Request::Normal(Some(Kind::Quit));
+        f.send(normal);
+        f.bridge();
+        writer.submit(f.app.world_mut()).unwrap();
+        f.send(Request::Cancel);
+        if !same_pass {
+            f.bridge();
+            assert!(f.registry().is_activated(f.epoch));
+        }
+        f.send(normal);
+        f.bridge();
+        writer
+            .finish_before(f.app.world_mut(), Instant::now() + Duration::from_secs(5))
+            .unwrap()
+            .unwrap();
+        f.bridge();
+        assert_eq!(f.phase(), Some(LeavePhase::Pending));
+        assert_eq!(f.registry().leave_counts().cutoffs_accepted, 2);
+        let received = f.deliver(true);
+        assert!(f.completions(&received).is_empty());
+        f.save(&mut writer);
+        f.bridge();
+        let received = f.deliver(true);
+        assert_eq!(f.completions(&received), [Kind::Quit as u32]);
+    }
+}
+
+#[test]
+fn cancel_applies_waiting_survival_and_late_save_cannot_undo_an_edit() {
+    use crate::native_player_runtime::{DepletionDamageRates, advance_player_survival};
+    let mut f = Fixture::new(true);
+    let (_directory, mut writer) = f.writer();
+    let before = f.registry().projection(f.epoch).unwrap();
+    f.send(Request::Normal(Some(Kind::Quit)));
+    f.bridge();
+    writer.submit(f.app.world_mut()).unwrap();
+    for _ in 0..3 {
+        advance_player_survival(
+            f.app.world_mut(),
+            ConsumptionRates::new(1, 2, 60).unwrap(),
+            DepletionDamageRates::new(0, 0, 50).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(f.registry().projection(f.epoch).unwrap(), before);
+    }
+    f.send(Request::Cancel);
+    f.bridge();
+    let resumed = f.registry().projection(f.epoch).unwrap();
+    let mut expected = before.checkpoint;
+    expected.vitals.oxygen -= 3;
+    expected.vitals.water -= 6;
+    expected.vitals.food = 0;
+    expected.vitals.health = 0;
+    assert_eq!(resumed.checkpoint, expected);
+    expected.location_cm[0] += 1.;
+    let edited = f
+        .app
+        .world_mut()
+        .resource_mut::<PlayerRegistry>()
+        .edit(
+            PlayerKey::new(ACCOUNT, 3).unwrap(),
+            resumed.revision,
+            expected,
+        )
+        .unwrap();
+    writer
+        .finish_before(f.app.world_mut(), Instant::now() + Duration::from_secs(5))
+        .unwrap()
+        .unwrap();
+    f.bridge();
+    assert_eq!(stored_checkpoint(f.app.world()), edited);
+    assert!(f.registry().is_activated(f.epoch));
+    assert_eq!(f.registry().leave_counts().durable, 0);
+    let received = f.deliver(true);
+    assert!(f.completions(&received).is_empty());
+}
+
+#[test]
+fn repeated_leave_changes_type_without_extending_deadline_and_can_retry_on_expiry() {
+    let mut f = Fixture::new(true);
+    let (_directory, mut writer) = f.writer();
+    f.send(Request::Normal(Some(Kind::Quit)));
+    f.bridge();
+    let expired = Instant::now() + Duration::from_secs(60);
+    f.send(Request::Normal(Some(Kind::ReturnToCharacterSelect)));
+    f.bridge();
+    assert_eq!(f.registry().leave_counts().cutoffs_accepted, 1);
+    assert!(
+        !f.app
+            .world_mut()
+            .resource_mut::<PlayerRegistry>()
+            .checkpoint_save_needed(expired)
+    );
+    f.send(Request::Normal(Some(Kind::ReturnToTitlescreen)));
+    f.bridge();
+    assert_eq!(f.phase(), Some(LeavePhase::Pending));
+    assert_eq!(f.registry().leave_counts().deadline_failed, 1);
+    f.save(&mut writer);
+    f.bridge();
+    let received = f.deliver(true);
+    assert_eq!(f.completions(&received), [Kind::ReturnToTitlescreen as u32]);
+}
+
+#[test]
+fn without_save_requires_the_registry_attachment_to_match_the_join() {
+    for different_account in [false, true] {
+        let mut f = Fixture::new(true);
+        let entry = f.lab.peers.get_mut(&f.address).unwrap();
+        if different_account {
+            entry.auth_identity = Some(ACCOUNT + 1);
+        } else {
+            entry.profiles.character_slot = Some(4);
+            entry.character_slot = Some(4);
+        }
+        f.send(Request::WithoutSave);
+        f.bridge();
+        let received = f.deliver(true);
+        assert!(f.completions(&received).is_empty());
+        assert!(f.registry().is_activated(f.epoch));
+    }
+}
+
+#[test]
+fn without_save_queues_titlescreen_immediately_even_during_normal_write() {
+    for pending in [false, true] {
+        let mut f = Fixture::located();
+        let (_directory, mut writer) = f.writer();
+        if pending {
+            f.send(Request::Normal(Some(Kind::Quit)));
+            f.bridge();
+            writer.submit(f.app.world_mut()).unwrap();
+        }
+        let before = f.registry().snapshot();
+        f.send(Request::WithoutSave);
+        f.bridge();
+        let received = f.deliver(true);
+        assert_eq!(f.completions(&received), [Kind::ReturnToTitlescreen as u32]);
+        assert!(
+            !f.app
+                .world_mut()
+                .resource_mut::<PlayerRegistry>()
+                .checkpoint_save_needed(Instant::now())
+        );
+        f.bridge();
+        assert!(!f.lab.has_peer(f.address));
+        assert_eq!(f.registry().projection(f.epoch), None);
+        if pending {
+            writer
+                .finish_before(f.app.world_mut(), Instant::now() + Duration::from_secs(5))
+                .unwrap()
+                .unwrap();
+        }
+        assert_eq!(f.phase(), None);
+        assert_eq!(f.registry().snapshot(), before);
+        assert_eq!(f.registry().leave_counts().durable, 0);
+        assert_eq!(
+            f.registry().leave_counts().cutoffs_accepted,
+            u64::from(pending)
+        );
+    }
+}
+
+#[test]
+fn cancel_flood_coalesces_prompt_writes_and_never_skips_food() {
+    let mut f = Fixture::new(true);
+    let (_directory, mut writer) = f.writer();
+    let before = f.registry().projection(f.epoch).unwrap();
+    let mut writes = 0;
+    let now = Instant::now();
+    for _ in 0..10 {
+        f.send(Request::Normal(Some(Kind::Quit)));
+        f.bridge();
+        let mut registry = f.app.world_mut().resource_mut::<PlayerRegistry>();
+        registry
+            .consume_activated(ConsumptionRates::new(0, 0, 1).unwrap())
+            .unwrap();
+        if registry.checkpoint_save_needed(now) {
+            f.save(&mut writer);
+            writes += 1;
+        }
+        f.send(Request::Cancel);
+        f.bridge();
+        f.deliver(true);
+    }
+    assert_eq!(writes, 1);
+    assert_eq!(
+        f.registry()
+            .projection(f.epoch)
+            .unwrap()
+            .checkpoint
+            .vitals
+            .food,
+        before.checkpoint.vitals.food - 10
+    );
+    f.send(Request::Normal(Some(Kind::Quit)));
+    f.bridge();
+    assert!(
+        f.app
+            .world_mut()
+            .resource_mut::<PlayerRegistry>()
+            .checkpoint_save_needed(Instant::now() + Duration::from_secs(5))
+    );
 }
 
 #[test]
@@ -708,7 +924,7 @@ fn completion_waits_under_queue_pressure_and_cancel_after_admission_cannot_retra
 }
 
 #[test]
-fn storage_failure_never_emits_completion_or_unfreezes_the_player() {
+fn storage_failure_resumes_without_completion_and_allows_a_new_request() {
     let mut f = Fixture::new(true);
     let (directory, mut writer) = f.writer();
     f.send(Request::Normal(Some(Kind::Quit)));
@@ -727,28 +943,23 @@ fn storage_failure_never_emits_completion_or_unfreezes_the_player() {
             crate::native_player_runtime::LeaveFailure::Storage
         ))
     );
-    for _ in 0..3 {
-        f.bridge();
-        let received = f.deliver(true);
-        assert!(f.completions(&received).is_empty());
-        assert!(f.registry().activated_epochs().is_empty());
-        assert_eq!(f.registry().snapshot(), before);
-    }
-    f.lab.remove_peer(f.address);
     f.bridge();
-    assert!(
-        f.phase().is_some(),
-        "failure keeps the detached checkpoint barrier"
-    );
-    let counts = f.registry().leave_counts();
+    let received = f.deliver(true);
+    assert!(f.completions(&received).is_empty());
+    assert_eq!(f.phase(), None);
+    assert!(f.registry().is_activated(f.epoch));
+    assert_eq!(f.registry().snapshot(), before);
+    assert_eq!(f.registry().leave_counts().storage_failed, 1);
+    std::fs::remove_dir(directory.path().join("manifest.json")).unwrap();
+    f.send(Request::Normal(Some(Kind::ReturnToCharacterSelect)));
+    f.bridge();
+    assert_eq!(f.phase(), Some(LeavePhase::Pending));
+    f.save(&mut writer);
+    f.bridge();
+    let received = f.deliver(true);
     assert_eq!(
-        (
-            counts.storage_failed,
-            counts.failed,
-            counts.durable,
-            counts.detached_settled
-        ),
-        (1, 1, 0, 0)
+        f.completions(&received),
+        [Kind::ReturnToCharacterSelect as u32]
     );
 }
 
@@ -1191,7 +1402,8 @@ fn early_pawn_leave_keeps_types_ack_detach_and_cancel_suppression() {
         let received = f.deliver(true);
         assert!(f.completions(&received).is_empty());
         f.bridge();
-        assert!(matches!(f.phase(), Some(LeavePhase::Durable { .. })));
+        assert_eq!(f.phase(), None);
+        assert!(f.registry().is_activated(f.epoch));
         assert_eq!(f.registry().snapshot(), before);
         assert!(f.lab.peers.contains_key(&f.address));
     }
@@ -1207,7 +1419,7 @@ fn early_pawn_leave_keeps_types_ack_detach_and_cancel_suppression() {
         ),
         (1, 1, 0)
     );
-    assert_eq!(f.registry().leave_counts().detached_settled, 1);
+    assert_eq!(f.registry().leave_counts().detached_settled, 0);
 }
 
 #[test]
@@ -1343,10 +1555,10 @@ fn projected_bag_leave_keeps_types_ack_detach_and_sends_no_bag_after_cutoff() {
 }
 
 #[test]
-fn a_bag_change_pending_at_the_leave_cutoff_is_never_sent() {
+fn a_bag_change_pending_at_the_leave_cutoff_waits_for_cancellation() {
     use super::bag_projection_tests::{act_at, bag_deltas, bridge as full_bridge, endpoint};
     use crate::native_player_inventory::PlayerInventoryActionV1;
-    for early in [true, false] {
+    for (early, cancel) in [(true, false), (false, false), (true, true), (false, true)] {
         let mut f = Fixture::projected(early);
         let connection = f.lab.peers[&f.address].connection_id.unwrap();
         let player = f.lab.peers[&f.address]
@@ -1382,7 +1594,26 @@ fn a_bag_change_pending_at_the_leave_cutoff_is_never_sent() {
         );
         let bag = f.lab.peers[&f.address].bag_projection.as_ref().unwrap();
         assert!(bag.is_frozen() && !bag.due());
-        assert_eq!(bag.target_revision(), Some(1), "the Use is never looked up");
+        assert_eq!(
+            bag.target_revision(),
+            Some(1),
+            "the Use is not yet looked up"
+        );
+        if cancel {
+            f.send(Request::Cancel);
+            f.bridge();
+            full_bridge(&mut f.lab, &mut f.app);
+            let received = f.deliver(true);
+            assert!(!bag_deltas(&f.lab, connection, &received).is_empty());
+            assert_eq!(
+                crate::simulation::capture(f.app.world_mut())
+                    .unwrap()
+                    .player_inventory,
+                bags
+            );
+            assert!(f.registry().is_activated(f.epoch));
+            continue;
+        }
         let receipt = f.save(&mut writer);
         assert_eq!(
             f.phase(),
@@ -1441,6 +1672,7 @@ fn client_close_only_offers_location_for_an_open_session_before_its_cutoff() {
         Open,
         LocationAlreadyInMemory,
         LeaveCutoff,
+        CancelAndClose,
         ServerClosing,
         TransportFailed,
     }
@@ -1449,6 +1681,7 @@ fn client_close_only_offers_location_for_an_open_session_before_its_cutoff() {
         State::Open,
         State::LocationAlreadyInMemory,
         State::LeaveCutoff,
+        State::CancelAndClose,
         State::ServerClosing,
         State::TransportFailed,
     ] {
@@ -1462,7 +1695,7 @@ fn client_close_only_offers_location_for_an_open_session_before_its_cutoff() {
             .auth_ticket_expires_at = Some(u64::MAX);
         let start = Instant::now();
         f.lab.save_locations(f.app.world_mut(), start, false);
-        if state == State::LeaveCutoff {
+        if matches!(state, State::LeaveCutoff | State::CancelAndClose) {
             f.send(Request::Normal(Some(Kind::Quit)));
             f.bridge();
             assert_eq!(f.phase(), Some(LeavePhase::Pending));
@@ -1515,11 +1748,19 @@ fn client_close_only_offers_location_for_an_open_session_before_its_cutoff() {
                 .unwrap()
                 .peer
                 .fail_for_test(),
-            State::Open | State::LeaveCutoff => {}
+            State::Open | State::LeaveCutoff | State::CancelAndClose => {}
         }
         let close = client_close_bunch(&f.lab.peers[&f.address].peer, CLOSE_REASON_DESTROYED);
-        deliver_bunches_and_reply(&mut f.lab, &f.socket, &mut f.client, |_| true, vec![close]);
-        let eligible = matches!(state, State::Open | State::LocationAlreadyInMemory);
+        let mut reply = Vec::new();
+        if state == State::CancelAndClose {
+            reply.push(f.leave_bunch(Request::Cancel, false));
+        }
+        reply.push(close);
+        deliver_bunches_and_reply(&mut f.lab, &f.socket, &mut f.client, |_| true, reply);
+        let eligible = matches!(
+            state,
+            State::Open | State::LocationAlreadyInMemory | State::CancelAndClose
+        );
         assert!(!f.lab.has_peer(f.address), "{state:?}");
         assert_eq!(
             f.lab.closed_locations.len(),
@@ -1713,7 +1954,8 @@ fn located_leave_saves_the_last_accepted_location_before_its_cutoff() {
         let received = f.deliver(true);
         assert!(f.completions(&received).is_empty());
         f.bridge();
-        assert!(matches!(f.phase(), Some(LeavePhase::Durable { .. })));
+        assert_eq!(f.phase(), None);
+        assert!(f.registry().is_activated(f.epoch));
         assert_eq!(f.registry().snapshot(), before);
     }
     f.lab.remove_peer(f.address);

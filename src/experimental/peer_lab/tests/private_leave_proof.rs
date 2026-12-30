@@ -83,13 +83,13 @@ fn private_proof_actual_projection_completion_and_detach_are_bound() {
 
 #[test]
 fn private_proof_cancel_or_abandoned_peer_never_completes_and_latches_dispatch() {
-    for cancel in [false, true] {
+    for request in [None, Some(Request::Cancel), Some(Request::WithoutSave)] {
         let (_directory, proof) = proof();
         let mut f = Fixture::with_proof(true, Some(proof.clone()));
-        if cancel {
+        if let Some(request) = request {
             f.send(Request::Normal(Some(Kind::ReturnToCharacterSelect)));
             f.bridge();
-            f.send(Request::Cancel);
+            f.send(request);
         } else {
             f.lab.remove_peer(f.address);
         }
