@@ -1166,7 +1166,9 @@ fn durable_window_wait_and_delivery_share_one_deadline_despite_other_acks() {
         f.lab.expire_stalled_delivery(deadline);
         f.bridge();
         assert!(!f.lab.has_peer(f.address));
-        assert_eq!(f.lab.stats.peers_delivery_stalled, 1);
+        let counts = f.lab.session_counts();
+        assert_eq!(counts.closed_by_delivery_stall, 0);
+        assert_eq!(counts.controller_leave.unwrap().delivery_expired, 1);
         assert_eq!(f.lab.stats.controller_leave.completion_prefix_acked, 0);
         assert_eq!(f.registry().leave_counts().detached_settled, 1);
     }
@@ -1219,6 +1221,9 @@ fn incomplete_delivery_expires_despite_other_packet_progress() {
         f.bridge();
         assert!(!f.lab.has_peer(f.address));
         assert!(f.registry().projection(f.epoch).is_none());
+        let counts = f.lab.session_counts();
+        assert_eq!(counts.closed_by_delivery_stall, 0);
+        assert_eq!(counts.controller_leave.unwrap().delivery_expired, 1);
         assert_eq!(f.lab.stats.controller_leave.completion_prefix_acked, 0);
         assert_eq!(
             f.registry().leave_counts().detached_settled,
@@ -1619,6 +1624,7 @@ fn survival_reserve_accepts_an_object_move_at_exactly_4096_bytes_free() {
         simulation::{DomainId, EntityRecord, Position},
     };
     let object = EntityRecord {
+        door: None,
         id: DomainId(42),
         position: Position([98., 200., 300.]),
     };

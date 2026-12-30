@@ -72,6 +72,7 @@ pub struct SessionReplication {
     pub viewer_location: [f32; 3],
     /// Every opened actor's initial block ([`actor_role_block`], F-791).
     actor_block: ContentBlock,
+    pub(crate) doors: std::collections::BTreeMap<DomainId, crate::experimental::door::DoorPlan>,
     /// Open attempts skipped because authored motion could not be quantized or
     /// an authored movement/flag block could not be composed. The actor stays
     /// unopened and is retried, and counted, each time it is selected. Update
@@ -93,6 +94,7 @@ impl SessionReplication {
             first_channel,
             viewer_location,
             actor_block: actor_role_block(engine_net_version)?,
+            doors: Default::default(),
             movement_errors: 0,
         })
     }
@@ -197,6 +199,7 @@ type AuthoredActors<'world, 'state> = Query<
         Option<&'static NetMotion>,
         Option<&'static NetActorFlags>,
         Option<&'static NetIncarnation>,
+        Option<&'static crate::simulation::DoorState>,
     ),
 >;
 
@@ -243,13 +246,19 @@ fn open_selected_actors(
     }
     let by_id: std::collections::BTreeMap<DomainId, _> = actors
         .iter()
-        .map(|(actor, position, archetype, motion, flags, incarnation)| {
-            (actor.id, (position, archetype, motion, flags, incarnation))
-        })
+        .map(
+            |(actor, position, archetype, motion, flags, incarnation, door)| {
+                (
+                    actor.id,
+                    (position, archetype, motion, flags, incarnation, door),
+                )
+            },
+        )
         .collect();
     for connection in &frame.decisions.connections {
         for selected in &connection.selected {
-            let Some((position, archetype, motion, flags, incarnation)) = by_id.get(&selected.id)
+            let Some((position, archetype, motion, flags, incarnation, door)) =
+                by_id.get(&selected.id)
             else {
                 continue;
             };
@@ -261,6 +270,22 @@ fn open_selected_actors(
                 ),
                 None => lab.is_actor_open(connection.connection, selected.id.0),
             };
+            if let Some(plan) = session.doors.get(&selected.id) {
+                if let Some(state) = door {
+                    if is_open {
+                        lab.update_door(connection.connection, selected.id.0, plan, **state);
+                        continue;
+                    }
+                    lab.open_door(
+                        connection.connection,
+                        selected.id.0,
+                        plan,
+                        **state,
+                        session.first_channel,
+                    );
+                }
+                continue;
+            }
             if is_open {
                 let movement = archetype.replicate_movement.then(|| {
                     let motion = motion.copied().unwrap_or_default();

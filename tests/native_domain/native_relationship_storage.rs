@@ -492,6 +492,7 @@ fn required_state_and_c001_source_are_validated_before_any_publication() {
     variants.push(changed);
     let mut changed = state.clone();
     changed.entities.push(EntityRecord {
+        door: None,
         id: DomainId(1),
         position: Position([0.0; 3]),
     });

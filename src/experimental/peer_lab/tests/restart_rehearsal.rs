@@ -1400,6 +1400,19 @@ impl StockClient {
                     let open = opens
                         .find(|other| other.open && other.channel_index == channel)
                         .expect("an update follows its pawn's open");
+                    if read_spawn(&mut open.payload.reader(), &self.codec.actor)
+                        .unwrap()
+                        .dynamic
+                        .is_some_and(|spawn| {
+                            self.tracker
+                                .package_map()
+                                .resolve_path(spawn.archetype.guid)
+                                == Some("Default__BP_Door_Wood_C")
+                        })
+                    {
+                        self.seen.others.push(bunch.clone());
+                        return;
+                    }
                     let (guid, _) = opened_character_state(plan, &self.codec, open);
                     let values = vitals_update(lab, &bunch.payload, guid);
                     self.seen.other_vitals.extend(values);
@@ -4324,6 +4337,7 @@ fn add_fixed_bench(config: &mut ServerConfig) {
         .network
         .shared_objects
         .push(crate::config::SharedObjectConfig {
+            door: None,
             id: 44,
             position_cm: [1000, -1940, 300],
             archetype: BENCH_ARCHETYPE.into(),
@@ -6412,6 +6426,7 @@ fn current_release_protects_the_early_pawn_before_checkpoint_reservation() {
     assert_eq!(
         saved.entities,
         [EntityRecord {
+            door: None,
             id: request.object,
             position: request.expected
         }]
@@ -6465,6 +6480,7 @@ fn current_release_restores_a_shared_object_after_reverse_rejoin() {
         Position([x + 200., y + 40., z]),
     ];
     config.network.shared_objects = vec![SharedObjectConfig {
+        door: None,
         id: object.0,
         position_cm: [1060, -2000, 300],
         archetype: CART_ARCHETYPE.into(),
@@ -6882,10 +6898,12 @@ fn current_release_restores_a_shared_object_after_reverse_rejoin() {
             saved.entities,
             [
                 EntityRecord {
+                    door: None,
                     id: object,
                     position: destination,
                 },
                 EntityRecord {
+                    door: None,
                     id: bench,
                     position: bench_position,
                 },
@@ -7922,3 +7940,6 @@ fn keepalive_client(server: &mut Server, inputs: &Inputs) -> StockClient {
     assert_eq!(client.seen.restart, client.seen.pawn);
     client
 }
+
+#[path = "door_rehearsal.rs"]
+mod door_rehearsal;

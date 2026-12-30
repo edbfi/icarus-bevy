@@ -757,6 +757,7 @@ fn full_generation_split_capacity_rejection_preserves_every_domain() {
     let mut id = 1u64;
     loop {
         let entity = EntityRecord {
+            door: None,
             id: DomainId(id),
             position: Position([0., 0., 0.]),
         };
@@ -2805,6 +2806,7 @@ mod consumables {
         let mut entity_id = 1;
         loop {
             let entity = EntityRecord {
+                door: None,
                 id: DomainId(entity_id),
                 position: Position([0.; 3]),
             };
@@ -3113,6 +3115,7 @@ mod depletion_damage {
         let mut length = serde_json::to_vec(&state).unwrap().len();
         for entity_id in 1.. {
             let entity = EntityRecord {
+                door: None,
                 id: DomainId(entity_id),
                 position: Position([0.; 3]),
             };

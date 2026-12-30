@@ -208,6 +208,7 @@ fn invalid_schema_world_combinations_never_publish() {
     invalid.push(missing);
     let mut mixed = original.clone();
     mixed.entities.push(EntityRecord {
+        door: None,
         id: DomainId(1),
         position: Position([0.0; 3]),
     });

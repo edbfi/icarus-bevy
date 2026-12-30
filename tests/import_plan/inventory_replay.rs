@@ -1461,6 +1461,7 @@ fn check_assigned_split(
     config.network.player_inventory_transfers = true;
     config.network.player_inventory_assignments = assigned;
     config.network.shared_objects.push(SharedObjectConfig {
+        door: None,
         id: 11,
         position_cm: [20, 50, 80],
         archetype: "Default__Cart".into(),

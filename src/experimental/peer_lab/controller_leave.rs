@@ -7,6 +7,9 @@ use super::super::{
 use super::*;
 use crate::native_player_runtime::LeavePhase;
 
+const DELIVERY_BUDGET: Duration = Duration::from_secs(60);
+const ATTEMPT_INTERVAL: Duration = Duration::from_secs(1);
+
 /// Aggregate native transport transitions. ACK means delivery of the reliable
 /// prefix, never client application or menu success. Retained after departure.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
@@ -15,6 +18,8 @@ pub struct ControllerLeaveCounts {
     pub cancel_suppressions: u64,
     pub completions_admitted: u64,
     pub completion_prefix_acked: u64,
+    /// Leave confirmation missed its deadline for admission or acknowledgement.
+    pub delivery_expired: u64,
 }
 
 pub(super) struct Operation {
@@ -67,7 +72,7 @@ impl Operation {
         // Unrelated ACKs and repeated NAKs count as transport progress.
         // One budget from observed durability through admission and ACK.
         matches!(self.stage, Stage::Ready { since } | Stage::Delivering { since }
-            if !self.receipt.settled && now.saturating_duration_since(since) >= Duration::from_secs(60))
+            if !self.receipt.settled && now.saturating_duration_since(since) >= DELIVERY_BUDGET)
     }
 
     pub(super) fn blocks_close_location(&self) -> bool {
@@ -252,7 +257,7 @@ impl PeerLab {
         // The key survives a new attachment, while a detached pending save
         // never has to wait on this throttle.
         self.recent_leave_cutoffs
-            .retain(|_, last| now.saturating_duration_since(*last) < Duration::from_secs(1));
+            .retain(|_, last| now.saturating_duration_since(*last) < ATTEMPT_INTERVAL);
         for (epoch, key) in std::mem::take(&mut self.cancelled_leaves) {
             registry.resume_controller_leave(key, epoch);
         }
@@ -367,6 +372,7 @@ impl PeerLab {
                 }
                 operation.stage = Stage::Saving { repeated: false };
             }
+            entry.discard_departing_input(&mut self.lifetime_pawn_fields);
             if operation.receipt.settled || operation.receipt.abandoned {
                 let success = operation.receipt.settled && !operation.receipt.abandoned;
                 if !success && let Some(proof) = &self.private_leave_proof {

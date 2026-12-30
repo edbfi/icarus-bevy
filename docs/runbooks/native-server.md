@@ -261,7 +261,8 @@ Pure plans precede state; wrong Hello → Upgrade. Poll ≤32 datagrams before
 ticks. Signals close/drain/save. `network_listening`: address/`version_check`;
 `status` and `stopped` include counts and the [last client control close](network-readiness.md#readiness-counts). Prospect/mode F-804; data F-993. No ACK/NAK progress
 despite traffic causes `closed_by_delivery_stall`/`peers_delivery_stalled`, unlike idle
-(F-1013). Unanswered query: `closed_by_friends_query_timeout` despite ACKs
+(F-1013). A leave whose confirmation does not arrive in time counts as
+`controller_leave.delivery_expired` instead. Unanswered query: `closed_by_friends_query_timeout` despite ACKs
 (F-1115, N-019). Controller/possession/pawn ACKs precede records; abandonment
 closes via `closed_by_possession_abandoned` (F-1116). GUIDs never reuse (F-1083).
 
@@ -382,7 +383,9 @@ State: ignored `work/runtime/`, single-writer lock, 60 s bounded-worker autosave
 of authored records/clock; no ICARUS gameplay. Domain-ID entities need positions (F-482).
 If a position is missing during normal autosave and the other captured state is valid,
 the server reports `save_failed`, keeps the last published generation and continues
-the simulation. Each refused attempt, including a retry, increments the
+the simulation. With `player_consumption` and a player inventory on, a tick that
+changes an active player's vitals meanwhile still stops the server
+(F-1757). Each refused attempt, including a retry, increments the
 `save_failures` status counter. A refused prompt save leaves the periodic deadline in place.
 A refused final capture makes shutdown fail (F-1410, N-049).
 If the incomplete entity has a zero or duplicate domain ID, capture fails

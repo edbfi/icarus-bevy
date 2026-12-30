@@ -104,6 +104,7 @@ fn snapshot(tick: u64, value: i32) -> WorldSnapshot {
         schema_version: 3,
         tick,
         entities: vec![EntityRecord {
+            door: None,
             id: DomainId(7),
             position: Position([1.0, 2.0, tick as f32]),
         }],

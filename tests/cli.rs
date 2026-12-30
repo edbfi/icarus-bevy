@@ -776,6 +776,7 @@ fn fifo_current_generation_recovers_regular_previous_generation() {
     let previous = WorldSnapshot {
         tick: 10,
         entities: vec![EntityRecord {
+            door: None,
             id: DomainId(1),
             position: Position([1.0, 2.0, 3.0]),
         }],
@@ -784,6 +785,7 @@ fn fifo_current_generation_recovers_regular_previous_generation() {
     let current = WorldSnapshot {
         tick: 20,
         entities: vec![EntityRecord {
+            door: None,
             id: DomainId(2),
             position: Position([4.0, 5.0, 6.0]),
         }],

@@ -149,6 +149,7 @@ fn run(options: &Options, stopping: &AtomicBool) -> Result<serde_json::Value> {
         tick: options.start_tick,
         entities: (1..=options.entities)
             .map(|id| EntityRecord {
+                door: None,
                 id: DomainId(id),
                 position: Position([0.0, (id % 100) as f32, 0.0]),
             })

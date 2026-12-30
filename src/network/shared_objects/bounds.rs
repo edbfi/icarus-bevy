@@ -60,7 +60,7 @@ impl VerticalSpan {
 /// Exact whole-centimetre faces in actor coordinates. Expand the object
 /// instead of translating a fractional player coordinate across a face.
 #[derive(Clone, Copy)]
-pub(super) struct ClearanceFaces {
+pub(crate) struct ClearanceFaces {
     low: [f64; 3],
     high: [f64; 3],
     open_top: bool,
@@ -176,7 +176,7 @@ impl ClearanceFaces {
         })
     }
 
-    fn supports(&self, span: VerticalSpan) -> bool {
+    pub(super) fn supports(&self, span: VerticalSpan) -> bool {
         // A standing pawn can hover a few centimetres above its floor.
         // Reserve that gap only for moving a support. There is no trusted
         // grounded flag, so even a falling pawn can briefly hold the box.
@@ -395,6 +395,19 @@ pub(crate) fn check_bounds(
     body: Option<PlayerBody>,
     motion: Option<ObjectMotion<'_>>,
 ) -> Result<()> {
+    check_live_bounds(bounds, positions, spawn_points, body, motion, &[])
+}
+
+/// Open doors still reserve their volume for object placement and spawn.
+/// Only the player's line to a movable object can pass through them.
+pub(crate) fn check_live_bounds(
+    bounds: &[SharedObjectBounds],
+    positions: &[Position],
+    spawn_points: &[SpawnPoint],
+    body: Option<PlayerBody>,
+    motion: Option<ObjectMotion<'_>>,
+    open_doors: &[u64],
+) -> Result<()> {
     if bounds.is_empty() {
         return Ok(());
     }
@@ -423,7 +436,7 @@ pub(crate) fn check_bounds(
         let reported = motion.player_cm;
         let projected = reported.map(|v| f64::from(v as f32));
         for (j, obstacle) in bounds.iter().enumerate() {
-            if i != j {
+            if i != j && !open_doors.contains(&obstacle.id) {
                 for point in [motion.start, positions[i]] {
                     let center = point.0.map(f64::from);
                     ensure!(

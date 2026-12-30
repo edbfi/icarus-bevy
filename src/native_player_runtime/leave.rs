@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 const MAX_LEAVES: usize = 64;
 const MAX_ATTEMPT: Duration = Duration::from_secs(60);
-const CHECKPOINT_RETRY_INTERVAL: Duration = Duration::from_secs(5);
+pub(super) const CHECKPOINT_RETRY_INTERVAL: Duration = Duration::from_secs(5);
 
 /// Process-local aggregate transitions and current obligations. No player
 /// identity, checkpoint contents or per-player revision is exposed or saved.
@@ -448,6 +448,7 @@ impl PlayerRegistry {
                 now.saturating_duration_since(failed) >= CHECKPOINT_RETRY_INTERVAL
             });
         close_due
+            || self.door_saves.due(now)
             || self
                 .leaves
                 .values()
@@ -489,6 +490,7 @@ struct IncludedLeave {
 struct Submission {
     leaves: Vec<IncludedLeave>,
     orderly_close_save: Option<std::sync::Arc<()>>,
+    door_save: Option<std::sync::Arc<()>>,
 }
 impl Submission {
     fn capture(world: &World, snapshot: &WorldSnapshot) -> Result<Self> {
@@ -533,6 +535,7 @@ impl Submission {
         Ok(Self {
             leaves: included,
             orderly_close_save: registry.orderly_close_save.clone(),
+            door_save: registry.door_saves.pending.clone(),
         })
     }
 
@@ -541,6 +544,9 @@ impl Submission {
             return;
         };
         registry.expire_leaves(now);
+        registry
+            .door_saves
+            .complete(self.door_save, result.is_ok(), now);
         if let (Some(included), Some(pending)) =
             (&self.orderly_close_save, &registry.orderly_close_save)
         {

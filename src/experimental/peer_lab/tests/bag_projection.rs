@@ -866,6 +866,43 @@ fn every_bag_operation_projects_the_committed_bag_once() {
 }
 
 #[test]
+fn inventory_survival_commits_an_active_player_and_a_leave_continuation_together() {
+    use crate::native_player_runtime::{ConsumptionRates, consume_player_vitals};
+    use crate::simulation::{DomainId, IncompleteDomainEntity};
+
+    for incomplete in [false, true] {
+        let mut lab = projected_lab(true);
+        let mut app = inventory_world(false);
+        let active = join(&mut lab, &mut app, 1, ACCOUNT).epoch(&lab);
+        let waiting = join(&mut lab, &mut app, 2, ACCOUNT + 1).epoch(&lab);
+        let key = PlayerKey::new(ACCOUNT + 1, 3).unwrap();
+        let world = app.world_mut();
+        let mut registry = world.resource_mut::<PlayerRegistry>();
+        registry.request_controller_leave(key, waiting).unwrap();
+        let before = [active, waiting].map(|epoch| registry.projection(epoch).unwrap());
+        if incomplete {
+            world.spawn(DomainId(42));
+        }
+        let debit = consume_player_vitals(world, ConsumptionRates::new(0, 0, 1).unwrap());
+        if incomplete {
+            assert!(debit.unwrap_err().is::<IncompleteDomainEntity>());
+        } else {
+            assert_eq!(debit.unwrap(), 1, "only the active edit is published");
+        }
+        let mut registry = world.resource_mut::<PlayerRegistry>();
+        assert_eq!(registry.projection(waiting), Some(before[1]));
+        assert!(registry.resume_controller_leave(key, waiting));
+        for (epoch, mut expected) in [active, waiting].into_iter().zip(before) {
+            if !incomplete {
+                expected.revision += 1;
+                expected.checkpoint.vitals.food -= 1;
+            }
+            assert_eq!(registry.projection(epoch), Some(expected));
+        }
+    }
+}
+
+#[test]
 fn refused_location_batch_still_requests_a_write_for_an_eligible_close() {
     use crate::native_player_runtime::{LocationSave, retry_close_locations, save_location_batch};
     for (unchanged, deferred) in [(true, false), (false, false), (false, true)] {
@@ -894,6 +931,25 @@ fn refused_location_batch_still_requests_a_write_for_an_eligible_close() {
                 .resource_mut::<PlayerRegistry>()
                 .checkpoint_save_needed(Instant::now())
         );
+        if unchanged {
+            // With no close, or only an ineligible close, the same refusal
+            // must not request a save for the other player's move.
+            let stale = LocationSave {
+                epoch: u64::MAX,
+                ..close
+            };
+            for count in [0, 1] {
+                let error =
+                    save_location_batch(world, &[stale, moved], count, |_, _| true).unwrap_err();
+                assert!(
+                    error.to_string().contains("insufficient snapshot space"),
+                    "{error:#}"
+                );
+                let mut registry = world.resource_mut::<PlayerRegistry>();
+                assert_eq!(registry.snapshot(), before);
+                assert!(!registry.checkpoint_save_needed(Instant::now()));
+            }
+        }
         if deferred {
             let mut registry = world.resource_mut::<PlayerRegistry>();
             registry.defer_close_locations(&[close]);

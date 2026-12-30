@@ -6,7 +6,9 @@ use crate::native_players::{
 use bevy::prelude::{Res, Resource, World};
 use std::collections::BTreeMap;
 
+mod door;
 mod leave;
+pub(crate) use door::install_door_use;
 mod shared_object;
 pub use leave::{
     CheckpointWriter, DurableLeaveReceipt, LeaveFailure, LeavePhase, LeaveStatus, PlayerLeaveCounts,
@@ -40,6 +42,7 @@ pub struct PlayerRegistry {
     deferred_close_locations: BTreeMap<PlayerKey, (PlayerRecord, [f64; 3])>,
     orderly_close_save: Option<std::sync::Arc<()>>,
     close_write_failed_at: Option<std::time::Instant>,
+    door_saves: door::DoorSaves,
     checkpoint_capture_refused_at: Option<std::time::Instant>,
     leave_counts: PlayerLeaveCounts,
     private_leave_proof: Option<crate::leave_runtime_proof::PrivateLeaveProof>,
@@ -79,6 +82,7 @@ impl PlayerRegistry {
             deferred_close_locations: BTreeMap::new(),
             orderly_close_save: None,
             close_write_failed_at: None,
+            door_saves: door::DoorSaves::default(),
             checkpoint_capture_refused_at: None,
             leave_counts: PlayerLeaveCounts::default(),
             private_leave_proof: None,
@@ -2287,8 +2291,10 @@ pub(crate) fn drain_inventory_activations(world: &mut World) -> Vec<u64> {
     failed
 }
 
-/// Schemas 15–17 keep survival in the same exclusive full-generation admission
-/// boundary. Schema 14 retains its original registry and proof behavior.
+/// In schemas 15–17 a change to any active player requires a full generation
+/// check for the entire batch. A step that changes only the private records
+/// of players waiting for a leave save skips that check. Schema 14 retains
+/// its original registry and proof behavior.
 pub fn consume_player_vitals(world: &mut World, rates: ConsumptionRates) -> anyhow::Result<usize> {
     advance_player_survival(world, rates, DepletionDamageRates::ZERO)
 }
