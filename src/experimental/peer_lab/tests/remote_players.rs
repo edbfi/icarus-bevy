@@ -199,13 +199,15 @@ fn successive_poll_gaps_keep_the_two_pawns_balances_separate() {
     finalise(&mut lab, &[&mut first, &mut second]);
     let mut now = Instant::now();
     settle(&mut lab, &mut [&mut first, &mut second], now);
-    // Each second starts a fresh gap. A spends everything, B has a
-    // balance going into the next stall. Neither can spend it there.
-    for (a, b) in [
-        (&[0.][..], &[0.][..]),
-        (&[1000., 5500., 5501.], &[500.]),
-        (&[6500., 10500., 10501.], &[6001., 1000., 6000., 6001.]),
+    // A spends everything. B keeps 5000 cm, skips the next pause, then
+    // uses 2000 of 11000 cm. Only 5000 of the remaining 9000 can carry.
+    for (ms, a, b) in [
+        (0, &[0.][..], &[0.][..]),
+        (1000, &[1000., 5500., 5501.], &[500., 5501.]),
+        (1000, &[6500., 10500., 10501.], &[]),
+        (200, &[11500., 11501.], &[11501., 2500., 7500., 7501.]),
     ] {
+        now += Duration::from_millis(ms);
         lab.observe_receive(now);
         for i in 0..a.len().max(b.len()) {
             for (player, route) in [(&mut first, a), (&mut second, b)] {
@@ -216,12 +218,11 @@ fn successive_poll_gaps_keep_the_two_pawns_balances_separate() {
                 }
             }
         }
-        now += Duration::from_secs(1);
     }
-    for (player, x) in [(&first, 10500.), (&second, 6000.)] {
+    for (player, x) in [(&first, 11500.), (&second, 7500.)] {
         let moves = &lab.peers[&player.address].pawn_moves;
         assert_eq!(moves.location.unwrap().0[0], x);
-        assert_eq!(moves.counts.positions_rejected, 2);
+        assert_eq!(moves.counts.positions_rejected, 3);
         assert_eq!(moves.remaining_slack_cm, Some(0.));
     }
 }

@@ -2963,7 +2963,8 @@ fn both_options_off_send_and_store_the_parent_commits_bytes() {
 #[test]
 fn the_receive_loop_saves_the_last_buffered_leg_and_ends_credit_on_drain() {
     // The pause ends on an empty read, a fast fall or a 32+1 packet backlog.
-    for (packets, ms) in [(1, 1500), (3, 200), (33, 1500)] {
+    // The 250 ms gap leaves 550 cm after the fall, enough for 501 until drain.
+    for (packets, ms) in [(1, 1500), (3, 250), (33, 1500)] {
         check_receive_pause(packets, ms);
     }
 }

@@ -2054,8 +2054,15 @@ fn remaining_move_slack(
 
 #[derive(Clone, Copy)]
 struct ReceiveGap {
+    first_resume: Instant,
     resumed: Instant,
     cap_cm: f64,
+}
+
+impl ReceiveGap {
+    fn open_at(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.resumed) < MOVE_RECOVERY_LIMIT
+    }
 }
 
 /// One session's pawn moves ([`PeerLab::enable_pawn_move_acks`]): the
@@ -3159,12 +3166,12 @@ fn receive_pawn_moves(
         // A stall only raises the carry cap. The first accepted leg already
         // earns elapsed time. Later legs spend the balance, never the gap again.
         let (slack, cap) = match (recovery, previous) {
-            (Some(window), Some((_, at)))
-                if now.saturating_duration_since(window.resumed) < MOVE_RECOVERY_LIMIT =>
-            {
-                if at < window.resumed {
-                    // Start from the regular margin so successive gaps cannot stack.
+            (Some(window), Some((_, at))) if window.open_at(now) => {
+                if at < window.first_resume {
+                    // Ignore a stale balance even if this pawn missed earlier pauses.
                     (margin, window.cap_cm)
+                } else if at < window.resumed {
+                    (saved, window.cap_cm)
                 } else {
                     (saved, saved.max(MOVE_DISTANCE_SLACK_CM))
                 }
@@ -7971,9 +7978,10 @@ impl PeerLab {
     /// wait for the release itself, which the original's own acknowledgements
     /// precede. A world move must stay in bounds and clear live boxes.
     /// For simulation, saves or remote pawns, each leg spends from one
-    /// balance per pawn. After a receive gap the pawn may carry unused
-    /// travel up to the gap's distance until the socket drains or one
-    /// second passes. ACK-only sessions use [`check_move_location`] per report.
+    /// balance per pawn. While draining a backlog, unused travel can carry
+    /// up to the distance of the longest pause. This ends on an empty read or
+    /// one second after the latest pause. ACK-only sessions use
+    /// [`check_move_location`] per report.
     /// Corrections require a separate opt-in. Malformed moves are counted
     /// and skipped without closing the session. Needs the pawn
     /// open before admission. Unqualified with a stock client.
@@ -9186,9 +9194,13 @@ impl PeerLab {
             let cap_cm =
                 MOVE_MAX_SPEED_CM_PER_S * now.saturating_duration_since(last).as_secs_f64();
             if cap_cm > MOVE_DISTANCE_SLACK_CM {
+                // A pause interrupts the same backlog if recovery was still
+                // open at the previous read. Keep the larger cap, never the sum.
+                let prior = self.receive_gap.filter(|window| window.open_at(last));
                 self.receive_gap = Some(ReceiveGap {
+                    first_resume: prior.map_or(now, |window| window.first_resume),
                     resumed: now,
-                    cap_cm,
+                    cap_cm: prior.map_or(cap_cm, |window| window.cap_cm.max(cap_cm)),
                 });
             }
         }
@@ -13482,8 +13494,8 @@ impl PeerLab {
         self.finalise_connected_players();
         self.retry_connected_player_records();
         self.retry_frozen_movement_release();
-        self.retry_pawn_move_responses(Instant::now(), policy);
-        self.replicate_remote_players(Instant::now());
+        self.retry_pawn_move_responses(clock(), policy);
+        self.replicate_remote_players(clock());
         self.retry_pending_player_history();
         if self.checkpoint_initial_vitals.is_none() {
             // The bag projection requires checkpoints: no bag failure here.

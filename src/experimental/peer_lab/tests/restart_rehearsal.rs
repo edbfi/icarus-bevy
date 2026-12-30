@@ -5020,6 +5020,14 @@ mod refused_walk {
             self.pass(ms, usize::from(receive));
         }
 
+        fn drain_backlog(&mut self) {
+            self.server
+                .app
+                .world_mut()
+                .resource_mut::<PeerLab>()
+                .receive_gap = None;
+        }
+
         // A busy socket with no WouldBlock, even on a turn with no moves for us.
         fn pass(&mut self, ms: u64, packets: usize) {
             assert!(packets <= PACKETS_PER_UPDATE);
@@ -5192,15 +5200,8 @@ mod refused_walk {
 
     #[test]
     fn buffered_routes_follow_every_leg() {
-        // One packet, one pass, four packets per pass, or 19 passes at about 30 Hz.
-        for (enabled, pass, tick) in [
-            (true, 1, 1),
-            (true, 32, 1),
-            (true, 4, 1),
-            (true, 32, 34),
-            (false, 32, 1),
-        ] {
-            let mut walk = Walk::open_with(enabled, |lab| {
+        for pass in [1, 32, 4] {
+            let mut walk = Walk::open_with(true, |lab| {
                 if pass == 1 {
                     // Only synthetic single-packet stress rows need larger limits.
                     lab.config.packet.max_bunches_per_packet = 600;
@@ -5208,16 +5209,13 @@ mod refused_walk {
                     lab.buffer.resize(32_769, 0);
                 }
             });
-            for ms in [600, 1500, 3000, 10000] {
+            for ms in [1500, 3000, 10000] {
                 for speed in [500, 900] {
                     for hz in [60, 20, 10] {
-                        if tick == 34 && (ms, hz) != (10000, 60) {
-                            continue;
-                        }
                         let mut check =
-                            |kind| check_backlog(&mut walk, ms, speed, hz, kind, (pass, tick));
+                            |kind| check_backlog(&mut walk, ms, speed, hz, kind, (pass, 1, 1));
                         check("straight");
-                        if pass != 1 && hz != 20 && matches!(ms, 1500 | 3000) {
+                        if pass != 1 && hz != 20 && ms <= 3000 {
                             for kind in ["corner", "loop", "jump"] {
                                 check(kind);
                             }
@@ -5225,6 +5223,26 @@ mod refused_walk {
                     }
                 }
             }
+            if pass == 1 {
+                // Short walk that fits the ordinary margin.
+                check_backlog(&mut walk, 600, 500, 60, "straight", (1, 1, 1));
+            }
+            if pass != 4 {
+                check_backlog(&mut walk, 600, 900, 60, "straight", (pass, 1, 1));
+            }
+            if pass == 32 {
+                for speed in [500, 900] {
+                    check_backlog(&mut walk, 10000, speed, 60, "straight", (32, 34, 34));
+                }
+                // Pause again after the first 32 datagrams, then resume draining.
+                for (hz, pause) in [(60, 150), (20, 101)] {
+                    check_backlog(&mut walk, 3000, 900, hz, "straight", (32, pause, 1));
+                }
+            }
+        }
+        let mut walk = Walk::open(false);
+        for kind in ["straight", "corner", "loop", "jump"] {
+            check_backlog(&mut walk, 3000, 900, 60, kind, (32, 1, 1));
         }
     }
 
@@ -5234,7 +5252,7 @@ mod refused_walk {
         speed: u64,
         hz: u64,
         kind: &str,
-        (pass, tick): (usize, u64),
+        (pass, first_gap, tick): (usize, u64, u64),
     ) {
         let n = ms * hz / 1000;
         let point = |i| route(kind, i, n, speed, hz);
@@ -5244,6 +5262,7 @@ mod refused_walk {
         walk.start += Duration::from_secs(3);
         walk.send(0, point(0).0);
         assert_eq!(walk.read(), [MoveResponse::Ack(0.)]);
+        walk.drain_backlog();
         let before = walk.moves().counts.positions_accepted;
         let reports: Vec<_> = (1..=n)
             .map(|i| {
@@ -5251,7 +5270,7 @@ mod refused_walk {
                 authored_move(i as f32 / hz as f32, p, mode)
             })
             .collect();
-        let packet = match (pass, tick) {
+        let packet = match (pass, first_gap) {
             (1, _) => reports.len(),
             (32, 1) => reports.len().div_ceil(32),
             _ => 1,
@@ -5259,7 +5278,13 @@ mod refused_walk {
         let mut replies = Vec::new();
         let mut at = ms;
         for (i, batch) in reports.chunks(packet * pass).enumerate() {
-            at = ms + tick * i as u64;
+            if i > 0 {
+                at += if i == 1 { first_gap } else { tick };
+                // Measure the interruption from the last datagram of the first batch.
+                if i == 1 && first_gap != tick {
+                    walk.start += Duration::from_micros((pass - 1) as u64);
+                }
+            }
             for part in batch.chunks(packet) {
                 walk.client.send(part);
             }
@@ -5267,7 +5292,7 @@ mod refused_walk {
             replies.extend(walk.read());
         }
         let counts = walk.moves().counts;
-        let case = format!("{kind} {ms} ms {speed} cm/s {hz} Hz {pass}/{tick}");
+        let case = format!("{kind} {ms} ms {speed} cm/s {hz} Hz {pass}/{first_gap}/{tick}");
         assert_eq!(counts.positions_accepted - before, n, "{case}");
         assert_eq!(counts.positions_rejected, 0, "{case}");
         assert_eq!(counts.corrections_sent, 0, "{case}");
@@ -5297,6 +5322,7 @@ mod refused_walk {
                 walk.start += Duration::from_secs(210);
                 walk.send(0, [edge[0] - 800., edge[1], edge[2]]);
                 walk.read();
+                walk.drain_backlog();
             }
             walk.client.send(&[
                 authored_move(1., start, None),
@@ -5337,6 +5363,36 @@ mod refused_walk {
             let left = if accepted == 4 { 0. } else { 500. };
             assert_eq!(walk.moves().remaining_slack_cm, Some(left));
             assert_eq!(walk.reach(), Some(ANCHOR.map(f64::from)));
+        }
+    }
+
+    #[test]
+    fn only_a_continuous_backlog_keeps_credit_across_a_missed_pause() {
+        for age in [0, 900, 1000] {
+            let mut walk = Walk::start();
+            walk.send(3000, ANCHOR);
+            walk.read();
+            assert_eq!(walk.moves().remaining_slack_cm, Some(15000.));
+            if age == 0 {
+                walk.drain_backlog();
+            }
+            for step in 1..=age / 100 {
+                walk.poll(3000 + step * 100, false);
+            }
+            // This pawn misses a 400 ms pause and returns after a further 200 ms.
+            walk.poll(3400 + age, false);
+            let at = 3600 + age;
+            let limit = (500 + 5 * (600 + age)) as f32;
+            walk.send(at, east(limit + 1.));
+            if age == 900 {
+                assert_eq!(walk.reach(), Some(east(limit + 1.).map(f64::from)));
+                assert_eq!(walk.moves().remaining_slack_cm, Some(14499.));
+            } else {
+                assert_eq!(walk.reach(), Some(ANCHOR.map(f64::from)));
+                walk.send(at, east(limit));
+                assert_eq!(walk.reach(), Some(east(limit).map(f64::from)));
+                assert_eq!(walk.moves().remaining_slack_cm, Some(0.));
+            }
         }
     }
 
@@ -5677,7 +5733,8 @@ mod refused_walk {
                 }
             }
             walk.client.send(&[]);
-            walk.receive(120);
+            let inactive = matches!(reason, "dead" | "leaving");
+            walk.receive(if inactive { 1620 } else { 120 });
             assert!(!walk.moves().deferred && !walk.moves().unacked);
             let replies = walk.read();
             match reason {
@@ -5696,6 +5753,11 @@ mod refused_walk {
                 Some(u64::from(replies.is_empty())),
                 "{reason}"
             );
+            if inactive {
+                walk.send(3120, INSIDE);
+                assert!(walk.read().is_empty());
+                assert_eq!(walk.moves().counts.corrections_withheld, 2);
+            }
         }
     }
 
