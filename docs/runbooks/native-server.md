@@ -383,9 +383,9 @@ State: ignored `work/runtime/`, single-writer lock, 60 s bounded-worker autosave
 of authored records/clock; no ICARUS gameplay. Domain-ID entities need positions (F-482).
 If a position is missing during normal autosave and the other captured state is valid,
 the server reports `save_failed`, keeps the last published generation and continues
-the simulation. With `player_consumption` on, a tick that changes a player's
-food, water or health while the position is missing still stops the server
-(F-1755). Each refused attempt, including a retry, increments the
+the simulation. With `player_consumption` and a player inventory on, a tick that
+changes an active player's vitals meanwhile still stops the server
+(F-1756). Each refused attempt, including a retry, increments the
 `save_failures` status counter. A refused prompt save leaves the periodic deadline in place.
 A refused final capture makes shutdown fail (F-1410, N-049).
 If the incomplete entity has a zero or duplicate domain ID, capture fails

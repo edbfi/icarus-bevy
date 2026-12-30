@@ -676,7 +676,7 @@ point checks apply. Without a step height, the body stays square.
 ### Placing a door
 
 A shared object can be a wooden door that players open and close. It is off
-unless you declare one. Scripted players have used it (F-1755). No stock client
+unless you declare one. Scripted players have used it (F-1756). No stock client
 has. It may show no prompt, or the wrong one, until a trial has confirmed the
 three row names.
 
@@ -741,8 +741,9 @@ open one. Each player and each door can be used about three times a second.
 **Saving.** The state is saved with the door. The first change is saved at once,
 later ones about every three seconds. A crash can lose the changes since the
 last completed save. After a failed write the doors stay as they are until a
-write succeeds. A use asks for a new attempt, at most every five seconds. An
-autosave that waits for an object without a position does not block doors.
+write succeeds. A use asks for a new attempt, at most every five seconds.
+While an object has no position, no door can be used. An autosave deferred for
+that reason is not a failed write, so doors work again once the position is back.
 
 **What a trial shows.** The `status` and `stopped` records count what clients
 report under `pawn_receive.fields`, without names or positions:
@@ -752,7 +753,7 @@ report under `pawn_receive.fields`, without names or positions:
 | `door_expected_primitive`, `door_known_component`, `door_other_name`, `door_null_component` | Which part of a door the client named |
 | `door_other_target` | The client looked at something else |
 | `door_used` | A use that opened or closed a door |
-| `door_no_target` | A press while the last look was not at a door, or before any look |
+| `door_no_target` | A press without a current door target, for example before any look |
 | `door_too_far`, `door_obstructed` | Out of reach, or no clear line |
 | `door_supporting`, `door_occupied`, `door_blocks_return` | Somebody stands on it, is in the doorway, or would return there |
 | `door_player_state` | The player is dead, leaving or has no accepted position yet |
