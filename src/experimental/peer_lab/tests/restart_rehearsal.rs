@@ -5017,11 +5017,21 @@ mod refused_walk {
         }
 
         fn poll(&mut self, ms: u64, receive: bool) {
-            let now = self.start + Duration::from_millis(ms);
+            self.pass(ms, usize::from(receive));
+        }
+
+        fn pass(&mut self, ms: u64, packets: usize) {
+            assert!(packets <= PACKETS_PER_UPDATE);
+            let mut now = self.start + Duration::from_millis(ms);
             self.server.app.world_mut().resource_scope(
                 |world, mut lab: bevy::prelude::Mut<PeerLab>| {
                     let lab = &mut *lab;
-                    if receive {
+                    lab.begin_receive_pass(now);
+                    for index in 0..packets {
+                        // Each datagram has its own clock sample.
+                        if index > 0 {
+                            now += Duration::from_micros(1);
+                        }
                         let (len, from) = lab.socket.recv_from(&mut lab.buffer).unwrap();
                         assert_eq!(from, SocketAddr::V4(self.client.address));
                         lab.data_with_policy(
@@ -5151,8 +5161,229 @@ mod refused_walk {
         assert_eq!(walk.read(), [expected(0.25, BESIDE, None)]);
     }
 
+    // All turns coincide with reports so even the longest leg clears the bench.
+    fn route(kind: &str, i: u64, n: u64, speed: u64, hz: u64) -> ([f32; 3], Option<u8>) {
+        let step = speed as f32 / hz as f32;
+        let x = step * i as f32;
+        let mut mode = None;
+        let p = match kind {
+            "corner" => {
+                let turn = (610 * hz).div_ceil(speed) as f32 * step;
+                [
+                    1055. + (x - turn).min(0.),
+                    -2000. + (x - turn).max(0.),
+                    300.,
+                ]
+            }
+            "loop" => {
+                let side = (n / 4) as f32 * step;
+                let half = side / 2.;
+                let dx = x.min(side) - (x - 2. * side).clamp(0., side) - (x - 4. * side).max(0.);
+                let dy = (x - side).clamp(0., side) - (x - 3. * side).clamp(0., side);
+                [1000. - half + dx, -1940. - half + dy, 300.]
+            }
+            "jump" => {
+                let t = (0.9 - (n - i) as f32 / hz as f32).max(0.);
+                mode = (t > 0.).then_some(MOVEMENT_MODE_FALLING);
+                [1005. + x, -1990., 300. + 480. * t * (1. - t)]
+            }
+            _ => [1005. + x, -1990., 300.],
+        };
+        (p, mode)
+    }
+
     #[test]
-    fn a_buffered_walk_can_pull_the_client_back_after_a_stall() {
+    fn buffered_routes_follow_every_leg() {
+        for enabled in [true, false] {
+            // One packet, one pass, four packets per pass among eight
+            // players, or 19 full/partial passes at about 30 Hz.
+            for (pass, tick) in [(1, 1), (32, 1), (4, 1), (32, 34)] {
+                let mut walk = Walk::open_with(enabled, |lab| {
+                    if pass == 1 {
+                        // Only synthetic single-packet stress rows need larger limits.
+                        lab.config.packet.max_bunches_per_packet = 600;
+                        lab.config.packet.packet.limits.max_packet_bytes = 32_768;
+                        lab.buffer.resize(32_769, 0);
+                    }
+                });
+                for ms in [600, 1000, 1500, 3000, 10000] {
+                    for (speed, hz) in [
+                        (500, 60),
+                        (500, 20),
+                        (500, 10),
+                        (900, 60),
+                        (900, 20),
+                        (900, 10),
+                    ] {
+                        if tick == 34 && (ms, hz) != (10000, 60) {
+                            continue;
+                        }
+                        let mut check =
+                            |kind| check_backlog(&mut walk, ms, speed, hz, kind, pass, tick);
+                        check("straight");
+                        if pass != 1 && hz != 20 && matches!(ms, 1500 | 3000) {
+                            for kind in ["corner", "loop", "jump"] {
+                                check(kind);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn check_backlog(
+        walk: &mut Walk,
+        ms: u64,
+        speed: u64,
+        hz: u64,
+        kind: &str,
+        pass: usize,
+        tick: u64,
+    ) {
+        let n = ms * hz / 1000;
+        let point = |i| route(kind, i, n, speed, hz);
+        // Every endpoint can return via this corner without crossing the box.
+        walk.send(2000, CORNER);
+        walk.read();
+        walk.start += Duration::from_secs(3);
+        walk.send(0, point(0).0);
+        assert_eq!(walk.read(), [MoveResponse::Ack(0.)]);
+        let before = walk.moves().counts.positions_accepted;
+        let reports: Vec<_> = (1..=n)
+            .map(|i| {
+                let (p, mode) = point(i);
+                authored_move(i as f32 / hz as f32, p, mode)
+            })
+            .collect();
+        let packet = match (pass, tick) {
+            (1, _) => reports.len(),
+            (32, 1) => reports.len().div_ceil(32),
+            _ => 1,
+        };
+        let mut replies = Vec::new();
+        let mut at = ms;
+        for (i, batch) in reports.chunks(packet * pass).enumerate() {
+            at = ms + tick * i as u64;
+            for part in batch.chunks(packet) {
+                walk.client.send(part);
+            }
+            walk.pass(at, batch.len().div_ceil(packet));
+            replies.extend(walk.read());
+        }
+        let counts = walk.moves().counts;
+        let accepted = counts.positions_accepted - before;
+        let enabled = walk.server.lab().refused_walk_correction;
+        let case = format!("{kind} {ms} ms {speed} cm/s {hz} Hz {pass}/{tick} {enabled}");
+        assert_eq!(accepted, n, "{case}");
+        assert_eq!(
+            (counts.positions_rejected, counts.corrections_sent),
+            (0, 0),
+            "{case}"
+        );
+        let end = point(n).0.map(|v| f64::from((v * 100.).round()) / 100.);
+        assert_eq!(walk.reach(), Some(end));
+        // Flush any rate-limited ACK without sending another move.
+        walk.poll(at + 101, false);
+        replies.extend(walk.read());
+        let last = MoveResponse::Ack(n as f32 / hz as f32);
+        assert_eq!(replies.last(), Some(&last));
+        assert!(replies.iter().all(|r| matches!(r, MoveResponse::Ack(_))));
+        walk.start += Duration::from_millis(at + 101);
+    }
+
+    #[test]
+    fn a_stall_still_checks_every_leg_against_the_bench_speed_and_world() {
+        let start = [ANCHOR[0], ANCHOR[1] - 800., ANCHOR[2]];
+        for end in [
+            INSIDE,
+            FAR_FLOOR,
+            // The first leg spent 800 of 8000 cm. Go one cm over.
+            [start[0] + 7201., start[1], start[2]],
+            [2_000_000., start[1], start[2]],
+        ] {
+            let mut walk = Walk::start();
+            walk.client.send(&[
+                authored_move(1., start, None),
+                authored_move(1.5, end, None),
+            ]);
+            walk.receive(1500);
+            assert_eq!(walk.reach(), Some(start.map(f64::from)));
+            assert_eq!(walk.moves().counts.positions_rejected, 1);
+            assert_eq!(walk.read(), [expected(1.5, start, None)]);
+        }
+    }
+
+    #[test]
+    fn only_a_poll_gap_can_fund_a_detour_and_every_leg_spends_it() {
+        for (gap, age, accepted) in [(100, 0, 3), (499, 0, 3), (3000, 0, 4), (3000, 1000, 3)] {
+            let mut walk = Walk::start();
+            for step in 1..=100 {
+                walk.poll(step * 100, false);
+            }
+            let at = 10000 + gap;
+            walk.send(at, ANCHOR);
+            assert_eq!(walk.read(), [MoveResponse::Ack(at as f32 / 1000.)]);
+            let cap = if gap == 3000 { 15000. } else { 500. };
+            assert_eq!(walk.moves().remaining_slack_cm, Some(cap));
+            for step in 1..=age / 100 {
+                walk.poll(at + step * 100, false);
+            }
+            let burst = [7500., 0., 501.]
+                .map(|x| authored_move(15., [ANCHOR[0] + x, ANCHOR[1], ANCHOR[2]], None));
+            walk.client.send(&burst);
+            walk.receive(at + age);
+            walk.poll(at + age + 100, false);
+            assert_eq!(walk.read(), [correction(15.)]);
+            assert_eq!(walk.moves().counts.positions_accepted, accepted);
+            let left = if accepted == 4 { 0. } else { 500. };
+            assert_eq!(walk.moves().remaining_slack_cm, Some(left));
+            assert_eq!(walk.reach(), Some(ANCHOR.map(f64::from)));
+        }
+    }
+
+    #[test]
+    fn steady_and_alternating_speed_violations_exhaust_the_same_budget() {
+        for alternating in [false, true] {
+            let mut walk = Walk::start();
+            let mut first = None;
+            for step in 0..=100 {
+                let ms = 1000 + step * 100;
+                let timestamp = ms as f32 / 1000.;
+                let mut p = ANCHOR;
+                // Spend the entire stall and margin on the first leg.
+                p[0] += 5500.;
+                if alternating {
+                    // Exactly 5000 cm/s followed by an extra 501 cm each time.
+                    p[0] += (500 * step) as f32;
+                    let mut jump = p;
+                    jump[0] += 501.;
+                    walk.client.send(&[
+                        authored_move(timestamp, p, None),
+                        authored_move(timestamp, jump, None),
+                    ]);
+                    walk.receive(ms);
+                    assert_eq!(walk.reach(), Some(p.map(f64::from)));
+                } else {
+                    p[0] += (600 * step) as f32;
+                    walk.send(ms, p);
+                }
+                assert!(
+                    walk.reach().unwrap()[0] <= f64::from(ANCHOR[0]) + (500 * step + 5500) as f64
+                );
+                for reply in walk.read() {
+                    if let MoveResponse::Correction(value) = reply {
+                        assert_eq!(value.location.map(f64::from), walk.reach().unwrap());
+                        first.get_or_insert(step);
+                    }
+                }
+            }
+            assert_eq!(first, Some(u64::from(!alternating)));
+        }
+    }
+
+    #[test]
+    fn client_silence_preserves_positions_and_reply_bytes() {
         // 1.5 s at 500 cm/s. A single datagram gives all 30 reports the
         // same receive instant. Only the first gets the elapsed time.
         let reports: Vec<_> = (1..=30)
@@ -5167,10 +5398,30 @@ mod refused_walk {
             let mut walk = Walk::open(enabled);
             walk.send(0, ANCHOR);
             assert_eq!(walk.read(), [MoveResponse::Ack(0.)]);
+            for step in 1..15 {
+                walk.poll(step * 100, false);
+            }
             walk.client.send(&reports);
             walk.receive(1500);
             assert_eq!(walk.moves().counts.positions_rejected, 9);
             assert_eq!(walk.reach(), Some(accepted.map(f64::from)));
+            let plan = &walk.server.lab().pawn_open.as_ref().unwrap().0;
+            let block = if enabled {
+                let MoveResponse::Correction(reply) = expected(1.5, accepted, None) else {
+                    unreachable!()
+                };
+                compose_move_correction_block(
+                    &reply,
+                    &move_response_codec(plan.engine_net_version, ByteOrder::Little),
+                )
+                .unwrap()
+            } else {
+                compose_pawn_move_ack(plan, 1.5, ByteOrder::Little).unwrap()
+            };
+            let mut bytes = [0; 2048];
+            let len = walk.client.socket.peek(&mut bytes).unwrap();
+            let packet = read_packet(&bytes[..len], &walk.client.read).unwrap();
+            assert_eq!(packet.bunches[0].payload, block);
             if enabled {
                 // The correction names the final report, leaving nothing to replay.
                 assert_eq!(walk.read(), [expected(1.5, accepted, None)]);
@@ -5459,7 +5710,8 @@ mod refused_walk {
                 }
             }
             walk.client.send(&[]);
-            walk.receive(120);
+            let inactive = matches!(reason, "dead" | "leaving");
+            walk.receive(if inactive { 1620 } else { 120 });
             assert!(!walk.moves().deferred && !walk.moves().unacked);
             let replies = walk.read();
             match reason {
@@ -5478,6 +5730,13 @@ mod refused_walk {
                 Some(u64::from(replies.is_empty())),
                 "{reason}"
             );
+            if inactive {
+                // A fresh refusal after another stall must also stay silent.
+                walk.send(3120, INSIDE);
+                assert!(walk.read().is_empty());
+                assert_eq!(walk.moves().counts.corrections_withheld, 2);
+                assert_eq!(walk.moves().location.unwrap().0, ANCHOR.map(f64::from));
+            }
         }
     }
 
@@ -5653,7 +5912,7 @@ fn current_release_restores_a_lowered_pose_and_tracks_falls_off_a_tall_box() {
                             move_bunch_payload(field, client.engine),
                         );
                         let now = start + Duration::from_secs_f64(t);
-                        receive_pawn_moves(entry, &mut stats, &bunch, &codec, now, policy);
+                        receive_pawn_moves(entry, &mut stats, &bunch, &codec, now, policy, None);
                         let packed = p.map(|v| f64::from((v * 100.).round()) / 100.);
                         assert_eq!(
                             entry.pawn_moves.location,

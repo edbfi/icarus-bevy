@@ -2961,6 +2961,44 @@ fn both_options_off_send_and_store_the_parent_commits_bytes() {
 }
 
 #[test]
+fn the_receive_loop_saves_the_last_buffered_leg_and_ends_credit_on_drain() {
+    use super::move_acks::{authored_move, client_packet, move_bunch_payload, unreliable_bunch};
+    let mut lab = saving_lab(false);
+    let mut world = registry_world(registry());
+    let mut join = stock_join(&mut lab, &mut world.resource_mut::<PlayerRegistry>(), 1, 24);
+    let before = Instant::now() - Duration::from_secs(2);
+    lab.begin_receive_pass(before);
+    move_now(
+        &mut lab,
+        &join._socket,
+        &mut join._client,
+        Some(authored_move(1., [100., 200., 300.], None)),
+        before,
+    );
+    let engine = lab.pawn_open.as_ref().unwrap().0.engine_net_version;
+    let reports = [120., 1500.]
+        .into_iter()
+        .map(|x| {
+            let field = authored_move(2., [x, 200., 300.], None);
+            unreliable_bunch(PAWN_CHANNEL_INDEX, move_bunch_payload(field, engine))
+        })
+        .collect();
+    join._socket
+        .send(&client_packet(&lab, &mut join._client, reports))
+        .unwrap();
+    lab.poll();
+    assert!(lab.receive_gap.is_none());
+    lab.flush_saved_locations(&mut world);
+    let key = PlayerKey::new(ACCOUNT, 3).unwrap();
+    let saved = world
+        .resource::<PlayerRegistry>()
+        .snapshot()
+        .projection(key)
+        .unwrap();
+    assert_eq!(saved.checkpoint.location_cm, [1500., 200., 300.]);
+}
+
+#[test]
 fn saved_location_is_the_last_accepted_move_and_never_a_refused_or_based_one() {
     use super::move_acks::{authored_move, packed};
     let mut lab = saving_lab(false);
@@ -3238,7 +3276,10 @@ fn check_rejoin_correction(correct_walks: bool) {
         Some(target)
     );
     assert_eq!(lab.relocation_counts().releases_held, 1);
-    let start = Instant::now();
+    let before = Instant::now();
+    lab.begin_receive_pass(before);
+    let start = before + Duration::from_secs(2);
+    lab.begin_receive_pass(start);
     let first_move = move_now(
         &mut lab,
         &join._socket,
@@ -3301,6 +3342,7 @@ fn check_rejoin_correction(correct_walks: bool) {
     );
     assert_eq!(move_responses(&lab, &applied), [MoveResponse::Ack(2.7)]);
     assert_eq!(lab.peers[&address].pawn_moves.relocation, None);
+    assert_eq!(lab.peers[&address].pawn_moves.remaining_slack_cm, None);
     assert_eq!(lab.stats.checkpoint_relocation.applied, 1);
     assert_eq!(lab.stats.pawn_move_corrections_sent, 0);
     assert_eq!(lab.stats.pawn_move_corrections_withheld, 0);

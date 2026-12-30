@@ -192,6 +192,46 @@ fn players_see_each_other_once_both_joins_are_over() {
 }
 
 #[test]
+fn successive_poll_gaps_keep_the_two_pawns_balances_separate() {
+    let mut lab = shown_lab();
+    let mut first = join(&mut lab, 1);
+    let mut second = join(&mut lab, 2);
+    finalise(&mut lab, &[&mut first, &mut second]);
+    let mut now = Instant::now();
+    settle(&mut lab, &mut [&mut first, &mut second], now);
+    // Each second starts a fresh gap. A spends everything, B has a
+    // balance going into the next stall. Neither can spend it there.
+    for (a, b) in [
+        (&[0.][..], &[0.][..]),
+        (&[1000., 5500., 5501.], &[500.]),
+        (&[6500., 10500., 10501.], &[6001., 1000., 6000., 6001.]),
+    ] {
+        lab.begin_receive_pass(now);
+        for i in 0..a.len().max(b.len()) {
+            for (player, route) in [(&mut first, a), (&mut second, b)] {
+                if let Some(&x) = route.get(i) {
+                    let field = authored_move(1., [x, 0., 0.], Some(1));
+                    move_at(
+                        &mut lab,
+                        &player.socket,
+                        &mut player.client,
+                        Some(field),
+                        now,
+                    );
+                }
+            }
+        }
+        now += Duration::from_secs(1);
+    }
+    for (player, x) in [(&first, 10500.), (&second, 6000.)] {
+        let moves = &lab.peers[&player.address].pawn_moves;
+        assert_eq!(moves.location.unwrap().0[0], x);
+        assert_eq!(moves.counts.positions_rejected, 2);
+        assert_eq!(moves.remaining_slack_cm, Some(0.));
+    }
+}
+
+#[test]
 fn accepted_moves_reach_the_other_player_and_a_lost_one_is_sent_again() {
     let mut lab = shown_lab();
     let mut now = Instant::now();

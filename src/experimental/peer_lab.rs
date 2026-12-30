@@ -2018,8 +2018,7 @@ pub fn check_move_location(
     remaining_move_slack(previous, location, now, MOVE_DISTANCE_SLACK_CM).map(drop)
 }
 
-/// Return the unused jitter margin after accepting this report.
-/// Only elapsed server time replenishes it, even within one bunch.
+/// Unspent distance before limiting what this pawn may carry forward.
 fn remaining_move_slack(
     previous: Option<([f64; 3], Instant)>,
     location: [f64; 3],
@@ -2047,9 +2046,15 @@ fn remaining_move_slack(
         if distance > available {
             return Err(MoveLocationRefusal::TooFar);
         }
-        return Ok((available - distance).min(MOVE_DISTANCE_SLACK_CM));
+        return Ok(available - distance);
     }
     Ok(MOVE_DISTANCE_SLACK_CM)
+}
+
+#[derive(Clone, Copy)]
+struct ReceiveGap {
+    resumed: Instant,
+    gap: Duration,
 }
 
 /// One session's pawn moves ([`PeerLab::enable_pawn_move_acks`]): the
@@ -2069,7 +2074,7 @@ struct PawnMoves {
     deferred: bool,
     /// The last stored location (centimetres) and its arrival instant.
     location: Option<([f64; 3], Instant)>,
-    /// Unspent jitter allowance for simulation, saves or replication. A new anchor
+    /// Unspent distance for simulation, saves or replication. A new anchor
     /// or the acknowledgement-only path starts with the full margin.
     remaining_slack_cm: Option<f64>,
     /// The server's own placement (a saved or configured source, F-1140)
@@ -3089,6 +3094,7 @@ fn receive_pawn_moves(
     codec: &RepLayoutCodec,
     now: Instant,
     policy: located::MovePolicy<'_>,
+    recovery: Option<ReceiveGap>,
 ) -> MoveOutcomes {
     use super::character_move::{
         MOVEMENT_MODE_NONE, MOVEMENT_MODE_WALKING, PACKED_MOVEMENT_MODE_GROUND_BIT,
@@ -3146,8 +3152,25 @@ fn receive_pawn_moves(
             }
             continue;
         }
-        let slack = state.remaining_slack_cm.unwrap_or(MOVE_DISTANCE_SLACK_CM);
-        match remaining_move_slack(state.location.or(state.placement), location, now, slack) {
+        let previous = state.location.or(state.placement);
+        let saved = state.remaining_slack_cm.unwrap_or(MOVE_DISTANCE_SLACK_CM);
+        let margin = saved.min(MOVE_DISTANCE_SLACK_CM);
+        // A stall only raises the carry cap. The first accepted leg already
+        // earns elapsed time. Later legs spend the balance, never the gap again.
+        let (slack, cap) = match (recovery, previous) {
+            (Some(window), Some((_, at)))
+                if policy.share_slack
+                    && now.saturating_duration_since(window.resumed) < Duration::from_secs(1) =>
+            {
+                if at < window.resumed {
+                    (margin, MOVE_MAX_SPEED_CM_PER_S * window.gap.as_secs_f64())
+                } else {
+                    (saved, saved.max(MOVE_DISTANCE_SLACK_CM))
+                }
+            }
+            _ => (margin, MOVE_DISTANCE_SLACK_CM),
+        };
+        match remaining_move_slack(previous, location, now, slack) {
             Ok(remaining)
                 if policy.clears_move(
                     state.location.map(|(at, _)| at),
@@ -3156,7 +3179,7 @@ fn receive_pawn_moves(
                     mode,
                 ) =>
             {
-                state.remaining_slack_cm = policy.share_slack.then_some(remaining);
+                state.remaining_slack_cm = policy.share_slack.then_some(remaining.min(cap));
                 state.location = Some((location, now));
                 state.accepted_mode = accepted_mode;
                 state.yaw = Some(packed.new.fields.rotation.degrees()[1]);
@@ -3865,6 +3888,8 @@ pub struct PeerLab {
     /// Opt-in pawn move acknowledgements ([`PeerLab::enable_pawn_move_acks`]).
     pawn_move_acks: bool,
     refused_walk_correction: bool,
+    last_poll: Option<Instant>,
+    receive_gap: Option<ReceiveGap>,
     /// Opt-in bridge from accepted pawn moves to live Bevy player entities.
     authoritative_movement: bool,
     /// Opt-in opens of each player on every other player's connection
@@ -5004,6 +5029,8 @@ impl PeerLab {
             frozen_movement_release: None,
             pawn_move_acks: false,
             refused_walk_correction: false,
+            last_poll: None,
+            receive_gap: None,
             authoritative_movement: false,
             remote_player_pawns: false,
             spawn: SpawnResolver::default(),
@@ -9152,6 +9179,16 @@ impl PeerLab {
         self.data_with_policy(address, length, now, self.move_policy(None));
     }
 
+    // Observe empty polls too. Silence from a client is not a server stall.
+    fn begin_receive_pass(&mut self, now: Instant) {
+        if let Some(last) = self.last_poll.replace(now) {
+            let gap = now.saturating_duration_since(last);
+            if gap >= Duration::from_millis(500) {
+                self.receive_gap = Some(ReceiveGap { resumed: now, gap });
+            }
+        }
+    }
+
     fn data_with_policy(
         &mut self,
         address: SocketAddrV4,
@@ -9709,6 +9746,7 @@ impl PeerLab {
                                         &codec,
                                         now,
                                         policy,
+                                        self.receive_gap,
                                     ));
                                 }
                             }
@@ -13354,6 +13392,7 @@ impl PeerLab {
             return;
         }
         let now = Instant::now();
+        self.begin_receive_pass(now);
         self.expire_idle(now);
         self.expire_stalled_delivery(now);
         self.expire_friends_queries(now);
@@ -13365,7 +13404,10 @@ impl PeerLab {
             }
             let (length, source) = match self.socket.recv_from(&mut self.buffer) {
                 Ok(received) => received,
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    self.receive_gap = None;
+                    break;
+                }
                 Err(_) => {
                     bump(&mut self.stats.io_errors);
                     break;
