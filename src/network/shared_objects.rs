@@ -294,7 +294,7 @@ pub(crate) fn validate_context(
     Ok(())
 }
 
-pub(super) fn record(object: &SharedObjectConfig) -> EntityRecord {
+pub(crate) fn record(object: &SharedObjectConfig) -> EntityRecord {
     EntityRecord {
         door: object
             .door

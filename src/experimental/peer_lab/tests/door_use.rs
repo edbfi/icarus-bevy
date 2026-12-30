@@ -1102,6 +1102,8 @@ fn door_capture_rejects_bad_state_even_while_positions_are_missing() {
 
     let (_inputs, mut config, _) = usable();
     add_fixed_bench(&mut config);
+    // Only the box check can refuse a movable bench inside the doorway.
+    config.network.shared_objects[1].movable = true;
     let mut server = start(config, SnapshotMode::Durable);
     let world = server.app.world_mut();
     let objects = network::shared_objects::resolve(world, &server.config.network).unwrap();
@@ -1181,6 +1183,32 @@ fn door_respects_the_survival_reserve_and_leave_startup_check() {
             .world_mut()
             .resource_mut::<PlayerRegistry>()
             .checkpoint_save_needed(Instant::now())
+    );
+
+    // A use without that room must not ask for a recovery write either.
+    let now = Instant::now();
+    server
+        .app
+        .world_mut()
+        .resource_mut::<PlayerRegistry>()
+        .fail_door_save(now);
+    pump(&mut server, std::slice::from_mut(&mut peer));
+    press(&mut peer);
+    peer.exchange(&mut server, &[]);
+    assert_eq!(
+        server
+            .lab()
+            .pawn_field_diagnostics(peer.address)
+            .unwrap()
+            .door_storage,
+        2
+    );
+    assert!(
+        !server
+            .app
+            .world_mut()
+            .resource_mut::<PlayerRegistry>()
+            .checkpoint_save_needed(now + Duration::from_secs(60))
     );
 }
 

@@ -1584,6 +1584,11 @@ fn validate_positioned_objects(
     let mut open_doors = Vec::new();
     for (index, object) in mode.shared_objects.iter().enumerate() {
         if missing.contains(&DomainId(object.id)) {
+            // A fixed object can only return to its declared place, so its
+            // box still has to stay clear.
+            if !object.movable && !mode.shared_object_bounds.is_empty() {
+                positions.push(crate::network::shared_objects::record(object).position);
+            }
             continue;
         }
         let at = snapshot
@@ -1614,7 +1619,13 @@ fn validate_positioned_objects(
             .shared_object_bounds
             .iter()
             .copied()
-            .filter(|bounds| !missing.contains(&DomainId(bounds.id)))
+            .filter(|bounds| {
+                !missing.contains(&DomainId(bounds.id))
+                    || mode
+                        .shared_objects
+                        .iter()
+                        .any(|object| object.id == bounds.id && !object.movable)
+            })
             .collect::<Vec<_>>();
         &available
     };

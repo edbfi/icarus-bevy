@@ -147,6 +147,13 @@ impl PlayerRegistry {
     }
 }
 
+#[cfg(test)]
+impl PlayerRegistry {
+    pub(crate) fn fail_door_save(&mut self, now: Instant) {
+        self.door_saves.complete(None, false, now);
+    }
+}
+
 fn toggle(
     world: &mut World,
     press: DoorPress,
@@ -169,9 +176,7 @@ fn toggle(
         .interaction_location(press.key, press.epoch)
         .ok_or(PlayerState)?;
     let (entity, next) = checked_toggle(world, lab, press.door, position)?;
-    // Only an otherwise valid use can request a recovery write.
-    let mut registry = world.resource_mut::<PlayerRegistry>();
-    if registry.writer_failed || !registry.door_saves.writable() {
+    if registry.writer_failed {
         return Err(Storage);
     }
     // Geometry sees all previous toggles. In this exclusive step only
@@ -183,6 +188,10 @@ fn toggle(
         candidate.tick = candidate.tick.checked_add(1).ok_or(Storage)?;
         SnapshotStore::preflight_live_edit(&candidate).map_err(|_| Storage)
     }))?;
+    // Only a use that would otherwise succeed can request a recovery write.
+    if !world.resource_mut::<PlayerRegistry>().door_saves.writable() {
+        return Err(Storage);
+    }
     *world.get_mut::<DoorState>(entity).ok_or(Unavailable)? = next;
     world
         .resource_mut::<PeerLab>()
