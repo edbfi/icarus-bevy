@@ -244,7 +244,7 @@ In priority order.
    checked at standing size. An optional correction sends a player back
    after a refused walk, including after a lost report on a detour
    (F-1737). A player who stops reporting is not corrected. Accept
-   honest reports that arrive together after a server stall (N-166). Verify
+   honest reports that arrive together after a server stall (N-168). Verify
    terrain support and clearance before matched stock-client trials
    (CP-041, CP-043).
    The server still needs to accept the interaction from stock clients
