@@ -254,10 +254,11 @@ explain the close.
 `deferred`, `positions_held`. Counters `pawn_moves_{received,malformed}`,
 `pawn_move_acks_sent`, `pawn_move_ack_{sends_deferred,errors}`,
 `pawn_move_positions_{accepted,rejected,skipped}`. With `refused_walk_correction`,
-`pawn_move_corrections_sent` counts corrections, and
+`pawn_move_corrections_sent` counts corrections handed to the socket, and
 `pawn_move_corrections_withheld` counts refusals that got none because the last
 correction was under 500 ms ago, the target or player did not qualify, or the
-correction could not be sent (F-1737). A refusal that a newer report replaces
+correction could not be built (F-1737). A socket failure counts as sent and in
+`io_errors`. A refusal that a newer report replaces
 before the reply goes out counts in neither.
 `unreliable_actor_bunches` (probe
 opt-in): client unreliable bunches since bind, all connections: per channel kind `bunches`,
