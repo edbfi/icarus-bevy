@@ -276,23 +276,22 @@ impl ClearanceFaces {
         false
     }
 
-    pub(super) fn within_diameter(&self, a: [f64; 3], b: [f64; 3]) -> bool {
-        let mut length_squared = 0;
-        for i in 0..3 {
-            let extent = -floor_units(-a[i].max(b[i])) - floor_units(a[i].min(b[i]));
-            length_squared += extent * extent;
-        }
-        length_squared <= 4 * self.radius * self.radius
-    }
-
     pub(super) fn rounds_corner(&self, start: [f64; 3], end: [f64; 3]) -> bool {
+        let r2 = self.radius * self.radius;
+        let mut horizontal_squared = 0;
+        for i in 0..2 {
+            let extent = -floor_units(-start[i].max(end[i])) - floor_units(start[i].min(end[i]));
+            horizontal_squared += extent * extent;
+        }
+        if horizontal_squared > 4 * r2 {
+            return false;
+        }
         // Only side corners. Height cannot earn clearance under a beam or over a step.
         let [a, b] = [start, end].map(|p| {
             let mut gaps = self.gaps(VerticalSpan::point(p), false);
             gaps[2] = [0; 2];
             gaps
         });
-        let r2 = self.radius * self.radius;
         let clear = |gaps| {
             let [x, y, _] = offsets(gaps);
             x * x + y * y >= r2
@@ -301,8 +300,11 @@ impl ClearanceFaces {
         let diagonal = || {
             (0..2).any(|x| (0..2).any(|y| [a, b].iter().all(|p| p[0][x] + p[1][y] >= self.radius)))
         };
-        // Full endpoints already imply d² ≥ r² − chord²/4 by interpolation.
-        clear(a) && clear(b) && (diagonal() || Self::proves_distance(a, b, r2 / 2))
+        // Full endpoints imply d² ≥ r² − chord²/4, enough up to √2 r.
+        // The plane proof decides longer chords.
+        clear(a)
+            && clear(b)
+            && (horizontal_squared <= 2 * r2 || diagonal() || Self::proves_distance(a, b, r2 / 2))
     }
 
     // Seek a separating plane at either end, then bisect toward the
@@ -322,7 +324,11 @@ impl ClearanceFaces {
                 _ => std::array::from_fn(|i| std::array::from_fn(|j| a[i][j].midpoint(b[i][j]))),
             };
             let n = offsets(gaps);
-            let required = distance_squared + n.iter().map(|v| v * v).sum::<i128>();
+            let norm_squared = n.iter().map(|v| v * v).sum::<i128>();
+            if attempt < 2 && norm_squared < distance_squared {
+                return false;
+            }
+            let required = distance_squared + norm_squared;
             let outside = |p: Gaps| {
                 let mut dot = 0;
                 for i in 0..3 {

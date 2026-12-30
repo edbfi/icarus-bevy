@@ -514,16 +514,15 @@ fn clears_declared_paths(
         .body
         .and_then(|b| b.step_height_cm)
         .filter(|_| detour != Detour::None);
-    let mut corner = false;
+    // Horizontal corner clearance holds at every height of a step or drop.
+    let corner = |faces: bounds::ClearanceFaces| {
+        step.is_some() && paths.iter().all(|&(a, b)| faces.rounds_corner(a, b))
+    };
     let mut obstruction: Option<f64> = None;
     if !all_live_boxes(world, layout, |_, faces| {
-        if paths.iter().all(|&(a, b)| faces.clears_path(a, b)) {
+        if paths.iter().all(|&(a, b)| faces.clears_path(a, b)) || corner(faces) {
             return true;
         }
-        if obstruction.is_none() {
-            corner = step.is_some() && paths.iter().all(|&(a, b)| faces.within_diameter(a, b));
-        }
-        corner = corner && paths.iter().all(|&(a, b)| faces.rounds_corner(a, b));
         let top = faces.standing_z();
         obstruction = Some(obstruction.map_or(top, |z| z.max(top)));
         step.is_some()
@@ -533,21 +532,20 @@ fn clears_declared_paths(
     let Some(mut height) = obstruction else {
         return true;
     };
-    // Keep every obstruction for the separate, full-radius step and drop routes.
-    if corner {
-        return true;
-    }
     let Some(limit) = step else {
         return false;
     };
-    // A report can span the edge of a tall box and the start of a fall.
-    if paths.iter().all(|(start, end)| end[2] <= start[2])
-        && all_live_boxes(world, layout, |_, faces| {
+    let crosses = |level: Option<f64>| {
+        all_live_boxes(world, layout, |_, faces| {
             paths
                 .iter()
-                .all(|&(start, end)| faces.clears_step(start, end, start[2]))
+                .all(|&(a, b)| faces.clears_step(a, b, level.unwrap_or(a[2])))
+                || corner(faces)
         })
-    {
+    };
+    // With no descent, the drop route repeats the blocked straight path.
+    let descends = paths.iter().any(|(a, b)| b[2] < a[2]);
+    if descends && paths.iter().all(|(a, b)| b[2] <= a[2]) && crosses(None) {
         return true;
     }
     // One level for all boxes and all representations. This pass checks
@@ -557,13 +555,7 @@ fn clears_declared_paths(
         low = low.min(a[2]).min(b[2]);
         height = height.max(a[2]).max(b[2]);
     }
-    detour == Detour::Step
-        && bounds::within_step(low, height, limit)
-        && all_live_boxes(world, layout, |_, faces| {
-            paths
-                .iter()
-                .all(|&(start, end)| faces.clears_step(start, end, height))
-        })
+    detour == Detour::Step && bounds::within_step(low, height, limit) && crosses(Some(height))
 }
 
 fn all_live_boxes(
@@ -992,8 +984,8 @@ mod tests {
     }
 
     #[test]
-    fn corner_allowance_cannot_cut_a_step_a_beam_or_a_narrow_seam() {
-        let clear = |boxes: &[([i32; 3], [u32; 3])], a, b, expected| {
+    fn rounding_a_corner_still_checks_the_step_and_headroom() {
+        let clear = |boxes: &[([i32; 3], [u32; 3])], a, b, [step, drop]: [bool; 2]| {
             let bench = network().shared_objects.remove(0);
             let mut objects = Vec::new();
             let mut bounds = Vec::new();
@@ -1019,11 +1011,12 @@ mod tests {
                     step_height_cm: Some(65),
                 }),
             };
-            for mode in [Detour::Step, Detour::Drop] {
+            for (mode, expected) in [(Detour::Step, step), (Detour::Drop, drop)] {
                 assert_eq!(
                     clears_declared_paths(&world, layout, &[(a, b)], mode),
                     expected,
-                    "{boxes:?}"
+                    "{boxes:?} {a:?} {b:?} step={}",
+                    mode == Detour::Step
                 );
             }
         };
@@ -1032,25 +1025,28 @@ mod tests {
             &[([-10, 0, -16], [10; 3])],
             [34., 0., 0.],
             [30., 0., 66.],
-            false,
+            [false; 2],
         );
         clear(
             &[([0, 0, 82], [1, 10, 1])],
             [-25., 0., 0.],
             [25., 0., 0.],
-            false,
+            [false; 2],
         );
         let wall = |y| ([0, y, 0], [1, 10, 10]);
-        clear(&[wall(0)], [-36., 0., 0.], [36., 0., 0.], false);
-        for y in [10, 11] {
-            clear(&[wall(-y), wall(y)], [-36., 0., 0.], [36., 0., 0.], false);
-        }
+        clear(&[wall(0)], [-36., 0., 0.], [36., 0., 0.], [false; 2]);
+        clear(
+            &[wall(-20), wall(20)],
+            [-34., 0., 0.],
+            [34., 0., 0.],
+            [false; 2],
+        );
         for (y, expected) in [(34, false), (35, true)] {
             clear(
                 &[wall(-y), wall(y)],
                 [-26., 0., 0.],
                 [26., 0., 0.],
-                expected,
+                [expected; 2],
             );
         }
         // Opposite corners exactly √2 radii apart allow a quarter turn.
@@ -1058,20 +1054,41 @@ mod tests {
             &[([-10, -10, 0], [10; 3]), ([44, 44, 0], [10; 3])],
             [0., 34., 0.],
             [34., 0., 0.],
-            true,
+            [true; 2],
         );
-        // Neither the step nor the corner allowance can clear both boxes.
-        clear(
-            &[wall(35), ([0, 0, -80], [1, 10, 10])],
-            [-34., 0., 0.],
-            [34., 0., 0.],
-            false,
-        );
-        // A drop clears the low box by itself. It cannot also cut the tall corner.
+        // A 20 cm step under the crossing, a tall corner to the side.
+        let step = ([0, 0, -80], [1, 10, 10]);
+        let (a, b) = ([-34., 0., 0.], [34., 0., 0.]);
+        clear(&[step, wall(35)], a, b, [true, false]);
+        // Only horizontal travel counts toward the diameter limit.
+        clear(&[step, wall(35)], a, [34., 0., 1.], [true, false]);
+        clear(&[step, wall(35)], a, [34.01, 0., 1.], [false; 2]);
+        // The straight path clears these beams. The raised route must
+        // clear the crossing and both vertical legs.
+        for beam in [
+            ([0, 0, 119], [1, 10, 10]),
+            ([0, 34, 105], [1, 10, 10]),
+            ([-34, 35, 105], [1, 10, 10]),
+        ] {
+            clear(&[step, beam], a, b, [false; 2]);
+        }
+
+        // Step up on the first report around a tall box.
+        let tall = ([-40, 40, 0], [40, 40, 200]);
+        for (rise, walks) in [(45, true), (65, true), (66, false)] {
+            let bench = ([186, 0, rise - 95], [150, 300, 5]);
+            let (a, b) = ([0., -34., 0.], [8.26, -32.99, f64::from(rise)]);
+            clear(&[tall, bench], a, b, [walks, false]);
+            clear(&[bench, tall], b, a, [true; 2]);
+        }
+
+        // A drop can round a corner too. A hundredth beyond the
+        // quarter turn takes the chord just inside the distance limit.
         let low = ([-1, 35, -80], [1, 1, 10]);
-        let (a, b) = ([0., 34., 20.], [34., 0., 0.]);
-        clear(&[low], a, b, true);
-        clear(&[low, ([-10, -10, 0], [10; 3])], a, b, false);
+        let a = [0., 34., 20.];
+        let corner = ([-10, -10, 0], [10; 3]);
+        clear(&[low, corner], a, [34., 0., 0.], [true; 2]);
+        clear(&[low, corner], a, [34., -0.01, 0.], [false; 2]);
     }
 
     #[test]
