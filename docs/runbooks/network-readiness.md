@@ -281,17 +281,18 @@ more than 100 ms pass between two attempts, each player can spread the
 distance they earned in that pause over the reports that arrive together
 afterwards. Every step of the way is charged and must clear boxes and the
 world limits, so the total stays within the same speed limit. The extra
-ends when the backlog is read or after one second. A later pause first cuts
-any unused extra back to 500 cm, so pauses cannot add up (F-1741, N-171).
-On a server that reads less than ten times a second, this can apply to
-ordinary traffic too, within the same speed limit.
+ends when the backlog is read, or one second after the latest pause. If the
+server pauses again while it is still reading the backlog, each player keeps
+what they have not used, but never more than the longest single pause
+allows (F-1742, N-172). On a server that reads less than ten times a second,
+this can apply to ordinary traffic too, within the same speed limit.
 Silence from a client earns nothing extra, and neither does a delay in the
 network while the server keeps polling. If reports then arrive together,
 movement beyond the remaining allowance can still be refused. By default
 the server may acknowledge those timestamps while its position lags until a
 later report passes the distance check. With `refused_walk_correction` the
 player is pulled back instead. The same can happen when reports are lost or
-a backlog takes longer than a second to read.
+a backlog takes longer than a second to read after the latest pause.
 A configured or saved position limits the first report's distance.
 Default placement omits this distance check. World limits and any
 declared box bounds still apply. A blocked path increments
