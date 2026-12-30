@@ -528,8 +528,7 @@ impl PeerLab {
                 return false;
             };
             // Two boxes can press on one body, so judge the moved box alone.
-            if !after.clears_opening(default)
-                && !view(true, true).clears_opening(default)
+            if !view(true, true).clears_opening(default)
                 && view(false, true).clears_opening(default)
             {
                 return false;

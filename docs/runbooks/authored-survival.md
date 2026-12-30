@@ -313,7 +313,9 @@ position to the destination. A blocked move leaves the object in place
 Keep each configured `network.spawn.points` location outside every box.
 Both the resolved location and the single-precision location decoded
 from the opening packet must clear the box. A point on a face counts
-as blocked. Startup, capture and restart check the layout. A move
+as blocked. With a [player body](#player-body-clearance), the whole body
+must clear the box and its feet may rest on top. Startup, capture and
+restart check the layout. A move
 checks its destination against these points and may pass through an
 unoccupied point on the way (F-1604, N-125). Separate checks cover
 [connected players' saved returns](#moving-a-shared-object), the default
@@ -438,7 +440,8 @@ protects that opening as a safeguard. The saved returns of players who
 are disconnected or have not chosen a character are not protected
 (F-1721, N-156).
 
-Touching a player point even at an edge or corner blocks the move.
+Touching a player point even at an edge or corner blocks the move. With
+a [player body](#player-body-clearance), the top face may meet the feet.
 The path check rounds outward, so a gap at the limit of floating-point
 precision can also block the move (F-1620, N-135).
 For each point already inside or touching the box, the server checks
@@ -453,6 +456,8 @@ three are 200 cm or more, every destination within reach would leave
 the mover inside the box or on its surface. With a player body, first add
 its size on that axis: `half_width_cm` for X and Y, and `below_actor_cm`
 or `above_actor_cm` for Z. At least one of these sums must be below 200 cm.
+If only the `below_actor_cm` sum is, keep it below 197 cm. Closer than
+that, a player above the box counts as standing on it.
 
 To move an object the pawn must have opened at a configured or saved
 position. A default opening gives no first-step distance limit and
@@ -506,8 +511,8 @@ Use positive whole centimetres. Each object box, widened by the body on
 every side, must still fit within the world bound. You choose the
 values. The example matches the standing size read from the 3.1.2 server
 files, with a 34 cm radius and a 90 cm half height (F-1727). There the
-actor stands about 92 cm above a flat floor (F-1728), so 90 cm below
-leaves a small gap. The server assumes no size by itself.
+actor should stand about 92 cm above a flat floor (F-1728), so 90 cm
+below leaves a small gap. The server assumes no size by itself.
 
 The body applies to spawn points, openings, saved returns, correction
 drops, walks and moving objects. Reach still uses the player's point.
@@ -515,8 +520,8 @@ A player can stand on top of a box and walk across it. Touching a side
 or the underside is a collision.
 
 Leave this setting out of stock-client trials for now. The original
-character steps up as much as 65 cm without a jump (F-1729), and its
-rounded base can lower over an edge as it walks off (F-1730). The server
+character is set to step up as much as 65 cm without a jump (F-1729), and
+its rounded base should lower over an edge as it walks off (F-1730). The server
 refuses both, keeps the last accepted position and sends no correction.
 Later positions on the floor can be refused too, because the straight
 path from the old one still cuts the box. Until the player reports a
@@ -529,9 +534,15 @@ Limits to plan for:
   body would fit through.
 - The server has no trusted posture. It always checks the standing size,
   so it refuses a crouched position on top of a box.
-- An object cannot move while a player's last accepted position is on it
-  or up to 3 cm above its top. The refusal reads
-  `supports a standing player`. A falling player can briefly hold the
+- A path that only grazes a top edge partway is refused, for walks and
+  moving objects alike. Contacts round towards refusal so that no real
+  collision is missed. A walk may still start or end on the edge.
+- An object cannot move while a player's feet are on it or up to 3 cm
+  above its top. The refusal reads `supports a standing player`. The feet
+  are `below_actor_cm` under the opening or last accepted position. If
+  that value is more than 3 cm short of the real standing height, the
+  server cannot tell that the player is standing there, and the object
+  can be moved from under them. A falling player can briefly hold the
   object too. Moves a client reports relative to the object it stands on
   are not accepted as positions, so they do not hold it.
 

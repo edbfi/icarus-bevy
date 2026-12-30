@@ -769,7 +769,8 @@ mod tests {
                     id: DomainId(1),
                     start: Position([1_000_000., 0., 0.]),
                     player_cm: point,
-                    occupants: &mut [projected, point].into_iter().map(VerticalSpan::point),
+                    occupants: &mut [VerticalSpan::point(point), VerticalSpan::rounded(projected)]
+                        .into_iter(),
                 }),
             )
         };

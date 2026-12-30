@@ -745,7 +745,12 @@ mod tests {
                 .player_body,
             Some(body)
         );
-        for invalid in ["", "half_width_cm = -1", "half_width_cm = 1.5", "other = 3"] {
+        for invalid in [
+            "",
+            "half_width_cm = -1",
+            "half_width_cm = 1.5",
+            "half_width_cm = 34\nother = 3",
+        ] {
             assert!(
                 toml::from_str::<NetworkConfig>(&written.replace("half_width_cm = 34", invalid))
                     .is_err()
@@ -816,6 +821,20 @@ mod tests {
             ]
         );
         assert!(!toml::to_string(&network).unwrap().contains("player_body"));
+        // Stores with a body depend on these bytes too.
+        network.player_body = Some(crate::config::PlayerBody {
+            half_width_cm: 34,
+            below_actor_cm: 90,
+            above_actor_cm: 91,
+        });
+        assert_eq!(
+            world_digest(&network).unwrap(),
+            [
+                65, 85, 25, 40, 2, 229, 154, 1, 99, 128, 200, 74, 223, 44, 18, 220, 81, 152, 120,
+                143, 57, 141, 20, 197, 249, 231, 5, 16, 254, 62, 141, 185
+            ]
+        );
+        network.player_body = None;
         for size in [0, u32::MAX] {
             network.shared_object_bounds[0].half_extents_cm[1] = size;
             assert!(validate(&network).is_err());
