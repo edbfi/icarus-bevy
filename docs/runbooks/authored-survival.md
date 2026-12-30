@@ -72,7 +72,7 @@ durability and original detachment.
 codec/controller/checksum and checkpoints; declarations grant no dispatch.
 The 3.1.2 profile is qualified for these messages (F-1743).
 
-What a player's request does (F-1749):
+What a player's request does (F-1750):
 
 - **Quit (1), character select (2) and title screen (4)** freeze the player's
   record before the next fixed tick and save it. The server confirms the
@@ -88,14 +88,8 @@ What a player's request does (F-1749):
   player carry on and try again. The client is not told, so its menu may
   still show that it is saving until the player cancels or retries.
 - **When the world cannot be saved at that moment,** for example because an
-  object is still incomplete, the request waits. The server tries again about
-  once a second while the player keeps playing. They can cancel or pick
-  another destination.
-- **When a world with inventories (schemas 15 to 17) has less than 4 KiB
-  left** below its 64 MiB limit, a normal leave is refused and the player
-  keeps playing. They can still leave without saving or disconnect. While
-  someone waits to leave, the server also refuses other changes that would
-  use up this room (N-178).
+  object is still incomplete, the server tries again every five seconds until
+  the 60 seconds are over (F-1410). The player can cancel at any time.
 - **Leaving without saving** takes effect at once and cannot be cancelled. No
   extra save is made. The record stays as it was, and the next ordinary save
   includes it.
@@ -111,12 +105,30 @@ seconds after the request when leaving without saving.
 If the connection drops while a save is still pending, the save finishes on
 its own. If that save then fails, the player cannot come back until the
 server restarts (N-175). They return with their last durable state. If the
-save worker is lost, the server stops. An operator request for a player who
-asked to leave themselves is refused.
+save worker is lost, the server stops. Once the save for a player's own leave
+has started, an operator request for them is refused.
 
-Even with nobody leaving, a world within a few bytes of its limit can outgrow
-it, because the tick and the player counter grow without a check. Later saves
-are then refused and the last good one stays (N-179).
+### Room in the snapshot
+
+A snapshot can hold at most 64 MiB. In worlds with inventories (schemas 15 to
+17) every live change must leave 4 KiB free: joining, location saves,
+checkpoint edits, item actions, transfers and object moves (N-181). Hunger,
+damage and the tick may use that room, so they can no longer stop a full
+server.
+
+In a world that is almost full:
+
+- New and returning players cannot join, and changes are refused.
+- A location save refused for lack of room is dropped for every player in
+  that pass. A leaving player is saved at their last saved position. A player
+  who closes the game loses the steps since then.
+- With `network.authored_controller_leave` on, the server refuses to start.
+  Stop it and free some space with the offline inventory tools, or turn the
+  setting off. With the setting off, the world still starts, runs and saves.
+
+A world that already used this room before the update can still outgrow the
+limit. Schema 14 has no such check. An oversized save is refused there, the
+last good one stays, and the server keeps running.
 
 Connection and epoch checks prevent a leave from reaching someone else after
 a slot is reused. The receipt shows delivery only. No stock client has shown
