@@ -539,18 +539,19 @@ body must clear every box on the way.
 
 A walk or fall that ends no higher than it began can also go straight
 across at its starting height and then down, however far that is. This
-follows a player who runs off a tall box between two reports (F-1733).
+follows a player who runs off a tall box between two reports (F-1734).
 
 The step height only limits the route over a box. The server knows no
 terrain, so it accepts any clear straight walk, even a steep one. It cannot
 tell a slope from a climb.
 
-Without a step height, a player who steps up or lowers over an edge stays
-at the last accepted position. The same can happen after any other refused
-walk or fall. Later positions on the floor can be refused too, because the
-straight path from the old one still cuts the box. Their save and reach
+When the server refuses a walk or fall, the player stays at the last
+accepted position. Later positions on the floor can be refused too, because
+the straight path from the old one still cuts the box. Their save and reach
 stay there until they report a clear path, for example by jumping on or
-off (N-161).
+off. Without a step height, every step up and lowered edge causes this
+(N-162). With one it is rare, but it can still happen when reports are
+200 ms or more apart and a fall passes close to a corner.
 
 The server sends no correction after a refusal. No stock client has
 been tried with a body yet, so leave both settings out of a trial unless
