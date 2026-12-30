@@ -53,6 +53,10 @@ pub(crate) fn validate(network: &NetworkConfig) -> Result<()> {
                 body.half_width_cm <= body.below_actor_cm,
                 "network.player_body.half_width_cm must be at most below_actor_cm when step_height_cm is set"
             );
+            ensure!(
+                body.half_width_cm <= body.above_actor_cm,
+                "network.player_body.above_actor_cm must be at least half_width_cm when step_height_cm is set"
+            );
         }
     }
     ensure!(
@@ -438,12 +442,12 @@ pub(crate) fn clears_player_spans(
     clears_declared_objects(world, layout, spans, view)
 }
 
-/// What a player with a rounded base may try when a box blocks the
+/// What a player with a capsule may try when a box blocks the
 /// straight path between two reports.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Detour {
     None,
-    /// Cross at the starting height, then drop. This can never climb.
+    /// Round a side corner or cross at the starting height, then drop.
     Drop,
     /// Also rise by at most the step height, cross and descend.
     Step,
@@ -510,16 +514,18 @@ fn clears_declared_paths(
         .body
         .and_then(|b| b.step_height_cm)
         .filter(|_| detour != Detour::None);
+    // Horizontal corner clearance holds at every height of a step or drop.
+    let corner = |faces: bounds::ClearanceFaces| {
+        step.is_some() && paths.iter().all(|&(a, b)| faces.rounds_corner(a, b))
+    };
     let mut obstruction: Option<f64> = None;
     if !all_live_boxes(world, layout, |_, faces| {
-        paths.iter().all(|&(start, end)| {
-            if faces.clears_path(start, end) {
-                return true;
-            }
-            let top = faces.standing_z();
-            obstruction = Some(obstruction.map_or(top, |z| z.max(top)));
-            step.is_some()
-        })
+        if paths.iter().all(|&(a, b)| faces.clears_path(a, b)) || corner(faces) {
+            return true;
+        }
+        let top = faces.standing_z();
+        obstruction = Some(obstruction.map_or(top, |z| z.max(top)));
+        step.is_some()
     }) {
         return false;
     }
@@ -529,14 +535,17 @@ fn clears_declared_paths(
     let Some(limit) = step else {
         return false;
     };
-    // A report can span the edge of a tall box and the start of a fall.
-    if paths.iter().all(|(start, end)| end[2] <= start[2])
-        && all_live_boxes(world, layout, |_, faces| {
+    let crosses = |level: Option<f64>| {
+        all_live_boxes(world, layout, |_, faces| {
             paths
                 .iter()
-                .all(|&(start, end)| faces.clears_step(start, end, start[2]))
+                .all(|&(a, b)| faces.clears_step(a, b, level.unwrap_or(a[2])))
+                || corner(faces)
         })
-    {
+    };
+    // With no descent, the drop route repeats the blocked straight path.
+    let descends = paths.iter().any(|(a, b)| b[2] < a[2]);
+    if descends && paths.iter().all(|(a, b)| b[2] <= a[2]) && crosses(None) {
         return true;
     }
     // One level for all boxes and all representations. This pass checks
@@ -546,13 +555,7 @@ fn clears_declared_paths(
         low = low.min(a[2]).min(b[2]);
         height = height.max(a[2]).max(b[2]);
     }
-    detour == Detour::Step
-        && bounds::within_step(low, height, limit)
-        && all_live_boxes(world, layout, |_, faces| {
-            paths
-                .iter()
-                .all(|&(start, end)| faces.clears_step(start, end, height))
-        })
+    detour == Detour::Step && bounds::within_step(low, height, limit) && crosses(Some(height))
 }
 
 fn all_live_boxes(
@@ -731,13 +734,15 @@ mod tests {
         });
         validate(&network).unwrap();
         let written = toml::to_string(&network).unwrap();
-        for (width, height, reason) in [
-            (34, 0, "step_height_cm"),
-            (34, 91, "step_height_cm"),
-            (91, 65, "half_width_cm"),
+        for (width, above, height, reason) in [
+            (34, 90, 0, "step_height_cm"),
+            (34, 90, 91, "step_height_cm"),
+            (91, 91, 65, "half_width_cm"),
+            (34, 33, 65, "above_actor_cm"),
         ] {
             network.player_body = Some(crate::config::PlayerBody {
                 half_width_cm: width,
+                above_actor_cm: above,
                 step_height_cm: Some(height),
                 ..body
             });
@@ -961,6 +966,131 @@ mod tests {
         assert!(!clear(&world, 50.));
     }
 
+    fn walking_world(objects: &[SharedObjectConfig]) -> World {
+        let mut world = World::new();
+        let entities = objects
+            .iter()
+            .map(|object| {
+                let seed = record(object);
+                let actor = NetActor {
+                    id: seed.id,
+                    params: NetParameters::default(),
+                };
+                world.spawn((seed.id, seed.position, actor)).id()
+            })
+            .collect::<Vec<_>>();
+        world.insert_resource(ActiveObjects(entities));
+        world
+    }
+
+    #[test]
+    fn rounding_a_corner_still_checks_the_step_and_headroom() {
+        let clear = |boxes: &[([i32; 3], [u32; 3])], a, b, [step, drop]: [bool; 2]| {
+            let bench = network().shared_objects.remove(0);
+            let mut objects = Vec::new();
+            let mut bounds = Vec::new();
+            for (id, &(position_cm, half_extents_cm)) in (21..).zip(boxes) {
+                objects.push(SharedObjectConfig {
+                    id,
+                    position_cm,
+                    ..bench.clone()
+                });
+                bounds.push(SharedObjectBounds {
+                    id,
+                    half_extents_cm,
+                });
+            }
+            let world = walking_world(&objects);
+            let layout = SharedObjectLayout {
+                objects: &objects,
+                bounds: &bounds,
+                body: Some(crate::config::PlayerBody {
+                    half_width_cm: 34,
+                    below_actor_cm: 90,
+                    above_actor_cm: 90,
+                    step_height_cm: Some(65),
+                }),
+            };
+            for (mode, expected) in [(Detour::Step, step), (Detour::Drop, drop)] {
+                assert_eq!(
+                    clears_declared_paths(&world, layout, &[(a, b)], mode),
+                    expected,
+                    "{boxes:?} {a:?} {b:?} step={}",
+                    mode == Detour::Step
+                );
+            }
+        };
+        // Full 3D endpoint distances alone would permit both vertical cuts.
+        clear(
+            &[([-10, 0, -16], [10; 3])],
+            [34., 0., 0.],
+            [30., 0., 66.],
+            [false; 2],
+        );
+        clear(
+            &[([0, 0, 82], [1, 10, 1])],
+            [-25., 0., 0.],
+            [25., 0., 0.],
+            [false; 2],
+        );
+        let wall = |y| ([0, y, 0], [1, 10, 10]);
+        clear(&[wall(0)], [-36., 0., 0.], [36., 0., 0.], [false; 2]);
+        clear(
+            &[wall(-20), wall(20)],
+            [-34., 0., 0.],
+            [34., 0., 0.],
+            [false; 2],
+        );
+        for (y, expected) in [(34, false), (35, true)] {
+            clear(
+                &[wall(-y), wall(y)],
+                [-26., 0., 0.],
+                [26., 0., 0.],
+                [expected; 2],
+            );
+        }
+        // Opposite corners exactly √2 radii apart allow a quarter turn.
+        clear(
+            &[([-10, -10, 0], [10; 3]), ([44, 44, 0], [10; 3])],
+            [0., 34., 0.],
+            [34., 0., 0.],
+            [true; 2],
+        );
+        // A 20 cm step under the crossing, a tall corner to the side.
+        let step = ([0, 0, -80], [1, 10, 10]);
+        let (a, b) = ([-34., 0., 0.], [34., 0., 0.]);
+        clear(&[step, wall(35)], a, b, [true, false]);
+        // Only horizontal travel counts toward the diameter limit.
+        clear(&[step, wall(35)], a, [34., 0., 1.], [true, false]);
+        clear(&[step, wall(35)], a, [34.01, 0., 1.], [false; 2]);
+        // The straight path clears these beams. The raised route must
+        // clear the crossing and both vertical legs.
+        for beam in [
+            ([0, 0, 119], [1, 10, 10]),
+            ([0, 34, 105], [1, 10, 10]),
+            ([-34, 35, 105], [1, 10, 10]),
+        ] {
+            clear(&[step, beam], a, b, [false; 2]);
+        }
+
+        // Step up on the first report around a tall box.
+        let tall = ([-40, 40, 0], [40, 40, 200]);
+        for (rise, walks) in [(45, true), (65, true), (66, false)] {
+            let bench = ([186, 0, rise - 95], [150, 300, 5]);
+            let (a, b) = ([0., -34., 0.], [8.26, -32.99, f64::from(rise)]);
+            clear(&[tall, bench], a, b, [walks, false]);
+            clear(&[bench, tall], b, a, [true; 2]);
+        }
+
+        // A drop can round a corner too. A hundredth beyond the
+        // quarter turn takes the chord just inside the distance limit.
+        let low = ([-1, 35, -80], [1, 1, 10]);
+        let a = [0., 34., 20.];
+        let corner = ([-10, -10, 0], [10; 3]);
+        clear(&[low, corner], a, [34., 0., 0.], [true; 2]);
+        clear(&[low, corner], a, [34., -0.01, 0.], [false; 2]);
+    }
+
     #[test]
     fn walking_checks_every_path_against_every_live_box() {
         let mut objects = network().shared_objects;
@@ -975,21 +1105,9 @@ mod tests {
             half_extents_cm: [5; 3],
         });
         shapes[0].half_extents_cm[0] = 8;
-        let mut world = World::new();
-        let entities = objects
-            .iter()
-            .map(|object| {
-                let seed = record(object);
-                let actor = NetActor {
-                    id: seed.id,
-                    params: NetParameters::default(),
-                };
-                world.spawn((seed.id, seed.position, actor)).id()
-            })
-            .collect::<Vec<_>>();
-        let cart = entities[1];
+        let mut world = walking_world(&objects);
+        let cart = world.resource::<ActiveObjects>().0[1];
         world.entity_mut(cart).insert(MovableObject);
-        world.insert_resource(ActiveObjects(entities));
         // Only the cart moves. At its destination the wider stationary
         // bench would cover the return point if it moved there too.
         let motion = SharedObjectMove {

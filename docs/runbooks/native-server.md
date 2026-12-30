@@ -191,12 +191,12 @@ and `authoritative_movement`. When the server refuses a position, it sends the
 player back to the last accepted one instead of acknowledging the move (F-1737).
 It leaves at least 500 ms between corrections to one player. The original
 server allows one about every 100 ms (F-1735), but in a replay model that pulled
-a walking player back more often and cost them distance. Each later refused
+a walking player back more often and cost them distance (F-1737, M-2718). Each later refused
 report can earn another correction, so a lost one needs no retry. A player who
 stops reporting stays uncorrected. An object can still move onto the corrected
-spot while the correction is on its way. A server stall of more than about a
-second can pull back every walking player
-([movement limits](network-readiness.md)). Players who are dead, leaving or not
+spot while the correction is on its way. A server stall can pull back every
+player who covers more than about 500 cm during it
+([movement limits](network-readiness.md#readiness-counts)). Players who are dead, leaving or not
 yet identified get none. The setting does not change the player store. No stock
 client has tried it.
 Optional `remote_player_pawns` defaults off and requires `pawn_move_acks`. Each

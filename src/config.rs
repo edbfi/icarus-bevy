@@ -77,8 +77,7 @@ pub struct SharedObjectBounds {
 }
 
 /// Independently authored standing clearance around the actor position.
-/// Use positive whole centimetres. The box can block diagonal gaps that a
-/// capsule would fit through. A lowered actor still needs standing clearance.
+/// Use positive whole centimetres. A lowered actor still needs standing clearance.
 /// No game dimensions are assumed. Omission retains point clearance.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -86,7 +85,8 @@ pub struct PlayerBody {
     pub half_width_cm: u32,
     pub below_actor_cm: u32,
     pub above_actor_cm: u32,
-    /// Round the base and allow a walking step of at most this height.
+    /// Use a capsule with radius half_width_cm and allow a walking step
+    /// of at most this height. The radius must fit above and below the actor.
     /// Omit to keep the original square body and store binding.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step_height_cm: Option<u32>,

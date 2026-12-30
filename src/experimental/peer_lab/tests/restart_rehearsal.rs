@@ -4953,7 +4953,7 @@ fn join_body_bench(server: &mut Server, inputs: &Inputs) -> StockClient {
 mod refused_walk {
     use super::*;
 
-    // At actor height the bench excludes X = 958..1042 and Y = -1986..-1894.
+    // The square body excludes X = 958..1042 and Y = -1986..-1894.
     const ANCHOR: [f32; 3] = [1005., -1990., 300.];
     const INSIDE: [f32; 3] = [1005., -1985., 300.];
     const FAR_FLOOR: [f32; 3] = [1005., -1880., 300.];
@@ -5058,6 +5058,66 @@ mod refused_walk {
 
     fn correction(timestamp: f32) -> MoveResponse {
         expected(timestamp, ANCHOR, None)
+    }
+
+    #[test]
+    fn touching_a_corner_needs_no_correction_and_reopens_there() {
+        // A 34 cm arc around the lower right corner at the origin.
+        // Round outward to wire hundredths so each reported pose clears.
+        let contact = [30., -16., 0.];
+        for enabled in [false, true] {
+            let (inputs, mut config) = body_bench(Some(65));
+            config.network.shared_objects[0].position_cm = [-8, 12, 0];
+            let spawn = &mut config.network.spawn.points[0];
+            (spawn.x, spawn.y, spawn.z) = (0., -50., 0.);
+            config.network.refused_walk_correction = enabled;
+            let mut server = Server::start_config(config.clone(), None, SnapshotMode::Durable);
+            let client = join_body_bench(&mut server, &inputs);
+            let mut walk = Walk {
+                server,
+                client,
+                start: Instant::now(),
+            };
+            let mut ms = 0;
+            for (hz, speed) in [(60, 500.), (20, 500.), (10, 500.), (60, 60.)] {
+                let start = ms;
+                for tick in 0.. {
+                    let angle = tick as f64 * speed / hz as f64 / 34.;
+                    let last = angle >= std::f64::consts::FRAC_PI_2;
+                    let at = if last {
+                        [34., 0., 0.]
+                    } else {
+                        [
+                            (3400. * angle.sin()).ceil() / 100.,
+                            -(3400. * angle.cos()).ceil() / 100.,
+                            0.,
+                        ]
+                    };
+                    ms = start + 1000 * (tick + 1) / hz;
+                    walk.send(ms, at.map(|v| v as f32));
+                    walk.read();
+                    assert_eq!(walk.reach(), Some(at), "{hz} Hz, {speed} cm/s, {tick}");
+                    if last {
+                        break;
+                    }
+                }
+            }
+            assert_eq!(walk.moves().counts.corrections_sent, 0);
+            assert_eq!(walk.moves().counts.positions_rejected, 0);
+
+            // The allowance never applies at rest. Recover on the next contact.
+            walk.send(ms + 100, [30., -15.99, 0.]);
+            assert_eq!(walk.moves().counts.positions_rejected, 1);
+            assert_eq!(walk.reach(), Some([34., 0., 0.]));
+            walk.send(ms + 200, contact);
+            assert_eq!(walk.reach(), Some(contact.map(f64::from)));
+            assert_eq!(walk.server.shutdown().save_failures, 0);
+            let mut server = Server::start_config(config, None, SnapshotMode::Durable);
+            assert!(server.reopened);
+            let client = join_body_bench(&mut server, &inputs);
+            assert_eq!(client.seen.pawn_location.unwrap().decode(), contact);
+            assert_eq!(server.shutdown().save_failures, 0);
+        }
     }
 
     fn expected(timestamp: f32, location: [f32; 3], mode: Option<u8>) -> MoveResponse {
@@ -5410,11 +5470,13 @@ mod refused_walk {
             let counts = walk.server.sessions();
             assert_eq!(
                 counts.pawn_move_corrections_sent,
-                Some(u64::from(reason == "retry"))
+                Some(u64::from(reason == "retry")),
+                "{reason}"
             );
             assert_eq!(
                 counts.pawn_move_corrections_withheld,
-                Some(u64::from(replies.is_empty()))
+                Some(u64::from(replies.is_empty())),
+                "{reason}"
             );
         }
     }

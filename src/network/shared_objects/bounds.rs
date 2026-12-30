@@ -70,7 +70,8 @@ pub(super) struct ClearanceFaces {
 // Exact wire hundredths and 32 more fractional bits. Scaling a widened f32
 // takes at most 29 significant bits. Enclose finer values toward refusal.
 // Even three squared world diameters fit in i128 (less than 2^124).
-const CM: i128 = 100 << 32;
+const HUNDREDTH: i128 = 1 << 32;
+const CM: i128 = 100 * HUNDREDTH;
 
 fn floor_units(v: f64) -> i128 {
     if f64::from(v as f32) == v {
@@ -78,9 +79,17 @@ fn floor_units(v: f64) -> i128 {
     }
     let hundredths = (v * 100.).round();
     if hundredths / 100. == v {
-        return (hundredths as i128) << 32;
+        return hundredths as i128 * HUNDREDTH;
     }
     (v.next_down() * CM as f64).next_down().floor() as i128
+}
+
+// Signed gaps on the low and high sides of each axis. A positive
+// gap separates the player's vertical span from that face.
+type Gaps = [[i128; 2]; 3];
+
+fn offsets(gaps: Gaps) -> [i128; 3] {
+    gaps.map(|[low, high]| high.max(0) - low.max(0))
 }
 
 pub(super) fn within_step(low: f64, high: f64, step: u32) -> bool {
@@ -144,13 +153,14 @@ impl ClearanceFaces {
         if self.radius == 0 {
             return false;
         }
-        let [x, y, z] = self.foot_offsets(span.base, outward);
-        z > 0 && x * x + y * y + z * z >= self.radius * self.radius
+        let [x, y, z] = offsets(self.gaps(span, outward));
+        x * x + y * y + z * z >= self.radius * self.radius
     }
 
-    // Vector from the nearest point of the unexpanded top rectangle to
-    // the centre of the rounded foot. The shaft and head stay square.
-    fn foot_offsets(&self, point: [f64; 3], outward: bool) -> [i128; 3] {
+    // Inset the expanded faces by the radius. This leaves the object
+    // stretched vertically by the straight part of the capsule. Use the
+    // nearer end of a correction drop for each face.
+    fn gaps(&self, span: VerticalSpan, outward: bool) -> Gaps {
         let units = |v: f64| {
             if outward {
                 -floor_units(-v)
@@ -158,16 +168,12 @@ impl ClearanceFaces {
                 floor_units(v)
             }
         };
-        let horizontal = |i: usize| {
-            let right = units(point[i]) - (self.high[i] as i128 * CM - self.radius);
-            let left = units(-point[i]) + (self.low[i] as i128 * CM + self.radius);
-            right.max(0) - left.max(0)
-        };
-        [
-            horizontal(0),
-            horizontal(1),
-            units(point[2]) - self.high[2] as i128 * CM + self.radius,
-        ]
+        std::array::from_fn(|i| {
+            [
+                units(-span.upper(i)) + self.low[i] as i128 * CM + self.radius,
+                units(span.base[i]) - self.high[i] as i128 * CM + self.radius,
+            ]
+        })
     }
 
     fn supports(&self, span: VerticalSpan) -> bool {
@@ -187,7 +193,7 @@ impl ClearanceFaces {
         if !self.clears(span) {
             return false;
         }
-        let [x, y, z] = self.foot_offsets(span.base, false);
+        let [x, y, z] = offsets(self.gaps(span, false));
         let above = (z - SUPPORT_GAP_CM as i128 * CM).max(0);
         let horizontal = x * x + y * y;
         z > 0
@@ -220,26 +226,18 @@ impl ClearanceFaces {
             && self.clears_path([start[0], start[1], height], [end[0], end[1], height])
     }
 
-    /// A walk may land on the top face, start there or stay on it. If the
-    /// segment goes below it, retain closed side and underside contacts.
+    /// A square body may touch only the top. A capsule can touch any face.
     pub(super) fn clears_path(&self, start: [f64; 3], end: [f64; 3]) -> bool {
         if self.open_top && start[2].min(end[2]) >= self.high[2] {
             return true;
         }
-        if !self.clears(VerticalSpan::point(start)) || !self.clears(VerticalSpan::point(end)) {
-            return false;
-        }
-        if self.misses_box(start, end) {
-            return true;
-        }
+        let (a, b) = (VerticalSpan::point(start), VerticalSpan::point(end));
         if self.radius == 0 {
-            return false;
+            return self.clears(a) && self.clears(b) && self.misses_box(start, end);
         }
-        // The shaft is square even at the seam where the foot centre
-        // reaches the box top. A plane separating the foot cannot prove this.
-        let mut shaft = *self;
-        shaft.high[2] -= (self.radius / CM) as f64;
-        shaft.misses_box(start, end) && self.clears_foot(start, end)
+        let r2 = self.radius * self.radius;
+        self.misses_box(start, end)
+            || Self::proves_distance(self.gaps(a, false), self.gaps(b, false), r2)
     }
 
     fn misses_box(&self, start: [f64; 3], end: [f64; 3]) -> bool {
@@ -253,7 +251,7 @@ impl ClearanceFaces {
                 (-start[axis], -end[axis], -self.high[axis], -self.low[axis])
             };
             // Compare exact faces first, preserving even tiny parallel gaps.
-            // A slab touched only at an endpoint is safe: both points clear.
+            // Only capsules can touch a face without an endpoint check.
             if (from < low && to <= low) || (from >= high && to > high) {
                 return true;
             }
@@ -278,40 +276,71 @@ impl ClearanceFaces {
         false
     }
 
+    pub(super) fn rounds_corner(&self, start: [f64; 3], end: [f64; 3]) -> bool {
+        let r2 = self.radius * self.radius;
+        let mut horizontal_squared = 0;
+        for i in 0..2 {
+            let extent = -floor_units(-start[i].max(end[i])) - floor_units(start[i].min(end[i]));
+            horizontal_squared += extent * extent;
+        }
+        if horizontal_squared > 4 * r2 {
+            return false;
+        }
+        // Only side corners. Height cannot earn clearance under a beam or over a step.
+        let [a, b] = [start, end].map(|p| {
+            let mut gaps = self.gaps(VerticalSpan::point(p), false);
+            gaps[2] = [0; 2];
+            gaps
+        });
+        let clear = |gaps| {
+            let [x, y, _] = offsets(gaps);
+            x * x + y * y >= r2
+        };
+        // Try the exact 45° plane even when the contact is between samples.
+        let diagonal = || {
+            (0..2).any(|x| (0..2).any(|y| [a, b].iter().all(|p| p[0][x] + p[1][y] >= self.radius)))
+        };
+        // Full endpoints imply d² ≥ r² − chord²/4, enough up to √2 r.
+        // The plane proof decides longer chords.
+        clear(a)
+            && clear(b)
+            && (horizontal_squared <= 2 * r2 || diagonal() || Self::proves_distance(a, b, r2 / 2))
+    }
+
     // Seek a separating plane at either end, then bisect toward the
-    // smaller projection. Only the integer proof can accept: for every
-    // offset d from the top rectangle, |d|² >= 2 n·d - |n|². The lower
-    // bound is linear along the path, so checking both ends suffices.
-    fn clears_foot(&self, start: [f64; 3], end: [f64; 3]) -> bool {
+    // smaller projection. For every offset d from the stretched box,
+    // |d|² >= 2 n·d - |n|². The minimum projection onto n uses one face
+    // per axis and varies linearly, so only the two endpoint proofs matter.
+    fn proves_distance(start: Gaps, end: Gaps, distance_squared: i128) -> bool {
         let (mut a, mut b) = (start, end);
         for attempt in 0..=50 {
-            let point = match attempt {
+            let gaps = match attempt {
                 0 => start,
                 1 => end,
                 // Also try an exact hundredth for tangencies between samples.
-                50 => a.map(|v| (v * 100.).round() / 100.),
-                _ => std::array::from_fn(|i| a[i].midpoint(b[i])),
+                50 => {
+                    a.map(|axis| axis.map(|v| (v.max(0) + HUNDREDTH / 2) / HUNDREDTH * HUNDREDTH))
+                }
+                _ => std::array::from_fn(|i| std::array::from_fn(|j| a[i][j].midpoint(b[i][j]))),
             };
-            let mut n = self.foot_offsets(point, false);
-            n[2] = n[2].max(0);
-            let required = self.radius * self.radius + n.iter().map(|v| v * v).sum::<i128>();
-            let outside = |p: [f64; 3]| {
+            let n = offsets(gaps);
+            let norm_squared = n.iter().map(|v| v * v).sum::<i128>();
+            if attempt < 2 && norm_squared < distance_squared {
+                return false;
+            }
+            let required = distance_squared + norm_squared;
+            let outside = |p: Gaps| {
                 let mut dot = 0;
                 for i in 0..3 {
-                    let (v, face) = if n[i] < 0 {
-                        (-p[i], -self.low[i])
-                    } else {
-                        (p[i], self.high[i])
-                    };
-                    dot += n[i].abs() * (floor_units(v) - face as i128 * CM + self.radius);
+                    dot += n[i].abs() * p[i][usize::from(n[i] > 0)];
                 }
                 2 * dot >= required
             };
             match (outside(start), outside(end)) {
                 (true, true) => return true,
                 (false, false) => return false,
-                (true, false) => a = point,
-                (false, true) => b = point,
+                (true, false) => a = gaps,
+                (false, true) => b = gaps,
             }
         }
         false
@@ -417,7 +446,7 @@ pub(crate) fn check_bounds(
     // Keep every configured opening available, including the point the
     // opening packet encodes. Decoding tenths to f32 preserves their side
     // of an integral face throughout the world bound (error < 0.1 cm).
-    // A rounded base has no such face, so check the encoded point too.
+    // Capsule contact can miss every integral face. Check encoded tenths too.
     // Only the final layout persists between joins.
     for (j, point) in spawn_points.iter().enumerate() {
         let location = point.location();
@@ -508,6 +537,16 @@ fn intersects(start: Position, end: Position, half_extents: [u32; 3], obstacle: 
             ),
         ),
     };
+    if faces.radius != 0 {
+        // Relative motion. Shift the gaps in opposite directions on the
+        // two faces, keeping even sub-grid player coordinates enclosed.
+        let from = faces.gaps(span, false);
+        let to = std::array::from_fn(|i| {
+            let travel = (end.0[i] as i128 - start.0[i] as i128) * CM;
+            [from[i][0] + travel, from[i][1] - travel]
+        });
+        return !ClearanceFaces::proves_distance(from, to, faces.radius * faces.radius);
+    }
     if faces.open_top && span.base[2] >= faces.high[2] + f64::from(end.0[2] - start.0[2]).max(0.) {
         return false;
     }
@@ -585,25 +624,65 @@ mod tests {
         assert!(!faces.clears(VerticalSpan::correction([0., 0., -54.], -4.)));
     }
 
+    const CAPSULE: PlayerBody = PlayerBody {
+        half_width_cm: 34,
+        below_actor_cm: 90,
+        above_actor_cm: 90,
+        step_height_cm: Some(65),
+    };
+
+    #[test]
+    fn capsule_contact_at_each_precision() {
+        for origin in [0., 65_536., 1_000_000.] {
+            let faces = ClearanceFaces::new(Position([origin as f32; 3]), [1; 3], Some(CAPSULE));
+            for (contact, axis, sign) in [
+                ([35., 0., 0.], 0, 1.),
+                ([-31., 17., 0.], 0, -1.),
+                ([0., 0., -91.], 2, -1.),
+                ([17., 0., -87.], 2, -1.),
+                ([17., 0., 87.], 2, 1.),
+            ] {
+                for delta in [-0.01, 0., 0.01] {
+                    let mut wire = contact.map(|v| origin + v);
+                    wire[axis] += sign * delta;
+                    let raw = wire.map(|v| v as f32);
+                    let packed = quantize_spawn_vector(raw).unwrap();
+                    for point in [
+                        wire,
+                        raw.map(f64::from),
+                        packed.encoded_cm(),
+                        packed.decode().map(f64::from),
+                    ] {
+                        // Both f32 at a million cm and opening tenths can
+                        // round away a hundredth. Check each pose separately.
+                        let clear = sign * (point[axis] - origin - contact[axis]) >= 0.;
+                        assert_eq!(faces.clears(VerticalSpan::point(point)), clear, "{point:?}");
+                        assert_eq!(faces.clears_path(point, point), clear, "{point:?}");
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn falling_past_a_rounded_edge_still_checks_the_shaft_and_head() {
-        let body = PlayerBody {
-            half_width_cm: 34,
-            below_actor_cm: 90,
-            above_actor_cm: 90,
-            step_height_cm: Some(65),
-        };
-        let faces = ClearanceFaces::new(Position([0., 0., 60.]), [40, 25, 60], Some(body));
+        let faces = ClearanceFaces::new(Position([0., 0., 60.]), [40, 25, 60], Some(CAPSULE));
         for (start, end, clear) in [
             // Tangent at the midpoint (16² + 30² = 34²) and a 0.01 cm cut.
             ([41., 0., 214.], [71., 0., 198.], true),
             ([49.85, 0., 209.28], [56.3, 0., 205.84], true),
             ([41., 0., 213.99], [71., 0., 197.99], false),
             ([80., 0., 190.], [70., 0., 160.], false),
-            // A plane separates the sphere, but the square shaft hits at Z=176.
-            ([70., 55., 184.], [68., 62., 168.], false),
+            // Fall around the corner and pass below the rounded head.
+            ([70., 55., 184.], [68., 62., 168.], true),
             ([80., 0., 92.], [30., 0., 212.], false),
-            ([80., 0., -70.], [70., 0., -100.], false),
+            ([80., 0., -70.], [70., 0., -100.], true),
+            ([41., 0., -94.], [71., 0., -78.], true),
+            ([41., 0., -93.99], [71., 0., -77.99], false),
+            ([74., -50., 60.], [74., 50., 60.], true),
+            ([73.99, -50., 60.], [73.99, 50., 60.], false),
+            ([41., 63., 60.], [71., 47., 60.], true),
+            ([41., 62.99, 60.], [71., 46.99, 60.], false),
         ] {
             assert_eq!(faces.clears_path(start, end), clear, "{start:?} to {end:?}");
             assert_eq!(faces.clears_path(end, start), clear, "{end:?} to {start:?}");
@@ -678,26 +757,24 @@ mod tests {
 
     #[test]
     fn a_box_cannot_move_through_a_rounded_base_or_out_from_under_it() {
-        let body = PlayerBody {
-            half_width_cm: 34,
-            below_actor_cm: 90,
-            above_actor_cm: 90,
-            step_height_cm: Some(65),
-        };
+        let body = CAPSULE;
         let faces = ClearanceFaces::new(Position([0.; 3]), [1; 3], Some(body));
-        // 16² + 30² = 34² at Z = 87. The last two poses are above
-        // support range but still inside the old square clearance box.
-        for (x, z, end, held) in [
-            (17., 87., 100., true),
-            (17., 90., 100., true),
-            (17., 90.01, 100., false),
-            (31., 83., 100., false),
-            // The square sweep also refuses to pull a box straight away.
-            (31., 83., -100., false),
+        // 16² + 30² = 34² at Z = 87. Above support range, the
+        // box can move away, but the sweep still cannot cut the foot.
+        let through = [100., 0., 0.];
+        // The inverse of a player's quarter turn is still a blocked sweep.
+        assert!(
+            moving_with_body(VerticalSpan::point([1., 35., 0.]), [-34., 34., 0.], body).is_err()
+        );
+        for (x, z, held) in [
+            (17., 87., true),
+            (17., 90., true),
+            (17., 90.01, false),
+            (31., 83., false),
         ] {
             let span = VerticalSpan::point([x, 0., z]);
             assert!(faces.clears(span));
-            let error = moving_with_body(span, [end, 0., 0.], body).unwrap_err();
+            let error = moving_with_body(span, through, body).unwrap_err();
             let reason = if held {
                 "supports a standing player"
             } else {
@@ -705,9 +782,13 @@ mod tests {
             };
             assert!(error.to_string().contains(reason), "{error}");
         }
-        // Beside the edge the foot is well above its contact. Below the
-        // box there is no contact at all.
+        // Move away from or along the leaning foot, side and head.
         for (at, end) in [
+            ([31., 0., 83.], [-100., 0., 0.]),
+            ([31., 0., 83.], [0., 100., 0.]),
+            ([35., 40., 0.], [0., 80., 0.]),
+            ([31., 40., -73.], [0., 80., 0.]),
+            ([0., 40., -91.], [0., 80., 0.]),
             ([17., 0., 91.], [100., 0., 0.]),
             ([31., 0., 92.], [-8., 0., 0.]),
             ([35., 35., 91.], [-100., 0., 0.]),
@@ -715,6 +796,15 @@ mod tests {
         ] {
             moving_with_body(VerticalSpan::point(at), end, body).unwrap();
         }
+        for at in [[34.99, 40., 0.], [31., 40., -72.99], [0., 40., -90.99]] {
+            assert!(moving_with_body(VerticalSpan::point(at), [0., 80., 0.], body).is_err());
+        }
+        // Contact cannot grant an escape through the player. A genuine
+        // initial penetration can, but never through a reserved drop.
+        assert!(moving_with_body(VerticalSpan::point([31., 17., 0.]), through, body).is_err());
+        moving_with_body(VerticalSpan::point([30.99, 17., 0.]), through, body).unwrap();
+        let drop = VerticalSpan::correction([0., 40., -100.], 100.);
+        assert!(moving_with_body(drop, [0., 80., 0.], body).is_err());
         assert!(!faces.supports(VerticalSpan::rounded([17., 0., 87.])));
         assert!(!faces.supports(VerticalSpan::correction([17., 0., 87.], 137.)));
         assert!(!faces.clears(VerticalSpan::point([17., 0., 86.99])));
@@ -902,6 +992,20 @@ mod tests {
                 );
                 assert_eq!(
                     intersects(start, end, [1; 3], Obstacle::Player(player, None)),
+                    contact
+                );
+            }
+        }
+        // The moving corner is tangent halfway along at offsets (16,30).
+        // Adding the travel to the player in f64 would lose the tiny cut.
+        let tiny = 2_f64.powi(-60);
+        for (x, contact) in [(-tiny, true), (0., false), (tiny, false)] {
+            let player = VerticalSpan::point([x, 0., 0.]);
+            let a = Position([-2., -39., 0.]);
+            let b = Position([-32., -23., 0.]);
+            for (start, end) in [(a, b), (b, a)] {
+                assert_eq!(
+                    intersects(start, end, [1; 3], Obstacle::Player(player, Some(CAPSULE))),
                     contact
                 );
             }
