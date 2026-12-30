@@ -206,18 +206,13 @@ fn successive_poll_gaps_keep_the_two_pawns_balances_separate() {
         (&[1000., 5500., 5501.], &[500.]),
         (&[6500., 10500., 10501.], &[6001., 1000., 6000., 6001.]),
     ] {
-        lab.begin_receive_pass(now);
+        lab.observe_receive(now);
         for i in 0..a.len().max(b.len()) {
             for (player, route) in [(&mut first, a), (&mut second, b)] {
                 if let Some(&x) = route.get(i) {
                     let field = authored_move(1., [x, 0., 0.], Some(1));
-                    move_at(
-                        &mut lab,
-                        &player.socket,
-                        &mut player.client,
-                        Some(field),
-                        now,
-                    );
+                    let Player { socket, client, .. } = player;
+                    move_at(&mut lab, socket, client, Some(field), now);
                 }
             }
         }

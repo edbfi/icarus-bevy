@@ -2962,40 +2962,58 @@ fn both_options_off_send_and_store_the_parent_commits_bytes() {
 
 #[test]
 fn the_receive_loop_saves_the_last_buffered_leg_and_ends_credit_on_drain() {
+    // The pause ends on an empty read, a fast fall or a 32+1 packet backlog.
+    for (packets, ms) in [(1, 1500), (3, 200), (33, 1500)] {
+        check_receive_pause(packets, ms);
+    }
+}
+
+fn check_receive_pause(packets: usize, ms: u64) {
     use super::move_acks::{authored_move, client_packet, move_bunch_payload, unreliable_bunch};
     let mut lab = saving_lab(false);
     let mut world = registry_world(registry());
     let mut join = stock_join(&mut lab, &mut world.resource_mut::<PlayerRegistry>(), 1, 24);
-    let before = Instant::now() - Duration::from_secs(2);
-    lab.begin_receive_pass(before);
-    move_now(
-        &mut lab,
-        &join._socket,
-        &mut join._client,
-        Some(authored_move(1., [100., 200., 300.], None)),
-        before,
-    );
     let engine = lab.pawn_open.as_ref().unwrap().0.engine_net_version;
-    let reports = [120., 1500.]
-        .into_iter()
-        .map(|x| {
-            let field = authored_move(2., [x, 200., 300.], None);
-            unreliable_bunch(PAWN_CHANNEL_INDEX, move_bunch_payload(field, engine))
-        })
-        .collect();
-    join._socket
-        .send(&client_packet(&lab, &mut join._client, reports))
-        .unwrap();
-    lab.poll();
-    assert!(lab.receive_gap.is_none());
+    let mut send = |lab: &PeerLab, drop: f32| {
+        let field = authored_move(2., [100., 200., 300. - drop], Some(MOVEMENT_MODE_FALLING));
+        let bunch = unreliable_bunch(PAWN_CHANNEL_INDEX, move_bunch_payload(field, engine));
+        join._socket
+            .send(&client_packet(lab, &mut join._client, vec![bunch]))
+            .unwrap();
+    };
+    let mut drops = [800.; 33];
+    drops[0] = 0.;
+    drops[1] = 100.;
+    drops[32] = 1500.;
+    for &drop in &drops[..packets] {
+        send(&lab, drop);
+    }
+    // Start the pass and read the first packet, then pause before the next read.
+    let before = Instant::now();
+    let resumed = before + Duration::from_millis(ms);
+    let mut times = [before; 2].into_iter();
+    let policy = lab.move_policy(None);
+    lab.poll_with_clock(None, policy, || times.next().unwrap_or(resumed));
+    if packets > PACKETS_PER_UPDATE {
+        assert_eq!(lab.stats.pawn_move_positions_accepted, 32);
+        lab.poll_with_clock(None, policy, || resumed);
+    }
+    assert_eq!(lab.stats.pawn_move_positions_accepted, packets as u64);
+    let end = drops[packets - 1];
+    // Even when the pause ended on WouldBlock, a fresh burst gets just 500 cm.
+    if packets == 1 {
+        send(&lab, end); // Consume elapsed time on the first move after the empty read.
+    }
+    send(&lab, end + 501.);
+    lab.poll_with_clock(None, policy, || resumed);
+    assert_eq!(lab.stats.pawn_move_positions_rejected, 1);
+    let last = lab.peers[&join.address].pawn_moves.location.unwrap();
+    assert_eq!(last.1, resumed);
     lab.flush_saved_locations(&mut world);
     let key = PlayerKey::new(ACCOUNT, 3).unwrap();
-    let saved = world
-        .resource::<PlayerRegistry>()
-        .snapshot()
-        .projection(key)
-        .unwrap();
-    assert_eq!(saved.checkpoint.location_cm, [1500., 200., 300.]);
+    let players = world.resource::<PlayerRegistry>().snapshot();
+    let saved = players.projection(key).unwrap().checkpoint.location_cm;
+    assert_eq!(saved, [100., 200., 300. - f64::from(end)]);
 }
 
 #[test]
@@ -3080,7 +3098,7 @@ fn saved_location_is_the_last_accepted_move_and_never_a_refused_or_based_one() {
             withheld: 0
         })
     );
-    // Saving alone shares the margin. After an idle gap the first move
+    // Saving alone shares the margin. After client silence the first move
     // leaves 500 cm for the queue. Teardown must ignore the extra 1 cm.
     for (timestamp, x) in [(6.5, 150.0), (6.6, 650.0), (6.7, 651.0)] {
         move_now(
@@ -3277,9 +3295,9 @@ fn check_rejoin_correction(correct_walks: bool) {
     );
     assert_eq!(lab.relocation_counts().releases_held, 1);
     let before = Instant::now();
-    lab.begin_receive_pass(before);
+    lab.observe_receive(before);
     let start = before + Duration::from_secs(2);
-    lab.begin_receive_pass(start);
+    lab.observe_receive(start);
     let first_move = move_now(
         &mut lab,
         &join._socket,
@@ -3342,7 +3360,6 @@ fn check_rejoin_correction(correct_walks: bool) {
     );
     assert_eq!(move_responses(&lab, &applied), [MoveResponse::Ack(2.7)]);
     assert_eq!(lab.peers[&address].pawn_moves.relocation, None);
-    assert_eq!(lab.peers[&address].pawn_moves.remaining_slack_cm, None);
     assert_eq!(lab.stats.checkpoint_relocation.applied, 1);
     assert_eq!(lab.stats.pawn_move_corrections_sent, 0);
     assert_eq!(lab.stats.pawn_move_corrections_withheld, 0);
@@ -3395,6 +3412,10 @@ fn check_rejoin_correction(correct_walks: bool) {
     assert_eq!(
         lab.peers[&address].pawn_moves.location.map(|(at, _)| at),
         Some([12_100.0, 200.0, 310.0])
+    );
+    assert_eq!(
+        lab.peers[&address].pawn_moves.remaining_slack_cm,
+        Some(500.)
     );
     lab.flush_saved_locations(&mut world);
     assert_eq!(

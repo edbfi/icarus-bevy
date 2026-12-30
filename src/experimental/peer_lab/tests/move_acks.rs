@@ -771,7 +771,7 @@ fn authoritative_moves_share_jitter_slack_until_server_time_replenishes_it() {
             (20, 600.0, 0, false),
             (40, 701.0, 1, !authoritative),
             (50, 750.0, 1, true),
-            // After a slow step, at most 500 cm carries into the next move.
+            // Without a receive gap, at most 500 cm carries into the next move.
             (1050, 800.0, 1, true),
             (1050, 1300.0, 1, true),
             (1050, 1301.0, 1, !authoritative),

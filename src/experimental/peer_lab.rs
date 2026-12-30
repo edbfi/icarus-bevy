@@ -1992,8 +1992,10 @@ pub const MOVE_WORLD_BOUND_CM: f64 = 1_048_576.0;
 /// Authored speed bound in centimetres per second of server arrival time
 /// (F-1128). Moves used for simulation, saves or replication share one margin.
 pub const MOVE_MAX_SPEED_CM_PER_S: f64 = 5_000.0;
-/// Maximum unused distance allowance for arrival jitter, in centimetres.
+/// Normal carry limit for arrival jitter, in centimetres.
 pub const MOVE_DISTANCE_SLACK_CM: f64 = 500.0;
+/// Allow several passes to drain a backlog, but cap recovery on a busy socket.
+const MOVE_RECOVERY_LIMIT: Duration = Duration::from_secs(1);
 /// Shortest interval between two logged location refusals per connection.
 pub const MOVE_VIOLATION_LOG_INTERVAL: Duration = Duration::from_secs(10);
 
@@ -2005,11 +2007,10 @@ pub enum MoveLocationRefusal {
     TooFar,
 }
 
-/// The authored location checks (F-1128): every component finite and within
-/// [`MOVE_WORLD_BOUND_CM`], and, after a stored location `previous` stored
-/// at its arrival instant, no farther from it than
-/// [`MOVE_MAX_SPEED_CM_PER_S`] times the elapsed arrival time plus
-/// [`MOVE_DISTANCE_SLACK_CM`].
+/// Check one finite, in-world location (F-1128) with a fresh
+/// [margin](MOVE_DISTANCE_SLACK_CM) on top of elapsed travel at
+/// [maximum speed](MOVE_MAX_SPEED_CM_PER_S). A live session may instead
+/// have spent part of this margin or retained distance across a receive gap.
 pub fn check_move_location(
     previous: Option<([f64; 3], Instant)>,
     location: [f64; 3],
@@ -2054,7 +2055,7 @@ fn remaining_move_slack(
 #[derive(Clone, Copy)]
 struct ReceiveGap {
     resumed: Instant,
-    gap: Duration,
+    cap_cm: f64,
 }
 
 /// One session's pawn moves ([`PeerLab::enable_pawn_move_acks`]): the
@@ -3159,11 +3160,11 @@ fn receive_pawn_moves(
         // earns elapsed time. Later legs spend the balance, never the gap again.
         let (slack, cap) = match (recovery, previous) {
             (Some(window), Some((_, at)))
-                if policy.share_slack
-                    && now.saturating_duration_since(window.resumed) < Duration::from_secs(1) =>
+                if now.saturating_duration_since(window.resumed) < MOVE_RECOVERY_LIMIT =>
             {
                 if at < window.resumed {
-                    (margin, MOVE_MAX_SPEED_CM_PER_S * window.gap.as_secs_f64())
+                    // Start from the regular margin so successive gaps cannot stack.
+                    (margin, window.cap_cm)
                 } else {
                     (saved, saved.max(MOVE_DISTANCE_SLACK_CM))
                 }
@@ -3888,7 +3889,7 @@ pub struct PeerLab {
     /// Opt-in pawn move acknowledgements ([`PeerLab::enable_pawn_move_acks`]).
     pawn_move_acks: bool,
     refused_walk_correction: bool,
-    last_poll: Option<Instant>,
+    last_receive: Option<Instant>,
     receive_gap: Option<ReceiveGap>,
     /// Opt-in bridge from accepted pawn moves to live Bevy player entities.
     authoritative_movement: bool,
@@ -5029,7 +5030,7 @@ impl PeerLab {
             frozen_movement_release: None,
             pawn_move_acks: false,
             refused_walk_correction: false,
-            last_poll: None,
+            last_receive: None,
             receive_gap: None,
             authoritative_movement: false,
             remote_player_pawns: false,
@@ -7968,11 +7969,11 @@ impl PeerLab {
     /// bunch on the pawn channel, its open included, is ACKed (the client
     /// drops unreliable bunches on a channel it has not opened); it does not
     /// wait for the release itself, which the original's own acknowledgements
-    /// precede. A move without a base and with a movement mode must pass
-    /// the world and speed checks in [`check_move_location`] (F-1128).
-    /// With declared boxes the path must also clear their live positions.
-    /// Authoritative movement, saved locations and remote pawns each
-    /// enable one shared jitter allowance per pawn across reports.
+    /// precede. A world move must stay in bounds and clear live boxes.
+    /// For simulation, saves or remote pawns, each leg spends from one
+    /// balance per pawn. After a receive gap the pawn may carry unused
+    /// travel up to the gap's distance until the socket drains or one
+    /// second passes. ACK-only sessions use [`check_move_location`] per report.
     /// Corrections require a separate opt-in. Malformed moves are counted
     /// and skipped without closing the session. Needs the pawn
     /// open before admission. Unqualified with a stock client.
@@ -9179,12 +9180,16 @@ impl PeerLab {
         self.data_with_policy(address, length, now, self.move_policy(None));
     }
 
-    // Observe empty polls too. Silence from a client is not a server stall.
-    fn begin_receive_pass(&mut self, now: Instant) {
-        if let Some(last) = self.last_poll.replace(now) {
-            let gap = now.saturating_duration_since(last);
-            if gap >= Duration::from_millis(500) {
-                self.receive_gap = Some(ReceiveGap { resumed: now, gap });
+    // An empty read also advances the clock. Client silence cannot earn extra carry.
+    fn observe_receive(&mut self, now: Instant) {
+        if let Some(last) = self.last_receive.replace(now) {
+            let cap_cm =
+                MOVE_MAX_SPEED_CM_PER_S * now.saturating_duration_since(last).as_secs_f64();
+            if cap_cm > MOVE_DISTANCE_SLACK_CM {
+                self.receive_gap = Some(ReceiveGap {
+                    resumed: now,
+                    cap_cm,
+                });
             }
         }
     }
@@ -13381,6 +13386,15 @@ impl PeerLab {
         registry: Option<&PlayerRegistry>,
         policy: located::MovePolicy<'_>,
     ) {
+        self.poll_with_clock(registry, policy, Instant::now);
+    }
+
+    fn poll_with_clock(
+        &mut self,
+        registry: Option<&PlayerRegistry>,
+        policy: located::MovePolicy<'_>,
+        mut clock: impl FnMut() -> Instant,
+    ) {
         // The scheduled bridge consumes these before the next receive pass.
         // A transport-only caller may skip that bridge.
         self.closed_locations.clear();
@@ -13391,8 +13405,7 @@ impl PeerLab {
         if !self.private_proof_ready() {
             return;
         }
-        let now = Instant::now();
-        self.begin_receive_pass(now);
+        let now = clock();
         self.expire_idle(now);
         self.expire_stalled_delivery(now);
         self.expire_friends_queries(now);
@@ -13402,7 +13415,10 @@ impl PeerLab {
             if !self.private_proof_ready() {
                 return;
             }
-            let (length, source) = match self.socket.recv_from(&mut self.buffer) {
+            let received = self.socket.recv_from(&mut self.buffer);
+            let now = clock();
+            self.observe_receive(now);
+            let (length, source) = match received {
                 Ok(received) => received,
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                     self.receive_gap = None;
@@ -13429,7 +13445,6 @@ impl PeerLab {
                 bump(&mut self.stats.oversize);
                 continue;
             };
-            let now = Instant::now();
             if self.handshake(address, length, now) {
                 continue;
             }
