@@ -976,6 +976,9 @@ pub enum SimulationSet {
 pub fn build_app(config: &ServerConfig, snapshot: &WorldSnapshot) -> Result<App> {
     config.validate()?;
     snapshot.validate()?;
+    if config.network.authored_controller_leave && snapshot.player_inventory.is_some() {
+        crate::persistence::SnapshotStore::preflight_leave_startup(snapshot)?;
+    }
     crate::network::shared_objects::validate_context(
         snapshot
             .native_players

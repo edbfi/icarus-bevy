@@ -46,7 +46,8 @@ session_timeout_seconds = 30
 # begin_timeout_seconds = 0
 
 # OPTIONAL authored leave; requires player_persistence, authenticated hosting
-# and a qualified release. Stock-client leave remains unqualified.
+# and a qualified release (3.1.2 is). Players can then leave, cancel and return
+# to their saved state. No stock client has tried it on this release.
 # authored_controller_leave = false
 
 # OPTIONAL with player_persistence: open the pawn right after the controller,
@@ -67,9 +68,10 @@ session_timeout_seconds = 30
 
 # OPTIONAL with pawn_move_acks and authoritative_movement: correct refused
 # positions to the last accepted location and movement mode, or the opening
-# before the first accepted move. At most once every 500 ms. A burst that a
-# client or the network held back can pull a walking player back. Unqualified
-# with stock clients.
+# before the first accepted move. At most once every 500 ms. Lost reports,
+# a burst that a client or the network held back, or a backlog that takes more
+# than a second to read after a server pause can pull a walking player back.
+# Unqualified with stock clients.
 # refused_walk_correction = false
 
 # OPTIONAL with pawn_move_acks: show joined players to each other. Each one's

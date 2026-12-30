@@ -545,7 +545,7 @@ pub struct PeerBagProjection {
     enqueued: Option<u64>,
     /// The player record revision last checked for a bag change.
     seen_player_revision: Option<u64>,
-    /// Set once the player's leave cut-off exists; never cleared.
+    /// Suppress updates until a reversible leave resumes or the peer departs.
     frozen: bool,
 }
 
@@ -573,13 +573,17 @@ impl PeerBagProjection {
     }
 
     /// Stop all further bag traffic for this connection: a leave cut-off
-    /// froze the player (the registry's `is_leaving`). Permanent; nothing
-    /// pending is ever enqueued afterwards.
+    /// froze the player (the registry's `is_leaving`).
     pub fn freeze(&mut self) {
         self.frozen = true;
     }
 
-    /// Whether [`Self::freeze`] was called.
+    /// Keep the client's acknowledged keys and any pending target.
+    pub(crate) fn resume(&mut self) {
+        self.frozen = false;
+    }
+
+    /// Whether the player is still frozen at a leave cutoff.
     pub fn is_frozen(&self) -> bool {
         self.frozen
     }
@@ -638,7 +642,7 @@ impl PeerBagProjection {
         self.target.as_ref().map(|(revision, _)| *revision)
     }
 
-    /// Whether the latest bag still has to be enqueued; never once frozen.
+    /// Whether the latest bag needs sending. Suppressed while frozen.
     pub fn due(&self) -> bool {
         !self.frozen
             && self

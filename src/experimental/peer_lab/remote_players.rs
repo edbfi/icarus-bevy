@@ -202,7 +202,7 @@ impl PeerLab {
     /// The player's own join is over: only then is their UID final, and only
     /// then do they show to, or see, anyone.
     pub(super) fn remote_ready(&self, entry: &PeerEntry) -> bool {
-        entry.controller_leave.is_none() && self.joined_pawn(entry)
+        !entry.leave_started() && self.joined_pawn(entry)
     }
 
     /// A staged leave stops replication before the pawn departs.

@@ -270,16 +270,10 @@ fn admitted_pawn_activation_failure_detaches_removes_and_never_issues() {
 }
 
 #[test]
-fn canceled_controller_completion_keeps_schema15_inventory_cutoff() {
+fn cancel_resumes_schema15_inventory_with_accumulated_damage() {
     use crate::{
-        experimental::{
-            release::{
-                ControllerLeaveQualification, ControllerLeaveRevision, ReleaseProfile,
-                ReleaseQualifications,
-            },
-            rep_rpc::{ControllerLeaveRequest, LeaveProspectSessionType},
-        },
-        native_player_runtime::{CheckpointWriter, LeavePhase, activate_player},
+        experimental::rep_rpc::{ControllerLeaveRequest, LeaveProspectSessionType},
+        native_player_runtime::{CheckpointWriter, activate_player},
         persistence::SnapshotStore,
     };
     let state = inventory_state();
@@ -300,21 +294,7 @@ fn canceled_controller_completion_keeps_schema15_inventory_cutoff() {
     };
     let mut lab = PeerLab::prepare(PeerLabConfig::default()).unwrap();
     lab.checkpoint_initial_vitals = Some(vitals);
-    let mut release = ReleaseProfile::fixture("3.0.36");
-    release.qualifications = Some(ReleaseQualifications {
-        pin: release.pin.clone(),
-        engine_network_version: release.engine_network_version,
-        game_network_version: release.game_network_version,
-        class_net_cache: release.class_net_cache,
-        quest_catalog: None,
-        visibility_decode: None,
-        inbound_controller: None,
-        controller_leave: Some(ControllerLeaveQualification {
-            revision: ControllerLeaveRevision::SelectedControllerV1,
-            player_controller: release.player_controller.clone().unwrap(),
-        }),
-    });
-    lab.authored_controller_leave = release.controller_leave_plan().unwrap();
+    lab.authored_controller_leave = current_release_profile().controller_leave_plan().unwrap();
     let key = PlayerKey::new(1234, 0).unwrap();
     app.world_mut()
         .resource_mut::<PlayerRegistry>()
@@ -351,17 +331,10 @@ fn canceled_controller_completion_keeps_schema15_inventory_cutoff() {
     lab.stage_authored_controller_leave(
         address,
         ControllerLeaveRequest::Normal(Some(LeaveProspectSessionType::Quit)),
+        Instant::now(),
     );
     lab.bridge_controller_leaves(&mut app.world_mut().resource_mut::<PlayerRegistry>());
     assert!(app.world().resource::<PlayerRegistry>().is_leaving(1));
-    lab.stage_authored_controller_leave(address, ControllerLeaveRequest::Cancel);
-    assert!(
-        lab.peers[&address]
-            .controller_leave
-            .as_ref()
-            .unwrap()
-            .suppressed
-    );
     let before = capture(app.world_mut()).unwrap();
     for _ in 0..3 {
         assert_eq!(
@@ -377,30 +350,23 @@ fn canceled_controller_completion_keeps_schema15_inventory_cutoff() {
     let dir = tempfile::tempdir().unwrap();
     let mut writer = CheckpointWriter::spawn(SnapshotStore::open(dir.path()).unwrap()).unwrap();
     writer.submit(app.world_mut()).unwrap();
-    writer
-        .finish_before(app.world_mut(), Instant::now() + Duration::from_secs(30))
-        .unwrap();
+    lab.stage_authored_controller_leave(address, ControllerLeaveRequest::Cancel, Instant::now());
     lab.bridge_controller_leaves(&mut app.world_mut().resource_mut::<PlayerRegistry>());
-    assert!(matches!(
-        app.world()
-            .resource::<PlayerRegistry>()
-            .leave_status(key, 1)
-            .unwrap()
-            .phase,
-        LeavePhase::Durable { .. }
-    ));
+    writer
+        .finish_before(app.world_mut(), Instant::now() + Duration::from_secs(5))
+        .unwrap()
+        .unwrap();
+    let registry = app.world().resource::<PlayerRegistry>();
+    assert!(registry.is_activated(1));
+    assert_eq!(registry.leave_status(key, 1), None);
+    assert_eq!(registry.projection(1).unwrap().checkpoint.vitals.health, 72);
     assert_eq!(lab.stats.controller_leave.completions_admitted, 0);
     assert_eq!(lab.stats.controller_leave.cancel_suppressions, 1);
-    assert!(
-        lab.peers[&address]
-            .controller_leave
-            .as_ref()
-            .unwrap()
-            .receipt
-            .channel
-            .is_none()
+    assert!(lab.peers[&address].controller_leave.is_none());
+    assert_eq!(
+        capture(app.world_mut()).unwrap().player_inventory,
+        before.player_inventory
     );
-    assert_eq!(capture(app.world_mut()).unwrap(), before);
     assert!(lab.socket.0.is_none());
 }
 

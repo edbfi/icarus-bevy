@@ -48,26 +48,13 @@ fn byte(enum_bits: Option<u8>) -> RepCommand {
 }
 
 pub(super) fn authored_leave_plan() -> icarus_bevy::experimental::release::ControllerLeavePlan {
-    use icarus_bevy::experimental::release::{
-        ControllerLeaveQualification, ControllerLeaveRevision, ReleaseProfile,
-        ReleaseQualifications,
-    };
-    // Authored declaration for codec testing, not a runtime qualification.
-    let mut release = ReleaseProfile::fixture("3.0.36");
-    release.qualifications = Some(ReleaseQualifications {
-        pin: release.pin.clone(),
-        engine_network_version: release.engine_network_version,
-        game_network_version: release.game_network_version,
-        class_net_cache: release.class_net_cache,
-        quest_catalog: None,
-        visibility_decode: None,
-        inbound_controller: None,
-        controller_leave: Some(ControllerLeaveQualification {
-            revision: ControllerLeaveRevision::SelectedControllerV1,
-            player_controller: release.player_controller.clone().unwrap(),
-        }),
-    });
-    release.controller_leave_plan().unwrap().unwrap()
+    use icarus_bevy::experimental::release::ReleaseProfile;
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
+    ReleaseProfile::load(&path)
+        .unwrap()
+        .controller_leave_plan()
+        .unwrap()
+        .unwrap()
 }
 
 #[test]

@@ -21,19 +21,82 @@ pub(super) struct Operation {
     pub(super) connection: CheckpointConnection,
     key: PlayerKey,
     session_type: LeaveProspectSessionType,
-    cutoff: bool,
-    /// Cancellation retains the exact checkpoint obligation and freeze. It
-    /// suppresses only a completion not yet admitted to reliable transport.
-    pub(super) suppressed: bool,
+    stage: Stage,
     pub(super) receipt: InitialisationReceipt,
     pub(super) retry_ready: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    // A repeat cutoff is too soon. The attachment is still playing.
+    Waiting,
+    Requested,
+    // A repeat keeps the exact cutoff and deadline unless this attempt
+    // has already failed when the bridge observes the new request.
+    Saving { repeated: bool },
+    // Durable but still cancellable until reliable admission.
+    Ready { since: Instant },
+    // Irrevocable. No-save enters here immediately, even under pressure.
+    Delivering { since: Instant },
+}
+
+impl PeerEntry {
+    pub(super) fn leave_started(&self) -> bool {
+        self.controller_leave
+            .as_ref()
+            .is_some_and(|op| op.stage != Stage::Waiting)
+    }
+
+    pub(super) fn held_for_departure(&self) -> bool {
+        matches!(
+            self.controller_leave.as_ref().map(|op| op.stage),
+            Some(Stage::Delivering { .. })
+        )
+    }
+
+    // A suppressed property pass may have consumed the only notification
+    // of an already staged revision, even the player's death.
+    fn drop_controller_leave(&mut self) {
+        self.controller_leave = None;
+        self.pawn_property_retry_ready = true;
+    }
+}
+
 impl Operation {
+    pub(super) fn delivery_expired(&self, now: Instant) -> bool {
+        // Unrelated ACKs and repeated NAKs count as transport progress.
+        // One budget from observed durability through admission and ACK.
+        matches!(self.stage, Stage::Ready { since } | Stage::Delivering { since }
+            if !self.receipt.settled && now.saturating_duration_since(since) >= Duration::from_secs(60))
+    }
+
+    pub(super) fn blocks_close_location(&self) -> bool {
+        matches!(
+            self.stage,
+            Stage::Saving { .. } | Stage::Ready { .. } | Stage::Delivering { .. }
+        )
+    }
+
     /// A staged normal leave whose registry cut-off is not taken yet.
     pub(super) fn awaiting_cutoff(&self) -> bool {
-        !self.cutoff
+        self.stage == Stage::Requested
     }
+}
+
+fn leave_identity(
+    address: SocketAddrV4,
+    entry: &PeerEntry,
+) -> Option<(CheckpointConnection, PlayerKey)> {
+    let (epoch, slot) = located::eligible_checkpoint(entry)?;
+    let key = PlayerKey::new(entry.auth_identity?, slot).ok()?;
+    Some((
+        CheckpointConnection {
+            address,
+            connection_id: entry.connection_id?,
+            epoch,
+        },
+        key,
+    ))
 }
 
 impl PeerLab {
@@ -75,6 +138,7 @@ impl PeerLab {
         &mut self,
         address: SocketAddrV4,
         request: ControllerLeaveRequest,
+        now: Instant,
     ) {
         if !self.private_proof_ready() {
             return;
@@ -85,54 +149,78 @@ impl PeerLab {
         let Some(entry) = self.peers.get_mut(&address) else {
             return;
         };
-        if !(entry.auth_accepted
-            && entry.auth_request.is_some()
-            && entry.admission.state == ClientLoginState::Joined
-            && entry.checkpoint_active)
-        {
+        let Some((connection, key)) = leave_identity(address, entry) else {
             return;
-        }
+        };
+        let CheckpointConnection {
+            connection_id,
+            epoch,
+            ..
+        } = connection;
         if let Some(operation) = &mut entry.controller_leave {
+            if operation.connection != connection || operation.key != key {
+                return;
+            }
             if request != ControllerLeaveRequest::Normal(Some(operation.session_type))
                 && let Some(proof) = &self.private_leave_proof
             {
                 let _ = proof.fail(crate::leave_runtime_proof::ProofFailure::Abandoned);
+                return;
             }
-            if request == ControllerLeaveRequest::Cancel
-                && operation.receipt.channel.is_none()
-                && !operation.suppressed
-            {
-                operation.suppressed = true;
-                bump(&mut self.stats.controller_leave.cancel_suppressions);
+            if matches!(operation.stage, Stage::Delivering { .. }) {
+                return;
             }
-            // The first normal intent owns the cutoff/type; duplicate or
-            // conflicting calls never extend its deadline or replace it.
-            return;
         }
-        let ControllerLeaveRequest::Normal(Some(
-            session_type @ (LeaveProspectSessionType::Quit
-            | LeaveProspectSessionType::ReturnToCharacterSelect
-            | LeaveProspectSessionType::ReturnToTitlescreen),
-        )) = request
-        else {
-            if let Some(proof) = &self.private_leave_proof {
-                let _ = proof.fail(crate::leave_runtime_proof::ProofFailure::Mismatch);
+        let (session_type, stage) = match request {
+            ControllerLeaveRequest::Normal(Some(
+                kind @ (LeaveProspectSessionType::Quit
+                | LeaveProspectSessionType::ReturnToCharacterSelect
+                | LeaveProspectSessionType::ReturnToTitlescreen),
+            )) => {
+                if let Some(operation) = &mut entry.controller_leave {
+                    operation.session_type = kind;
+                    if let Stage::Saving { repeated } = &mut operation.stage {
+                        *repeated = true;
+                    }
+                    return;
+                }
+                let stage = if self.recent_leave_cutoffs.contains_key(&key) {
+                    Stage::Waiting
+                } else {
+                    Stage::Requested
+                };
+                (kind, stage)
             }
-            return;
-        };
-        let (Some(connection_id), Some(epoch), Some(account), Some(slot)) = (
-            entry.connection_id,
-            entry.checkpoint_epoch,
-            entry.auth_identity,
-            entry.profiles.character_slot,
-        ) else {
-            return;
-        };
-        if entry.character_slot != Some(slot) {
-            return;
-        }
-        let Ok(key) = PlayerKey::new(account, slot) else {
-            return;
+            ControllerLeaveRequest::Cancel | ControllerLeaveRequest::WithoutSave => {
+                if let Some(proof) = &self.private_leave_proof {
+                    let _ = proof.fail(crate::leave_runtime_proof::ProofFailure::Mismatch);
+                    return;
+                }
+                if let Some(operation) = &entry.controller_leave {
+                    if matches!(operation.stage, Stage::Saving { .. } | Stage::Ready { .. }) {
+                        // A close later in this very packet removes the peer.
+                        // Retain only its already validated cutoff identity.
+                        self.cancelled_leaves.insert(epoch, key);
+                    }
+                    entry.drop_controller_leave();
+                    if request == ControllerLeaveRequest::Cancel {
+                        bump(&mut self.stats.controller_leave.cancel_suppressions);
+                    }
+                }
+                if request == ControllerLeaveRequest::Cancel {
+                    return;
+                }
+                (
+                    LeaveProspectSessionType::ReturnToTitlescreen,
+                    Stage::Delivering { since: now },
+                )
+            }
+            _ => {
+                if let Some(proof) = &self.private_leave_proof {
+                    let _ = proof.fail(crate::leave_runtime_proof::ProofFailure::Mismatch);
+                }
+                return;
+            }
         };
         if let Some(proof) = &self.private_leave_proof
             && proof
@@ -143,19 +231,80 @@ impl PeerLab {
             return;
         }
         entry.controller_leave = Some(Operation {
-            connection: CheckpointConnection {
-                address,
-                connection_id,
-                epoch,
-            },
+            connection,
             key,
             session_type,
-            cutoff: false,
-            suppressed: false,
+            stage,
             receipt: InitialisationReceipt::default(),
             retry_ready: true,
         });
         bump(&mut self.stats.controller_leave.intents_accepted);
+    }
+
+    /// Resolve a cancellation before a same-pass close or a fresh leave can
+    /// take its location. A failed save never constitutes permission to leave.
+    pub(super) fn prepare_controller_leaves(
+        &mut self,
+        registry: &mut PlayerRegistry,
+        now: Instant,
+    ) {
+        // Decide once before both the location pass and the inventory pin.
+        // The key survives a new attachment, while a detached pending save
+        // never has to wait on this throttle.
+        self.recent_leave_cutoffs
+            .retain(|_, last| now.saturating_duration_since(*last) < Duration::from_secs(1));
+        for (epoch, key) in std::mem::take(&mut self.cancelled_leaves) {
+            registry.resume_controller_leave(key, epoch);
+        }
+        self.resolve_failed_controller_leaves(registry, now);
+        for entry in self.peers.values_mut() {
+            let Some(operation) = &mut entry.controller_leave else {
+                continue;
+            };
+            match &mut operation.stage {
+                Stage::Saving { repeated } => *repeated = false,
+                Stage::Waiting if !self.recent_leave_cutoffs.contains_key(&operation.key) => {
+                    operation.stage = Stage::Requested;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Safe before receive: restore play after a failed save without
+    /// promoting waiting requests or consuming a new packet's intents.
+    pub(super) fn resolve_failed_controller_leaves(
+        &mut self,
+        registry: &mut PlayerRegistry,
+        now: Instant,
+    ) {
+        registry.expire_leaves(now);
+        for (&address, entry) in &mut self.peers {
+            let Some(operation) = &entry.controller_leave else {
+                continue;
+            };
+            let Stage::Saving { repeated } = operation.stage else {
+                continue;
+            };
+            let key = operation.key;
+            let epoch = operation.connection.epoch;
+            if leave_identity(address, entry) != Some((operation.connection, key))
+                || !registry
+                    .leave_status(key, epoch)
+                    .is_some_and(|s| matches!(s.phase, LeavePhase::Failed(_)))
+                || !registry.resume_controller_leave(key, epoch)
+            {
+                continue;
+            }
+            if repeated {
+                entry.pawn_property_retry_ready = true;
+                let operation = entry.controller_leave.as_mut().expect("checked leave");
+                operation.stage = Stage::Waiting;
+                bump(&mut self.stats.controller_leave.intents_accepted);
+            } else {
+                entry.drop_controller_leave();
+            }
+        }
     }
 
     /// Apply accepted intents at an exclusive boundary before fixed ticks,
@@ -163,11 +312,13 @@ impl PeerLab {
     /// receipt alone establish durability; reliable admission and ACK are
     /// separate stages. Bounded by the admitted peer count, one operation each.
     pub fn bridge_controller_leaves(&mut self, registry: &mut PlayerRegistry) {
-        if !self.private_proof_ready() {
+        if !self.private_proof_ready() || self.authored_controller_leave.is_none() {
             return;
         }
-        if self.authored_controller_leave.is_none() {
-            return;
+        // The location pass already made the cutoff decision. Promoting a
+        // waiting request here could skip that pass as its throttle expires.
+        if !self.checkpoint_saved_locations {
+            self.prepare_controller_leaves(registry, Instant::now());
         }
         self.reconcile_player_authority(registry);
         if !self.private_proof_ready() {
@@ -188,41 +339,33 @@ impl PeerLab {
                 continue;
             };
             let epoch = operation.connection.epoch;
-            let eligible = operation.connection.address == address
-                && entry.connection_id == Some(operation.connection.connection_id)
-                && entry.checkpoint_epoch == Some(epoch)
-                && entry.auth_accepted
-                && entry.auth_request.is_some()
-                && entry.admission.state == ClientLoginState::Joined
-                && entry.auth_identity == Some(operation.key.account)
-                && entry.profiles.character_slot == Some(operation.key.slot);
-            if !eligible {
+            if leave_identity(address, entry) != Some((operation.connection, operation.key)) {
                 if let Some(proof) = &self.private_leave_proof {
                     let _ = proof.abandoned(epoch);
                 }
                 registry.detach(epoch);
                 continue;
             }
-            if !operation.cutoff {
-                let Some(projection) = registry.projection(epoch) else {
-                    continue;
-                };
+            if operation.stage == Stage::Waiting {
+                entry.controller_leave = Some(operation);
+                continue;
+            }
+            if operation.awaiting_cutoff() {
+                // Charge attempts even when the cutoff is refused. Location
+                // preflight has already run. Keys belong to the bounded roster.
+                self.recent_leave_cutoffs
+                    .insert(operation.key, Instant::now());
                 if registry
-                    .request_leave(
-                        operation.key,
-                        epoch,
-                        projection.revision,
-                        Instant::now(),
-                        Duration::from_secs(60),
-                    )
+                    .request_controller_leave(operation.key, epoch)
                     .is_err()
                 {
                     if let Some(proof) = &self.private_leave_proof {
                         let _ = proof.fail(crate::leave_runtime_proof::ProofFailure::Mismatch);
                     }
+                    entry.drop_controller_leave();
                     continue;
                 }
-                operation.cutoff = true;
+                operation.stage = Stage::Saving { repeated: false };
             }
             if operation.receipt.settled || operation.receipt.abandoned {
                 let success = operation.receipt.settled && !operation.receipt.abandoned;
@@ -232,11 +375,24 @@ impl PeerLab {
                 departing.push((address, epoch, success));
                 continue;
             }
+            let without_save = matches!(operation.stage, Stage::Delivering { .. })
+                && operation.receipt.channel.is_none();
+            if without_save {
+                if !registry.can_leave_without_save(operation.key, epoch) {
+                    entry.drop_controller_leave();
+                    continue;
+                }
+                registry.hold_departing_player(epoch);
+            }
             let durable = registry
                 .leave_status(operation.key, epoch)
                 .is_some_and(|status| matches!(status.phase, LeavePhase::Durable { .. }));
-            if durable
-                && !operation.suppressed
+            if durable && matches!(operation.stage, Stage::Saving { .. }) {
+                operation.stage = Stage::Ready {
+                    since: Instant::now(),
+                };
+            }
+            if (durable || without_save)
                 && operation.receipt.channel.is_none()
                 && let Some(channel) = entry.player_controller_channel
                 && entry.peer.has_actor_channel(channel)
@@ -268,6 +424,10 @@ impl PeerLab {
                 })();
                 match sent {
                     Ok(sent) => {
+                        if let Stage::Ready { since } = operation.stage {
+                            operation.stage = Stage::Delivering { since };
+                            registry.hold_departing_player(epoch);
+                        }
                         // An ACK can cover a queued completion before an earlier
                         // reliable bunch arrives. Keep repairing predecessors
                         // until the whole prefix through completion settles.
