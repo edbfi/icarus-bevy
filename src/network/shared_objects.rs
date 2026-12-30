@@ -656,7 +656,12 @@ mod tests {
                 .player_body,
             Some(body)
         );
-        for invalid in ["", "half_width_cm = -1", "half_width_cm = 1.5", "other = 3"] {
+        for invalid in [
+            "",
+            "half_width_cm = -1",
+            "half_width_cm = 1.5",
+            "half_width_cm = 34\nother = 3",
+        ] {
             assert!(
                 toml::from_str::<NetworkConfig>(&written.replace("half_width_cm = 34", invalid))
                     .is_err()
