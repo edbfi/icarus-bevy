@@ -3055,10 +3055,13 @@ mod depletion_damage {
         let text = format!("{error:#}");
         for expected in [
             "network.authored_controller_leave",
-            "4 KiB",
+            "2842",
             "64 MiB",
             "offline",
-            "turn network.authored_controller_leave off",
+            "leave off",
+            "join",
+            "edit",
+            "4 KiB",
         ] {
             assert!(text.contains(expected), "{text}");
         }
@@ -3068,10 +3071,29 @@ mod depletion_damage {
             .world_mut()
             .run_schedule(bevy::prelude::FixedUpdate);
         state.tick = 9;
-        let saved = snapshot(&mut reopened);
+        let mut saved = snapshot(&mut reopened);
         assert!(saved == *state);
         drop(reopened);
         assert!(reload(&saved) == *state);
+
+        // A world admitted with 4 KiB free can spend at most 1,254 bytes
+        // on tick, high_water and revisions. Reopen at that exact limit.
+        let minimum = 4096 - 1254;
+        let mut free = 0;
+        while free < minimum {
+            free += serde_json::to_vec(&saved.entities.pop().unwrap())
+                .unwrap()
+                .len()
+                + 1;
+        }
+        // Each trailing 0.0 replaced by 0.25 adds exactly one byte.
+        for record in saved.entities.iter_mut().rev().take(free - minimum) {
+            assert_eq!(record.position.0[0], 0.);
+            record.position.0[0] = 0.25;
+        }
+        drop(build_app(&startup, &saved).unwrap());
+        saved.tick = 10;
+        assert!(build_app(&startup, &saved).is_err());
     }
 
     #[test]

@@ -866,6 +866,123 @@ fn every_bag_operation_projects_the_committed_bag_once() {
 }
 
 #[test]
+fn refused_location_batch_still_requests_a_write_for_an_eligible_close() {
+    use crate::native_player_runtime::{LocationSave, retry_close_locations, save_location_batch};
+    for (unchanged, deferred) in [(true, false), (false, false), (false, true)] {
+        let mut lab = projected_lab(true);
+        let mut app = inventory_world(false);
+        let first = join(&mut lab, &mut app, 1, ACCOUNT);
+        let second = join(&mut lab, &mut app, 2, ACCOUNT + 1);
+        let world = app.world_mut();
+        let before = world.resource::<PlayerRegistry>().snapshot();
+        let mut close = LocationSave {
+            key: PlayerKey::new(ACCOUNT, 3).unwrap(),
+            epoch: first.epoch(&lab),
+            location_cm: stored_checkpoint(world).checkpoint.location_cm,
+        };
+        let moved = LocationSave {
+            key: PlayerKey::new(ACCOUNT + 1, 3).unwrap(),
+            epoch: second.epoch(&lab),
+            location_cm: [110.25, 200., 300.],
+        };
+        if !unchanged {
+            close.location_cm = moved.location_cm;
+        }
+        pad_inventory_world(world, 4096);
+        assert!(
+            !world
+                .resource_mut::<PlayerRegistry>()
+                .checkpoint_save_needed(Instant::now())
+        );
+        if deferred {
+            let mut registry = world.resource_mut::<PlayerRegistry>();
+            registry.defer_close_locations(&[close]);
+            registry.detach(close.epoch);
+            assert_eq!(retry_close_locations(world), (0, 1));
+        } else {
+            // Only the first player is closing. The second player's move
+            // can reject the batch even when the first did not move.
+            let error = save_location_batch(world, &[close, moved], 1, |_, _| true).unwrap_err();
+            assert!(
+                error.to_string().contains("insufficient snapshot space"),
+                "{error:#}"
+            );
+            world.resource_mut::<PlayerRegistry>().detach(close.epoch);
+        }
+        let mut registry = world.resource_mut::<PlayerRegistry>();
+        assert_eq!(registry.snapshot(), before);
+        assert!(
+            registry.checkpoint_save_needed(Instant::now()),
+            "unchanged={unchanged}, deferred={deferred}"
+        );
+    }
+}
+
+#[test]
+fn survival_reserve_refuses_split_and_transfer_that_fit_the_full_generation() {
+    use crate::native_player_inventory::{prepare_offline, prepare_transfer_offline};
+    let mut lab = projected_lab(true);
+    let mut app = inventory_world(true);
+    let first = join(&mut lab, &mut app, 1, ACCOUNT);
+    let second = join(&mut lab, &mut app, 2, ACCOUNT + 1);
+    let (a, b) = (first.player_id(&lab), second.player_id(&lab));
+    let cas = revisions(&app, a);
+    let split = PlayerInventoryRequestV1 {
+        player_id: a,
+        expected_player_revision: cas.expected_player_revision,
+        expected_bag_revision: cas.expected_bag_revision,
+        action: PlayerInventoryActionV1::Split {
+            source: endpoint(&app, a, "bag", 0),
+            destination: slot_endpoint(&app, a, "bag", 2),
+            amount: 1,
+        },
+    };
+    let transfer = PlayerInventoryTransferRequestV1 {
+        source: endpoint(&app, a, "bag", 0),
+        destination: slot_endpoint(&app, b, "bag", 1),
+        amount: 2,
+        source_cas: cas,
+        destination_cas: revisions(&app, b),
+    };
+    let world = app.world_mut();
+    // Measure both growths before adding identical padding to avoid
+    // serializing two more full generations.
+    let before = capture(world).unwrap();
+    let bytes = serde_json::to_vec(&before).unwrap().len();
+    for candidate in [
+        prepare_offline(&before, &split).unwrap().0,
+        prepare_transfer_offline(&before, &transfer).unwrap().0,
+    ] {
+        let size = serde_json::to_vec(&candidate).unwrap().len();
+        assert!(size > bytes && size <= bytes + 4096);
+    }
+    pad_inventory_world(world, 4096);
+    let key = PlayerKey::new(ACCOUNT, 3).unwrap();
+    let epoch = first.epoch(&lab);
+    let error = apply_player_inventory_action(world, key, epoch, &split).unwrap_err();
+    assert!(
+        error.to_string().contains("insufficient snapshot space"),
+        "{error:#}"
+    );
+    let error = apply_player_inventory_transfer(
+        world,
+        key,
+        epoch,
+        PlayerKey::new(ACCOUNT + 1, 3).unwrap(),
+        second.epoch(&lab),
+        &transfer,
+    )
+    .unwrap_err();
+    assert!(
+        error.to_string().contains("insufficient snapshot space"),
+        "{error:#}"
+    );
+    let after = capture(world).unwrap();
+    assert_eq!(after.native_players, before.native_players);
+    assert_eq!(after.player_inventory, before.player_inventory);
+}
+
+#[test]
 fn transfers_reach_each_owner_with_only_its_own_bag() {
     let mut lab = projected_lab_with(true, projection_with_weights(Some([5, 7])));
     let mut app = inventory_world(true);

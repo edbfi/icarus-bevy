@@ -33,6 +33,26 @@ mod controller_leave_tests;
 #[path = "restart_rehearsal.rs"]
 mod restart_rehearsal;
 
+// Vary only the widths of some entity IDs to hit the exact byte boundary.
+fn pad_inventory_world(world: &mut bevy::prelude::World, available: usize) {
+    use crate::simulation::{DomainId, EntityRecord, Position, capture};
+    let state = capture(world).unwrap();
+    assert!(state.entities.is_empty() && state.player_inventory.is_some());
+    // One comma per entry except the first.
+    let room = 64 * 1024 * 1024 - available - serde_json::to_vec(&state).unwrap().len() + 1;
+    let base = 1_000_000_000_000_000_000;
+    let position = Position([-1.2345678e-20; 3]);
+    let entity = EntityRecord {
+        id: DomainId(base),
+        position,
+    };
+    let stride = serde_json::to_vec(&entity).unwrap().len() + 1;
+    world.spawn_batch((0..room / stride).map(|i| {
+        let start = if i < room % stride { 10 * base } else { base };
+        (DomainId(start + i as u64), position)
+    }));
+}
+
 fn vitals() -> CharacterVitals {
     CharacterVitals {
         health: 100,

@@ -2339,11 +2339,7 @@ fn advance_player_survival_boundary(
     )?;
     staged.attachments = registry.attachments.clone();
     let changed = staged.advance_activated(rates, damage)?;
-    let waiting_changed = staged
-        .attachments
-        .iter()
-        .any(|(epoch, held)| held.resume != registry.attachments[epoch].resume);
-    if changed > 0 || waiting_changed {
+    if changed > 0 {
         let mut generation = crate::simulation::capture(world)?;
         generation.native_players = Some(staged.snapshot);
         if let Some(tick) = completed_tick {
@@ -2353,6 +2349,14 @@ fn advance_player_survival_boundary(
         let mut registry = world.resource_mut::<PlayerRegistry>();
         registry.attachments = staged.attachments;
         registry.snapshot = generation.native_players.expect("preflight players");
+    } else if staged
+        .attachments
+        .iter()
+        .any(|(epoch, held)| held.resume != registry.attachments[epoch].resume)
+    {
+        // Private continuations leave the stored generation unchanged.
+        // An incomplete entity may delay the writer without stopping survival.
+        world.resource_mut::<PlayerRegistry>().attachments = staged.attachments;
     }
     Ok(changed)
 }
@@ -2587,7 +2591,7 @@ fn commit_deferred_locations(
         }
     }
     if refused < registry.deferred_close_locations.len() as u64 {
-        commit_inventory_locations(world, players)?;
+        commit_inventory_locations(world, players, true)?;
         world
             .resource_mut::<PlayerRegistry>()
             .request_orderly_close_save();
@@ -2647,7 +2651,13 @@ pub(crate) fn save_location_batch(
         return Ok(outcomes);
     };
     commit(&mut players);
-    if let Err(error) = commit_inventory_locations(world, players) {
+    let eligible_close = outcomes[..close_count].iter().any(|outcome| {
+        matches!(
+            outcome,
+            LocationSaveOutcome::Saved | LocationSaveOutcome::Unchanged
+        )
+    });
+    if let Err(error) = commit_inventory_locations(world, players, eligible_close) {
         let mut registry = world.resource_mut::<PlayerRegistry>();
         if error.is::<crate::simulation::IncompleteDomainEntity>() {
             registry.defer_prepared_closes(&saves[..close_count], &outcomes);
@@ -2682,10 +2692,22 @@ pub(crate) fn retry_close_locations(world: &mut World) -> (u64, u64) {
     retry_location_batch(world, unbounded)
 }
 
-fn commit_inventory_locations(world: &mut World, players: PlayerSnapshot) -> anyhow::Result<()> {
+fn commit_inventory_locations(
+    world: &mut World,
+    players: PlayerSnapshot,
+    eligible_close: bool,
+) -> anyhow::Result<()> {
     let mut generation = crate::simulation::capture(world)?;
     generation.native_players = Some(players);
-    crate::persistence::SnapshotStore::preflight_live_edit(&generation)?;
+    // Incomplete captures are retried. A refused batch instead keeps the old
+    // positions, but earlier changes by a closing player still need a write.
+    crate::persistence::SnapshotStore::preflight_live_edit(&generation).inspect_err(|_| {
+        if eligible_close {
+            world
+                .resource_mut::<PlayerRegistry>()
+                .request_orderly_close_save();
+        }
+    })?;
     world.resource_mut::<PlayerRegistry>().snapshot =
         generation.native_players.expect("preflight players");
     Ok(())

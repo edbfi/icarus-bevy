@@ -777,7 +777,7 @@ pub fn prepare_offline(
     Ok((next, outcome))
 }
 
-// The live adapter preflights this owned generation with its waiting players.
+// The live adapter checks the whole generation against the survival reserve.
 pub(crate) fn stage_owned(
     snapshot: crate::simulation::WorldSnapshot,
     request: &PlayerInventoryRequestV1,

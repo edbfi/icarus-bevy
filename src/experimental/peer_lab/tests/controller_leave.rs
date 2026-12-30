@@ -1230,33 +1230,80 @@ fn incomplete_delivery_expires_despite_other_packet_progress() {
 #[test]
 fn incomplete_world_pins_the_leave_and_the_writer_retries_after_repair() {
     use crate::simulation::{DomainId, Position};
+    for cancel in [false, true] {
+        let mut f = Fixture::projected(false);
+        let (_directory, mut writer) = f.writer();
+        let incomplete = f.app.world_mut().spawn(DomainId(42)).id();
+        let before = stored_checkpoint(f.app.world());
+        f.send(Request::Normal(Some(Kind::Quit)));
+        f.bridge();
+        assert_eq!(f.phase(), Some(LeavePhase::Pending));
+        let error = writer.submit_autosave(f.app.world_mut()).unwrap_err();
+        assert!(error.is::<crate::simulation::IncompleteDomainEntity>());
+        run_food_debits(&mut f);
+        crate::native_player_runtime::consumption_runtime_health(f.app.world()).unwrap();
+        assert_eq!(f.app.world().resource::<SimulationClock>().tick, 2);
+        assert_eq!(stored_checkpoint(f.app.world()), before);
+        assert_eq!(f.phase(), Some(LeavePhase::Pending));
+        if cancel {
+            f.send(Request::Cancel);
+            f.bridge();
+            let resumed = stored_checkpoint(f.app.world());
+            assert_eq!(resumed.revision, before.revision + 2);
+            assert_eq!(
+                resumed.checkpoint.vitals.food,
+                before.checkpoint.vitals.food - 2
+            );
+            assert_eq!(f.phase(), None);
+            continue;
+        }
+        f.app
+            .world_mut()
+            .entity_mut(incomplete)
+            .insert(Position([0.; 3]));
+        let mut registry = f.app.world_mut().resource_mut::<PlayerRegistry>();
+        let now = Instant::now();
+        assert!(!registry.checkpoint_save_needed(now));
+        assert!(registry.checkpoint_save_needed(now + Duration::from_secs(5)));
+        writer.submit_autosave(f.app.world_mut()).unwrap();
+        writer
+            .finish_before(f.app.world_mut(), now + Duration::from_secs(5))
+            .unwrap()
+            .unwrap();
+        f.bridge();
+        let packets = f.deliver(true);
+        assert_eq!(f.completions(&packets), [Kind::Quit as u32]);
+        f.bridge();
+        assert!(!f.lab.has_peer(f.address));
+    }
+}
+
+fn run_food_debits(f: &mut Fixture) {
+    use crate::native_player_runtime::{ConsumptionConfig, install_consumption};
+    install_consumption(
+        &mut f.app,
+        ConsumptionConfig {
+            oxygen: 0,
+            water: 0,
+            food: 30,
+        },
+        30,
+    )
+    .unwrap();
+    for _ in 0..2 {
+        f.app.world_mut().run_schedule(bevy::prelude::FixedUpdate);
+    }
+}
+
+#[test]
+fn incomplete_inventory_debit_still_requires_capture_for_a_published_change() {
     let mut f = Fixture::projected(false);
-    let (_directory, mut writer) = f.writer();
-    let incomplete = f.app.world_mut().spawn(DomainId(42)).id();
-    f.send(Request::Normal(Some(Kind::Quit)));
-    f.bridge();
-    assert_eq!(f.phase(), Some(LeavePhase::Pending));
-    let error = writer.submit_autosave(f.app.world_mut()).unwrap_err();
-    assert!(error.is::<crate::simulation::IncompleteDomainEntity>());
-    assert_eq!(f.phase(), Some(LeavePhase::Pending));
-    f.app
-        .world_mut()
-        .entity_mut(incomplete)
-        .insert(Position([0.; 3]));
-    let mut registry = f.app.world_mut().resource_mut::<PlayerRegistry>();
-    let now = Instant::now();
-    assert!(!registry.checkpoint_save_needed(now));
-    assert!(registry.checkpoint_save_needed(now + Duration::from_secs(5)));
-    writer.submit_autosave(f.app.world_mut()).unwrap();
-    writer
-        .finish_before(f.app.world_mut(), now + Duration::from_secs(5))
-        .unwrap()
-        .unwrap();
-    f.bridge();
-    let packets = f.deliver(true);
-    assert_eq!(f.completions(&packets), [Kind::Quit as u32]);
-    f.bridge();
-    assert!(!f.lab.has_peer(f.address));
+    f.app.world_mut().spawn(crate::simulation::DomainId(42));
+    let before = stored_checkpoint(f.app.world());
+    run_food_debits(&mut f);
+    assert!(crate::native_player_runtime::consumption_runtime_health(f.app.world()).is_err());
+    assert_eq!(f.app.world().resource::<SimulationClock>().tick, 0);
+    assert_eq!(stored_checkpoint(f.app.world()), before);
 }
 
 #[test]
@@ -1538,10 +1585,7 @@ fn malformed_tail_cannot_apply_an_earlier_valid_leave() {
 // Construct a complete schema-15 generation before asking for a cutoff.
 // Only the sizes of some entity IDs vary to hit the exact byte boundary.
 fn padded_inventory(available: usize, revision: u64, food: i32) -> Fixture {
-    use crate::{
-        native_player_runtime::activate_player,
-        simulation::{DomainId, EntityRecord, Position, capture},
-    };
+    use crate::{native_player_runtime::activate_player, simulation::capture};
     let mut f = Fixture::projected_with_locations(true, true);
     let mut state = capture(f.app.world_mut()).unwrap();
     state.tick = 99;
@@ -1564,20 +1608,59 @@ fn padded_inventory(available: usize, revision: u64, food: i32) -> Fixture {
         .unwrap()
         .checkpoint_projection = Some(projection);
 
-    // One comma per entry except the first.
-    let room = 64 * 1024 * 1024 - available - serde_json::to_vec(&state).unwrap().len() + 1;
-    let base = 1_000_000_000_000_000_000;
-    let position = Position([-1.2345678e-20; 3]);
-    let entity = EntityRecord {
-        id: DomainId(base),
-        position,
-    };
-    let stride = serde_json::to_vec(&entity).unwrap().len() + 1;
-    world.spawn_batch((0..room / stride).map(|i| {
-        let start = if i < room % stride { 10 * base } else { base };
-        (DomainId(start + i as u64), position)
-    }));
+    pad_inventory_world(world, available);
     f
+}
+
+#[test]
+fn survival_reserve_accepts_an_object_move_at_exactly_4096_bytes_free() {
+    use crate::{
+        native_player_runtime::{MovableObject, SharedObjectMove, move_shared_object},
+        simulation::{DomainId, EntityRecord, Position},
+    };
+    let object = EntityRecord {
+        id: DomainId(42),
+        position: Position([98., 200., 300.]),
+    };
+    // Include the object and its separating comma in the fixture.
+    let mut f = padded_inventory(
+        4096 + 1 + serde_json::to_vec(&object).unwrap().len(),
+        21,
+        99,
+    );
+    f.lab.authoritative_movement = true;
+    super::move_now(
+        &mut f.lab,
+        &f.socket,
+        &mut f.client,
+        Some(super::super::move_acks::authored_move(
+            1.,
+            [110., 200., 300.],
+            Some(1),
+        )),
+        Instant::now(),
+    );
+    let key = PlayerKey::new(ACCOUNT, 3).unwrap();
+    let mut request = SharedObjectMove {
+        player_id: stored_checkpoint(f.app.world()).player_id,
+        object: object.id,
+        expected: object.position,
+        destination: Position([99., 200., 300.]),
+    };
+    f.app.insert_resource(f.lab);
+    let world = f.app.world_mut();
+    let entity = world
+        .spawn((object.id, object.position, MovableObject))
+        .id();
+    move_shared_object(world, key, f.epoch, &request).unwrap();
+    request.expected = request.destination;
+    request.destination.0[0] = 100.;
+    let error = move_shared_object(world, key, f.epoch, &request).unwrap_err();
+    assert!(
+        error.to_string().contains("insufficient snapshot space"),
+        "{error:#}"
+    );
+    assert_eq!(world.get::<Position>(entity), Some(&request.expected));
 }
 
 #[test]

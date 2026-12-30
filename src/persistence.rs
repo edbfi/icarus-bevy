@@ -45,6 +45,12 @@ use crate::simulation::{
 
 /// Schema 1 bound, unchanged: domain records and the clock only.
 const MAX_DOMAIN_SNAPSHOT_BYTES: u64 = 64 * 1024 * 1024;
+const SURVIVAL_RESERVE: u64 = 4 * 1024;
+// Between admitted edits (including each activation), tick, high_water and
+// at most 64 active or waiting revisions can each grow by 19 decimal digits.
+// Survival only reduces nonnegative vitals. A cancellation publishes that
+// same continuation.
+const MAX_SURVIVAL_GROWTH: u64 = (2 + 64) * 19;
 /// Schema 2 adds at most one 64 MiB Base64 preserved section (whose decoded
 /// size is checked separately), so a generation file may reach 128 MiB.
 const MAX_SNAPSHOT_BYTES: u64 = MAX_DOMAIN_SNAPSHOT_BYTES + MAX_PRESERVED_BASE64_BYTES as u64;
@@ -1231,12 +1237,19 @@ impl SnapshotStore {
         prepare_generation::<u64>(snapshot).map(|_| ())
     }
 
-    /// In schemas 15–17, between admitted edits (including each activation),
-    /// tick, high_water and at most 64 active or waiting revisions can each
-    /// grow by 19 decimal digits: 66 * 19 = 1,254 bytes. Survival only reduces
-    /// nonnegative vitals. A cancellation publishes that same continuation.
+    /// Reopen even after survival has used its full allowance. Every new
+    /// activation must still pass the live edit check before play resumes.
+    pub(crate) fn preflight_leave_startup(snapshot: &WorldSnapshot) -> Result<()> {
+        const REQUIRED: u64 = SURVIVAL_RESERVE - MAX_SURVIVAL_GROWTH;
+        let (bytes, _) = prepare_generation::<u64>(snapshot)?;
+        ensure!(
+            bytes <= MAX_DOMAIN_SNAPSHOT_BYTES - REQUIRED,
+            "network.authored_controller_leave requires {REQUIRED} bytes free below the 64 MiB snapshot limit. Free space offline or turn network.authored_controller_leave off. Turning it off allows startup and saves, but joins and live edits still need 4 KiB free."
+        );
+        Ok(())
+    }
+
     pub(crate) fn preflight_live_edit(snapshot: &WorldSnapshot) -> Result<()> {
-        const SURVIVAL_RESERVE: u64 = 4 * 1024;
         let (bytes, _) = prepare_generation::<u64>(snapshot)?;
         ensure!(
             snapshot.player_inventory.is_none()
