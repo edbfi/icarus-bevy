@@ -60,7 +60,7 @@ impl VerticalSpan {
 /// Exact whole-centimetre faces in actor coordinates. Expand the object
 /// instead of translating a fractional player coordinate across a face.
 #[derive(Clone, Copy)]
-pub(super) struct PlayerBox {
+pub(super) struct ClearanceFaces {
     low: [f64; 3],
     high: [f64; 3],
     open_top: bool,
@@ -87,7 +87,7 @@ pub(super) fn within_step(low: f64, high: f64, step: u32) -> bool {
     -floor_units(-high) - floor_units(low) <= i128::from(step) * CM
 }
 
-impl PlayerBox {
+impl ClearanceFaces {
     pub(super) fn new(center: Position, half: [u32; 3], body: Option<PlayerBody>) -> Self {
         let mut low = [0.; 3];
         let mut high = [0.; 3];
@@ -205,7 +205,7 @@ fn player_coordinate(value: f64) -> (f64, f64) {
     }
 }
 
-impl PlayerBox {
+impl ClearanceFaces {
     pub(super) fn clears_step(&self, start: [f64; 3], end: [f64; 3], height: f64) -> bool {
         let rise = |point| {
             self.clears(VerticalSpan {
@@ -323,7 +323,7 @@ fn clears_player_path(
     start: [f64; 3],
     end: [f64; 3],
 ) -> bool {
-    PlayerBox::new(center, shape.half_extents_cm, None).clears_path(start, end)
+    ClearanceFaces::new(center, shape.half_extents_cm, None).clears_path(start, end)
 }
 
 pub(crate) struct ObjectMotion<'a> {
@@ -338,7 +338,7 @@ pub(super) fn validate_box(
     shape: &SharedObjectBounds,
     position: Position,
     body: Option<PlayerBody>,
-) -> Result<PlayerBox> {
+) -> Result<ClearanceFaces> {
     for (axis, extent) in shape.half_extents_cm.into_iter().enumerate() {
         ensure!(
             extent > 0
@@ -346,7 +346,7 @@ pub(super) fn validate_box(
             "network.shared_object_bounds[{i}].half_extents_cm[{axis}] empty or outside world"
         );
     }
-    let faces = PlayerBox::new(position, shape.half_extents_cm, body);
+    let faces = ClearanceFaces::new(position, shape.half_extents_cm, body);
     if body.is_some() {
         ensure!(
             (0..3).all(|axis| faces.low[axis] >= -MOVE_WORLD_BOUND_CM
@@ -420,7 +420,7 @@ pub(crate) fn check_bounds(
         let location = point.location();
         let packed = quantize_spawn_vector(location)?;
         for (i, (shape, center)) in bounds.iter().zip(positions).enumerate() {
-            let faces = PlayerBox::new(*center, shape.half_extents_cm, body);
+            let faces = ClearanceFaces::new(*center, shape.half_extents_cm, body);
             ensure!(
                 faces.clears(VerticalSpan::point(location.map(f64::from)))
                     && faces.clears(VerticalSpan::point(packed.decode().map(f64::from)))
@@ -433,8 +433,8 @@ pub(crate) fn check_bounds(
     // Report a blocked spawn consistently even while a pawn occupies it.
     if let Some((i, motion)) = moved {
         let shape = &bounds[i];
-        let start = PlayerBox::new(motion.start, shape.half_extents_cm, body);
-        let end = PlayerBox::new(positions[i], shape.half_extents_cm, body);
+        let start = ClearanceFaces::new(motion.start, shape.half_extents_cm, body);
+        let end = ClearanceFaces::new(positions[i], shape.half_extents_cm, body);
         for location in motion.occupants {
             ensure!(
                 !start.supports(location),
@@ -492,13 +492,13 @@ enum Obstacle {
 // Intersect the segment with the box expanded for the stationary obstacle.
 // A moving top can approach the feet from below without penetrating them.
 // With a body, the caller has checked both ends. A side reached only at
-// an end is then no contact, as in `PlayerBox::clears_path`.
+// an end is then no contact, as in `ClearanceFaces::clears_path`.
 fn intersects(start: Position, end: Position, half_extents: [u32; 3], obstacle: Obstacle) -> bool {
     let (span, faces) = match obstacle {
-        Obstacle::Player(span, body) => (span, PlayerBox::new(start, half_extents, body)),
+        Obstacle::Player(span, body) => (span, ClearanceFaces::new(start, half_extents, body)),
         Obstacle::Box(center, other) => (
             VerticalSpan::point(center.0.map(f64::from)),
-            PlayerBox::new(
+            ClearanceFaces::new(
                 start,
                 std::array::from_fn(|i| half_extents[i] + other[i]),
                 None,
@@ -562,7 +562,7 @@ mod tests {
 
     #[test]
     fn asymmetric_body_can_land_and_walk_on_top_but_cannot_pass_through() {
-        let faces = PlayerBox::new(Position([0.; 3]), [1; 3], Some(BODY));
+        let faces = ClearanceFaces::new(Position([0.; 3]), [1; 3], Some(BODY));
         let top = [0., 0., 3.];
         for (a, b, clear) in [
             ([0., 0., 5.], top, true),
@@ -590,7 +590,7 @@ mod tests {
             above_actor_cm: 90,
             step_height_cm: Some(65),
         };
-        let faces = PlayerBox::new(Position([0., 0., 60.]), [40, 25, 60], Some(body));
+        let faces = ClearanceFaces::new(Position([0., 0., 60.]), [40, 25, 60], Some(body));
         for (start, end, clear) in [
             // Tangent at the midpoint (16² + 30² = 34²) and a 0.01 cm cut.
             ([41., 0., 214.], [71., 0., 198.], true),
@@ -681,7 +681,7 @@ mod tests {
             above_actor_cm: 90,
             step_height_cm: Some(65),
         };
-        let faces = PlayerBox::new(Position([0.; 3]), [1; 3], Some(body));
+        let faces = ClearanceFaces::new(Position([0.; 3]), [1; 3], Some(body));
         // 16² + 30² = 34² at Z = 87. The last two poses are above
         // support range but still inside the old square clearance box.
         for (x, z, held) in [
@@ -706,7 +706,7 @@ mod tests {
 
         // The distances 16-e and 30+e straddle the grid. A refusal here
         // cannot grant permission to move through a pre-existing overlap.
-        let shifted = PlayerBox::new(Position([-17., 0., -87.]), [1; 3], Some(body));
+        let shifted = ClearanceFaces::new(Position([-17., 0., -87.]), [1; 3], Some(body));
         let e = 2_f64.powi(-60);
         let tiny = VerticalSpan::point([-e, 0., e]);
         assert!(!shifted.clears(tiny));
@@ -852,7 +852,7 @@ mod tests {
         for (y, clear) in [(32.02, false), (32.03, true)] {
             let end = [0.02, y, 0.];
             // Expanding a more distant box puts its corner at the same point.
-            let faces = PlayerBox::new(Position([2., 30., 0.]), [1; 3], Some(BODY));
+            let faces = ClearanceFaces::new(Position([2., 30., 0.]), [1; 3], Some(BODY));
             assert_eq!(faces.clears_path(start, end), clear);
             assert_eq!(faces.clears_path(end, start), clear);
             assert_eq!(clears_player_path(&shape, center, start, end), clear);

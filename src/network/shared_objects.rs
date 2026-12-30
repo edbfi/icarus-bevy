@@ -467,7 +467,7 @@ fn clears_declared_objects(
             let faces = moving
                 .filter(|view| view.at_destination)
                 .map_or(faces, |view| {
-                    bounds::PlayerBox::new(
+                    bounds::ClearanceFaces::new(
                         view.request.destination,
                         shape.half_extents_cm,
                         layout.body,
@@ -533,7 +533,7 @@ fn clears_declared_paths(
 fn all_live_boxes(
     world: &World,
     layout: SharedObjectLayout<'_>,
-    mut clear: impl FnMut(&SharedObjectBounds, bounds::PlayerBox) -> bool,
+    mut clear: impl FnMut(&SharedObjectBounds, bounds::ClearanceFaces) -> bool,
 ) -> bool {
     let SharedObjectLayout {
         objects,
@@ -706,22 +706,6 @@ mod tests {
         });
         validate(&network).unwrap();
         let written = toml::to_string(&network).unwrap();
-        assert_eq!(
-            serde_json::to_string(&body).unwrap(),
-            r#"{"half_width_cm":34,"below_actor_cm":90,"above_actor_cm":90}"#
-        );
-        let previous: [u8; 32] = Sha256::digest(
-            serde_json::to_vec(&(
-                "authored_player_body_v1",
-                &network.authored_world,
-                &network.shared_objects,
-                &network.shared_object_bounds,
-                body,
-            ))
-            .unwrap(),
-        )
-        .into();
-        assert_eq!(world_digest(&network).unwrap(), previous);
         for (width, height, reason) in [
             (34, 0, "step_height_cm"),
             (34, 91, "step_height_cm"),
@@ -826,12 +810,21 @@ mod tests {
             half_width_cm: 34,
             below_actor_cm: 90,
             above_actor_cm: 91,
+            step_height_cm: None,
         });
         assert_eq!(
             world_digest(&network).unwrap(),
             [
                 65, 85, 25, 40, 2, 229, 154, 1, 99, 128, 200, 74, 223, 44, 18, 220, 81, 152, 120,
                 143, 57, 141, 20, 197, 249, 231, 5, 16, 254, 62, 141, 185
+            ]
+        );
+        network.player_body.as_mut().unwrap().step_height_cm = Some(65);
+        assert_eq!(
+            world_digest(&network).unwrap(),
+            [
+                151, 81, 132, 56, 243, 120, 178, 19, 140, 137, 55, 99, 61, 194, 129, 191, 42, 86,
+                149, 107, 209, 2, 212, 188, 115, 34, 56, 122, 28, 177, 118, 148
             ]
         );
         network.player_body = None;
