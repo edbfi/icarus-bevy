@@ -2857,6 +2857,53 @@ fn move_responses(lab: &PeerLab, bunches: &[Bunch]) -> Vec<MoveResponse> {
         .collect()
 }
 
+#[test]
+fn refused_walk_without_a_checkpoint_requires_identification_and_living_pawn_state() {
+    use super::move_acks::{authored_move, moving_lab, moving_peer};
+    let mut lab = moving_lab(true);
+    assert!(lab.enable_refused_walk_correction().is_err());
+    lab.enable_authoritative_movement().unwrap();
+    lab.enable_refused_walk_correction().unwrap();
+    assert!(lab.disable_pawn_move_acks().is_err());
+    let (socket, address, mut client) = moving_peer(&mut lab);
+    let entry = lab.peers.get_mut(&address).unwrap();
+    entry.admission.state = ClientLoginState::Joined;
+    entry.pawn_character_state = Some(vitals().values());
+    let start = Instant::now();
+    let at = [100., 200., 300.];
+    let first = move_now(
+        &mut lab,
+        &socket,
+        &mut client,
+        Some(authored_move(0., at, None)),
+        start,
+    );
+    assert_eq!(move_responses(&lab, &first), [MoveResponse::Ack(0.)]);
+    for (ms, slot, alive) in [(100, None, 0), (200, Some(3), 1), (300, Some(3), 0)] {
+        let entry = lab.peers.get_mut(&address).unwrap();
+        entry.character_slot = slot;
+        entry
+            .pawn_character_state
+            .as_mut()
+            .unwrap()
+            .insert(h::CURRENT_ALIVE_STATE, RepValue::Enum(alive));
+        let report = authored_move(ms as f32, [2_000_000., 0., 0.], None);
+        let bunches = move_now(
+            &mut lab,
+            &socket,
+            &mut client,
+            Some(report),
+            start + Duration::from_millis(ms),
+        );
+        let replies = move_responses(&lab, &bunches);
+        if ms == 300 {
+            assert!(matches!(&replies[..], [MoveResponse::Correction(c)] if c.location == at));
+        } else {
+            assert!(replies.is_empty());
+        }
+    }
+}
+
 /// The parent commit's [`located_digests`] (2968a6a, before both options
 /// existed), produced on that commit's `src/` with only the helpers above
 /// added and a no-op `between`: session one's pawn bunches (with its debit's
@@ -3123,6 +3170,12 @@ fn walk(
 /// and saving continues from the client's reports.
 #[test]
 fn rejoin_is_corrected_once_in_answer_to_the_first_move_then_applied() {
+    for correct_walks in [false, true] {
+        check_rejoin_correction(correct_walks);
+    }
+}
+
+fn check_rejoin_correction(correct_walks: bool) {
     use super::move_acks::authored_move;
     let mut lab = saving_lab(true);
     let mut world = registry_world(registry());
@@ -3166,6 +3219,10 @@ fn rejoin_is_corrected_once_in_answer_to_the_first_move_then_applied() {
         .unwrap();
     assert_eq!(loaded.projection(key).unwrap().checkpoint, saved.checkpoint);
     let mut lab = saving_lab(true);
+    if correct_walks {
+        lab.enable_authoritative_movement().unwrap();
+        lab.enable_refused_walk_correction().unwrap();
+    }
     let mut world = registry_world(PlayerRegistry::new(loaded, &context(), 8).unwrap());
     let mut join = stock_join(&mut lab, &mut world.resource_mut::<PlayerRegistry>(), 2, 24);
     let address = join.address;
@@ -3244,6 +3301,8 @@ fn rejoin_is_corrected_once_in_answer_to_the_first_move_then_applied() {
     assert_eq!(move_responses(&lab, &applied), [MoveResponse::Ack(2.7)]);
     assert_eq!(lab.peers[&address].pawn_moves.relocation, None);
     assert_eq!(lab.stats.checkpoint_relocation.applied, 1);
+    assert_eq!(lab.stats.pawn_move_corrections_sent, 0);
+    assert_eq!(lab.stats.pawn_move_corrections_withheld, 0);
     assert_eq!(lab.stats.checkpoint_relocation.corrections_sent, 1);
     assert_eq!(lab.stats.checkpoint_relocation.failed, 0);
     assert_eq!(lab.session_counts().checkpoint_locations_unapplied, Some(0));

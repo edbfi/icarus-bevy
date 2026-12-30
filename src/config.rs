@@ -283,7 +283,7 @@ pub struct NetworkConfig {
     /// at most every 100 ms and only after a new move, acknowledge the newest
     /// by arrival with one unreliable good-move response (field 30), as the
     /// original does; keep its location as session state within authored
-    /// bounds; never correct (F-1127, F-1128). Default off: the next connected
+    /// bounds (F-1127, F-1128). Default off: the next connected
     /// run sends only the pawn unfreeze (`docs/gates.md`); unqualified with a
     /// stock client. Needs the pawn open and is otherwise left off.
     pub pawn_move_acks: bool,
@@ -293,6 +293,10 @@ pub struct NetworkConfig {
     /// into the native world snapshot. Unqualified with a stock client.
     #[serde(default, skip_serializing_if = "is_false")]
     pub authoritative_movement: bool,
+    /// Answer refused positions with the last accepted pose. Experimental,
+    /// session only, unqualified with a stock client.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub refused_walk_correction: bool,
     /// EXPERIMENTAL, default false; requires `pawn_move_acks`. Each joined
     /// player's PlayerState and pawn are opened on every other joined player's
     /// connection, follow the owner's accepted locations and close when the
@@ -361,6 +365,7 @@ impl Default for NetworkConfig {
             server_frozen_movement_release_delay_ms: 0,
             pawn_move_acks: false,
             authoritative_movement: false,
+            refused_walk_correction: false,
             remote_player_pawns: false,
             level_visibility_actors: false,
             spawn: crate::spawn_placement::SpawnConfig::default(),
@@ -445,6 +450,10 @@ impl NetworkConfig {
         ensure!(
             !self.pause_when_empty || self.enabled,
             "network.pause_when_empty requires network.enabled"
+        );
+        ensure!(
+            !self.refused_walk_correction || (self.pawn_move_acks && self.authoritative_movement),
+            "network.refused_walk_correction requires network.pawn_move_acks and network.authoritative_movement"
         );
         ensure!(
             !self.authoritative_movement || self.pawn_move_acks,
@@ -746,7 +755,7 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
-fn is_zero(value: &u64) -> bool {
+pub(crate) fn is_zero(value: &u64) -> bool {
     *value == 0
 }
 
@@ -1173,6 +1182,30 @@ mod checkpoint_location_config_tests {
 #[cfg(test)]
 mod authoritative_movement_config_tests {
     use super::*;
+
+    #[test]
+    fn refused_walk_correction_requires_both_movement_options() {
+        let mut network = NetworkConfig::default();
+        assert!(!network.refused_walk_correction);
+        assert!(
+            !toml::to_string(&network)
+                .unwrap()
+                .contains("refused_walk_correction")
+        );
+        network.refused_walk_correction = true;
+        for (acks, movement) in [(false, false), (true, false), (false, true)] {
+            network.pawn_move_acks = acks;
+            network.authoritative_movement = movement;
+            assert_eq!(
+                network.validate().unwrap_err().to_string(),
+                "network.refused_walk_correction requires network.pawn_move_acks and network.authoritative_movement"
+            );
+        }
+        network.pawn_move_acks = true;
+        network.validate().unwrap();
+        let written = toml::to_string(&network).unwrap();
+        assert_eq!(toml::from_str::<NetworkConfig>(&written).unwrap(), network);
+    }
 
     #[test]
     fn authoritative_movement_is_default_off_and_requires_move_decoding() {
