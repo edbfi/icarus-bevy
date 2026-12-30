@@ -1982,7 +1982,8 @@ impl FrozenMovementRelease {
 pub const MOVE_ACK_INTERVAL: Duration = Duration::from_millis(100);
 /// Shortest wait after a correction before a refusal earns another. The
 /// original allows ordinary corrections just over 100 ms apart (F-1735).
-/// At 100 ms, late corrections cost a walking player distance in replay (F-1737).
+/// At 100 ms, late corrections cost a walking player distance in replay
+/// (F-1737, spacing run M-2718).
 const REFUSED_WALK_INTERVAL: Duration = Duration::from_millis(500);
 /// Authored world bound for a client-reported location: each component
 /// within this many centimetres of the origin (the engine's default half

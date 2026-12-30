@@ -5470,11 +5470,13 @@ mod refused_walk {
             let counts = walk.server.sessions();
             assert_eq!(
                 counts.pawn_move_corrections_sent,
-                Some(u64::from(reason == "retry"))
+                Some(u64::from(reason == "retry")),
+                "{reason}"
             );
             assert_eq!(
                 counts.pawn_move_corrections_withheld,
-                Some(u64::from(replies.is_empty()))
+                Some(u64::from(replies.is_empty())),
+                "{reason}"
             );
         }
     }
