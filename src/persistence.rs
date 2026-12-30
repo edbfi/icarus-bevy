@@ -1231,6 +1231,20 @@ impl SnapshotStore {
         prepare_generation::<u64>(snapshot).map(|_| ())
     }
 
+    /// Schemas 15–17 only. Between admitted edits (including each activation),
+    /// tick, high_water and at most 64 active or waiting revisions can each
+    /// grow by 19 decimal digits: 66 * 19 = 1,254 bytes. Survival only reduces
+    /// nonnegative vitals. A cancellation publishes that same continuation.
+    pub(crate) fn preflight_leave(snapshot: &WorldSnapshot) -> Result<()> {
+        const LEAVE_RESERVE: u64 = 4 * 1024;
+        let (bytes, _) = prepare_generation::<u64>(snapshot)?;
+        ensure!(
+            bytes <= MAX_DOMAIN_SNAPSHOT_BYTES - LEAVE_RESERVE,
+            "insufficient snapshot space for player leave"
+        );
+        Ok(())
+    }
+
     pub fn open(root: &Path) -> Result<Self> {
         let mut created_ancestors = Vec::new();
         let mut ancestor = root;

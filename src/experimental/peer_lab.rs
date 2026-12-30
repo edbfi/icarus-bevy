@@ -3820,6 +3820,7 @@ pub struct PeerLab {
     // At most one per live registry cutoff, drained before location saves.
     cancelled_leaves: BTreeMap<u64, PlayerKey>,
     recent_leave_cutoffs: BTreeMap<PlayerKey, Instant>,
+    leave_capture_failed_at: Option<Instant>,
     /// Authored checkpoint experiment; absent keeps the qualified ordering.
     checkpoint_initial_vitals: Option<super::pawn_open::CharacterVitals>,
     /// Checkpoint mode only: open the pawn in its legacy position before the
@@ -5007,6 +5008,7 @@ impl PeerLab {
             authored_controller_leave: None,
             cancelled_leaves: BTreeMap::new(),
             recent_leave_cutoffs: BTreeMap::new(),
+            leave_capture_failed_at: None,
             checkpoint_initial_vitals: None,
             checkpoint_early_pawn: false,
             checkpoint_saved_locations: false,
@@ -13800,13 +13802,12 @@ pub(crate) fn poll_peer_lab(world: &mut bevy::prelude::World) {
             lab.shutdown();
             return;
         }
-        // A save may have failed between polls. Resume the player
-        // before a control close can remove the peer and its last position.
-        if lab.checkpoint_saved_locations
-            && lab.authored_controller_leave.is_some()
+        // Resume failed saves before a refused walk or an orderly close.
+        // Leave this poll's cutoff decisions until after receive.
+        if lab.authored_controller_leave.is_some()
             && let Some(mut registry) = world.get_resource_mut::<PlayerRegistry>()
         {
-            lab.prepare_controller_leaves(&mut registry, Instant::now());
+            lab.resolve_failed_controller_leaves(&mut registry, Instant::now());
         }
         // A transport retry can open a reserved pawn even on a frame with
         // no fixed tick. Refresh that placement before polling, leaving
@@ -13832,10 +13833,8 @@ pub(crate) fn poll_peer_lab(world: &mut bevy::prelude::World) {
         if lab.authoritative_movement {
             lab.bridge_authoritative_movement(world);
         }
-        if lab.authored_controller_leave.is_some()
-            && let Some(mut registry) = world.get_resource_mut::<PlayerRegistry>()
-        {
-            lab.bridge_controller_leaves(&mut registry);
+        if lab.authored_controller_leave.is_some() && world.contains_resource::<PlayerRegistry>() {
+            lab.bridge_controller_leaves(world);
             if lab.private_proof_ready() {
                 let policy = lab.move_policy(Some(world));
                 lab.finish_poll(world.get_resource::<PlayerRegistry>(), policy, Instant::now);

@@ -247,8 +247,7 @@ impl Fixture {
     /// (a no-op unless saved locations are on).
     fn bridge(&mut self) {
         self.lab.bridge_saved_locations(self.app.world_mut());
-        let mut registry = self.app.world_mut().resource_mut::<PlayerRegistry>();
-        self.lab.bridge_controller_leaves(&mut registry);
+        self.lab.bridge_controller_leaves(self.app.world_mut());
     }
 
     fn elapse_cutoff_interval(&mut self) {
@@ -258,6 +257,10 @@ impl Fixture {
             .get_mut(&PlayerKey::new(ACCOUNT, 3).unwrap())
             .unwrap();
         *last -= Duration::from_secs(1);
+    }
+
+    fn elapse_capture_interval(&mut self) {
+        *self.lab.leave_capture_failed_at.as_mut().unwrap() -= Duration::from_secs(1);
     }
 
     fn send(&mut self, request: Request) {
@@ -1020,7 +1023,8 @@ fn cutoff_limit_survives_a_new_attachment_for_the_same_player() {
     assert_ne!(epoch, f.epoch);
     f.lab
         .stage_authored_controller_leave(address, normal, Instant::now());
-    f.lab.bridge_controller_leaves(&mut registry);
+    f.lab.bridge_controller_leaves(f.app.world_mut());
+    let registry = f.registry();
     assert_eq!(registry.leave_counts().cutoffs_accepted, 1);
     assert!(registry.is_activated(epoch));
     assert!(f.lab.peers[&address].controller_leave.is_some());
@@ -1225,6 +1229,107 @@ fn incomplete_delivery_expires_despite_other_packet_progress() {
             u64::from(request != Request::WithoutSave)
         );
     }
+}
+
+#[test]
+fn incomplete_world_keeps_the_leave_and_uses_the_last_location_on_retry() {
+    use super::super::move_acks::authored_move;
+    use crate::simulation::{DomainId, Position};
+    for (moved_before, change_destination) in [(false, false), (true, true)] {
+        let mut f = Fixture::projected_with_locations(true, true);
+        let (_directory, mut writer) = f.writer();
+        let incomplete = f.app.world_mut().spawn(DomainId(42)).id();
+        let walk = |f: &mut Fixture, at: f32, x: f32| {
+            super::move_now(
+                &mut f.lab,
+                &f.socket,
+                &mut f.client,
+                Some(authored_move(at, [x, 200., 300.], Some(1))),
+                Instant::now(),
+            );
+        };
+        if moved_before {
+            walk(&mut f, 1., 110.);
+        }
+        f.send(Request::Normal(Some(Kind::Quit)));
+        f.lab.bridge_saved_locations(f.app.world_mut());
+        // A failed location capture must already have deferred the cutoff.
+        assert_eq!(f.lab.peers[&f.address].leave_started(), !moved_before);
+        f.lab.bridge_controller_leaves(f.app.world_mut());
+        assert_eq!(f.phase(), None);
+        assert!(f.registry().is_activated(f.epoch));
+        assert!(f.lab.peers[&f.address].controller_leave.is_some());
+        assert!(!f.lab.peers[&f.address].leave_started());
+        walk(&mut f, 2., 120.);
+        let expected = if change_destination {
+            f.send(Request::Normal(Some(Kind::ReturnToCharacterSelect)));
+            Kind::ReturnToCharacterSelect
+        } else {
+            Kind::Quit
+        };
+        f.app
+            .world_mut()
+            .entity_mut(incomplete)
+            .insert(Position([0.; 3]));
+        f.bridge();
+        assert_eq!(f.phase(), None);
+        assert_eq!(f.lab.stats.checkpoint_saved_locations.saved_at_leave, 0);
+        f.elapse_capture_interval();
+        f.bridge();
+        assert_eq!(f.phase(), Some(LeavePhase::Pending));
+        assert_eq!(f.lab.stats.checkpoint_saved_locations.saved_at_leave, 1);
+        assert_eq!(
+            stored_checkpoint(f.app.world()).checkpoint.location_cm,
+            [120., 200., 300.]
+        );
+        f.save(&mut writer);
+        f.bridge();
+        let packets = f.deliver(true);
+        assert_eq!(f.completions(&packets), [expected as u32]);
+        f.bridge();
+        assert!(!f.lab.has_peer(f.address));
+    }
+}
+
+#[test]
+fn incomplete_world_wait_is_cancellable_and_shared_by_staggered_requests() {
+    use crate::simulation::{DomainId, Position};
+    let mut f = Fixture::projected(false);
+    let second = super::bag_projection_tests::join(&mut f.lab, &mut f.app, 2, ACCOUNT + 1);
+    let other = f.lab.peers[&second.address].checkpoint_epoch.unwrap();
+    let incomplete = f.app.world_mut().spawn(DomainId(42)).id();
+    let normal = Request::Normal(Some(Kind::Quit));
+    f.send(normal);
+    f.bridge();
+    let first = f.lab.leave_capture_failed_at.unwrap();
+    f.lab
+        .controller_call(second.address, ControllerCall::Leave(normal));
+    f.bridge();
+    assert_eq!(f.lab.leave_capture_failed_at, Some(first));
+    // Both requests become due together, while capture still fails.
+    f.elapse_capture_interval();
+    f.bridge();
+    let retry = f.lab.leave_capture_failed_at.unwrap();
+    assert!(retry > first);
+    f.send(Request::Cancel);
+    f.bridge();
+    assert_eq!(f.lab.stats.controller_leave.cancel_suppressions, 1);
+    assert!(f.lab.peers[&f.address].controller_leave.is_none());
+    // Repair and repeat during the delay. Only the second player will leave.
+    f.app
+        .world_mut()
+        .entity_mut(incomplete)
+        .insert(Position([0.; 3]));
+    f.lab
+        .controller_call(second.address, ControllerCall::Leave(normal));
+    f.bridge();
+    assert_eq!(f.registry().leave_counts().cutoffs_accepted, 0);
+    assert!(f.registry().is_activated(other));
+    f.elapse_capture_interval();
+    f.bridge();
+    assert!(f.registry().is_leaving(other));
+    assert!(f.registry().is_activated(f.epoch));
+    assert_eq!(f.registry().leave_counts().cutoffs_accepted, 1);
 }
 
 #[test]
@@ -1501,6 +1606,200 @@ fn malformed_tail_cannot_apply_an_earlier_valid_leave() {
     assert_eq!(f.registry().activated_epochs(), vec![f.epoch]);
     let received = f.deliver(true);
     assert!(f.completions(&received).is_empty());
+}
+
+// Construct a complete schema-15 generation before asking for a cutoff.
+// Only the sizes of some entity IDs vary to hit the exact byte boundary.
+fn padded_inventory(available: usize, revision: u64, food: i32) -> Fixture {
+    use crate::{
+        native_player_runtime::activate_player,
+        simulation::{DomainId, EntityRecord, Position, capture},
+    };
+    let mut f = Fixture::projected(false);
+    let mut state = capture(f.app.world_mut()).unwrap();
+    state.tick = 99;
+    let players = state.native_players.as_mut().unwrap();
+    players.high_water = 9;
+    let first = &mut players.records[0];
+    first.revision = revision;
+    first.checkpoint.vitals.food = food;
+    let (key, initial) = (first.key, first.checkpoint);
+    f.app = build_app(&ServerConfig::default(), &state).unwrap();
+    let world = f.app.world_mut();
+    world
+        .resource_mut::<PlayerRegistry>()
+        .reserve(key, f.epoch, initial)
+        .unwrap();
+    let projection = activate_player(world, f.epoch).unwrap();
+    f.lab
+        .peers
+        .get_mut(&f.address)
+        .unwrap()
+        .checkpoint_projection = Some(projection);
+
+    // One comma per entry except the first.
+    let room = 64 * 1024 * 1024 - available - serde_json::to_vec(&state).unwrap().len() + 1;
+    let base = 1_000_000_000_000_000_000;
+    let position = Position([-1.2345678e-20; 3]);
+    let entity = EntityRecord {
+        id: DomainId(base),
+        position,
+    };
+    let stride = serde_json::to_vec(&entity).unwrap().len() + 1;
+    world.spawn_batch((0..room / stride).map(|i| {
+        let start = if i < room % stride { 10 * base } else { base };
+        (DomainId(start + i as u64), position)
+    }));
+    f
+}
+
+#[test]
+fn full_inventory_refuses_leave_without_stopping_the_two_fixed_steps() {
+    use crate::native_player_runtime::{
+        ConsumptionConfig, consumption_runtime_health, install_consumption,
+    };
+    let mut f = padded_inventory(0, 21, 10);
+    install_consumption(
+        &mut f.app,
+        ConsumptionConfig {
+            oxygen: 0,
+            water: 0,
+            food: 14,
+        },
+        30,
+    )
+    .unwrap();
+    f.app.insert_resource(TimeUpdateStrategy::FixedTimesteps(2));
+    f.app.update();
+    assert_eq!(f.app.world().resource::<SimulationClock>().tick, 99);
+    f.send(Request::Normal(Some(Kind::Quit)));
+    f.bridge();
+    assert!(f.lab.peers[&f.address].controller_leave.is_none());
+    // Tick 100 adds one digit without a debit. The next step recovers
+    // that byte by reducing food from 10 to 9, unless a cutoff froze it.
+    f.app.update();
+    consumption_runtime_health(f.app.world()).unwrap();
+    assert_eq!(f.app.world().resource::<SimulationClock>().tick, 101);
+    assert_eq!(f.registry().leave_counts().cutoffs_accepted, 0);
+    assert!(f.registry().is_activated(f.epoch));
+    let live = f.registry().projection(f.epoch).unwrap();
+    assert_eq!((live.revision, live.checkpoint.vitals.food), (22, 9));
+    let state = crate::simulation::capture(f.app.world_mut()).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = SnapshotStore::open(directory.path()).unwrap();
+    store.save(&state).unwrap();
+    assert!(store.load_current().unwrap().snapshot == state);
+    f.send(Request::WithoutSave);
+    f.bridge();
+    let replies = f.deliver(true);
+    assert_eq!(f.completions(&replies), [Kind::ReturnToTitlescreen as u32]);
+    f.bridge();
+    assert!(!f.lab.has_peer(f.address));
+}
+
+#[test]
+fn inventory_leave_survives_high_water_growth_and_cancellation() {
+    use crate::{native_player_runtime::consume_player_vitals, simulation::capture};
+    // This is the last admissible byte. Both the continuation revision
+    // and high_water will grow from 9 to 10 during the wait.
+    let mut f = padded_inventory(4 * 1024, 9, 99);
+    f.send(Request::Normal(Some(Kind::Quit)));
+    f.bridge();
+    assert_eq!(f.phase(), Some(LeavePhase::Pending));
+    let epoch = f.epoch + 1;
+    let other = PlayerKey::new(ACCOUNT + 1, 3).unwrap();
+    let initial = f.registry().projection(f.epoch).unwrap().checkpoint;
+    let world = f.app.world_mut();
+    consume_player_vitals(world, ConsumptionRates::new(0, 0, 1).unwrap()).unwrap();
+    let next = world
+        .resource_mut::<PlayerRegistry>()
+        .reserve(other, epoch, initial)
+        .unwrap();
+    assert_eq!(next.player_id, 10);
+    let error = crate::native_player_runtime::activate_player(world, epoch).unwrap_err();
+    assert!(
+        error.to_string().contains("insufficient snapshot space"),
+        "{error:#}"
+    );
+    assert!(world.resource_mut::<PlayerRegistry>().cancel(epoch));
+    f.send(Request::Cancel);
+    f.bridge();
+    let resumed = f.registry().projection(f.epoch).unwrap();
+    assert_eq!((resumed.revision, resumed.checkpoint.vitals.food), (10, 98));
+    let state = capture(f.app.world_mut()).unwrap();
+    assert_eq!(state.native_players.as_ref().unwrap().high_water, 10);
+    let directory = tempfile::tempdir().unwrap();
+    SnapshotStore::open(directory.path())
+        .unwrap()
+        .save(&state)
+        .unwrap();
+    // The same activation can now use the last 4 KiB.
+    let world = f.app.world_mut();
+    world
+        .resource_mut::<PlayerRegistry>()
+        .reserve(other, epoch + 1, initial)
+        .unwrap();
+    crate::native_player_runtime::activate_player(world, epoch + 1).unwrap();
+}
+
+#[test]
+fn waiting_leave_cancel_allows_walk_correction_before_the_next_cutoff() {
+    let mut f = Fixture::located_gated();
+    let normal = Request::Normal(Some(Kind::Quit));
+    f.send(normal);
+    f.bridge();
+    f.send(Request::Cancel);
+    f.bridge();
+    f.send(normal);
+    f.bridge();
+    assert_eq!(f.phase(), None);
+    assert!(f.lab.peers[&f.address].controller_leave.is_some());
+    f.elapse_cutoff_interval();
+    check_walk_and_cancel(f, 2);
+}
+
+#[test]
+fn failed_leave_without_saved_locations_allows_walk_correction_before_cancel() {
+    let mut f = Fixture::located_gated();
+    f.lab.checkpoint_saved_locations = false;
+    f.send(Request::Normal(Some(Kind::Quit)));
+    f.bridge();
+    f.app
+        .world_mut()
+        .resource_mut::<PlayerRegistry>()
+        .expire_leaves(Instant::now() + Duration::from_secs(60));
+    assert!(matches!(f.phase(), Some(LeavePhase::Failed(_))));
+    check_walk_and_cancel(f, 0);
+}
+
+fn check_walk_and_cancel(mut f: Fixture, cancellations: u64) {
+    use super::super::move_acks::{
+        authored_move, client_packet, move_bunch_payload, unreliable_bunch,
+    };
+    f.lab.authoritative_movement = true;
+    f.lab.refused_walk_correction = true;
+    let engine = f.lab.pawn_open.as_ref().unwrap().0.engine_net_version;
+    let walk = authored_move(4., [2_000_000., 0., 0.], Some(1));
+    let refused = unreliable_bunch(PAWN_CHANNEL_INDEX, move_bunch_payload(walk, engine));
+    let cancel = f.leave_bunch(Request::Cancel, false);
+    let packet = client_packet(&f.lab, &mut f.client, vec![refused, cancel]);
+    f.socket.send(&packet).unwrap();
+    f.app.insert_resource(f.lab);
+    poll_peer_lab(f.app.world_mut());
+    let lab = f.app.world().resource::<PeerLab>();
+    assert_eq!(lab.stats.pawn_move_positions_rejected, 1);
+    assert_eq!(lab.stats.pawn_move_corrections_sent, 1);
+    assert_eq!(
+        lab.stats.controller_leave.cancel_suppressions,
+        cancellations
+    );
+    assert_eq!(
+        f.app
+            .world()
+            .resource::<PlayerRegistry>()
+            .activated_epochs(),
+        [f.epoch]
+    );
 }
 
 #[test]
@@ -1854,7 +2153,7 @@ fn early_pawn_leave_before_identity_is_ignored() {
         Request::Normal(Some(Kind::ReturnToTitlescreen)),
     ] {
         lab.controller_call(address, ControllerCall::Leave(request));
-        lab.bridge_controller_leaves(&mut registry);
+        in_world(&mut registry, |world| lab.bridge_controller_leaves(world));
         assert!(lab.peers[&address].controller_leave.is_none());
     }
     assert_eq!(
@@ -1866,7 +2165,7 @@ fn early_pawn_leave_before_identity_is_ignored() {
     deliver_bunches(&mut lab, &socket, &mut client, |_| true);
     finish(&mut lab, &mut registry, &socket, &mut client, address);
     let epoch = lab.peers[&address].checkpoint_epoch.unwrap();
-    lab.bridge_controller_leaves(&mut registry);
+    in_world(&mut registry, |world| lab.bridge_controller_leaves(world));
     assert_eq!(registry.activated_epochs(), vec![epoch]);
     assert_eq!(registry.leave_counts(), Default::default());
     assert_eq!(
@@ -2074,7 +2373,6 @@ fn a_bag_change_pending_at_the_leave_cutoff_waits_for_cancellation() {
     }
 }
 
-/// A close cannot reopen the location cut-off or rescue a transport the server ended.
 #[test]
 fn failed_leave_close_in_next_poll_preserves_survival_and_location() {
     let mut f = Fixture::located();
@@ -2120,6 +2418,7 @@ fn failed_leave_close_in_next_poll_preserves_survival_and_location() {
     assert!(registry.checkpoint_save_needed(Instant::now()));
 }
 
+/// A close cannot reopen the location cut-off or rescue a transport the server ended.
 #[test]
 fn client_close_only_offers_location_for_an_open_session_before_its_cutoff() {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]

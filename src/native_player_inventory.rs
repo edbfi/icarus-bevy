@@ -1703,7 +1703,7 @@ pub(crate) mod transfer_staging_tests {
         }
     }
 
-    pub(crate) fn two_player_snapshot() -> WorldSnapshot {
+    fn two_player_snapshot() -> WorldSnapshot {
         let inventory = |key: &str, slots| InventoryDefinitionV1 {
             key: key.into(),
             initial_slots: slots,

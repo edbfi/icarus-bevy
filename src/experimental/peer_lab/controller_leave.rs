@@ -7,6 +7,8 @@ use super::super::{
 use super::*;
 use crate::native_player_runtime::LeavePhase;
 
+const CUTOFF_INTERVAL: Duration = Duration::from_secs(1);
+
 /// Aggregate native transport transitions. ACK means delivery of the reliable
 /// prefix, never client application or menu success. Retained after departure.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
@@ -28,7 +30,7 @@ pub(super) struct Operation {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Stage {
-    // A repeat cutoff is too soon. The attachment is still playing.
+    // Waiting for the per-player cutoff or batch capture delay. Still playing.
     Waiting,
     Requested,
     // A repeat keeps the exact cutoff and deadline unless this attempt
@@ -41,6 +43,12 @@ enum Stage {
 }
 
 impl PeerEntry {
+    pub(super) fn leave_cutoff_due(&self) -> bool {
+        self.controller_leave
+            .as_ref()
+            .is_some_and(Operation::awaiting_cutoff)
+    }
+
     pub(super) fn leave_started(&self) -> bool {
         self.controller_leave
             .as_ref()
@@ -184,7 +192,9 @@ impl PeerLab {
                     }
                     return;
                 }
-                let stage = if self.recent_leave_cutoffs.contains_key(&key) {
+                let stage = if self.leave_capture_failed_at.is_some()
+                    || self.recent_leave_cutoffs.contains_key(&key)
+                {
                     Stage::Waiting
                 } else {
                     Stage::Requested
@@ -252,39 +262,79 @@ impl PeerLab {
         // The key survives a new attachment, while a detached pending save
         // never has to wait on this throttle.
         self.recent_leave_cutoffs
-            .retain(|_, last| now.saturating_duration_since(*last) < Duration::from_secs(1));
+            .retain(|_, last| now.saturating_duration_since(*last) < CUTOFF_INTERVAL);
+        self.leave_capture_failed_at
+            .take_if(|last| now.saturating_duration_since(*last) >= CUTOFF_INTERVAL);
         for (epoch, key) in std::mem::take(&mut self.cancelled_leaves) {
             registry.resume_controller_leave(key, epoch);
         }
+        self.resolve_failed_controller_leaves(registry, now);
+        for entry in self.peers.values_mut() {
+            let Some(operation) = &mut entry.controller_leave else {
+                continue;
+            };
+            match &mut operation.stage {
+                Stage::Saving { repeated } => *repeated = false,
+                Stage::Waiting
+                    if self.leave_capture_failed_at.is_none()
+                        && !self.recent_leave_cutoffs.contains_key(&operation.key) =>
+                {
+                    operation.stage = Stage::Requested;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // A failed capture affects every cutoff, including requests arriving
+    // after this pass. Retry through the location pass with the latest pose.
+    pub(super) fn defer_controller_cutoffs(&mut self) {
+        if self.private_leave_proof.is_some() {
+            return;
+        }
+        self.leave_capture_failed_at = Some(Instant::now());
+        for entry in self.peers.values_mut() {
+            if let Some(operation) = &mut entry.controller_leave
+                && operation.awaiting_cutoff()
+            {
+                operation.stage = Stage::Waiting;
+                entry.pawn_property_retry_ready = true;
+            }
+        }
+    }
+
+    /// Safe before receive: restore play after a failed save without
+    /// promoting waiting requests or consuming a new packet's intents.
+    pub(super) fn resolve_failed_controller_leaves(
+        &mut self,
+        registry: &mut PlayerRegistry,
+        now: Instant,
+    ) {
         registry.expire_leaves(now);
         for (&address, entry) in &mut self.peers {
             let Some(operation) = &entry.controller_leave else {
                 continue;
             };
+            let Stage::Saving { repeated } = operation.stage else {
+                continue;
+            };
             let key = operation.key;
             let epoch = operation.connection.epoch;
-            if leave_identity(address, entry) != Some((operation.connection, key)) {
-                continue;
-            }
-            let operation = entry.controller_leave.as_mut().expect("checked leave");
-            if let Stage::Saving { repeated } = operation.stage {
-                operation.stage = Stage::Saving { repeated: false };
-                if registry
+            if leave_identity(address, entry) != Some((operation.connection, key))
+                || !registry
                     .leave_status(key, epoch)
                     .is_some_and(|s| matches!(s.phase, LeavePhase::Failed(_)))
-                    && registry.resume_controller_leave(key, epoch)
-                {
-                    if !repeated {
-                        entry.drop_controller_leave();
-                        continue;
-                    }
-                    entry.pawn_property_retry_ready = true;
-                    operation.stage = Stage::Waiting;
-                    bump(&mut self.stats.controller_leave.intents_accepted);
-                }
+                || !registry.resume_controller_leave(key, epoch)
+            {
+                continue;
             }
-            if operation.stage == Stage::Waiting && !self.recent_leave_cutoffs.contains_key(&key) {
-                operation.stage = Stage::Requested;
+            if repeated {
+                entry.pawn_property_retry_ready = true;
+                let operation = entry.controller_leave.as_mut().expect("checked leave");
+                operation.stage = Stage::Waiting;
+                bump(&mut self.stats.controller_leave.intents_accepted);
+            } else {
+                entry.drop_controller_leave();
             }
         }
     }
@@ -293,22 +343,39 @@ impl PeerLab {
     /// including updates with zero ticks. The registry and its exact writer
     /// receipt alone establish durability; reliable admission and ACK are
     /// separate stages. Bounded by the admitted peer count, one operation each.
-    pub fn bridge_controller_leaves(&mut self, registry: &mut PlayerRegistry) {
-        if !self.private_proof_ready() {
+    pub fn bridge_controller_leaves(&mut self, world: &mut bevy::prelude::World) {
+        if !self.private_proof_ready() || self.authored_controller_leave.is_none() {
             return;
         }
-        if self.authored_controller_leave.is_none() {
+        let Some(mut registry) = world.get_resource_mut::<PlayerRegistry>() else {
             return;
-        }
+        };
         // The location pass already made the cutoff decision. Promoting a
         // waiting request here could skip that pass as its throttle expires.
         if !self.checkpoint_saved_locations {
-            self.prepare_controller_leaves(registry, Instant::now());
+            self.prepare_controller_leaves(&mut registry, Instant::now());
         }
-        self.reconcile_player_authority(registry);
+        self.reconcile_player_authority(&mut registry);
         if !self.private_proof_ready() {
             return;
         }
+        // Cutoffs do not change the stored generation. One capture covers
+        // the batch after cancellations and location saves. The throttle
+        // below limits each player to one attempt per second, even on refusal.
+        let needs_capture =
+            registry.has_inventory() && self.peers.values().any(PeerEntry::leave_cutoff_due);
+        let cutoff_fits = if needs_capture {
+            match crate::simulation::capture(world) {
+                Ok(state) => crate::persistence::SnapshotStore::preflight_leave(&state).is_ok(),
+                Err(_) => {
+                    self.defer_controller_cutoffs();
+                    false
+                }
+            }
+        } else {
+            true
+        };
+        let mut registry = world.resource_mut::<PlayerRegistry>();
         let mut addresses: Vec<_> = self.peers.keys().copied().collect();
         addresses.sort_unstable();
         let mut departing = Vec::new();
@@ -340,9 +407,10 @@ impl PeerLab {
                 // preflight has already run. Keys belong to the bounded roster.
                 self.recent_leave_cutoffs
                     .insert(operation.key, Instant::now());
-                if registry
-                    .request_controller_leave(operation.key, epoch)
-                    .is_err()
+                if !cutoff_fits
+                    || registry
+                        .request_controller_leave(operation.key, epoch)
+                        .is_err()
                 {
                     if let Some(proof) = &self.private_leave_proof {
                         let _ = proof.fail(crate::leave_runtime_proof::ProofFailure::Mismatch);
