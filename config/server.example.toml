@@ -65,6 +65,12 @@ session_timeout_seconds = 30
 # Both: run --private-leave-proof refuses them. Unqualified with stock clients.
 # checkpoint_location_correction = false
 
+# OPTIONAL with pawn_move_acks and authoritative_movement: correct refused
+# positions to the last accepted location and movement mode, or the opening
+# before the first accepted move. At most once every 500 ms. A burst after a
+# stall can pull a walking player back. Unqualified with stock clients.
+# refused_walk_correction = false
+
 # OPTIONAL with pawn_move_acks: show joined players to each other. Each one's
 # character opens on the others' connections, follows accepted moves and changed
 # vitals, and closes when they leave. Other players' inventories are never sent.

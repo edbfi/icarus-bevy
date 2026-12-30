@@ -4968,9 +4968,14 @@ mod refused_walk {
 
     impl Walk {
         fn open(enabled: bool) -> Self {
+            Self::open_with(enabled, |_| {})
+        }
+
+        fn open_with(enabled: bool, configure: impl FnOnce(&mut PeerLab)) -> Self {
             let (inputs, mut config) = body_bench(None);
             config.network.refused_walk_correction = enabled;
             let mut server = Server::start_config(config, None, SnapshotMode::InMemory);
+            configure(&mut server.app.world_mut().resource_mut::<PeerLab>());
             let client = join_body_bench(&mut server, &inputs);
             Self {
                 server,
@@ -5144,6 +5149,39 @@ mod refused_walk {
         walk.receive(300);
         assert_eq!(walk.moves().location.unwrap().0, BESIDE.map(f64::from));
         assert_eq!(walk.read(), [expected(0.25, BESIDE, None)]);
+    }
+
+    #[test]
+    fn a_buffered_walk_can_pull_the_client_back_after_a_stall() {
+        // 1.5 s at 500 cm/s. A single datagram gives all 30 reports the
+        // same receive instant. Only the first gets the elapsed time.
+        let reports: Vec<_> = (1..=30)
+            .map(|i| {
+                let mut point = ANCHOR;
+                point[0] += 25. * i as f32;
+                authored_move(i as f32 / 20., point, None)
+            })
+            .collect();
+        let accepted = [1530., -1990., 300.];
+        for enabled in [false, true] {
+            let mut walk = Walk::open(enabled);
+            walk.send(0, ANCHOR);
+            assert_eq!(walk.read(), [MoveResponse::Ack(0.)]);
+            walk.client.send(&reports);
+            walk.receive(1500);
+            assert_eq!(walk.moves().counts.positions_rejected, 9);
+            assert_eq!(walk.reach(), Some(accepted.map(f64::from)));
+            if enabled {
+                // The correction names the final report, leaving nothing to replay.
+                assert_eq!(walk.read(), [expected(1.5, accepted, None)]);
+            } else {
+                assert_eq!(walk.read(), [MoveResponse::Ack(1.5)]);
+                let end = [1755., -1990., 300.];
+                walk.send(1600, end);
+                assert_eq!(walk.read(), [MoveResponse::Ack(1.6)]);
+                assert_eq!(walk.reach(), Some(end.map(f64::from)));
+            }
+        }
     }
 
     #[test]
@@ -5337,10 +5375,13 @@ mod refused_walk {
             (vec![correction(0.1)], vec![], vec![correction(0.6)])
         );
     }
+
     #[test]
     fn delayed_reply_rechecks_the_layout_and_the_live_player() {
         use crate::simulation::{DomainId, Position};
         for reason in [
+            "retry",
+            "new walk",
             "moved box",
             "dead",
             "leaving",
@@ -5348,15 +5389,32 @@ mod refused_walk {
             "no anchor",
             "outside",
         ] {
-            let mut walk = Walk::start();
+            // Keep the entire sent ring small enough for the loopback socket.
+            let mut walk = Walk::open_with(true, |lab| lab.config.packet.sent_capacity = 16);
+            walk.send(0, ANCHOR);
+            assert_eq!(walk.read(), [MoveResponse::Ack(0.)]);
             walk.send(40, INSIDE);
+            assert!(walk.read().is_empty());
+            let address = walk.client.address;
+            fill_ring(
+                &mut walk.server.app.world_mut().resource_mut::<PeerLab>(),
+                address,
+            );
+            walk.poll(100, false);
+            assert!(walk.moves().deferred && walk.moves().unacked);
+            assert_eq!(walk.server.sessions().pawn_move_ack_sends_deferred, 1);
+            if reason == "new walk" {
+                walk.send(110, CORNER);
+                assert!(walk.moves().deferred);
+            }
+            // Read the fillers only now, so the newer move could not ACK them.
             assert!(walk.read().is_empty());
             let key = PlayerKey::new(ACCOUNT, SLOT).unwrap();
             let saved = walk.server.stored(key).unwrap();
-            let address = walk.client.address;
             let epoch = walk.server.lab().peers[&address].checkpoint_epoch.unwrap();
             let world = walk.server.app.world_mut();
             match reason {
+                "retry" | "new walk" => {}
                 "moved box" => {
                     // Inject a layout change independently of the object move API,
                     // which protects occupied points.
@@ -5400,11 +5458,24 @@ mod refused_walk {
                     }
                 }
             }
-            walk.poll(100, false);
-            assert!(walk.read().is_empty(), "{reason}");
+            walk.client.send(&[]);
+            walk.receive(120);
+            assert!(!walk.moves().deferred && !walk.moves().unacked);
+            let replies = walk.read();
+            match reason {
+                "retry" => assert_eq!(replies, [correction(0.04)]),
+                "new walk" => assert_eq!(replies, [MoveResponse::Ack(0.11)]),
+                _ => assert!(replies.is_empty(), "{reason}"),
+            }
             let counts = walk.server.sessions();
-            assert_eq!(counts.pawn_move_corrections_sent, Some(0), "{reason}");
-            assert_eq!(counts.pawn_move_corrections_withheld, Some(1), "{reason}");
+            assert_eq!(
+                counts.pawn_move_corrections_sent,
+                Some(u64::from(reason == "retry"))
+            );
+            assert_eq!(
+                counts.pawn_move_corrections_withheld,
+                Some(u64::from(replies.is_empty()))
+            );
         }
     }
 

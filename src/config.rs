@@ -293,8 +293,11 @@ pub struct NetworkConfig {
     /// into the native world snapshot. Unqualified with a stock client.
     #[serde(default, skip_serializing_if = "is_false")]
     pub authoritative_movement: bool,
-    /// Answer refused positions with the last accepted pose. Experimental,
-    /// session only, unqualified with a stock client.
+    /// EXPERIMENTAL, default false. Requires `pawn_move_acks` and
+    /// `authoritative_movement`. Answer refused positions with the last
+    /// accepted location and movement mode, or the opening before the first
+    /// accepted move. Zero velocity, no rotation (F-1737). Session only,
+    /// unqualified with a stock client.
     #[serde(default, skip_serializing_if = "is_false")]
     pub refused_walk_correction: bool,
     /// EXPERIMENTAL, default false; requires `pawn_move_acks`. Each joined
