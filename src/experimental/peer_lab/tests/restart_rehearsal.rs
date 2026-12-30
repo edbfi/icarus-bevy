@@ -5465,9 +5465,9 @@ fn current_release_restores_a_lowered_pose_and_tracks_falls_off_a_tall_box() {
             let mut stats = PeerLabStats::default();
             let codec = move_response_codec(client.engine, ByteOrder::Little);
             // Start at several offsets so that one report can span the edge.
-            for (hz, lead) in [60., 20., 10.]
+            for (hz, offset) in [60., 20., 10.]
                 .into_iter()
-                .flat_map(|hz| (0..10).map(move |i| (hz, f64::from(i) * 50. / hz)))
+                .flat_map(|hz| (0..10).map(move |i| (hz, f64::from(i))))
             {
                 for (corner, jump) in [(false, false), (true, false), (false, true)] {
                     // Walk 500 cm/s with 2.15 cm of floor clearance. Lower along
@@ -5480,20 +5480,25 @@ fn current_release_restores_a_lowered_pose_and_tracks_falls_off_a_tall_box() {
                             [40. + over, 0., z]
                         }
                     };
-                    let arc = |over: f64| 178.15 + (34_f64.powi(2) - over.max(0.).powi(2)).sqrt();
+                    // The foot centre rests 34 cm from the edge. On the flat top
+                    // the actor is at 120 + 90 + 2.15 = 212.15.
+                    let arc =
+                        |over: f64| 212.15 - 34. + (34_f64.powi(2) - over.max(0.).powi(2)).sqrt();
+                    // Support ends where the contact is steeper than 47 degrees.
+                    const LAST_SUPPORT: f64 = 24.87;
                     // Jumps land 0 to 18 cm past the edge.
-                    let landing = lead * hz / 25.;
+                    let landing = 2. * offset;
                     let (first, mut z) = if jump {
                         (landing - 500. / hz, arc(landing) + 400. / hz)
                     } else {
-                        (-10. - lead, 212.15)
+                        (-10. - offset * 50. / hz, 212.15)
                     };
                     let start = Instant::now();
                     entry.pawn_moves = PawnMoves {
                         location: Some((point(first, z).map(|v| (v * 100.).round() / 100.), start)),
                         ..Default::default()
                     };
-                    let edge = (24.87 - first) / 500.;
+                    let fall_starts = (LAST_SUPPORT - first) / 500.;
                     for tick in 1..=60 {
                         let t = f64::from(tick) / hz;
                         let on_floor = z == 92.15;
@@ -5502,10 +5507,10 @@ fn current_release_restores_a_lowered_pose_and_tracks_falls_off_a_tall_box() {
                         if jump && tick == 1 {
                             z = arc(landing);
                             mode = MOVEMENT_MODE_FALLING;
-                        } else if over < 24.87 {
+                        } else if over < LAST_SUPPORT {
                             z = arc(over);
                         } else if !on_floor {
-                            z = (arc(24.87) - 490. * (t - edge).powi(2)).max(92.15);
+                            z = (arc(LAST_SUPPORT) - 490. * (t - fall_starts).powi(2)).max(92.15);
                             mode = MOVEMENT_MODE_FALLING;
                         }
                         let p = point(over, z).map(|v| v as f32);
@@ -5520,7 +5525,7 @@ fn current_release_restores_a_lowered_pose_and_tracks_falls_off_a_tall_box() {
                         assert_eq!(
                             entry.pawn_moves.location,
                             Some((packed, now)),
-                            "{hz} Hz lead={lead} corner={corner} jump={jump} tick={tick}"
+                            "{hz} Hz offset={offset} corner={corner} jump={jump} tick={tick}"
                         );
                         if on_floor {
                             break;
