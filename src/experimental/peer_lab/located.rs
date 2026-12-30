@@ -834,8 +834,10 @@ impl PeerLab {
 
     /// Collect at most one save per eligible session: every session when the
     /// periodic interval has passed (or `flush`), otherwise only orderly closed
-    /// sessions and those due for a leave cutoff. A failed world capture
-    /// defers the cutoff and its location pass together.
+    /// sessions and those with a staged leave not yet cut off. The leave
+    /// bridge that follows in the same poll either cuts that leave off or,
+    /// refused, drops it (`bridge_controller_leaves`), so one staged leave
+    /// gets one such save; only the periodic pass repeats.
     pub(super) fn save_locations(
         &mut self,
         world: &mut bevy::prelude::World,
@@ -856,15 +858,18 @@ impl PeerLab {
         {
             self.prepare_controller_leaves(&mut registry, now);
         }
+        let leaving = |entry: &PeerEntry| {
+            entry
+                .controller_leave
+                .as_ref()
+                .is_some_and(controller_leave::Operation::awaiting_cutoff)
+        };
         let periodic = flush
             || self
                 .last_location_save_at
                 .is_none_or(|at| now.saturating_duration_since(at) >= LOCATION_SAVE_INTERVAL);
         // Nothing due: no registry work at all on this pass.
-        if !periodic
-            && self.closed_locations.is_empty()
-            && !self.peers.values().any(PeerEntry::leave_cutoff_due)
-        {
+        if !periodic && self.closed_locations.is_empty() && !self.peers.values().any(leaving) {
             return;
         }
         let closed_locations = {
@@ -920,7 +925,7 @@ impl PeerLab {
         let close_saves = saves.len();
         for address in addresses {
             let entry = &self.peers[&address];
-            let leaving = entry.leave_cutoff_due();
+            let leaving = leaving(entry);
             if !(periodic || leaving) {
                 continue;
             }
@@ -971,14 +976,8 @@ impl PeerLab {
                         .request_orderly_close_save();
                 }
             }
-            Err(error) => {
+            Err(_) => {
                 counts.refused = counts.refused.saturating_add(saves.len() as u64);
-                // Don't try the same failed capture again in the leave bridge.
-                if error.is::<crate::native_player_runtime::LocationCaptureFailed>()
-                    && self.peers.values().any(PeerEntry::leave_cutoff_due)
-                {
-                    self.defer_controller_cutoffs();
-                }
             }
         }
     }

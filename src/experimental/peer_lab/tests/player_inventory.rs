@@ -333,7 +333,7 @@ fn cancel_resumes_schema15_inventory_with_accumulated_damage() {
         ControllerLeaveRequest::Normal(Some(LeaveProspectSessionType::Quit)),
         Instant::now(),
     );
-    lab.bridge_controller_leaves(app.world_mut());
+    lab.bridge_controller_leaves(&mut app.world_mut().resource_mut::<PlayerRegistry>());
     assert!(app.world().resource::<PlayerRegistry>().is_leaving(1));
     let before = capture(app.world_mut()).unwrap();
     for _ in 0..3 {
@@ -351,7 +351,7 @@ fn cancel_resumes_schema15_inventory_with_accumulated_damage() {
     let mut writer = CheckpointWriter::spawn(SnapshotStore::open(dir.path()).unwrap()).unwrap();
     writer.submit(app.world_mut()).unwrap();
     lab.stage_authored_controller_leave(address, ControllerLeaveRequest::Cancel, Instant::now());
-    lab.bridge_controller_leaves(app.world_mut());
+    lab.bridge_controller_leaves(&mut app.world_mut().resource_mut::<PlayerRegistry>());
     writer
         .finish_before(app.world_mut(), Instant::now() + Duration::from_secs(5))
         .unwrap()

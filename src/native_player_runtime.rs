@@ -117,17 +117,6 @@ impl PlayerRegistry {
     pub fn has_inventory(&self) -> bool {
         self.inventory.is_some()
     }
-    // Only a reversible inventory cutoff needs space to resume. Survival
-    // and the writer can use the full limit, including this reserve.
-    fn preflight_edit(&self, generation: &crate::simulation::WorldSnapshot) -> anyhow::Result<()> {
-        use crate::persistence::SnapshotStore;
-        if self.has_inventory() && self.attachments.values().any(|held| held.resume.is_some()) {
-            SnapshotStore::preflight_leave(generation)
-        } else {
-            SnapshotStore::preflight(generation)
-        }
-    }
-
     /// One committed bag, read-only, without cloning the inventory section.
     /// Session projections read it; they never mutate or retain it.
     pub(crate) fn inventory_bag(
@@ -674,9 +663,7 @@ pub fn apply_player_inventory_transfer(
     let generation = crate::simulation::capture(world)?;
     let (prepared, result) =
         crate::native_player_inventory::stage_transfer_owned(generation, request)?;
-    world
-        .resource::<PlayerRegistry>()
-        .preflight_edit(&prepared)?;
+    crate::persistence::SnapshotStore::preflight_live_edit(&prepared)?;
     let players = prepared.native_players.expect("preflight players");
     let inventory = prepared.player_inventory.expect("preflight inventory");
     let mut registry = world.resource_mut::<PlayerRegistry>();
@@ -2218,7 +2205,7 @@ pub fn activate_player(world: &mut World, epoch: u64) -> anyhow::Result<PlayerPr
     }
     generation.native_players = Some(players);
     generation.player_inventory = Some(inventory);
-    registry.preflight_edit(&generation)?;
+    crate::persistence::SnapshotStore::preflight_live_edit(&generation)?;
     let players = generation.native_players.expect("preflight players");
     let inventory = generation.player_inventory.expect("preflight inventory");
     // No allocation, validation, callbacks or fallible work beyond this point.
@@ -2275,7 +2262,7 @@ pub fn apply_player_inventory_action(
     );
     let (prepared, outcome) = crate::native_player_inventory::stage_owned(generation, request)?;
     if outcome == crate::native_inventory::InventoryActionOutcomeV1::Applied {
-        registry.preflight_edit(&prepared)?;
+        crate::persistence::SnapshotStore::preflight_live_edit(&prepared)?;
         let players = prepared.native_players.expect("preflight players");
         let inventory = prepared.player_inventory.expect("preflight inventory");
         let mut registry = world.resource_mut::<PlayerRegistry>();
@@ -2409,7 +2396,7 @@ pub fn edit_player_checkpoint(
     record.revision = revision;
     record.checkpoint = checkpoint;
     let projection = record.projection(false);
-    registry.preflight_edit(&generation)?;
+    crate::persistence::SnapshotStore::preflight_live_edit(&generation)?;
     world.resource_mut::<PlayerRegistry>().snapshot =
         generation.native_players.expect("preflight players");
     Ok(projection)
@@ -2695,22 +2682,10 @@ pub(crate) fn retry_close_locations(world: &mut World) -> (u64, u64) {
     retry_location_batch(world, unbounded)
 }
 
-#[derive(Debug)]
-pub(crate) struct LocationCaptureFailed;
-
-impl std::fmt::Display for LocationCaptureFailed {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("location checkpoint capture failed")
-    }
-}
-
 fn commit_inventory_locations(world: &mut World, players: PlayerSnapshot) -> anyhow::Result<()> {
-    use anyhow::Context;
-    let mut generation = crate::simulation::capture(world).context(LocationCaptureFailed)?;
+    let mut generation = crate::simulation::capture(world)?;
     generation.native_players = Some(players);
-    world
-        .resource::<PlayerRegistry>()
-        .preflight_edit(&generation)?;
+    crate::persistence::SnapshotStore::preflight_live_edit(&generation)?;
     world.resource_mut::<PlayerRegistry>().snapshot =
         generation.native_players.expect("preflight players");
     Ok(())

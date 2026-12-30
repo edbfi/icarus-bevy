@@ -122,9 +122,7 @@ pub fn move_shared_object(
         }),
     )?;
     crate::network::shared_objects::check_player_returns(world, lab, request)?;
-    world
-        .resource::<PlayerRegistry>()
-        .preflight_edit(&generation)?;
+    crate::persistence::SnapshotStore::preflight_live_edit(&generation)?;
     *world
         .get_mut::<Position>(entity)
         .context("missing shared object position")? = request.destination;

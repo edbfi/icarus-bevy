@@ -976,6 +976,11 @@ pub enum SimulationSet {
 pub fn build_app(config: &ServerConfig, snapshot: &WorldSnapshot) -> Result<App> {
     config.validate()?;
     snapshot.validate()?;
+    if config.network.authored_controller_leave && snapshot.player_inventory.is_some() {
+        crate::persistence::SnapshotStore::preflight_live_edit(snapshot).context(
+            "network.authored_controller_leave requires 4 KiB free below the 64 MiB snapshot limit. Free space offline or turn network.authored_controller_leave off",
+        )?;
+    }
     crate::network::shared_objects::validate_context(
         snapshot
             .native_players
