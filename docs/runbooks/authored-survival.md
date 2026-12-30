@@ -535,10 +535,9 @@ exceed `below_actor_cm`. `half_width_cm` may not exceed `above_actor_cm`
 either. The body is then an upright capsule with that radius, for players and
 for the path of a moving object. A player can touch walls, corners and
 ceilings and rest lowered over an edge, and such a position can be saved.
-When a box
-blocks a walk, the server tries one route: straight up, across and down
-again. The rise is measured from the lower end of the walk, and the whole
-body must clear every box on the way.
+When a box blocks a walk, the server tries one route: straight up, across
+and down again. The rise is measured from the lower end of the walk, and the
+whole body must clear every box on the way.
 
 A walk or fall that ends no higher than it began can also go straight
 across at its starting height and then down, however far that is. This
@@ -548,10 +547,10 @@ A player who slides round a corner moves on a curve, but the straight line
 between two reports cuts the corner. The server allows that if both reports
 are beside the box and clear it fully, they are at most twice the radius
 apart horizontally, and the line stays at least 1/√2 of the radius away,
-about 70.7%. With a 34 cm radius that covers up to 53 cm between reports.
-It never applies over or
-under a box, to a correction reply or to a moving object. A player can also
-step up or down while rounding a corner (F-1739).
+about 70.7%. With a 34 cm radius that covers up to 53 cm of travel along the
+curve between reports. It never applies over or under a box, to a correction
+reply or to a moving object. A player can also step up or down while rounding
+a corner (F-1739).
 
 The step height only limits the route over a box. The server knows no
 terrain, so it accepts any clear straight walk, even a steep one. It cannot
@@ -577,9 +576,10 @@ Limits to plan for:
   that a round body would fit through.
 - With a step height, a player can use the corner rule to slip between two
   boxes that are closer than the body is wide. For a 34 cm radius, gaps of
-  48 cm or less stay blocked. Wider gaps can pass between walls about 20 cm
-  thick, or thicker as the gap grows. Leave at least 68 cm where players
-  should pass, and 48 cm or less where they should not.
+  48 cm or less stay blocked. A gap just over 48 cm lets a player through
+  walls up to about 20 cm thick, and wider gaps let them through thicker
+  walls. Leave at least 68 cm where players should pass, and 48 cm or less
+  where they should not.
 - The corner rule does not limit how much height a player gains beside a box.
   Open air does not limit it either.
 - A walk that steps up under a low ceiling can be refused if the whole route
@@ -589,8 +589,10 @@ Limits to plan for:
 - The server has no trusted posture. It always checks the standing size,
   so it refuses a crouched position on top of a box.
 - A path that only grazes a top edge partway is refused with a square body.
-  Contacts round towards refusal so that no real collision is missed. A walk
-  may still start or end on the edge.
+  A walk may still start or end on the edge.
+- Contacts round towards refusal so that no real collision is missed. A walk
+  or a moving object that touches a round body at exactly one point can
+  therefore be refused.
 - An object cannot move while a player's feet are on it or up to 3 cm
   above its top. With a step height this includes a player lowered over
   its edge. The refusal reads `supports a standing player`. The feet

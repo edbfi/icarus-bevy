@@ -240,11 +240,12 @@ In priority order.
    An optional player body now keeps a pawn's whole box clear of objects,
    including on a return and while an object moves (F-1731). An
    optional step height rounds the body and lets players step up, lower over
-   an edge, slide round a corner and fall from a tall box (F-1734, F-1739). There is no posture input, so crouching is still
-   checked at standing size. An optional correction sends a player back
+   an edge, slide round a corner and fall from a tall box (F-1734, F-1739).
+   There is no posture input, so crouching is still checked at standing
+   size. An optional correction sends a player back
    after a refused walk, including after a lost report on a detour
-   (F-1737). A player who stops reporting is not corrected. Accept
-   honest reports that arrive together after a server stall (N-168). Verify
+   (F-1737). A player who stops reporting is not corrected. After a server
+   stall, buffered reports are followed step by step (F-1742). Verify
    terrain support and clearance before matched stock-client trials
    (CP-041, CP-043).
    The server still needs to accept the interaction from stock clients

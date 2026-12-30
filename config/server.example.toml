@@ -67,8 +67,10 @@ session_timeout_seconds = 30
 
 # OPTIONAL with pawn_move_acks and authoritative_movement: correct refused
 # positions to the last accepted location and movement mode, or the opening
-# before the first accepted move. At most once every 500 ms. A burst after a
-# stall can pull a walking player back. Unqualified with stock clients.
+# before the first accepted move. At most once every 500 ms. Lost reports,
+# a burst that a client or the network held back, or a backlog that takes more
+# than a second to read after a server pause can pull a walking player back.
+# Unqualified with stock clients.
 # refused_walk_correction = false
 
 # OPTIONAL with pawn_move_acks: show joined players to each other. Each one's

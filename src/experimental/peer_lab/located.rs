@@ -4,8 +4,8 @@
 //! correction (`network.checkpoint_location_correction`).
 //!
 //! Saving takes the session location F-1128 already accepted (no base, a
-//! movement mode, finite, inside the world bound, within the speed bound of
-//! the previous one), requires walks to clear the live declared boxes,
+//! movement mode, finite, inside the world bound, within the session travel
+//! budget), requires walks to clear the live declared boxes,
 //! checks the return against the live boxes again at save and retry,
 //! and commits through the ordinary checkpoint edit rules
 //! ([`save_location_batch`]): at a staged authored leave just
