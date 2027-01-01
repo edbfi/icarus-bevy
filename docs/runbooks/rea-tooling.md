@@ -46,9 +46,10 @@ ln -sfn "$REA_GHIDRA_RELEASE_DIR" .agents/rea/ghidra/current
 
 An explicit `GHIDRA_INSTALL_DIR` takes precedence. An explicit `REA_GHIDRA_ROOT`
 selects that root's `current` link. Otherwise the launcher tries the checkout's
-`current` link, the main checkout's when in a worktree, the shared `${XDG_DATA_HOME:-$HOME/.local/share}/rea-ghidra/current`
-link, then Homebrew. Check the selected path, version, native decompiler and
-Java check in the doctor output before using Ghidra for evidence.
+`current` link, the main checkout's when in a worktree, the shared
+`${XDG_DATA_HOME:-$HOME/.local/share}/rea-ghidra/current` link, then Homebrew.
+Check the selected path, version, native decompiler and Java check in the
+doctor output before using Ghidra for evidence.
 
 ### Checkout-local JDK
 

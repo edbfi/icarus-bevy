@@ -143,7 +143,7 @@ test('REA launcher shares the main checkout installs with a worktree, preferring
     write(path.join(root, '.agents/rea/node_modules/rea-agents/package.json'), '{\n  "version": "1.0.0"\n}\n');
   };
   const tree = path.join(main, 'tree');
-  write(path.join(main, 'bin/node'), '#!/bin/sh\nprintf "%s\\n" "$1" "$PWD" "$JAVA_HOME" "$REA_TSHARK_COMMAND"\n');
+  write(path.join(main, 'bin/node'), '#!/bin/sh\nprintf "%s\\n" "$1" "$PWD" "$JAVA_HOME" "$REA_TSHARK_COMMAND" "$GHIDRA_INSTALL_DIR"\n');
   write(path.join(main, '.agents/rea/rea.sh'), fs.readFileSync(launcher));
   write(path.join(main, '.agents/rea/package.json'), '{"dependencies": {"rea-agents": "2.0.0"}}\n');
   git('init', '-q');
@@ -155,11 +155,14 @@ test('REA launcher shares the main checkout installs with a worktree, preferring
   install(main);
   write(path.join(main, '.agents/rea/jdk/bin/java'), '');
   write(path.join(main, '.agents/rea/wireshark/bin/tshark'), '');
+  write(path.join(main, '.agents/rea/ghidra/release/support/analyzeHeadless'), '');
+  fs.symlinkSync('release', path.join(main, '.agents/rea/ghidra/current'));
   fs.mkdirSync(path.join(tree, '.agents/rea/jdk'));
   const shared = run(tree);
   assert.deepEqual(shared.lines, [
     path.join(main, '.agents/rea/node_modules/rea-agents/scripts/rea.mjs'), tree,
     path.join(main, '.agents/rea/jdk'), path.join(main, '.agents/rea/wireshark/bin/tshark'),
+    path.join(main, '.agents/rea/ghidra/release'),
   ]);
   assert.match(shared.stderr, /using REA 1\.0\.0 .*\n.*pins REA 2\.0\.0/);
   install(tree);
