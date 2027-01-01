@@ -46,7 +46,7 @@ ln -sfn "$REA_GHIDRA_RELEASE_DIR" .agents/rea/ghidra/current
 
 An explicit `GHIDRA_INSTALL_DIR` takes precedence. An explicit `REA_GHIDRA_ROOT`
 selects that root's `current` link. Otherwise the launcher tries the checkout's
-`current` link, the shared `${XDG_DATA_HOME:-$HOME/.local/share}/rea-ghidra/current`
+`current` link, the main checkout's when in a worktree, the shared `${XDG_DATA_HOME:-$HOME/.local/share}/rea-ghidra/current`
 link, then Homebrew. Check the selected path, version, native decompiler and
 Java check in the doctor output before using Ghidra for evidence.
 
@@ -62,7 +62,8 @@ tar -xf "$REA_JDK_ARCHIVE" --strip-components=1 -C .agents/rea/jdk
 .agents/rea/jdk/bin/java -version
 ```
 
-The launcher uses `JAVA_HOME` when set, then tries `.agents/rea/jdk`. Doctor
+The launcher uses `JAVA_HOME` when set, then tries `.agents/rea/jdk` in the
+checkout and, for a worktree, in the main checkout. Doctor
 checks the selected JDK against the Ghidra minimum before evidence work. The
 Homebrew fallback tries the JDK line named by Ghidra's `application.java.min`,
 the unversioned JDK, and then the closest installed newer `openjdk@N`.
@@ -124,16 +125,10 @@ overrides independently, then uses the corresponding checkout-local tool when
 present. REA searches absolute entries on `PATH` for the remaining tools.
 In the MCP client, call `inspect_pcap_client` to check both resolved versions.
 
-Additional worktrees can use the main checkout's verified installations through
-ignored symlinks. From a new worktree, set `main` to the main checkout's
-absolute path and create the links before starting the MCP client.
-
-```bash
-main=/absolute/path/to/icarus-bevy
-for tool in ghidra jdk wireshark; do
-  ln -s "$main/.agents/rea/$tool" ".agents/rea/$tool"
-done
-```
+Worktrees need no setup. For the REA runtime, Ghidra, JDK and Wireshark, the
+launcher uses the worktree's own install when present, then the main checkout's.
+It warns on stderr when the shared REA differs from the version the worktree
+pins. Run the `npm ci` command above in that worktree to use its pinned version.
 
 For a standalone checkout, copy or reinstall the ignored Ghidra, JDK and
 Wireshark directories from verified releases. Recreate the Ghidra `current`

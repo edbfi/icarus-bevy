@@ -119,3 +119,49 @@ test('REA launcher applies tshark and capinfos overrides independently', t => {
   assert.equal(result.tshark, path.join(result.root, '.agents/rea/wireshark/bin/tshark'));
   assert.equal(result.capinfos, '/authored/capinfos');
 });
+
+test('REA launcher shares the main checkout installs with a worktree, preferring its own', t => {
+  const main = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'icarus-rea-worktree-'));
+  t.after(() => fs.rmSync(main, {recursive: true, force: true}));
+  const env = {PATH: `${main}/bin:/usr/bin:/bin`, HOME: main};
+  function write(file, content) {
+    fs.mkdirSync(path.dirname(file), {recursive: true});
+    fs.writeFileSync(file, content, {mode: 0o755});
+  }
+  function git(...args) {
+    const result = spawnSync('git', ['-C', main, '-c', 'user.name=t', '-c', 'user.email=t@localhost', ...args],
+      {env, encoding: 'utf8'});
+    assert.equal(result.status, 0, result.stderr);
+  }
+  function run(root) {
+    const result = spawnSync('/bin/bash', [path.join(root, '.agents/rea/rea.sh'), 'mcp'],
+      {env, encoding: 'utf8', timeout: 5000});
+    return {...result, lines: result.stdout.trim().split('\n')};
+  }
+  const install = root => {
+    write(path.join(root, '.agents/rea/node_modules/rea-agents/scripts/rea.mjs'), '');
+    write(path.join(root, '.agents/rea/node_modules/rea-agents/package.json'), '{\n  "version": "1.0.0"\n}\n');
+  };
+  const tree = path.join(main, 'tree');
+  write(path.join(main, 'bin/node'), '#!/bin/sh\nprintf "%s\\n" "$1" "$PWD" "$JAVA_HOME" "$REA_TSHARK_COMMAND"\n');
+  write(path.join(main, '.agents/rea/rea.sh'), fs.readFileSync(launcher));
+  write(path.join(main, '.agents/rea/package.json'), '{"dependencies": {"rea-agents": "2.0.0"}}\n');
+  git('init', '-q');
+  git('add', '.agents');
+  git('commit', '-qm', 'launcher');
+  git('worktree', 'add', '-q', tree);
+
+  assert.equal(run(tree).status, 1);
+  install(main);
+  write(path.join(main, '.agents/rea/jdk/bin/java'), '');
+  write(path.join(main, '.agents/rea/wireshark/bin/tshark'), '');
+  fs.mkdirSync(path.join(tree, '.agents/rea/jdk'));
+  const shared = run(tree);
+  assert.deepEqual(shared.lines, [
+    path.join(main, '.agents/rea/node_modules/rea-agents/scripts/rea.mjs'), tree,
+    path.join(main, '.agents/rea/jdk'), path.join(main, '.agents/rea/wireshark/bin/tshark'),
+  ]);
+  assert.match(shared.stderr, /using REA 1\.0\.0 .*\n.*pins REA 2\.0\.0/);
+  install(tree);
+  assert.equal(run(tree).lines[0], path.join(tree, '.agents/rea/node_modules/rea-agents/scripts/rea.mjs'));
+});
