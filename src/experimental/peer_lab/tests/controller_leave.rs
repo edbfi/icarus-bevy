@@ -2441,6 +2441,172 @@ fn a_bag_change_pending_at_the_leave_cutoff_waits_for_cancellation() {
 }
 
 #[test]
+fn detached_controller_close_crossing_deadline_keeps_the_frozen_record_until_saved() {
+    check_detached_deadline(DeadlineOrder::CloseDuringReceive);
+}
+
+#[test]
+fn detached_controller_membership_revocation_before_poll_expiry_keeps_the_cutoff() {
+    check_detached_deadline(DeadlineOrder::RevokedBeforePoll);
+}
+
+#[test]
+fn detached_controller_membership_revocation_before_autosave_expiry_keeps_the_cutoff() {
+    check_detached_deadline(DeadlineOrder::RevokedBeforeAutosave);
+}
+
+enum DeadlineOrder {
+    CloseDuringReceive,
+    RevokedBeforePoll,
+    RevokedBeforeAutosave,
+}
+
+fn revoke_membership(
+    lab: &mut PeerLab,
+    address: SocketAddrV4,
+) -> crate::steam_service::TestBackend {
+    let (auth, backend) = AuthClient::test_bridge(8);
+    lab.authenticator = Some(auth);
+    backend
+        .event(crate::steam_auth::AuthEvent {
+            request_id: lab.peers[&address].auth_request.unwrap(),
+            outcome: AuthOutcome::Revoked,
+        })
+        .unwrap();
+    lab.authenticated_membership().unwrap();
+    assert!(!lab.has_peer(address));
+    backend
+}
+
+fn check_detached_deadline(order: DeadlineOrder) {
+    let mut f = Fixture::located();
+    let key = PlayerKey::new(ACCOUNT, 3).unwrap();
+    let (_directory, mut writer) = f.writer();
+    f.send(Request::Normal(Some(Kind::Quit)));
+    f.bridge();
+    let frozen = f.registry().snapshot().projection(key).unwrap();
+    assert!(frozen.checkpoint.vitals.food > 0);
+    writer.submit(f.app.world_mut()).unwrap();
+    let mut registry = f.app.world_mut().resource_mut::<PlayerRegistry>();
+    registry
+        .consume_activated(ConsumptionRates::new(0, 0, 1).unwrap())
+        .unwrap();
+    let before = Instant::now();
+    let expired = before + Duration::from_secs(60);
+    assert_eq!(f.phase(), Some(LeavePhase::Pending));
+    let mut registry = f.app.world_mut().resource_mut::<PlayerRegistry>();
+    match order {
+        DeadlineOrder::CloseDuringReceive => {
+            f.lab
+                .resolve_failed_controller_leaves(&mut registry, before);
+            f.lab.remove_peer(f.address).unwrap();
+            f.lab.save_locations(f.app.world_mut(), expired, false);
+            f.lab
+                .bridge_controller_leaves(&mut f.app.world_mut().resource_mut::<PlayerRegistry>());
+        }
+        DeadlineOrder::RevokedBeforePoll | DeadlineOrder::RevokedBeforeAutosave => {
+            let _backend = revoke_membership(&mut f.lab, f.address);
+            if matches!(order, DeadlineOrder::RevokedBeforeAutosave) {
+                assert!(!registry.checkpoint_save_needed(expired));
+            }
+            f.lab
+                .resolve_failed_controller_leaves(&mut registry, expired);
+            f.bridge();
+        }
+    }
+    assert_eq!(
+        f.phase(),
+        Some(LeavePhase::Failed(
+            crate::native_player_runtime::LeaveFailure::Deadline
+        ))
+    );
+    assert!(f.registry().projection(f.epoch).is_none());
+    let late = writer
+        .finish_before(f.app.world_mut(), Instant::now() + Duration::from_secs(5))
+        .unwrap()
+        .unwrap();
+    f.bridge();
+    let next = f.epoch + 1;
+    let mut registry = f.app.world_mut().resource_mut::<PlayerRegistry>();
+    assert_eq!(
+        registry.reserve(key, next, frozen.checkpoint),
+        Err(crate::native_players::PlayerError::Conflict)
+    );
+    assert_eq!(registry.snapshot().projection(key), Some(frozen));
+    let fresh = f.save(&mut writer);
+    assert!(fresh.generation > late.generation);
+    f.bridge();
+    let mut registry = f.app.world_mut().resource_mut::<PlayerRegistry>();
+    assert_eq!(registry.leave_counts().detached_settled, 1);
+    assert_eq!(
+        registry.reserve(key, next, frozen.checkpoint).unwrap(),
+        frozen
+    );
+}
+
+#[test]
+fn detached_controller_ack_failure_allows_a_retry_before_the_next_poll() {
+    use crate::native_player_runtime::{ConsumptionConfig, install_consumption};
+    let mut f = Fixture::located();
+    install_consumption(
+        &mut f.app,
+        ConsumptionConfig {
+            oxygen: 0,
+            water: 0,
+            food: 30,
+        },
+        30,
+    )
+    .unwrap();
+    f.send(Request::Normal(Some(Kind::Quit)));
+    f.bridge();
+    let entry = f.lab.peers.get_mut(&f.address).unwrap();
+    entry.ack_pending = true;
+    entry.peer.fail_for_test();
+    f.app.insert_resource(f.lab);
+    // ACK transmission can remove the peer after the leave bridge. No
+    // fixed tick will reconcile attachments before this frame's writer poll.
+    poll_peer_lab(f.app.world_mut());
+    let lab = f.app.world().resource::<PeerLab>();
+    assert_eq!(lab.stats.ack_errors, 1);
+    assert!(!lab.has_peer(f.address));
+    check_periodic_retry_before_next_poll(&mut f.app, f.epoch);
+}
+
+#[test]
+fn detached_controller_revocation_allows_a_retry_before_the_next_poll() {
+    let mut f = Fixture::located();
+    f.send(Request::Normal(Some(Kind::Quit)));
+    f.bridge();
+    let _backend = revoke_membership(&mut f.lab, f.address);
+    f.app.insert_resource(f.lab);
+    check_periodic_retry_before_next_poll(&mut f.app, f.epoch);
+}
+
+fn check_periodic_retry_before_next_poll(app: &mut App, epoch: u64) {
+    let directory = tempfile::tempdir().unwrap();
+    let mut writer =
+        CheckpointWriter::spawn(SnapshotStore::open(directory.path()).unwrap()).unwrap();
+    let registry = app.world().resource::<PlayerRegistry>();
+    assert_eq!(registry.leave_counts().pending, 1);
+    assert!(!crate::network::checkpoint_save_needed(
+        app.world_mut(),
+        Instant::now() + Duration::from_secs(60)
+    ));
+    // A periodic write can fall due before the next peer poll.
+    writer.submit_autosave(app.world_mut()).unwrap();
+    writer
+        .finish_before(app.world_mut(), Instant::now() + Duration::from_secs(5))
+        .unwrap()
+        .unwrap();
+    poll_peer_lab(app.world_mut());
+    let registry = app.world().resource::<PlayerRegistry>();
+    assert!(registry.projection(epoch).is_none());
+    assert_eq!(registry.leave_counts().retries_accepted, 1);
+    assert_eq!(registry.leave_counts().detached_settled, 1);
+}
+
+#[test]
 fn failed_leave_close_in_next_poll_preserves_survival_and_location() {
     let mut f = Fixture::located();
     let (auth, _backend) = AuthClient::test_bridge(8);

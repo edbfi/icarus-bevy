@@ -1921,9 +1921,7 @@ impl Autosave {
     ) -> Result<()> {
         let tick = world.resource::<SimulationClock>().tick;
         let now = clock.elapsed(tick);
-        let checkpoint_due = world
-            .get_resource_mut::<icarus_bevy::native_player_runtime::PlayerRegistry>()
-            .is_some_and(|mut registry| registry.checkpoint_save_needed(Instant::now()));
+        let checkpoint_due = network::checkpoint_save_needed(world, Instant::now());
         let periodic_due = now.saturating_sub(self.last_request) >= interval;
         if !checkpoint_due && !periodic_due {
             return Ok(());

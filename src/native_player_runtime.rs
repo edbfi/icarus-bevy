@@ -322,22 +322,26 @@ impl PlayerRegistry {
         self.projection(epoch).ok_or(PlayerError::Missing)
     }
     pub fn cancel(&mut self, epoch: u64) -> bool {
-        // A close can win the race with the next controller bridge. Resolve
-        // a failure already observed while attached. A pending write that
-        // fails after detach remains an operator-owned preservation barrier.
-        if let Some(held) = self.attachments.get(&epoch)
-            && held.resume.is_some()
-            && self
-                .leave_status(held.key, epoch)
-                .is_some_and(|s| matches!(s.phase, LeavePhase::Failed(_)))
-        {
-            self.resume_controller_leave(held.key, epoch);
-        }
+        // An attachment can outlive its peer. Only the controller bridge
+        // can authorize resuming play. Detach preserves the cutoff (N-175).
         self.activation_requests.remove(&epoch);
         self.attachments.remove(&epoch).is_some()
     }
     pub fn detach(&mut self, epoch: u64) -> bool {
         self.cancel(epoch)
+    }
+    /// Only reversible controller cutoffs have a continuation.
+    pub(crate) fn detach_disconnected_leaves(&mut self, connected: impl Fn(u64) -> bool) {
+        let gone: Vec<_> = self
+            .attachments
+            .iter()
+            .filter_map(|(&epoch, held)| {
+                (held.resume.is_some() && !connected(epoch)).then_some(epoch)
+            })
+            .collect();
+        for epoch in gone {
+            self.detach(epoch);
+        }
     }
     pub fn projection(&self, epoch: u64) -> Option<PlayerProjection> {
         let a = self.attachments.get(&epoch)?;

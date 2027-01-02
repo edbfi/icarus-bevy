@@ -79,7 +79,7 @@ fn operator_cannot_borrow_a_reversible_controller_cutoff() {
 }
 
 #[test]
-fn detach_resolves_only_controller_failures_observed_while_attached() {
+fn detached_controller_keeps_the_cutoff_on_either_side_of_expiry() {
     let mut app = app();
     let mut registry = app.world_mut().resource_mut::<PlayerRegistry>();
     for epoch in [1, 2] {
@@ -87,26 +87,316 @@ fn detach_resolves_only_controller_failures_observed_while_attached() {
             .request_controller_leave(key(epoch), epoch)
             .unwrap();
     }
-    let before = registry.projection(1).unwrap();
+    let before = registry.snapshot();
     registry
         .consume_activated(ConsumptionRates::new(1, 1, 1).unwrap())
         .unwrap();
     assert!(registry.detach(2));
     registry.expire_leaves(Instant::now() + MAX_ATTEMPT);
-    assert!(registry.detach(1));
-    assert!(registry.leave_status(key(1), 1).is_none());
-    assert_eq!(
-        registry.snapshot().projection(key(1)).unwrap().revision,
-        before.revision + 1
-    );
-    assert_eq!(
-        registry.leave_status(key(2), 2).unwrap().phase,
-        LeavePhase::Failed(LeaveFailure::Deadline)
-    );
+    assert!(registry.cancel(1));
+    assert_eq!(registry.snapshot(), before);
+    for epoch in [1, 2] {
+        assert_eq!(
+            registry.leave_status(key(epoch), epoch).unwrap().phase,
+            LeavePhase::Failed(LeaveFailure::Deadline)
+        );
+    }
     registry
         .retry_leave(key(2), 2, Instant::now(), MAX_ATTEMPT)
         .unwrap();
     assert!(registry.checkpoint_save_needed(Instant::now()));
+}
+
+#[test]
+fn detached_controller_recovers_on_a_periodic_save_while_an_operator_waits() {
+    let mut app = app();
+    let (directory, mut writer) = writer();
+    writer.submit(app.world_mut()).unwrap();
+    let seed = finish(&mut writer, &mut app);
+    let blocked = directory
+        .path()
+        .join(format!("snapshot-{}.json", seed.generation + 1));
+    std::fs::create_dir(&blocked).unwrap();
+    request(&mut app, 2, 2);
+    let mut registry = app.world_mut().resource_mut::<PlayerRegistry>();
+    let initial = registry.projection(1).unwrap();
+    let mut checkpoint = initial.checkpoint;
+    checkpoint.location_cm = [12.5, -81., 47.];
+    checkpoint.vitals.health = 37;
+    let frozen = registry.edit(key(1), initial.revision, checkpoint).unwrap();
+    registry.request_controller_leave(key(1), 1).unwrap();
+    writer.submit_autosave(app.world_mut()).unwrap();
+    let mut registry = app.world_mut().resource_mut::<PlayerRegistry>();
+    for epoch in [1, 2] {
+        assert!(registry.detach(epoch));
+    }
+    let blocked_return = |app: &mut App| {
+        let mut registry = app.world_mut().resource_mut::<PlayerRegistry>();
+        assert_eq!(registry.settle_detached_durable_leaves(), 0);
+        assert_eq!(
+            registry.reserve(key(1), 3, initial.checkpoint),
+            Err(PlayerError::Conflict)
+        );
+    };
+    blocked_return(&mut app);
+    let failure = writer
+        .settle_before(app.world_mut(), Instant::now() + Duration::from_secs(5))
+        .unwrap()
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(failure.to_string(), "publish snapshot file");
+    blocked_return(&mut app);
+    assert_eq!(
+        app.world()
+            .resource::<PlayerRegistry>()
+            .leave_counts()
+            .storage_failed,
+        2
+    );
+    std::fs::remove_dir(blocked).unwrap();
+    // The failed save never replaced the previous generation.
+    let store = reopen_after_writer(writer, &directory);
+    let old = store.load_current().unwrap().snapshot;
+    assert_eq!(
+        old.native_players
+            .unwrap()
+            .projection(key(1))
+            .unwrap()
+            .checkpoint,
+        initial.checkpoint
+    );
+    let mut writer = CheckpointWriter::spawn(store).unwrap();
+    // A periodic submission may precede the next prompt retry.
+    writer.submit_autosave(app.world_mut()).unwrap();
+    blocked_return(&mut app);
+    let recovered = finish(&mut writer, &mut app);
+    let mut registry = app.world_mut().resource_mut::<PlayerRegistry>();
+    assert_eq!(registry.settle_detached_durable_leaves(), 1);
+    assert_eq!(
+        registry.reserve(key(1), 3, initial.checkpoint).unwrap(),
+        frozen
+    );
+    assert_eq!(registry.activate(3).unwrap(), frozen);
+    assert_eq!(
+        registry.leave_counts().last_durable.unwrap().generation,
+        recovered.generation
+    );
+    assert!(!registry.checkpoint_save_needed(Instant::now() + MAX_ATTEMPT));
+    assert_eq!(
+        registry.reserve(key(2), 4, initial.checkpoint),
+        Err(PlayerError::Conflict)
+    );
+    registry
+        .retry_leave(key(2), 2, Instant::now(), MAX_ATTEMPT)
+        .unwrap();
+    assert_eq!(registry.leave_counts().retries_accepted, 2);
+    writer.submit_autosave(app.world_mut()).unwrap();
+    finish(&mut writer, &mut app);
+    assert_eq!(
+        app.world_mut()
+            .resource_mut::<PlayerRegistry>()
+            .settle_detached_durable_leaves(),
+        1
+    );
+}
+
+#[test]
+fn attached_controller_failure_waits_for_the_player_during_an_unrelated_save() {
+    let mut app = app();
+    let (_directory, mut writer) = writer();
+    let mut registry = app.world_mut().resource_mut::<PlayerRegistry>();
+    registry.request_controller_leave(key(1), 1).unwrap();
+    let expired = registry.leaves[&key(1)].deadline;
+    registry.expire_leaves(expired);
+    let failed = registry.leave_status(key(1), 1).unwrap();
+    assert_eq!(failed.phase, LeavePhase::Failed(LeaveFailure::Deadline));
+    assert!(!registry.checkpoint_save_needed(expired + CHECKPOINT_RETRY_INTERVAL));
+    request(&mut app, 2, 2);
+    writer.submit_autosave(app.world_mut()).unwrap();
+    finish(&mut writer, &mut app);
+    assert!(matches!(phase(&app, 2, 2), LeavePhase::Durable { .. }));
+    let mut registry = app.world_mut().resource_mut::<PlayerRegistry>();
+    assert_eq!(registry.leave_status(key(1), 1), Some(failed));
+    assert_eq!(registry.leave_counts().retries_accepted, 0);
+    assert!(registry.resume_controller_leave(key(1), 1));
+}
+
+#[test]
+fn detached_controller_refused_capture_keeps_the_failure_until_a_complete_snapshot() {
+    let mut app = app();
+    let (_directory, mut writer) = writer();
+    let mut registry = app.world_mut().resource_mut::<PlayerRegistry>();
+    registry.request_controller_leave(key(1), 1).unwrap();
+    assert!(registry.detach(1));
+    let snapshot = capture(app.world_mut()).unwrap();
+    let submission = Submission::capture(app.world_mut(), &snapshot).unwrap();
+    let failed_at = Instant::now();
+    submission.complete(app.world_mut(), Err(LeaveFailure::Storage), failed_at);
+    let incomplete = app.world_mut().spawn(crate::simulation::DomainId(42)).id();
+    let original = app.world().resource::<PlayerRegistry>().leaves[&key(1)].deadline;
+    for now in [
+        failed_at + CHECKPOINT_RETRY_INTERVAL,
+        original + MAX_ATTEMPT,
+    ] {
+        assert!(
+            app.world_mut()
+                .resource_mut::<PlayerRegistry>()
+                .checkpoint_save_needed(now)
+        );
+        assert!(
+            writer
+                .submit_autosave(app.world_mut())
+                .unwrap_err()
+                .is::<IncompleteDomainEntity>()
+        );
+        assert!(!writer.is_busy());
+        let registry = app.world().resource::<PlayerRegistry>();
+        let op = &registry.leaves[&key(1)];
+        assert_eq!(op.phase, LeavePhase::Failed(LeaveFailure::Storage));
+        assert_eq!(
+            (op.attempt, op.deadline, op.failed_at),
+            (1, original, Some(failed_at))
+        );
+        assert_eq!(registry.leave_counts().retries_accepted, 0);
+        assert_eq!(registry.leave_counts().deadline_failed, 0);
+    }
+    app.world_mut().despawn(incomplete);
+    writer.submit_autosave(app.world_mut()).unwrap();
+    let receipt = finish(&mut writer, &mut app);
+    let mut registry = app.world_mut().resource_mut::<PlayerRegistry>();
+    assert_eq!(registry.leave_counts().retries_accepted, 1);
+    assert_eq!(
+        registry.leave_counts().last_durable.unwrap().generation,
+        receipt.generation
+    );
+    assert_eq!(registry.settle_detached_durable_leaves(), 1);
+    assert_eq!(capture(app.world_mut()).unwrap(), snapshot);
+}
+
+#[test]
+fn detached_controller_pin_mismatch_does_not_start_any_retry() {
+    let mut app = app();
+    let (_directory, mut writer) = writer();
+    let mut registry = app.world_mut().resource_mut::<PlayerRegistry>();
+    for epoch in [1, 2] {
+        registry
+            .request_controller_leave(key(epoch), epoch)
+            .unwrap();
+        assert!(registry.detach(epoch));
+    }
+    registry.fail_pending(LeaveFailure::Storage);
+    let before = registry.leave_counts();
+    let failed_at = registry.leaves[&key(1)].failed_at;
+    // The second row still validates, but differs from its cutoff. Even
+    // the first player's matching record must wait for the full check.
+    registry.snapshot.records[1].revision += 1;
+    let error = writer.submit_autosave(app.world_mut()).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "leave cutoff differs from captured player record"
+    );
+    assert!(!writer.is_busy());
+    let mut registry = app.world_mut().resource_mut::<PlayerRegistry>();
+    assert_eq!(registry.leave_counts(), before);
+    for op in registry.leaves.values() {
+        assert_eq!(op.phase, LeavePhase::Failed(LeaveFailure::Storage));
+        assert_eq!((op.attempt, op.failed_at), (1, failed_at));
+    }
+    registry.snapshot.records[1].revision -= 1;
+    writer.submit_autosave(app.world_mut()).unwrap();
+    finish(&mut writer, &mut app);
+    let mut registry = app.world_mut().resource_mut::<PlayerRegistry>();
+    assert_eq!(registry.leave_counts().retries_accepted, 2);
+    assert_eq!(registry.settle_detached_durable_leaves(), 2);
+}
+
+#[test]
+fn detached_controller_deadline_rejects_late_success_and_waits_for_a_new_attempt() {
+    let mut app = app();
+    let (_directory, mut writer) = writer();
+    app.world_mut()
+        .resource_mut::<PlayerRegistry>()
+        .request_controller_leave(key(1), 1)
+        .unwrap();
+    writer.submit_autosave(app.world_mut()).unwrap();
+    let mut registry = app.world_mut().resource_mut::<PlayerRegistry>();
+    assert!(registry.detach(1));
+    let deadline = Instant::now();
+    registry.leaves.get_mut(&key(1)).unwrap().deadline = deadline;
+    registry.expire_leaves(deadline);
+    let late = finish(&mut writer, &mut app);
+    let mut registry = app.world_mut().resource_mut::<PlayerRegistry>();
+    assert_eq!(registry.settle_detached_durable_leaves(), 0);
+    assert_eq!(registry.leave_counts().deadline_failed, 1);
+    assert_eq!(registry.leave_counts().durable, 0);
+    assert!(
+        !registry
+            .checkpoint_save_needed(deadline + CHECKPOINT_RETRY_INTERVAL - Duration::from_nanos(1))
+    );
+    assert!(registry.checkpoint_save_needed(deadline + CHECKPOINT_RETRY_INTERVAL));
+    let start = Instant::now();
+    writer.submit_autosave(app.world_mut()).unwrap();
+    let mut registry = app.world_mut().resource_mut::<PlayerRegistry>();
+    let retry = &registry.leaves[&key(1)];
+    assert_eq!(retry.attempt, 2);
+    assert!((start + MAX_ATTEMPT..=Instant::now() + MAX_ATTEMPT).contains(&retry.deadline));
+    assert_eq!(registry.settle_detached_durable_leaves(), 0);
+    let fresh = finish(&mut writer, &mut app);
+    assert!(fresh.generation > late.generation);
+    let mut registry = app.world_mut().resource_mut::<PlayerRegistry>();
+    assert_eq!(registry.settle_detached_durable_leaves(), 1);
+    assert_eq!(
+        registry.leave_counts().last_durable.unwrap().generation,
+        fresh.generation
+    );
+}
+
+#[test]
+fn detached_controller_retries_coalesce_at_capacity_and_back_off_on_repeated_failure() {
+    let mut app = app();
+    let (directory, mut writer) = writer();
+    let blocked = directory.path().join("manifest.json");
+    std::fs::create_dir(&blocked).unwrap();
+    let mut registry = app.world_mut().resource_mut::<PlayerRegistry>();
+    for epoch in 1..=64 {
+        if epoch > 2 {
+            attach(&mut registry, epoch, epoch);
+        }
+        registry
+            .request_controller_leave(key(epoch), epoch)
+            .unwrap();
+        assert!(registry.detach(epoch));
+    }
+    attach(&mut registry, 65, 65);
+    for attempt in 1..=3 {
+        writer.submit_autosave(app.world_mut()).unwrap();
+        let before = Instant::now();
+        writer
+            .settle_before(app.world_mut(), before + Duration::from_secs(5))
+            .unwrap()
+            .unwrap()
+            .unwrap_err();
+        let mut registry = app.world_mut().resource_mut::<PlayerRegistry>();
+        assert_eq!(registry.leave_counts().storage_failed, 64 * attempt);
+        assert_eq!(registry.settle_detached_durable_leaves(), 0);
+        assert_eq!(
+            registry.request_controller_leave(key(65), 65),
+            Err(PlayerError::Limit)
+        );
+        assert!(
+            !registry.checkpoint_save_needed(
+                before + CHECKPOINT_RETRY_INTERVAL - Duration::from_nanos(1)
+            )
+        );
+        assert!(registry.checkpoint_save_needed(Instant::now() + CHECKPOINT_RETRY_INTERVAL));
+    }
+    std::fs::remove_dir(blocked).unwrap();
+    writer.submit_autosave(app.world_mut()).unwrap();
+    finish(&mut writer, &mut app);
+    let mut registry = app.world_mut().resource_mut::<PlayerRegistry>();
+    assert_eq!(registry.settle_detached_durable_leaves(), 64);
+    assert!(!registry.checkpoint_save_needed(Instant::now()));
+    registry.request_controller_leave(key(65), 65).unwrap();
 }
 
 #[test]
@@ -207,7 +497,7 @@ fn cancelled_cutoff_ignores_a_failed_batch_but_its_neighbor_resumes() {
             .unwrap();
     }
     let snapshot = capture(app.world_mut()).unwrap();
-    let batch = Submission::capture(app.world(), &snapshot).unwrap();
+    let batch = Submission::capture(app.world_mut(), &snapshot).unwrap();
     let mut registry = app.world_mut().resource_mut::<PlayerRegistry>();
     assert!(!registry.resume_controller_leave(key(1), 2));
     assert!(registry.resume_controller_leave(key(1), 1));
@@ -703,7 +993,9 @@ fn terminal_worker_loss_fails_submitted_and_waiting_obligations_and_refuses_new_
     request(&mut app, 1, 1);
     let (_directory, mut writer) = writer();
     writer.submit(app.world_mut()).unwrap();
-    request(&mut app, 2, 2);
+    let mut registry = app.world_mut().resource_mut::<PlayerRegistry>();
+    registry.request_controller_leave(key(2), 2).unwrap();
+    assert!(registry.detach(2));
     // Exercise the exact result observer used by a lost worker, including a
     // leave accepted after its current submission. Worker disconnection itself
     // is covered by persistence::worker tests using the channel harness.
@@ -723,6 +1015,7 @@ fn terminal_worker_loss_fails_submitted_and_waiting_obligations_and_refuses_new_
     );
     {
         let mut registry = app.world_mut().resource_mut::<PlayerRegistry>();
+        assert!(!registry.checkpoint_save_needed(Instant::now() + CHECKPOINT_RETRY_INTERVAL));
         assert!(
             registry
                 .retry_leave(key(1), 1, Instant::now(), MAX_ATTEMPT)
@@ -980,7 +1273,7 @@ fn inventory_submission_requires_exact_player_local_pin_and_complete_validation(
     inventory.bags[0].consumed[0].count += 1;
     wrong.validate().unwrap();
     assert!(
-        Submission::capture(app.world(), &wrong).is_err(),
+        Submission::capture(app.world_mut(), &wrong).is_err(),
         "a different valid bag cannot certify this cutoff"
     );
     let mut wrong = state.clone();
@@ -996,8 +1289,8 @@ fn inventory_submission_requires_exact_player_local_pin_and_complete_validation(
         .as_mut()
         .unwrap()
         .count += 1;
-    assert!(Submission::capture(app.world(), &wrong).is_err());
-    let submission = Submission::capture(app.world(), &state).unwrap();
+    assert!(Submission::capture(app.world_mut(), &wrong).is_err());
+    let submission = Submission::capture(app.world_mut(), &state).unwrap();
     let receipt = SaveReceipt {
         generation: 99,
         tick: state.tick,
@@ -1062,7 +1355,7 @@ fn transfers_cutoff_pins_flows_and_context_but_not_global_revision_allocator() {
     section.revision += 1;
     section.next_stack_id += 100;
     unrelated.validate().unwrap();
-    Submission::capture(app.world(), &unrelated).unwrap();
+    Submission::capture(app.world_mut(), &unrelated).unwrap();
     let mut different = state.clone();
     let bag = &mut different
         .player_inventory
@@ -1078,7 +1371,7 @@ fn transfers_cutoff_pins_flows_and_context_but_not_global_revision_allocator() {
     bag.received.push(row.clone());
     bag.sent.push(row);
     different.validate().unwrap();
-    assert!(Submission::capture(app.world(), &different).is_err());
+    assert!(Submission::capture(app.world_mut(), &different).is_err());
     let digest = state
         .native_players
         .as_ref()
@@ -1137,5 +1430,5 @@ fn transfers_cutoff_pins_flows_and_context_but_not_global_revision_allocator() {
     assert_eq!(pin.mode, PlayerInventoryMode::AssignmentsV3);
     assert_eq!(pin.baseline.items[0].count, 0);
     assert!(pin.bag.inventories[0].slots[0].is_none());
-    Submission::capture(app.world(), &assigned).unwrap();
+    Submission::capture(app.world_mut(), &assigned).unwrap();
 }

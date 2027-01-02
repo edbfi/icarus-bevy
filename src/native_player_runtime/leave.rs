@@ -17,6 +17,7 @@ const CHECKPOINT_RETRY_INTERVAL: Duration = Duration::from_secs(5);
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub struct PlayerLeaveCounts {
     pub cutoffs_accepted: u64,
+    /// Explicit retries and automatic retries of detached controller leaves.
     pub retries_accepted: u64,
     pub durable: u64,
     pub capture_failed: u64,
@@ -60,7 +61,7 @@ pub enum LeaveFailure {
 pub enum LeavePhase {
     Pending,
     /// No preservation claim. The checkpoint and barrier remain owned until
-    /// explicit retry succeeds; timeout cannot cancel or roll back a write.
+    /// a retry succeeds; timeout cannot cancel or roll back a write.
     Failed(LeaveFailure),
     Durable {
         generation: u64,
@@ -85,6 +86,8 @@ pub(super) struct LeaveOperation {
     attempt: u64,
     deadline: Instant,
     phase: LeavePhase,
+    retry_when_detached: bool,
+    failed_at: Option<Instant>,
 }
 #[derive(Clone, PartialEq)]
 struct PlayerInventoryPinV1 {
@@ -116,21 +119,40 @@ fn inventory_pin(
     id: u64,
     declaration: [u8; 32],
 ) -> std::result::Result<Option<PlayerInventoryPin>, PlayerError> {
-    use crate::native_player_inventory::{PlayerInventoryMode, PlayerInventorySnapshot};
-    inventory
-        .map(|inventory| match inventory {
+    use crate::native_player_inventory::PlayerInventorySnapshot;
+    if let Some(inventory) = inventory {
+        match inventory {
             PlayerInventorySnapshot::V1(v) => {
                 crate::native_inventory::player_inventory_charge(v, 8)
-                    .map_err(|_| PlayerError::Limit)?;
-                Ok(PlayerInventoryPin::V1(PlayerInventoryPinV1 {
-                    recipe_id: v.recipe_id.clone(),
-                    baseline: v.baseline.clone(),
-                    bag: v.bag(id).ok_or(PlayerError::Missing)?.clone(),
-                }))
             }
             PlayerInventorySnapshot::V2(v) => {
                 crate::native_inventory::player_inventory_v2_charge(v, 8)
-                    .map_err(|_| PlayerError::Limit)?;
+            }
+            PlayerInventorySnapshot::V3(v) => {
+                crate::native_inventory::player_inventory_v3_charge(v, 8)
+            }
+        }
+        .map_err(|_| PlayerError::Limit)?;
+    }
+    charged_inventory_pin(inventory, id, declaration)
+}
+
+// The cutoff charges the inventory directly. Submission validation already
+// charges the whole section, including space for every player's pin.
+fn charged_inventory_pin(
+    inventory: Option<&crate::native_player_inventory::PlayerInventorySnapshot>,
+    id: u64,
+    declaration: [u8; 32],
+) -> std::result::Result<Option<PlayerInventoryPin>, PlayerError> {
+    use crate::native_player_inventory::{PlayerInventoryMode, PlayerInventorySnapshot};
+    inventory
+        .map(|inventory| match inventory {
+            PlayerInventorySnapshot::V1(v) => Ok(PlayerInventoryPin::V1(PlayerInventoryPinV1 {
+                recipe_id: v.recipe_id.clone(),
+                baseline: v.baseline.clone(),
+                bag: v.bag(id).ok_or(PlayerError::Missing)?.clone(),
+            })),
+            PlayerInventorySnapshot::V2(v) => {
                 Ok(PlayerInventoryPin::V2(Box::new(PlayerInventoryPinV2 {
                     recipe_id: v.recipe_id.clone(),
                     baseline: v.baseline.clone(),
@@ -140,8 +162,6 @@ fn inventory_pin(
                 })))
             }
             PlayerInventorySnapshot::V3(v) => {
-                crate::native_inventory::player_inventory_v3_charge(v, 8)
-                    .map_err(|_| PlayerError::Limit)?;
                 Ok(PlayerInventoryPin::V2(Box::new(PlayerInventoryPinV2 {
                     recipe_id: v.transfers.recipe_id.clone(),
                     baseline: v.owner_baseline(id).map_err(|_| PlayerError::Missing)?,
@@ -154,6 +174,32 @@ fn inventory_pin(
         .transpose()
 }
 impl LeaveOperation {
+    fn set_phase(&mut self, phase: LeavePhase, now: Instant) {
+        self.phase = phase;
+        self.failed_at = matches!(phase, LeavePhase::Failed(_)).then_some(now);
+    }
+
+    fn detached_retry(&self, attachments: &BTreeMap<u64, Attachment>) -> Option<(Instant, u64)> {
+        let failed = self.failed_at?;
+        if !self.retry_when_detached || attachments.contains_key(&self.epoch) {
+            return None;
+        }
+        Some((failed, self.attempt.checked_add(1)?))
+    }
+
+    fn start_retry(
+        &mut self,
+        attempt: u64,
+        now: Instant,
+        deadline: Instant,
+        counts: &mut PlayerLeaveCounts,
+    ) {
+        self.attempt = attempt;
+        self.deadline = deadline;
+        self.set_phase(LeavePhase::Pending, now);
+        counts.retries_accepted = counts.retries_accepted.saturating_add(1);
+    }
+
     fn status(&self) -> LeaveStatus {
         LeaveStatus {
             epoch: self.epoch,
@@ -237,6 +283,8 @@ impl PlayerRegistry {
             attempt: 1,
             deadline,
             phase: LeavePhase::Pending,
+            retry_when_detached: false,
+            failed_at: None,
         };
         let status = op.status();
         self.leaves.insert(key, op);
@@ -267,10 +315,12 @@ impl PlayerRegistry {
         let projection = self.projection(epoch).ok_or(PlayerError::Missing)?;
         self.request_leave(key, epoch, projection.revision, Instant::now(), MAX_ATTEMPT)?;
         if self.private_leave_proof.is_none() {
+            let op = self.leaves.get_mut(&key).expect("fresh controller cutoff");
+            op.retry_when_detached = true;
             self.attachments
                 .get_mut(&epoch)
                 .expect("validated attachment")
-                .resume = Some(self.leaves[&key].record.clone());
+                .resume = Some(op.record.clone());
         }
         Ok(())
     }
@@ -347,9 +397,9 @@ impl PlayerRegistry {
                 .is_some_and(|held| held.departing)
     }
 
-    /// Explicit operator/domain retry; never reactivates or edits the cutoff.
-    /// A new attempt cannot be completed by a previous attempt's late receipt.
-    /// Worker loss is terminal for this registry/runner; restart from the store.
+    /// Explicit retry. Detached controller leaves also retry automatically
+    /// on the next complete capture. Both preserve the cutoff and reject late
+    /// receipts from earlier attempts. Worker loss requires a restart.
     pub fn retry_leave(
         &mut self,
         key: PlayerKey,
@@ -374,10 +424,7 @@ impl PlayerRegistry {
             return Err(PlayerError::Conflict);
         }
         let attempt = op.attempt.checked_add(1).ok_or(PlayerError::Exhausted)?;
-        op.attempt = attempt;
-        op.deadline = deadline;
-        op.phase = LeavePhase::Pending;
-        self.leave_counts.retries_accepted = self.leave_counts.retries_accepted.saturating_add(1);
+        op.start_retry(attempt, now, deadline, &mut self.leave_counts);
         Ok(op.status())
     }
 
@@ -417,11 +464,31 @@ impl PlayerRegistry {
     pub(crate) fn expire_leaves(&mut self, now: Instant) {
         for op in self.leaves.values_mut() {
             if op.phase == LeavePhase::Pending && now >= op.deadline {
-                op.phase = LeavePhase::Failed(LeaveFailure::Deadline);
+                op.set_phase(LeavePhase::Failed(LeaveFailure::Deadline), now);
                 self.leave_counts.failure(LeaveFailure::Deadline);
                 if let Some(proof) = &self.private_leave_proof {
                     proof.fail(crate::leave_runtime_proof::ProofFailure::Order);
                 }
+            }
+        }
+    }
+
+    fn automatic_retries_enabled(&self) -> bool {
+        !self.writer_failed && self.private_leave_proof.is_none()
+    }
+
+    // Only the prompt is delayed. Any new submission can carry these cutoffs
+    // sooner, each with a fresh attempt and the original record and bag (N-175).
+    fn retry_detached_leaves(&mut self, now: Instant) {
+        if !self.automatic_retries_enabled() {
+            return;
+        }
+        let Some(deadline) = now.checked_add(MAX_ATTEMPT) else {
+            return;
+        };
+        for op in self.leaves.values_mut() {
+            if let Some((_, attempt)) = op.detached_retry(&self.attachments) {
+                op.start_retry(attempt, now, deadline, &mut self.leave_counts);
             }
         }
     }
@@ -448,17 +515,23 @@ impl PlayerRegistry {
                 now.saturating_duration_since(failed) >= CHECKPOINT_RETRY_INTERVAL
             });
         close_due
-            || self
-                .leaves
-                .values()
-                .any(|op| op.phase == LeavePhase::Pending)
+            || self.leaves.values().any(|op| {
+                op.phase == LeavePhase::Pending
+                    || (self.automatic_retries_enabled()
+                        && op
+                            .detached_retry(&self.attachments)
+                            .is_some_and(|(failed, _)| {
+                                now.saturating_duration_since(failed) >= CHECKPOINT_RETRY_INTERVAL
+                            }))
+            })
     }
 
     fn fail_pending(&mut self, failure: LeaveFailure) {
         self.writer_failed |= failure == LeaveFailure::Worker;
+        let now = Instant::now();
         for op in self.leaves.values_mut() {
             if op.phase == LeavePhase::Pending {
-                op.phase = LeavePhase::Failed(failure);
+                op.set_phase(LeavePhase::Failed(failure), now);
                 self.leave_counts.failure(failure);
                 if let Some(proof) = &self.private_leave_proof {
                     proof.fail(crate::leave_runtime_proof::ProofFailure::Mismatch);
@@ -491,12 +564,11 @@ struct Submission {
     orderly_close_save: Option<std::sync::Arc<()>>,
 }
 impl Submission {
-    fn capture(world: &World, snapshot: &WorldSnapshot) -> Result<Self> {
+    fn capture(world: &mut World, snapshot: &WorldSnapshot) -> Result<Self> {
         snapshot.validate()?;
-        let Some(registry) = world.get_resource::<PlayerRegistry>() else {
+        let Some(mut registry) = world.get_resource_mut::<PlayerRegistry>() else {
             return Ok(Self::default());
         };
-        let mut included = Vec::with_capacity(registry.leaves.len());
         for (key, op) in &registry.leaves {
             let record = snapshot.native_players.as_ref().and_then(|players| {
                 players
@@ -507,7 +579,7 @@ impl Submission {
             });
             ensure!(
                 record == Some(&op.record)
-                    && inventory_pin(
+                    && charged_inventory_pin(
                         snapshot.player_inventory.as_ref(),
                         op.record.id,
                         snapshot
@@ -519,6 +591,12 @@ impl Submission {
                     )? == op.inventory,
                 "leave cutoff differs from captured player record"
             );
+        }
+        // Validate every pin before starting any retry. The new attempts
+        // change only the submission metadata, never a record or bag.
+        registry.retry_detached_leaves(Instant::now());
+        let mut included = Vec::with_capacity(registry.leaves.len());
+        for (key, op) in &registry.leaves {
             if op.phase == LeavePhase::Pending {
                 included.push(IncludedLeave {
                     identity: op.identity.clone(),
@@ -567,7 +645,7 @@ impl Submission {
                     },
                     Err(failure) => LeavePhase::Failed(failure),
                 };
-                op.phase = phase;
+                op.set_phase(phase, now);
                 match phase {
                     LeavePhase::Durable { generation, tick } => {
                         registry.leave_counts.durable =
