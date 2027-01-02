@@ -24,9 +24,32 @@ npm ci --prefix .agents/rea --cache .agents/rea/.npm-cache
 ```
 
 Restart the client after configuration changes and accept project/MCP trust
-prompts. Use MCP `binary_session` to confirm that the live server reports the
-expected REA version and provider availability. The launcher and client
-registrations live in the checkout.
+prompts. The launcher and client registrations live in the checkout.
+
+### Mandatory startup gate (`binary_session`)
+
+Working `rea` MCP access is mandatory before starting or dispatching any
+reverse-engineering work:
+
+1. Call REA's `binary_session` tool on startup and recovery to confirm the live
+   MCP server reports the pinned `rea-agents` version (`rea-agents@7.2.0`) and
+   Ghidra provider availability. When the client lazy-loads the `rea` MCP server,
+   discover and invoke `binary_session` through `call_mcp_tool` (or the
+   client's equivalent lazy-tool loader).
+2. Require every worker and subagent (including Gemini Helium subagents)
+   assigned reverse-engineering work to verify `rea` MCP works via
+   `binary_session` in its own session and report immediately if missing, stale
+   or broken rather than silently skipping REA.
+3. If `rea` MCP is missing, stale or broken, repair it before proceeding with
+   RE tasks: reinstall with `npm ci --prefix .agents/rea --cache .agents/rea/.npm-cache`,
+   run `.agents/rea/rea.sh doctor --provider ghidra --json`, follow
+   [Checkout-local Ghidra](#checkout-local-ghidra) on `unsupported_version`,
+   restart the client and re-verify `binary_session`.
+4. Use a permitted `.agents/rea/rea.sh` CLI fallback (or direct analysis tools
+   only for capabilities REA lacks or a diagnosed provider, connection or
+   resource limitation) only after verifying the limitation, document the
+   verified reason in the case and retain independent review and session-close
+   bundle requirements.
 
 ### Checkout-local Ghidra
 

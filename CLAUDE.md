@@ -17,7 +17,7 @@ or ended and its workers, descendants and runs stopped. Preserve uncertain work.
 
 On start, resume, handoff and compaction read the full grant and subsequent
 owner directions with `t3_thread_read`, paginating messages and text offsets
-(F-1659, F-1663 to F-1665).
+(F-1764, F-1663 to F-1665).
 At every continuation, including queued turns, and before
 consequential actions verify project, environment, coordinator thread, owner
 start message ID, active state, current assignment and newer owner messages.
@@ -34,7 +34,7 @@ can revive it. Follow the [shutdown and recovery rules](.agents/rules/project.md
 While v4.2 is active, the coordinator and assigned workers act within scope
 without repeat approval. Its terms replace conflicting owner handoffs,
 interruption stops, retries and task retirement rules, including in skills and
-resumed work (F-1660 to F-1662, F-1666, F-1667).
+resumed work (F-1765, F-1777, F-1662, F-1778, F-1667).
 Cite the applicable grant per action.
 Consent applies immediately where sufficient. Where acceptance is required,
 wait for inclusion on `origin/main` and memory sync, then refresh affected
@@ -61,10 +61,17 @@ milestone state, ordered next tasks) and `python3 -m tools.memory status`
 (without the service it prints a journal-only summary and says so).
 Rules in `.agents/rules/` are authoritative; this file summarizes them. Then
 load the entry set for the task and check `docs/gates.md` before acting.
-During v4.2 read the global instructions, all project rules and `docs/README.md`.
+During v4.2 read any applicable global instructions, all project rules and
+`docs/README.md`.
 On startup and recovery the coordinator reconciles primary, upstream, worktrees,
-PRs, workers, runs, cases, resources and evidence under the live grant
-(F-1668).
+PRs, workers, runs, cases, resources and evidence under the live grant, and
+must verify that the `rea` MCP server is live and working via `binary_session`
+(checking lazy-loaded MCP tools via `call_mcp_tool` or the client's equivalent
+when `rea` is lazy-loaded)
+to confirm the pinned `rea-agents` version and Ghidra provider availability
+before starting or dispatching any reverse-engineering work (F-1766, F-1767). Require
+any worker or subagent assigned RE work to self-verify `rea` MCP in its own
+session and report immediately if missing rather than silently skipping REA.
 
 Project knowledge (findings, unknowns, bugs, leads, reports, compatibility,
 references, releases, evidence) lives in the memory service and is read and
@@ -89,11 +96,16 @@ merges `main` ([runbook](docs/runbooks/memory-service.md#worktrees-that-predate-
 
 For any reverse-engineering work (binary/package inspection, decompilation,
 protocol recovery, runtime observation or version comparison), load the
-`reverse-engineer-anything` skill (`.agents/skills/reverse-engineer-anything/SKILL.md`)
-and use the `rea` MCP server as the primary interface (`docs/runbooks/rea-tooling.md`).
-On Ghidra `unsupported_version`, follow "Ghidra drift" in `.agents/rules/project.md`.
-Use `.agents/rea/rea.sh` or direct tools only for capabilities REA lacks or a
-diagnosed provider/resource limitation, record the reason, and export
+`reverse-engineer-anything` skill (`.agents/skills/reverse-engineer-anything/SKILL.md`),
+confirm `rea` MCP `binary_session` works up front (including via `call_mcp_tool`
+or the client's equivalent when lazy-loaded, with every RE worker and subagent
+self-verifying in its own session), and use the `rea` MCP server as the primary
+interface (`docs/runbooks/rea-tooling.md`). If `rea` MCP is missing, stale or
+broken, repair it per `docs/runbooks/rea-tooling.md` before proceeding with RE
+tasks. On Ghidra `unsupported_version`, follow "Ghidra drift" in
+`.agents/rules/project.md`. Use `.agents/rea/rea.sh` or direct tools only for
+capabilities REA lacks or a diagnosed provider, connection or resource
+limitation, record the verified reason, and export
 `work/<case>/rea-bundle.json` at session close. Project-authored Python uses
 `basedpyright-python-gate`.
 

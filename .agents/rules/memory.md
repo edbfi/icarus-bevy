@@ -151,7 +151,7 @@ Supersession is acyclic.
    Refer them to the owner unless [verified live authority](../../CLAUDE.md#live-icarus-authority)
    delegates the decision and merge. During v4.2 the coordinator may decide,
    file and merge independently reviewed PRs including the transition itself
-   (F-1666, F-1667). Earlier goal grants apply only in their own scope
+   (F-1778, F-1667). Earlier goal grants apply only in their own scope
    (F-1626, F-1637 to F-1641). No grant permits weakening M0–M6,
    thresholds, independence, input parity, proof, privacy, security, retention
    or resource limits (F-1638). Record operative owner clauses verbatim once,
@@ -268,7 +268,7 @@ work-rules milestone routine.
 - Use the `memory` MCP server where qualified for that client and checkout,
   else the CLI.
 - During v4.2 serialize writes through the lead under the host lock
-  (F-1674). Otherwise every agent may propose. The lead commits.
+  (F-1772). Otherwise every agent may propose. The lead commits.
   No agent calls Hindsight's API.
 - No automatic capture (agent plugins, transcripts, git ingestion).
 - A fresh clone has `check --ci`, `get --offline` and `status` (a journal-only
