@@ -3695,7 +3695,7 @@ fn check_current_release_checkpoint_return(bench: ReturnBench) {
     };
     let release = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
     let inputs = Inputs::with_release(false, None, &release, &[]);
-    assert_eq!(inputs.network_version, 1_206_370_309, "REL-3.1.2");
+    assert_eq!(inputs.network_version, 316_554_040, "REL-3.1.3");
     assert!(inputs.leave.is_some());
     let key = PlayerKey::new(ACCOUNT, SLOT).unwrap();
     let limit = Duration::from_secs(5);
@@ -3799,7 +3799,7 @@ fn check_current_release_checkpoint_return(bench: ReturnBench) {
     assert!(!stopped.record.to_string().contains(HOSTED_MAP_URL));
     assert_eq!(
         stopped.players.written_under().unwrap().build_id,
-        27_490_109
+        27_496_413
     );
     assert_eq!(stopped.players.len(), 1);
     let saved = stopped.players.projection(key).unwrap();
@@ -6195,7 +6195,7 @@ fn current_release_restores_a_walk_beside_a_bench_and_protects_the_live_body() {
     assert_eq!(stopped.save_failures, 0);
     assert_eq!(
         stopped.players.written_under().unwrap().build_id,
-        27_490_109
+        27_496_413
     );
     let saved = stopped.players.projection(key).unwrap();
     assert_eq!(saved.checkpoint.location_cm, beside.map(f64::from));
@@ -7063,8 +7063,8 @@ fn check_current_release_bag_rejoin(catalog_only: bool) {
     };
     let inputs = Inputs::with_release(true, None, &release, extra_tables);
     let pin = ReleaseProfile::load(&release).unwrap().pin;
-    assert_eq!(pin.build_id, 27_490_109, "REL-3.1.2");
-    assert_eq!(inputs.network_version, 1_206_370_309, "REL-3.1.2");
+    assert_eq!(pin.build_id, 27_496_413, "REL-3.1.3");
+    assert_eq!(inputs.network_version, 316_554_040, "REL-3.1.3");
     assert!(inputs.leave.is_some());
     let key = PlayerKey::new(ACCOUNT, SLOT).unwrap();
     let limit = Duration::from_secs(5);

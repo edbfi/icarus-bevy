@@ -443,7 +443,7 @@ fn current_3_0_38_manager_metadata_does_not_enable_unqualified_quest_opens() {
 fn current_profile_qualifies_only_the_selected_leave_codec() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/release.toml");
     let profile = ReleaseProfile::load(&path).unwrap();
-    assert_eq!(profile.pin.build_id, 27_490_109);
+    assert_eq!(profile.pin.build_id, 27_496_413);
     let plan = profile.controller_leave_plan().unwrap().unwrap();
     assert_eq!(plan.engine_net_version(), 17);
     assert_eq!(plan.field_index_bound(), 183);

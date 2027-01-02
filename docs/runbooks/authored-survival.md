@@ -73,7 +73,7 @@ detachment.
 
 `network.authored_controller_leave` defaults false; needs qualified
 codec/controller/checksum and checkpoints; declarations grant no dispatch.
-The 3.1.2 profile is qualified for these messages (F-1743).
+The 3.1.3 profile is qualified for these messages (F-1743, F-1762).
 
 What a player's request does (F-1763):
 

@@ -23,9 +23,9 @@ cleanup plan. Keep the case directory mode 0700 and configuration and logs mode
 client. Any Steam download used for preparation belongs in the case scope as
 well as the connected window for hosting and joining.
 
-- Use REL-3.1.2 with dedicated-server build `27490109` and stock-client build
-  `27490282` (M-2559, M-2560, M-2561). Public branch metadata alone cannot
-  verify the installed client (REL-3.1.2, CP-041). The owner checks `buildid` in
+- Use REL-3.1.3 with dedicated-server build `27496413` and stock-client build
+  `27496592` (M-2787, M-2788, M-2789). Public branch metadata alone cannot
+  verify the installed client (REL-3.1.3, CP-041). The owner checks `buildid` in
   `steamapps/appmanifest_1149460.acf` in the Steam library that holds the client.
   Check immediately before launching the client and again at the main menu
   before **Join Session**. A missing or different build ends the attempt.
@@ -44,12 +44,14 @@ well as the connected window for hosting and joining.
   For the two Olympus readings, follow the
   [placement evidence procedure](connected-scenarios.md#olympus-placement-observations).
   On REL-3.1.2 the coordinate control and selected map inputs match the
-  REL-3.1.1 server packages (F-1613). The owner's character stood at both
+  REL-3.1.1 server packages (F-1613), and on REL-3.1.3 (build 27496413) all
+  1,892 selected server members match REL-3.1.2 with identical sublevel header
+  digests and 938 imports (F-1761). The owner's character stood at both
   spots on 3.0.39 (F-1402). The packaged objects there have stayed the
   same apart from kelp and sea grass meshes (F-1553). On that basis both
   spots retain their earlier clear-ground results. Two tall firs overhang
   the first spot. Use the second, which no tested bounding box reaches.
-  Record the limits of F-1546, F-1553 to F-1555 and F-1613 in the case.
+  Record the limits of F-1546, F-1553 to F-1555, F-1613 and F-1761 in the case.
   Bind the map and prospect, the verified coordinate source and frame
   (axis order, directions, units, origin and height reference), and the
   surface and clearance evidence for both spots before selecting one. Retain
@@ -256,7 +258,7 @@ PY
     2> entry-preflight.stderr.log)
   printf '%s\n' "$report" > entry-preflight.json
   jq -e '.event == "entry_preflight"
-    and .release_build_id == 27490109
+    and .release_build_id == 27496413
     and .catalog_source == "installed_rows"
     and .hosting == true
     and .spawn_points == 1
@@ -314,7 +316,7 @@ and before the recorded latest server start. Leave the stop terminal available.
 ```
 
 Wait for `network_listening` in `server.stderr.log`. Check `release_build_id`
-is `27490109`, `max_players` is `1`, `join_password` is `true`,
+is `27496413`, `max_players` is `1`, `join_password` is `true`,
 `controller_startup` is `["restart-pawn"]`, `spawn_points` is `1`, and
 `row_identity_catalog` resolves from the case directory to
 `state/official/row-identities.json`. Check the first status report below
@@ -421,8 +423,8 @@ whether the configured URL is valid for the client or names the intended world.
 
 Record the Welcome URL separately only if the case includes an authorized
 observation of that message for this connection. Otherwise mark the URL
-unknown. Neither the send counts nor the offline checks (F-1614) establish
-what the stock client received or which prospect it loaded.
+unknown. Neither the send counts nor the offline checks (F-1614, F-1781)
+establish what the stock client received or which prospect it loaded.
 
 In `status` and
 `stopped`, use `sessions` and the [entry readiness counters](network-readiness.md#readiness-counts)
