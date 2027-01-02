@@ -25,13 +25,13 @@ be demonstrated rather than assumed.
   reference environments.
   Use the connected server's advertised tools and schemas. Confirm live `rea`
   MCP access up front via `binary_session` (checking lazy-loaded MCP tools via
-  `call_mcp_tool` when `rea` is lazy-loaded) and require RE workers and
-  subagents to self-verify `rea` MCP before starting or dispatching RE work
-  (`docs/runbooks/rea-tooling.md`). If `rea` MCP is missing, stale or broken,
-  repair it first; use `.agents/rea/rea.sh` for supported CLI operations or
-  direct analysis tools only for capabilities REA lacks or a diagnosed
-  provider/connection limitation, and record the verified reason. Do not fall
-  back to the removed skill package.
+  `call_mcp_tool` or the client's equivalent when `rea` is lazy-loaded) and
+  require RE workers and subagents to self-verify `rea` MCP before starting or
+  dispatching RE work (`docs/runbooks/rea-tooling.md`). If `rea` MCP is
+  missing, stale or broken, repair it first; use `.agents/rea/rea.sh` for
+  supported CLI operations or direct analysis tools only for capabilities REA
+  lacks or a diagnosed provider, connection or resource limitation, and record
+  the verified reason. Do not fall back to the removed skill package.
   REA is project-local: `.agents/rea/` pins `rea-agents@7.2.0`, and
   `.agents/rea/rea.sh` launches the installed runtime. Codex uses
   `.codex/config.toml`; Claude uses `.mcp.json` and the skill link under
@@ -105,10 +105,11 @@ be demonstrated rather than assumed.
 
 During [v4.2](../../CLAUDE.md#live-icarus-authority), only the coordinator
 reserves slots and creates, adopts or settles task threads
-(F-1766, F-1767, F-1669, F-1768, F-1769, F-1690, F-1770 to F-1773).
+(F-1766, F-1767, F-1779, F-1768, F-1769, F-1690, F-1770 to F-1773).
 Limit the whole team to two active deliverables, two task worktrees and two
-open task PRs. Each independent outcome or separate PR needs a slot. Related work
-shares its deliverable's tree and PR. Count adopted, waiting and parked work
+open task PRs. Each independent outcome or separate PR needs a slot. Related
+investigations, experiments, subagents and reviews share their deliverable's
+tree and PR. Count adopted, waiting and parked work
 through closeout. Never release a slot with unfinished changes, open PRs,
 live runs or active delegates. If only outside participation or an event
 remains, record the test and resume condition, merge useful preparation and
@@ -178,7 +179,7 @@ authorized REA work. The older retirement exception does not apply.
 - Dispatch ready work—and full batches of independent Gemini Helium delegates—
   before yielding. Checkpoint assignments, worker and delegate links, revisions,
   resources, restrictions and pending work in the coordinator thread at material
-  changes and before side effects and yields (F-1691, F-1774, F-1775, F-1679, F-1680, F-1692).
+  changes and before side effects and yields (F-1780, F-1774, F-1775, F-1679, F-1680, F-1692).
   Keep sensitive details in the case.
   Record request IDs before acting. Reconcile actual outcomes and reuse
   completed results. Reuse top-level workers via `t3_thread_send` with fresh

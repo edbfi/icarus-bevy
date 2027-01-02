@@ -34,7 +34,8 @@ reverse-engineering work:
 1. Call REA's `binary_session` tool on startup and recovery to confirm the live
    MCP server reports the pinned `rea-agents` version (`rea-agents@7.2.0`) and
    Ghidra provider availability. When the client lazy-loads the `rea` MCP server,
-   discover and invoke `binary_session` through `call_mcp_tool`.
+   discover and invoke `binary_session` through `call_mcp_tool` (or the
+   client's equivalent lazy-tool loader).
 2. Require every worker and subagent (including Gemini Helium subagents)
    assigned reverse-engineering work to verify `rea` MCP works via
    `binary_session` in its own session and report immediately if missing, stale

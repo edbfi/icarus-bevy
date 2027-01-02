@@ -33,15 +33,17 @@ sessions. Record failures and verify cleanup before retry. Preserve originals
 and keep research inputs private.
 
 Working `rea` MCP access is a mandatory up-front gate for reverse-engineering
-workstreams (F-1767, F-1776): before starting or dispatching any RE work,
-confirm `binary_session` succeeds (checking lazy-loaded MCP tools via
-`call_mcp_tool` when `rea` is lazy-loaded) and verify the pinned `rea-agents`
-version and Ghidra provider availability. Every worker or subagent assigned RE
-work must verify `rea` MCP in its own session and report immediately if missing
-rather than silently skipping REA. If `rea` MCP is missing, stale or broken,
-repair it per [REA tooling](runbooks/rea-tooling.md) before proceeding, or
-document the verified reason if using a permitted `.agents/rea/rea.sh`
-fallback.
+workstreams (project-wide requirement reconciled under v4.2: F-1767, F-1776):
+before starting or dispatching any RE work, confirm `binary_session` succeeds
+(checking lazy-loaded MCP tools via `call_mcp_tool` or the client's equivalent
+when `rea` is lazy-loaded) and verify the pinned `rea-agents` version and
+Ghidra provider availability. Every worker or subagent assigned RE work must
+verify `rea` MCP in its own session and report immediately if missing rather
+than silently skipping REA. If `rea` MCP is missing, stale or broken, repair
+it per [REA tooling](runbooks/rea-tooling.md) before proceeding; use a
+permitted `.agents/rea/rea.sh` CLI fallback or direct analysis tools only for
+capabilities REA lacks or a diagnosed provider, connection or resource
+limitation, and document the verified reason.
 
 ## Before any C001 original-code case
 

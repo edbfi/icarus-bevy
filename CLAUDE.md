@@ -34,7 +34,7 @@ can revive it. Follow the [shutdown and recovery rules](.agents/rules/project.md
 While v4.2 is active, the coordinator and assigned workers act within scope
 without repeat approval. Its terms replace conflicting owner handoffs,
 interruption stops, retries and task retirement rules, including in skills and
-resumed work (F-1765, F-1661, F-1662, F-1666, F-1667).
+resumed work (F-1765, F-1777, F-1662, F-1778, F-1667).
 Cite the applicable grant per action.
 Consent applies immediately where sufficient. Where acceptance is required,
 wait for inclusion on `origin/main` and memory sync, then refresh affected
@@ -66,7 +66,8 @@ During v4.2 read any applicable global instructions, all project rules and
 On startup and recovery the coordinator reconciles primary, upstream, worktrees,
 PRs, workers, runs, cases, resources and evidence under the live grant, and
 must verify that the `rea` MCP server is live and working via `binary_session`
-(checking lazy-loaded MCP tools via `call_mcp_tool` when `rea` is lazy-loaded)
+(checking lazy-loaded MCP tools via `call_mcp_tool` or the client's equivalent
+when `rea` is lazy-loaded)
 to confirm the pinned `rea-agents` version and Ghidra provider availability
 before starting or dispatching any reverse-engineering work (F-1766, F-1767). Require
 any worker or subagent assigned RE work to self-verify `rea` MCP in its own
@@ -97,13 +98,14 @@ For any reverse-engineering work (binary/package inspection, decompilation,
 protocol recovery, runtime observation or version comparison), load the
 `reverse-engineer-anything` skill (`.agents/skills/reverse-engineer-anything/SKILL.md`),
 confirm `rea` MCP `binary_session` works up front (including via `call_mcp_tool`
-when lazy-loaded, with every RE worker and subagent self-verifying in its own
-session), and use the `rea` MCP server as the primary interface
-(`docs/runbooks/rea-tooling.md`). If `rea` MCP is missing, stale or broken,
-repair it per `docs/runbooks/rea-tooling.md` before proceeding with RE tasks.
-On Ghidra `unsupported_version`, follow "Ghidra drift" in `.agents/rules/project.md`.
-Use `.agents/rea/rea.sh` or direct tools only for capabilities REA lacks or a
-diagnosed provider/resource limitation, record the verified reason, and export
+or the client's equivalent when lazy-loaded, with every RE worker and subagent
+self-verifying in its own session), and use the `rea` MCP server as the primary
+interface (`docs/runbooks/rea-tooling.md`). If `rea` MCP is missing, stale or
+broken, repair it per `docs/runbooks/rea-tooling.md` before proceeding with RE
+tasks. On Ghidra `unsupported_version`, follow "Ghidra drift" in
+`.agents/rules/project.md`. Use `.agents/rea/rea.sh` or direct tools only for
+capabilities REA lacks or a diagnosed provider, connection or resource
+limitation, record the verified reason, and export
 `work/<case>/rea-bundle.json` at session close. Project-authored Python uses
 `basedpyright-python-gate`.
 

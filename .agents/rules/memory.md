@@ -151,7 +151,7 @@ Supersession is acyclic.
    Refer them to the owner unless [verified live authority](../../CLAUDE.md#live-icarus-authority)
    delegates the decision and merge. During v4.2 the coordinator may decide,
    file and merge independently reviewed PRs including the transition itself
-   (F-1666, F-1667). Earlier goal grants apply only in their own scope
+   (F-1778, F-1667). Earlier goal grants apply only in their own scope
    (F-1626, F-1637 to F-1641). No grant permits weakening M0–M6,
    thresholds, independence, input parity, proof, privacy, security, retention
    or resource limits (F-1638). Record operative owner clauses verbatim once,
