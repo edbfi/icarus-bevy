@@ -67,7 +67,7 @@ A complete profile carries protocol values; its build id selects none.
 - Controller `selected_controller_v1` binds identity/pin/versions/bounds.
   F-1197 qualifies the 3.0.36 codec and F-1743 the 3.1.2 codec. The
   [default-off leave experiment](runbooks/authored-survival.md#checkpoint-leave)
-  follows F-1188 and F-1758. Live archive/cache/OnRep/menu behavior, coverage and original
+  follows F-1188 and F-1763. Live archive/cache/OnRep/menu behavior, coverage and original
   durability remain unproved.
 - Historical profiles under `tests/fixtures/releases/` are loaded explicitly
   with `ReleaseProfile::fixture` or `fixture_path`. No release gets a fixture

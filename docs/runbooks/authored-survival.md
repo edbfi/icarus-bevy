@@ -75,7 +75,7 @@ detachment.
 codec/controller/checksum and checkpoints; declarations grant no dispatch.
 The 3.1.2 profile is qualified for these messages (F-1743).
 
-What a player's request does (F-1758):
+What a player's request does (F-1763):
 
 - **Quit (1), character select (2) and title screen (4)** freeze the player's
   record before the next fixed tick and save it. The server confirms the

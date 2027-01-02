@@ -1280,6 +1280,74 @@ fn shutdown_teardown_keeps_cutoff_for_final_associated_save_without_destination(
 }
 
 #[test]
+fn shutdown_teardown_retries_failed_detached_leave_before_prompt_delay_expires() {
+    let mut app = app();
+    let (directory, mut writer) = writer();
+    writer.submit(app.world_mut()).unwrap();
+    let seed = finish(&mut writer, &mut app);
+    let blocked = directory
+        .path()
+        .join(format!("snapshot-{}.json", seed.generation + 1));
+    std::fs::create_dir(&blocked).unwrap();
+
+    let before = {
+        let mut registry = app.world_mut().resource_mut::<PlayerRegistry>();
+        registry.request_controller_leave(key(1), 1).unwrap();
+        assert!(registry.detach(1));
+        registry.snapshot()
+    };
+
+    writer.submit_autosave(app.world_mut()).unwrap();
+    let failure = writer
+        .settle_before(app.world_mut(), Instant::now() + Duration::from_secs(5))
+        .unwrap()
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(failure.to_string(), "publish snapshot file");
+    assert_eq!(phase(&app, 1, 1), LeavePhase::Failed(LeaveFailure::Storage));
+    std::fs::remove_dir(blocked).unwrap();
+
+    let failed = app.world().resource::<PlayerRegistry>().leaves[&key(1)]
+        .failed_at
+        .unwrap();
+    assert!(
+        !app.world_mut()
+            .resource_mut::<PlayerRegistry>()
+            .checkpoint_save_needed(failed)
+    );
+
+    crate::network::teardown(app.world_mut());
+    assert!(
+        app.world()
+            .resource::<PlayerRegistry>()
+            .active_epochs()
+            .is_empty()
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    writer.submit_before(app.world_mut(), deadline).unwrap();
+    let receipt = writer
+        .finish_before(app.world_mut(), deadline)
+        .unwrap()
+        .unwrap();
+    assert_eq!(app.world().resource::<PlayerRegistry>().snapshot(), before);
+    assert_eq!(
+        phase(&app, 1, 1),
+        LeavePhase::Durable {
+            generation: receipt.generation,
+            tick: receipt.tick
+        }
+    );
+    assert_eq!(
+        app.world()
+            .resource::<PlayerRegistry>()
+            .leave_counts()
+            .retries_accepted,
+        1
+    );
+}
+
+#[test]
 fn detached_settlement_requires_exact_durability_and_retains_live_or_failed_cutoffs() {
     let mut app = app();
     request(&mut app, 1, 1);

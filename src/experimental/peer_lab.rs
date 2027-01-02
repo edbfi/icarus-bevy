@@ -154,7 +154,7 @@
 //!   Removal is local: a full ring cannot carry a close, so the client may
 //!   need to reconnect after its own connection timeout.
 //! - A leave confirmation has a separate deadline for admission and delivery
-//!   (F-1751). Unrelated progress does not extend it. Expiry counts only
+//!   (F-1763). Unrelated progress does not extend it. Expiry counts only
 //!   under `controller_leave.delivery_expired`.
 //! - Native per-query deadline (N-019): a peer whose friends query (F-1051)
 //!   stays unanswered for longer than [`PeerLabConfig::idle_timeout`] is
