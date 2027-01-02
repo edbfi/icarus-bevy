@@ -276,6 +276,14 @@ impl PeerLab {
         }
     }
 
+    pub(crate) fn detach_disconnected_leaves(&self, registry: &mut PlayerRegistry) {
+        registry.detach_disconnected_leaves(|epoch| {
+            self.peers
+                .values()
+                .any(|entry| entry.checkpoint_epoch == Some(epoch))
+        });
+    }
+
     /// Safe before receive: restore play after a failed save without
     /// promoting waiting requests or consuming a new packet's intents.
     pub(super) fn resolve_failed_controller_leaves(

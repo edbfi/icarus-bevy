@@ -82,6 +82,26 @@ fn private_proof_actual_projection_completion_and_detach_are_bound() {
 }
 
 #[test]
+fn private_proof_detached_controller_timeout_never_retries() {
+    let (_directory, proof) = proof();
+    let mut f = Fixture::with_proof(true, Some(proof.clone()));
+    f.send(Request::Normal(Some(Kind::ReturnToCharacterSelect)));
+    f.bridge();
+    assert_eq!(f.phase(), Some(LeavePhase::Pending));
+    proof.health().unwrap();
+    let mut registry = f.app.world_mut().resource_mut::<PlayerRegistry>();
+    assert!(registry.detach(f.epoch));
+    let expired = Instant::now() + Duration::from_secs(60);
+    registry.expire_leaves(expired);
+    assert!(!registry.checkpoint_save_needed(expired + Duration::from_secs(5)));
+    let (_store, mut writer) = f.writer();
+    f.save(&mut writer);
+    assert_eq!(f.registry().leave_counts().failed, 1);
+    assert_eq!(f.registry().leave_counts().retries_accepted, 0);
+    assert_eq!(proof.health().unwrap_err().0, ProofFailure::Order);
+}
+
+#[test]
 fn private_proof_cancel_or_abandoned_peer_never_completes_and_latches_dispatch() {
     for request in [None, Some(Request::Cancel), Some(Request::WithoutSave)] {
         let (_directory, proof) = proof();

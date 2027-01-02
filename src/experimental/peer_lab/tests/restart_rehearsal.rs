@@ -646,11 +646,8 @@ impl Server {
             .authenticated_membership()
             .unwrap();
         if let Some(writer) = &mut self.writer {
-            let checkpoint_due = self
-                .app
-                .world_mut()
-                .get_resource_mut::<PlayerRegistry>()
-                .is_some_and(|mut registry| registry.checkpoint_save_needed(Instant::now()));
+            let checkpoint_due =
+                network::checkpoint_save_needed(self.app.world_mut(), Instant::now());
             let periodic_due = now.saturating_sub(self.last_save_request)
                 >= Duration::from_secs(self.config.autosave_seconds);
             if (checkpoint_due || periodic_due) && !writer.is_busy() {
@@ -3003,20 +3000,27 @@ fn check_orderly_close(inventory_transfers: Option<bool>) {
     assert!(server.reopened);
     assert_eq!(server.stored(key), Some(saved));
     assert_eq!(server.registry().inventory_snapshot(), inventory);
-    let mut returning = StockClient::connect(&mut server, &inputs, ACCOUNT, true);
-    returning.until(
-        &mut server,
-        limit,
-        "the returning player record",
-        |seen, _| seen.log.iter().any(|event| event == "record"),
-    );
+    rejoin_at(&mut server, &inputs, location, limit);
+    server.shutdown();
+}
+
+fn rejoin_at(
+    server: &mut Server,
+    inputs: &Inputs,
+    location: [f32; 3],
+    limit: Duration,
+) -> StockClient {
+    let mut returning = StockClient::connect(server, inputs, ACCOUNT, true);
+    returning.until(server, limit, "the returning player record", |seen, _| {
+        seen.log.iter().any(|event| event == "record")
+    });
     assert_eq!(server.sessions().checkpoint_relocation.unwrap().pending, 1);
     returning.exchange(
-        &mut server,
+        server,
         &[authored_move(20.0, SPAWN, Some(MOVEMENT_MODE_WALKING))],
     );
     returning.until(
-        &mut server,
+        server,
         limit,
         "the stored location correction",
         |seen, _| !seen.responses.is_empty(),
@@ -3027,11 +3031,11 @@ fn check_orderly_close(inventory_transfers: Option<bool>) {
     let target = [location[0], location[1], location[2] + CLEARANCE_CM];
     assert_eq!(correction.location, target);
     returning.exchange(
-        &mut server,
+        server,
         &[authored_move(20.1, target, Some(MOVEMENT_MODE_FALLING))],
     );
     assert_eq!(server.sessions().checkpoint_relocation.unwrap().applied, 1);
-    server.shutdown();
+    returning
 }
 
 #[test]
@@ -4123,6 +4127,106 @@ fn consume_water(server: &mut Server, key: PlayerKey, epoch: u64, player_id: u64
         apply_player_inventory_action(server.app.world_mut(), key, epoch, &consume).unwrap(),
         InventoryActionOutcomeV1::Applied
     );
+}
+
+#[test]
+fn current_release_detached_controller_recovers_the_walk_and_both_sides_of_a_transfer() {
+    use crate::{
+        native_player_inventory::PlayerInventoryTransferRequestV1,
+        native_player_runtime::apply_player_inventory_transfer,
+    };
+
+    let inputs = Inputs::new(true);
+    let mut config = Server::resolve_config(&inputs.config);
+    config.network.remote_player_pawns = true;
+    config.network.player_inventory_transfers = true;
+    config.network.player_consumption = None;
+    config.autosave_seconds = 3600;
+    let start = || Server::start_config(config.clone(), None, SnapshotMode::Durable);
+    let mut server = start();
+    let accounts = [ACCOUNT, ACCOUNT + 1];
+    let [sender, recipient] = accounts.map(|account| PlayerKey::new(account, SLOT).unwrap());
+    let [mut first, mut second] = join_both(&mut server, &inputs, accounts, [0, 1]);
+    let [a, b] = [first.address, second.address]
+        .map(|address| server.lab().peers[&address].checkpoint_epoch.unwrap());
+    let [source, target] = [sender, recipient].map(|key| server.stored(key).unwrap().player_id);
+    consume_water(&mut server, recipient, b, target, 3);
+    let request = PlayerInventoryTransferRequestV1 {
+        source: endpoint(&server.app, source, "bag", 0),
+        destination: slot_endpoint(&server.app, target, "bag", 0),
+        amount: 1,
+        source_cas: revisions(&server.app, source),
+        destination_cas: revisions(&server.app, target),
+    };
+    apply_player_inventory_transfer(server.app.world_mut(), sender, a, recipient, b, &request)
+        .unwrap();
+    let bags = server.registry().inventory_snapshot();
+    let at = [SPAWN[0] + WALK_STEP_CM, SPAWN[1], SPAWN[2]];
+    first.exchange(
+        &mut server,
+        &[authored_move(10., at, Some(MOVEMENT_MODE_WALKING))],
+    );
+
+    // The next loop receives the close before it polls the writer's result.
+    let blocked = server.config.data_dir.join("manifest.json");
+    std::fs::create_dir(&blocked).unwrap();
+    first.queue_leave(LeaveProspectSessionType::Quit);
+    first.exchange(&mut server, &[]);
+    let frozen = server.stored(sender).unwrap();
+    assert_eq!(frozen.checkpoint.location_cm, at.map(f64::from));
+    assert_eq!(server.save_submissions, 1);
+    first.queue_close();
+    first.exchange(&mut server, &[]);
+    assert_eq!(server.registry().active_epochs(), [b]);
+    let limit = Duration::from_secs(5);
+    second.until(&mut server, limit, "the failed leave save", |_, server| {
+        server.save_failures == 1
+    });
+    assert_eq!(server.registry().leave_counts().failed, 1);
+    assert!(first.seen.completions.is_empty());
+    std::fs::remove_dir(blocked).unwrap();
+
+    // Make the periodic save due for just one step, inside the prompt retry delay.
+    server.config.autosave_seconds = 0;
+    second.exchange(&mut server, &[]);
+    server.config.autosave_seconds = config.autosave_seconds;
+    assert_eq!(server.save_submissions, 2);
+    second.until(
+        &mut server,
+        limit,
+        "the next periodic commit",
+        |_, server| server.commits == 1,
+    );
+    second.exchange(&mut server, &[]);
+    assert_eq!(server.registry().leave_counts().detached_settled, 1);
+    let returned = rejoin_at(&mut server, &inputs, at, limit);
+    let peer = &server.lab().peers[&returned.address];
+    assert_eq!(peer.checkpoint_projection, Some(frozen));
+    assert_eq!(
+        projected_bag(
+            server.lab(),
+            peer.connection_id.unwrap(),
+            returned.seen.pawn_updates_before_record()
+        ),
+        expected_bag(2)
+    );
+    assert_eq!(server.registry().inventory_snapshot(), bags);
+    // Reopen the recovery generation itself without a shutdown save.
+    let receipt = server.registry().leave_counts().last_durable.unwrap();
+    drop(server);
+    wait_for_store_unlock(&config.data_dir);
+    let loaded = SnapshotStore::open_existing(&config.data_dir)
+        .unwrap()
+        .load_current()
+        .unwrap();
+    assert_eq!(loaded.selected_generation, receipt.generation);
+    assert_eq!(loaded.snapshot.player_inventory, bags);
+    // Startup resolves the stored growth row by name against the current catalog.
+    let server = start();
+    assert!(server.reopened);
+    assert_eq!(server.stored(sender), Some(frozen));
+    assert_eq!(server.registry().inventory_snapshot(), bags);
+    server.shutdown();
 }
 
 /// Two accounts share a character slot. A server-side transfer changes
