@@ -153,7 +153,8 @@ Plan, gates, architecture and runbooks stay in Git. `docs/history/` and
 backup, restore and outages.
 
 For repository structure, README layout and shared CI, follow the current
-guidance in [edbfi-ci](https://github.com/edbfi/edbfi-ci).
+guidance in [edbfi-ci](https://github.com/edbfi/edbfi-ci). Where they differ,
+this file and `.agents/rules/` win.
 
 ## Validate and deliver
 

@@ -58,7 +58,7 @@ prek install
 prek run --all-files --hook-stage manual
 ```
 
-Work on a feature branch, with signed-off [Conventional Commits](https://www.conventionalcommits.org/). With [just](https://just.systems/), `just` lists shortcuts for building, testing and the project skills. Save any local edits to the skills before you run `just skills-install`, which can overwrite them.
+Work on a feature branch, with signed-off [Conventional Commits](https://www.conventionalcommits.org/). With [just](https://just.systems/), `just` lists shortcuts for building, testing and the project skills. `just skills-install` restores the skills with [Bun](https://bun.sh/) and can overwrite local edits to them, so save those first.
 
 Never commit original game files or supplied saves. Keep them in the ignored folders `icarus-orig/` and `reference-data/`, and generated analysis in `work/`.
 
