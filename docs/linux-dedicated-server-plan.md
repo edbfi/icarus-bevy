@@ -100,15 +100,15 @@ In priority order.
    Olympus placement checks carry over within their server-side limits
    (F-1761).
 
-   The native installer rebuilt the 3.1.2 row catalog from the public
-   data package. The package digest matched the `data.pak` entry in M-2559.
-   Following the 3.1.1 rehearsal (F-1556), offline hosted preflight used
+   The native installer rebuilt the 3.1.3 row catalog from the public
+   data package. The package digest matched the `data.pak` entry in M-2787.
+   Following the 3.1.2 rehearsal (F-1614), offline hosted preflight used
    the second 3.0.39 reading (F-1402) as the only spawn point. It accepted
-   the control and rejected both an unknown prospect and a stale receipt.
-   The offline advert selected Olympus and the configured prospect.
+   the control and rejected both an unknown prospect and a stale 27490109
+   receipt. The offline advert selected Olympus and the configured prospect.
    In a separate unhosted loopback run, Welcome named the default lab map.
    A scripted peer received its pawn at the configured position and got
-   the movement release only after acknowledging its player record (F-1614).
+   the movement release only after acknowledging its player record (F-1781).
 
    In a hosted loopback test a scripted peer decoded the authored Workshop
    map in Welcome and its level in the pawn open, both before and after

@@ -423,8 +423,8 @@ whether the configured URL is valid for the client or names the intended world.
 
 Record the Welcome URL separately only if the case includes an authorized
 observation of that message for this connection. Otherwise mark the URL
-unknown. Neither the send counts nor the offline checks (F-1614) establish
-what the stock client received or which prospect it loaded.
+unknown. Neither the send counts nor the offline checks (F-1614, F-1781)
+establish what the stock client received or which prospect it loaded.
 
 In `status` and
 `stopped`, use `sessions` and the [entry readiness counters](network-readiness.md#readiness-counts)
