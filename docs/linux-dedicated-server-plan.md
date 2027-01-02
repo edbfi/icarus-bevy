@@ -90,12 +90,15 @@ changes, citing the records that justify it.
 In priority order.
 
 1. Data F-828/F-829/F-831/F-832/F-993 and saved rows F-861/F-866.
-   REL-3.1.2 pins public server build 27490109 and identifies client build
-   27490282 from public branch metadata (M-2559, M-2560, M-2561). Its tag
-   metadata, row widths and selected class identities match 27435261
-   (F-1611, F-1612). Five tables changed row counts. The two historical
+   REL-3.1.3 pins public server build 27496413 (`3.1.3.161830-rel-Ursa`) and
+   identifies client build 27496592 from public branch metadata (M-2787,
+   M-2788, M-2789). Its tag metadata, row widths, selected class identities
+   and bounds match 27490109 (F-1759, F-1760), and controller leave (F-1743),
+   interaction (F-1747) and wooden door (F-1748) surfaces also match (F-1762).
+   Five tables changed row counts (`D_Vocalisations`, `D_ProcessorRecipes`,
+   `D_ItemsStatic`, `D_ItemTemplate` and `D_Talents`). The two historical
    Olympus placement checks carry over within their server-side limits
-   (F-1613).
+   (F-1761).
 
    The native installer rebuilt the 3.1.2 row catalog from the public
    data package. The package digest matched the `data.pak` entry in M-2559.
@@ -387,7 +390,9 @@ In priority order.
    firs overhang the first (F-1553, F-1555). Water, runtime objects and the
    client's own map, assets and copy button remain unchecked. On REL-3.1.2 the
    selected server inputs match 3.1.1, including the control and the 938
-   imported packages (F-1613). A bounded offline search for client build
+   imported packages (F-1613). On REL-3.1.3 (build 27496413), the same 1,892
+   selected server inputs match REL-3.1.2 (27490109) with identical sublevel
+   header digests and 938 imports (F-1761). A bounded offline search for client build
    27051540 found only a build 25793767 manifest in the local installations
    searched (U-038, M-2000). Native stock-client entry remains open (U-038).
 2. Import U-045/U-025. Restoration remains unproven (F-766/F-916).
@@ -908,7 +913,7 @@ In priority order.
    manager. Planning now requires those names. A literal `None` row name
    resolved when its table contained that row. The catalog cannot verify
    the pairing of a quest row with its class (N-080, F-1454).
-   Quest restoration on 3.1.2 remains unverified.
+   Quest restoration on 3.1.3 remains unverified.
    Native schema-3 and schema-10 publication refused authored inputs that
    would be consumed by snapshot cleanup and preserved their bytes. With
    matching bytes behind a sidecar symlink, schema 3 published its own
@@ -1138,7 +1143,7 @@ In priority order.
    Verify ownership, linked contents and all retained fields through
    continued play after restart on supported saves (CP-039).
    Stock-client qualification remains open.
-4. Network bounds F-841/F-975/F-1015/F-1016; restore F-973/F-978 to F-993/F-1054 to F-1056/F-1063/F-1064/F-1066; ticks F-995 to F-1000. Entry F-1185; failed leave F-1186. F-1197 conditional leave codec retains inherited-layout/old-trace limits. F-1188 adds default-off private leave/restart checks; client proof remains open. F-1265 compares both entry paths through the first record ACK. Authored REL-3.0.38 food consumption is qualified by F-1311. The leave codec is bound for 3.1.2 (F-1743). F-1280 covers 3.0.37 only; Begin limit F-1209; membership F-1171. F-1177 active; preserved-world hosting refuses; U-069/U-070/U-076 open.
+4. Network bounds F-841/F-975/F-1015/F-1016; restore F-973/F-978 to F-993/F-1054 to F-1056/F-1063/F-1064/F-1066; ticks F-995 to F-1000. Entry F-1185; failed leave F-1186. F-1197 conditional leave codec retains inherited-layout/old-trace limits. F-1188 adds default-off private leave/restart checks; client proof remains open. F-1265 compares both entry paths through the first record ACK. Authored REL-3.0.38 food consumption is qualified by F-1311. The leave codec is bound for 3.1.2 (F-1743) and carried to REL-3.1.3 (F-1762). F-1280 covers 3.0.37 only; Begin limit F-1209; membership F-1171. F-1177 active; preserved-world hosting refuses; U-069/U-070/U-076 open.
 5. Replication replay/scheduling F-762/F-761, lifecycle/costs F-938/F-952. Authored speed stats accompany stock-client locomotion F-1185; authoritative motion/physics, collision, audio and stat UI remain unqualified (U-025/U-080). Corrections: layout F-1204, codec F-1205. REL-3.0.38 authored spawn placement reaches both controller and pawn opens, with invalid points refused before admission (F-1316). The authored checkpoint path persists an accepted location, withholds pre-correction moves, applies one correction and accepts a later replacement (F-1318). An authored pawn-channel field reaches the production receive path and its bounded diagnostic metadata survives client close and server shutdown (F-1319). These findings cover native placement, checkpoint and parser accounting. Inventory-action field semantics and stock-client behavior remain open. Protocol: REF-001; [configuration](runbooks/native-server.md#network-sessions-experimental).
    On REL-3.1.0, an authored report 1 ms before the relocation deadline
    applied. The same position at the deadline previously overwrote the
@@ -1198,9 +1203,10 @@ In priority order.
    manifests identified different previous generations (F-1489,
    [inventory recovery](runbooks/authored-survival.md#recover-an-uncertain-inventory-edit)).
    Physical power loss remains open (U-035).
-7. REL-3.1.2 static profile F-1611 and F-1612. Previous profiles include
-   F-1544 and F-1545 (3.1.1), F-1419 to
-   F-1422 (3.1.0) and F-1328 to F-1332 (3.0.39). Qualify matched native entry before testing leave or rejoin. Offline authored captures yield two scoped walking positions (F-1365, F-1366), including after reuse of a closed pawn channel (F-1367). A scoped launcher check received one local game-port challenge on an authored active map and sent no request after another map had loaded (F-1371). Across twelve matched authored replays, the launcher withheld eight stale invitations and preserved both valid readiness signals after the map-lifetime check was added (F-1372). Both 3.0.39 readings now have a verified coordinate frame and natural ground on 3.1.1 (F-1546, F-1554), consistent with the owner's account (F-1542). A character stood at both spots on 3.0.39 and the packaged server objects there are unchanged (F-1553). The 3.1.2 comparison confirmed the same selected server inputs (F-1613). Use the second as the native spawn for the matched trial, because no tested bounding box reaches it. Record the limits of F-1546, F-1553 to F-1555 and F-1613 in its case. Matched native entry requires fresh connected-run authorization (F-1402, U-038). Prior 3.0.36 entry F-1185, failed leave F-1186; placement and properties/poses U-038/U-025. Visibility remains gated; the probe-switch run is not scheduled. [Gates](gates.md).
+7. REL-3.1.3 static profile F-1759 and F-1760, with controller leave (F-1743),
+   interaction (F-1747) and wooden door (F-1748) continuity in F-1762. Previous profiles include
+   F-1611 and F-1612 (3.1.2), F-1544 and F-1545 (3.1.1), F-1419 to
+   F-1422 (3.1.0) and F-1328 to F-1332 (3.0.39). Qualify matched native entry before testing leave or rejoin. Offline authored captures yield two scoped walking positions (F-1365, F-1366), including after reuse of a closed pawn channel (F-1367). A scoped launcher check received one local game-port challenge on an authored active map and sent no request after another map had loaded (F-1371). Across twelve matched authored replays, the launcher withheld eight stale invitations and preserved both valid readiness signals after the map-lifetime check was added (F-1372). Both 3.0.39 readings now have a verified coordinate frame and natural ground on 3.1.1 (F-1546, F-1554), consistent with the owner's account (F-1542). A character stood at both spots on 3.0.39 and the packaged server objects there are unchanged (F-1553). The 3.1.2 comparison (F-1613) and 3.1.3 comparison (F-1761) confirmed the same 1,892 selected server inputs. Use the second as the native spawn for the matched trial, because no tested bounding box reaches it. Record the limits of F-1546, F-1553 to F-1555, F-1613 and F-1761 in its case. Matched native entry requires fresh connected-run authorization (F-1402, U-038). Prior 3.0.36 entry F-1185, failed leave F-1186; placement and properties/poses U-038/U-025. Visibility remains gated; the probe-switch run is not scheduled. [Gates](gates.md).
 
 ## Validation and release gates
 

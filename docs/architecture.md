@@ -62,10 +62,11 @@ A complete profile carries protocol values; its build id selects none.
   production refusal and the [visibility gate](gates.md#before-enabling-visibility-dispatch-or-effects).
   Inbound `fixed_component_bounds_v1` on 3.0.32/3.0.34 keeps complete identity/
   framing checks and bounds 149/27/8 (F-1015, F-1016, M-1197); output is metadata
-  only, unknown components opaque. The 3.1.2 profile omits these three
+  only, unknown components opaque. The 3.1.3 profile omits these three
   capabilities and declares only `controller_leave`.
 - Controller `selected_controller_v1` binds identity/pin/versions/bounds.
-  F-1197 qualifies the 3.0.36 codec and F-1743 the 3.1.2 codec. The
+  F-1197 qualifies the 3.0.36 codec, F-1743 the 3.1.2 codec, and F-1762 carries
+  it to REL-3.1.3 (build 27496413). The
   [default-off leave experiment](runbooks/authored-survival.md#checkpoint-leave)
   follows F-1188 and F-1763. Live archive/cache/OnRep/menu behavior, coverage and original
   durability remain unproved.
@@ -80,16 +81,18 @@ A complete profile carries protocol values; its build id selects none.
   both builds; pin-only reads remain possible. Clearing it does not transfer
   capabilities: their bindings must also validate. Other sections still depend
   on review of hand edits without the marker.
-- The active 3.1.2.161811 profile (Steam build 27490109, REL-3.1.2) uses
-  130 cooked rows and 1,985 INI declarations, 2,414 expanded tag nodes and
-  hash `0x2139bf29` for the selected sources. One external tag declaration
-  remains unresolved and three settings remain unrecognized (F-1611).
-  All 297 tables keep the indices and row widths of build 27435261. Row
-  order within tables is unverified. The selected native and cooked class
-  identities, class bounds and survival pawn layout also match that build
-  (F-1612). Five tables changed row counts. Only the build, version and
-  network checksum changed in the profile. Stock-client entry remains open
-  (U-038).
+- The active 3.1.3.161830 profile (Steam build 27496413, REL-3.1.3, M-2787,
+  M-2788) uses 130 cooked rows and 1,985 INI declarations, 2,414 expanded tag
+  nodes and hash `0x2139bf29` for the selected sources. One external tag
+  declaration remains unresolved and three settings remain unrecognized
+  (F-1759). All 297 tables keep the indices and row widths of build 27490109.
+  Row order within tables is unverified. The selected native and cooked class
+  identities, class bounds, survival pawn layout (F-1760), controller leave
+  (F-1743), survival pawn interaction (F-1747) and wooden door (F-1748)
+  surfaces also match build 27490109 (F-1762). Five tables changed row counts
+  (`D_Vocalisations`, `D_ProcessorRecipes`, `D_ItemsStatic`, `D_ItemTemplate`
+  and `D_Talents`). Only the build, version and network checksum changed in the
+  profile. Stock-client entry remains open (U-038).
 - A weekly bump requires deriving and qualifying each retained section from
   allowed inputs, updating or removing capability declarations, clearing the
   marker and rerunning compatibility scenarios. No Rust change is needed

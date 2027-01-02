@@ -9,16 +9,17 @@
 # the file until they are qualified and that key is removed. The checksum is
 # derived and checked.
 
-# The public 27490109 install and version comparison are M-2559 and M-2560.
-# F-1611 and F-1612 cover the tags, row handles, bounds and identities.
-# The optional door identities are specific to this build (F-1748).
+# The public 27496413 install and version comparison are M-2787 and M-2788
+# (REL-3.1.3). F-1759 and F-1760 cover the tags, row handles, bounds and
+# identities. F-1762 carries controller leave (F-1743), survival pawn
+# interaction (F-1747) and optional wooden-door identities (F-1748).
 [release]
 app_id = 2089300
-build_id = 27490109
-project_version = "3.1.2.161811-rel-Ursa"
-network_checksum = 1206370309
+build_id = 27496413
+project_version = "3.1.3.161830-rel-Ursa"
+network_checksum = 316554040
 
-# `UGameplayTagsManager` net-index metadata (F-1611).
+# `UGameplayTagsManager` net-index metadata (F-1759).
 [tags]
 data_table_tag_count = 130
 ini_tag_count = 1985
@@ -29,7 +30,7 @@ effective_first_segment = 0
 container_bits = 6
 net_index_hash = 0x2139bf29
 
-# `FClassNetCache` field-index bounds (F-1612).
+# `FClassNetCache` field-index bounds (F-1760).
 [class_net_cache]
 stat_container = 5
 inventory = 11
@@ -40,7 +41,7 @@ bp_mount_horse = 85
 bp_tame_base = 86
 bp_icarus_player_controller_survival = 183
 
-# `FRowHandle` registry and row widths (F-1611).
+# `FRowHandle` registry and row widths (F-1759).
 [row_handles]
 table_count = 297
 zero_row_tables = [63, 167, 184]
@@ -95,7 +96,7 @@ connected_player_record = [
     { path = "/Script/Icarus", checksum = 0, no_load = false },
 ]
 
-# Survival pawn layout and component identities (F-1008, F-1612).
+# Survival pawn layout and component identities (F-1008, F-1760).
 [pawn]
 layout_version = "reworked_character"
 archetype = [
@@ -128,7 +129,7 @@ inventory_class = [
     { path = "/Script/Icarus", checksum = 0, no_load = false },
 ]
 
-# Candidate stationary wooden door and one press behaviour (F-1748).
+# Candidate stationary wooden door and one press behaviour (F-1748, F-1762).
 # Only used for shared objects with operator-supplied door row names.
 [door]
 item_table = 137
@@ -151,7 +152,7 @@ behaviour_class = [
     { path = "/Game/BP/Behaviours/Interactable/BP_Interactable_OpenClose_Door", checksum = 0 },
 ]
 
-# World managers and retained class identities (F-1612).
+# World managers and retained class identities (F-1760).
 [managers]
 quest_manager = [
     { path = "Default__QuestManager", checksum = 3539440926, no_load = false },
@@ -192,9 +193,9 @@ game_network_version = 0
 
 [qualifications.pin]
 app_id = 2089300
-build_id = 27490109
-project_version = "3.1.2.161811-rel-Ursa"
-network_checksum = 1206370309
+build_id = 27496413
+project_version = "3.1.3.161830-rel-Ursa"
+network_checksum = 316554040
 
 [qualifications.class_net_cache]
 stat_container = 5
@@ -206,7 +207,7 @@ bp_mount_horse = 85
 bp_tame_base = 86
 bp_icarus_player_controller_survival = 183
 
-# Controller leave messages for this build (F-1743).
+# Controller leave messages for this build (F-1743, F-1762).
 [qualifications.controller_leave]
 revision = "selected_controller_v1"
 

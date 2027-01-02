@@ -3542,7 +3542,7 @@ fn early_correction_reserves_the_target_then_the_applied_pose_before_activation(
     assert_eq!(lab.interaction_location(key, epoch), Some(reported));
 }
 
-/// The pinned REL-3.1.2 profile carries the authored checkpoint location
+/// The pinned REL-3.1.3 profile carries the authored checkpoint location
 /// through a reconnect. An unapplied returning location remains authoritative
 /// until the client reports the correction target, and only then can a later
 /// accepted move replace it.

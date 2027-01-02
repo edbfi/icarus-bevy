@@ -7,8 +7,8 @@ fn current_release_profile() -> ReleaseProfile {
     .unwrap();
     assert_eq!(
         (profile.pin.build_id, profile.pin.network_checksum),
-        (27_490_109, 1_206_370_309),
-        "this qualification is scoped to REL-3.1.2"
+        (27_496_413, 316_554_040),
+        "this qualification is scoped to REL-3.1.3"
     );
     profile
 }

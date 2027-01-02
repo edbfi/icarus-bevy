@@ -46,7 +46,7 @@ session_timeout_seconds = 30
 # begin_timeout_seconds = 0
 
 # OPTIONAL authored leave; requires player_persistence, authenticated hosting
-# and a qualified release (3.1.2 is). Players can then leave or cancel, and
+# and a qualified release (3.1.3 is). Players can then leave or cancel, and
 # rejoin at their saved state. No stock client has tried it on this release.
 # authored_controller_leave = false
 
