@@ -1043,6 +1043,81 @@ fn door_use_after_a_failed_leave_needs_a_healthy_writer_and_survives_departure()
 }
 
 #[test]
+fn detached_leave_failure_blocks_door_until_retry_settles_both_and_allows_rejoin() {
+    let (inputs, mut config, profile) = usable();
+    config.network.authored_controller_leave = true;
+    config.autosave_seconds = 600;
+    let mut server = start(config.clone(), SnapshotMode::Durable);
+    let [mut leaving, mut staying] =
+        join_both(&mut server, &inputs, [ACCOUNT, ACCOUNT + 1], [0, 1]);
+    let staying_address = staying.address;
+    staying.until(&mut server, Duration::from_secs(3), "door ACK", |_, s| {
+        let e = &s.lab().peers[&staying_address];
+        e.opened_actors
+            .get(&42)
+            .is_some_and(|&ch| e.peer.actor_channel_settled(ch))
+            && e.frozen_release.acked_at.is_some()
+    });
+    let actor = check_open(&staying, &profile, 0);
+    walk(&mut staying, &mut server, 1., 1005.);
+
+    let blocked = config.data_dir.join("snapshot-1.json");
+    std::fs::create_dir(&blocked).unwrap();
+    leaving.queue_leave(LeaveProspectSessionType::Quit);
+    leaving.exchange(&mut server, &[]);
+    leaving.queue_close();
+    leaving.exchange(&mut server, &[]);
+    staying.until(
+        &mut server,
+        Duration::from_secs(5),
+        "detached leave storage failure",
+        |_, s| s.save_failures == 1,
+    );
+    assert_eq!(server.registry().leave_counts().failed, 1);
+    std::fs::remove_dir(blocked).unwrap();
+
+    // The failed detached-leave write marks the writer unhealthy for doors.
+    queue_hit_and_press(&mut staying, actor);
+    staying.exchange(&mut server, &[]);
+    assert_eq!(state(&server), DoorState::Closed);
+    assert_eq!(
+        server
+            .lab()
+            .pawn_field_diagnostics(staying_address)
+            .unwrap()
+            .door_storage,
+        1
+    );
+
+    // One successful save retries the detached leave and restores door writes.
+    server.config.autosave_seconds = 0;
+    staying.exchange(&mut server, &[]);
+    server.config.autosave_seconds = 600;
+    staying.until(
+        &mut server,
+        Duration::from_secs(5),
+        "detached leave retry commit",
+        |_, s| s.commits == 1 && s.registry().leave_counts().detached_settled == 1,
+    );
+    assert_eq!(server.registry().leave_counts().retries_accepted, 1);
+
+    // The staying player can now toggle the door and the detached player can
+    // rejoin without restarting the server.
+    pump(&mut server, std::slice::from_mut(&mut staying));
+    press(&mut staying);
+    staying.exchange(&mut server, &[]);
+    assert_eq!(state(&server), DoorState::OpenA);
+    let mut returned = StockClient::connect(&mut server, &inputs, ACCOUNT, true);
+    returned.until(
+        &mut server,
+        Duration::from_secs(5),
+        "rejoined player record",
+        |seen, _| seen.log.iter().any(|event| event == "record"),
+    );
+    assert_eq!(server.shutdown().save_failures, 1);
+}
+
+#[test]
 fn door_missing_position_defers_autosave_and_keeps_the_original_leave() {
     use crate::simulation::{IncompleteDomainEntity, Position};
 

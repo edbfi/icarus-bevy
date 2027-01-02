@@ -64,10 +64,12 @@ barriers; ≤60 monotonic seconds/attempt. During normal autosave, a domain enti
 missing its position defers capture. A pending leave keeps its original cutoff
 and deadline, and can request another save after five seconds. A periodic save
 can complete it sooner. A leave whose deadline falls inside the backoff can
-expire before another capture attempt (F-1410). Failed leave attempts still need `retry_leave`;
-old attempts cannot complete it. Worker loss is terminal; timeout
-never cancels or rolls back I/O. Poll `leave_status`; `settle_leave` needs
-durability and original detachment.
+expire before another capture attempt (F-1410). Failed operator-initiated
+leave attempts still need `retry_leave`; detached controller leaves retry
+automatically (N-175), except under private leave proof. Old attempts
+cannot complete it. Worker loss is terminal; timeout never cancels or rolls
+back I/O. Poll `leave_status`; `settle_leave` needs durability and original
+detachment.
 
 `network.authored_controller_leave` defaults false; needs qualified
 codec/controller/checksum and checkpoints; declarations grant no dispatch.
@@ -108,10 +110,13 @@ long, it ends about 60 seconds after the server sees the finished save, or 60
 seconds after the request when leaving without saving.
 
 If the connection drops while a save is still pending, the save finishes on
-its own. If that save then fails, the player cannot come back until the
-server restarts (N-175). They return with their last durable state. If the
-save worker is lost, the server stops. Once the save for a player's own leave
-has started, an operator request for them is refused.
+its own. If that save fails (storage failure or timeout), the server keeps
+the player's frozen state (position, vitals and inventory) and blocks return
+until a fresh save succeeds, retrying promptly after five seconds (or sooner
+on any periodic, close or door save) without needing a restart (N-175). Once
+durable, the player can return with that frozen state. If the save worker is
+lost, the server stops. Once the save for a player's own leave has started,
+an operator request for them is refused.
 
 Connection and epoch checks prevent a leave from reaching someone else after
 a slot is reused. The receipt shows delivery only. No stock client has shown

@@ -758,6 +758,69 @@ fn door_saves_coalesce_across_a_submission_without_delaying_a_close() {
 }
 
 #[test]
+fn door_saves_and_detached_leave_retries_cooperate_across_deadline_and_storage_failure() {
+    // Case A: a detached leave that expired without a storage fault can ride
+    // along with a prompt door save inside the five-second retry delay.
+    {
+        let mut app = app();
+        let (_directory, mut writer) = writer();
+        let mut registry = app.world_mut().resource_mut::<PlayerRegistry>();
+        registry.request_controller_leave(key(1), 1).unwrap();
+        assert!(registry.detach(1));
+        let expired = registry.leaves[&key(1)].deadline;
+        registry.expire_leaves(expired);
+        assert!(!registry.checkpoint_save_needed(expired));
+        registry.door_saves.changed();
+        assert!(registry.checkpoint_save_needed(expired));
+        writer.submit_autosave(app.world_mut()).unwrap();
+        finish(&mut writer, &mut app);
+        let mut registry = app.world_mut().resource_mut::<PlayerRegistry>();
+        assert_eq!(registry.leave_counts().retries_accepted, 1);
+        assert_eq!(registry.settle_detached_durable_leaves(), 1);
+        assert!(registry.door_saves.pending.is_none());
+        assert!(registry.door_saves.committed_at.is_some());
+    }
+
+    // Case B: a detached leave storage failure marks the writer unhealthy for
+    // doors, and its later automatic retry restores writer health without
+    // spacing the first subsequent door change.
+    {
+        let mut app = app();
+        let (directory, mut writer) = writer();
+        writer.submit(app.world_mut()).unwrap();
+        let seed = finish(&mut writer, &mut app);
+        let blocked = directory
+            .path()
+            .join(format!("snapshot-{}.json", seed.generation + 1));
+        std::fs::create_dir(&blocked).unwrap();
+        let mut registry = app.world_mut().resource_mut::<PlayerRegistry>();
+        registry.request_controller_leave(key(1), 1).unwrap();
+        assert!(registry.detach(1));
+        writer.submit_autosave(app.world_mut()).unwrap();
+        let failure = writer
+            .settle_before(app.world_mut(), Instant::now() + Duration::from_secs(5))
+            .unwrap()
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(failure.to_string(), "publish snapshot file");
+        std::fs::remove_dir(blocked).unwrap();
+        let mut registry = app.world_mut().resource_mut::<PlayerRegistry>();
+        let failed = registry.leaves[&key(1)].failed_at.unwrap();
+        assert!(!registry.door_saves.due(failed));
+        assert!(!registry.checkpoint_save_needed(failed));
+        assert!(registry.checkpoint_save_needed(failed + CHECKPOINT_RETRY_INTERVAL));
+        writer.submit_autosave(app.world_mut()).unwrap();
+        finish(&mut writer, &mut app);
+        let mut registry = app.world_mut().resource_mut::<PlayerRegistry>();
+        assert_eq!(registry.leave_counts().retries_accepted, 1);
+        assert_eq!(registry.settle_detached_durable_leaves(), 1);
+        assert!(registry.door_saves.committed_at.is_none());
+        registry.door_saves.changed();
+        assert!(registry.checkpoint_save_needed(Instant::now()));
+    }
+}
+
+#[test]
 fn ordinary_failure_does_not_delay_a_new_client_close_save() {
     let mut app = app();
     let (directory, mut writer) = writer();
