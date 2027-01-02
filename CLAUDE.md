@@ -152,6 +152,10 @@ Plan, gates, architecture and runbooks stay in Git. `docs/history/` and
 [memory service runbook](docs/runbooks/memory-service.md) covers install,
 backup, restore and outages.
 
+For repository structure, README layout and shared CI, follow the current
+guidance in [edbfi-ci](https://github.com/edbfi/edbfi-ci). Where they differ,
+this file and `.agents/rules/` win.
+
 ## Validate and deliver
 
 Storage: follow [storage rules](.agents/rules/storage.md) and the
