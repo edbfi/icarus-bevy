@@ -182,11 +182,11 @@ In priority order.
    both endpoints of a pending correction and the live position during
    a staged leave (F-1616, N-132). The messages for a normal leave are now
    qualified for 3.1.2 (F-1743). In authored tests a player can leave,
-   cancel, retry and return to the saved state (F-1751). A stock client has
+   cancel, retry and return to the saved state (F-1758). A stock client has
    not tried it. If a leave save fails after its player disconnects, the
    server keeps their frozen state and blocks return while retrying
    automatically (after five seconds, or sooner on another save) until
-   durable, without needing a restart (N-175). Worker loss still stops
+   durable, without needing a restart (N-184). Worker loss still stops
    the server.
    After restart and reverse rejoin, the server also refused to move
    the cart through the other player's unsaved position even when both

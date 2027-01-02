@@ -2548,7 +2548,7 @@ pub fn reconcile_player_authority(world: &mut World) -> Result<()> {
 
 /// Check once per runner frame, after replication and membership reporting.
 /// Both can remove a peer after the leave bridge. Include those disconnected
-/// cutoffs even when a periodic save falls due before the next poll (N-175).
+/// cutoffs even when a periodic save falls due before the next poll (N-184).
 pub fn checkpoint_save_needed(world: &mut World, now: std::time::Instant) -> bool {
     use crate::native_player_runtime::PlayerRegistry;
     world

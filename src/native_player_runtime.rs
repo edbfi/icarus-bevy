@@ -327,7 +327,7 @@ impl PlayerRegistry {
     }
     pub fn cancel(&mut self, epoch: u64) -> bool {
         // An attachment can outlive its peer. Only the controller bridge
-        // can authorize resuming play. Detach preserves the cutoff (N-175).
+        // can authorize resuming play. Detach preserves the cutoff (N-184).
         self.activation_requests.remove(&epoch);
         self.attachments.remove(&epoch).is_some()
     }

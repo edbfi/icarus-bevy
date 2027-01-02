@@ -478,7 +478,7 @@ impl PlayerRegistry {
     }
 
     // Only the prompt is delayed. Any new submission can carry these cutoffs
-    // sooner, each with a fresh attempt and the original record and bag (N-175).
+    // sooner, each with a fresh attempt and the original record and bag (N-184).
     fn retry_detached_leaves(&mut self, now: Instant) {
         if !self.automatic_retries_enabled() {
             return;

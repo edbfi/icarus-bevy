@@ -66,8 +66,8 @@ and deadline, and can request another save after five seconds. A periodic save
 can complete it sooner. A leave whose deadline falls inside the backoff can
 expire before another capture attempt (F-1410). Failed operator-initiated
 leave attempts still need `retry_leave`; detached controller leaves retry
-automatically (N-175), except under private leave proof. Old attempts
-cannot complete it. Worker loss is terminal; timeout never cancels or rolls
+automatically (N-184), except under private leave proof. An old attempt
+cannot complete a newer one. Worker loss is terminal; timeout never cancels or rolls
 back I/O. Poll `leave_status`; `settle_leave` needs durability and original
 detachment.
 
@@ -75,7 +75,7 @@ detachment.
 codec/controller/checksum and checkpoints; declarations grant no dispatch.
 The 3.1.2 profile is qualified for these messages (F-1743).
 
-What a player's request does (F-1751):
+What a player's request does (F-1758):
 
 - **Quit (1), character select (2) and title screen (4)** freeze the player's
   record before the next fixed tick and save it. The server confirms the
@@ -113,10 +113,10 @@ If the connection drops while a save is still pending, the save finishes on
 its own. If that save fails (storage failure or timeout), the server keeps
 the player's frozen state (position, vitals and inventory) and blocks return
 until a fresh save succeeds, retrying promptly after five seconds (or sooner
-on any periodic, close or door save) without needing a restart (N-175). Once
+on any periodic, close or door save) without needing a restart (N-184). Once
 durable, the player can return with that frozen state. If the save worker is
-lost, the server stops. Once the save for a player's own leave has started,
-an operator request for them is refused.
+lost, the server stops. While the player remains attached to their own leave
+cutoff, an operator request for them is refused.
 
 Connection and epoch checks prevent a leave from reaching someone else after
 a slot is reused. The receipt shows delivery only. No stock client has shown
