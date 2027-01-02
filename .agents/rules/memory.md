@@ -268,7 +268,7 @@ work-rules milestone routine.
 - Use the `memory` MCP server where qualified for that client and checkout,
   else the CLI.
 - During v4.2 serialize writes through the lead under the host lock
-  (F-1674). Otherwise every agent may propose. The lead commits.
+  (F-1772). Otherwise every agent may propose. The lead commits.
   No agent calls Hindsight's API.
 - No automatic capture (agent plugins, transcripts, git ingestion).
 - A fresh clone has `check --ci`, `get --offline` and `status` (a journal-only

@@ -23,10 +23,15 @@ be demonstrated rather than assumed.
   decompilation, protocol recovery, runtime observation and version comparison.
   `docs/runbooks/rea-tooling.md` restores the runtime and names the three
   reference environments.
-  Use the connected server's advertised tools and schemas. If MCP is unavailable,
-  use `.agents/rea/rea.sh` for supported CLI operations; use direct analysis tools
-  only for capabilities REA lacks or a diagnosed provider/connection limitation,
-  and record the reason. Do not fall back to the removed skill package.
+  Use the connected server's advertised tools and schemas. Confirm live `rea`
+  MCP access up front via `binary_session` (checking lazy-loaded MCP tools via
+  `call_mcp_tool` when `rea` is lazy-loaded) and require RE workers and
+  subagents to self-verify `rea` MCP before starting or dispatching RE work
+  (`docs/runbooks/rea-tooling.md`). If `rea` MCP is missing, stale or broken,
+  repair it first; use `.agents/rea/rea.sh` for supported CLI operations or
+  direct analysis tools only for capabilities REA lacks or a diagnosed
+  provider/connection limitation, and record the verified reason. Do not fall
+  back to the removed skill package.
   REA is project-local: `.agents/rea/` pins `rea-agents@7.2.0`, and
   `.agents/rea/rea.sh` launches the installed runtime. Codex uses
   `.codex/config.toml`; Claude uses `.mcp.json` and the skill link under
@@ -100,7 +105,7 @@ be demonstrated rather than assumed.
 
 During [v4.2](../../CLAUDE.md#live-icarus-authority), only the coordinator
 reserves slots and creates, adopts or settles task threads
-(F-1668 to F-1670, F-1690, F-1672 to F-1675).
+(F-1766, F-1767, F-1669, F-1768, F-1769, F-1690, F-1770 to F-1773).
 Limit the whole team to two active deliverables, two task worktrees and two
 open task PRs. Each independent outcome or separate PR needs a slot. Related work
 shares its deliverable's tree and PR. Count adopted, waiting and parked work
@@ -111,42 +116,82 @@ close out normally. Follow the [failure recovery rules](../../docs/runbooks/rea-
 for active and resumed work. The automated guard procedure applies only to
 authorized REA work. The older retirement exception does not apply.
 
-- Launch one top-level T3 worker per deliverable with `t3_thread_launch`,
-  `notifyOnCompletion` and an explicit `workspaceStrategy`. Start independent
-  work from verified `origin/main` with `startFromOrigin: true`. For unpublished
-  dependencies use a verified local base with `false`. Adopt an existing tree
-  with `existing_worktree`. Reconcile uncertain launches by `clientRequestId`.
-  Reuse that ID only for the same request. Verify the binding and revision.
-  Supply the coordinator locator, grant, restrictions, assignment ID and scope.
-  Assign independent work where useful, with exclusive writes, checks, receipts,
-  stops, UTC deadline and numeric CPU, memory, disk, depth and descendant limits.
-  Use the latest available GPT Astra for general work. Preserve specialist and
-  council requirements. Report unavailable models. Parents subdivide allocated
-  budgets and register ownership outside Git. Count uncertain allocations.
-  Workers verify authority at startup, at bounded checkpoints and before
-  consequential actions. They cannot renew themselves. Report full blockers
-  immediately and finish any unblocked work. Return a self-contained report
-  covering the revision, changes, evidence including negative or contradictory
-  results, failures, remaining risks, next decision and resource status.
-- Frame investigations as open questions. Give a fresh reviewer consequential
-  questions without the first answer. Ask what would disprove the result.
-  Compare the same builds, revisions, hashes and inputs. Resolve disagreements
-  with the smallest distinguishing test.
-- The coordinator owns integration, Git, review, cleanup decisions and exclusive
-  build and test windows. Use one writer per file, plan section and record,
-  one owner per case, port, live run, mutable REA session and Ghidra project.
-  Serialize all access to each Ghidra project. Run one heavy REA or Ghidra job team-wide
-  until isolated capacity is proven. Respect the Cargo guard across trees
-  and keep tested revisions stable.
-- Checkpoint assignments, revisions, resources, restrictions and pending work
-  in the coordinator thread at material changes and before side effects
-  and yields (F-1691, F-1677 to F-1680, F-1692). Keep sensitive details
-  in the case.
+- Run the coordinator—and complex architectural synthesis, cross-cutting
+  integration, conflict adjudication and escalations—on Gemini 4 Neon
+  (`providerInstanceId: "antigravity"`, `model: "gemini-4-neon"`), setting
+  `thought_level` to `high` or `xhigh` for difficult orchestration and decisions
+  (or `medium` for routine coordination). Launch one top-level T3 worker per
+  deliverable (on Gemini 4 Neon when leading a multi-stream deliverable, or
+  Gemini Helium for self-contained execution) paired with heavy,
+  high-concurrency fan-out across Gemini Helium subagents
+  (`providerInstanceId: "antigravity"`, `model: "gemini-helium"`), recursively
+  where useful and supported. Always launch Gemini Helium subagents explicitly
+  via async `delegate_task` with
+  `target: { providerInstanceId: "antigravity", model: "gemini-helium", options: { thought_level: "<low|medium|high|xhigh>" } }`
+  so they run on Gemini Helium rather than inheriting Neon through native
+  subagent slots. Aggressively decompose deliverables into small, concrete,
+  independent, bounded Gemini Helium workstreams (parallel reads, competing
+  hypotheses, parallel failure causes, save-class or protocol-field slices,
+  input ranges, independent components, test suites, log/binary triage,
+  independent cross-checks and adversarial reviews) and dispatch large parallel
+  batches together when isolated context or concurrency materially speeds
+  delivery or improves coverage. Match `thought_level` to the slice (`low` or
+  `medium` for high-volume scans, lookups, log triage, narrow edits and
+  mechanical checks; `high` or `xhigh` for deep reverse engineering, hard
+  debugging, non-trivial implementation and independent verification). Keep
+  trivial edits, strictly sequential chains and frequent writes to shared
+  mutable state in one agent. Escalate a slice to Gemini 4 Neon only when
+  Gemini Helium genuinely stalls, hits conflicting evidence requiring senior
+  synthesis, or needs cross-deliverable coordination. Preserve specialist and
+  council requirements, and report unavailable models without silently switching.
+- Launch top-level T3 workers with `t3_thread_launch`, `notifyOnCompletion` and
+  an explicit `workspaceStrategy`. Start independent work from verified
+  `origin/main` with `startFromOrigin: true`. For unpublished dependencies use
+  a verified local base with `false`. Adopt an existing tree with
+  `existing_worktree`. Reconcile uncertain launches by `clientRequestId`. Reuse
+  that ID only for the same request. Verify the binding and revision. Supply
+  each worker and Gemini Helium subagent the coordinator locator, grant,
+  restrictions, assignment ID, scope, verification criteria, exclusive writes,
+  checks, receipts, stops, UTC deadline and numeric CPU, memory, disk, depth
+  and descendant limits. Preallocate resources so large Gemini Helium batches
+  never oversubscribe the host. Parents subdivide allocated budgets and
+  register ownership outside Git. Count uncertain allocations. Workers and
+  subagents verify authority at startup, at bounded checkpoints and before
+  consequential actions. They cannot renew themselves or create top-level
+  threads. Report full blockers immediately and finish any unblocked work.
+  Return a self-contained report covering the revision, changes, evidence
+  including negative or contradictory results, failures, remaining risks, next
+  decision and resource status.
+- Frame investigations as open questions. Give a fresh Gemini Helium subagent
+  (or Gemini 4 Neon for decisive disputes) consequential questions without the
+  first answer. Ask what would disprove the result. Compare the same builds,
+  revisions, hashes and inputs. Resolve disagreements with the smallest
+  distinguishing test.
+- The Gemini 4 Neon coordinator reconciles duplicate or conflicting Gemini
+  Helium subagent findings and owns integration, Git, review, cleanup decisions
+  and exclusive build and test windows. Parallelize immutable reads heavily
+  across Gemini Helium subagents. Use one writer per file, plan section and
+  record, one owner per case, port, live run, mutable REA session and Ghidra
+  project. Serialize all access to each Ghidra project. Run one heavy REA or
+  Ghidra job team-wide until isolated capacity is proven. Respect the Cargo
+  guard across trees and keep tested revisions stable.
+- Dispatch ready work—and full batches of independent Gemini Helium delegates—
+  before yielding. Checkpoint assignments, worker and delegate links, revisions,
+  resources, restrictions and pending work in the coordinator thread at material
+  changes and before side effects and yields (F-1691, F-1774, F-1775, F-1679, F-1680, F-1692).
+  Keep sensitive details in the case.
   Record request IDs before acting. Reconcile actual outcomes and reuse
-  completed results. Reuse workers via `t3_thread_send` with fresh assignment
-  IDs. Follow-up workers signal completion or blockage once to the coordinator.
-  Deduplicate by thread, assignment and run.
+  completed results. Reuse top-level workers via `t3_thread_send` with fresh
+  assignment IDs. Follow-up workers signal completion or blockage once to the
+  coordinator. Deduplicate by thread, assignment and run.
   Use completion events and required PR watches. Never poll delegates or PRs.
+  Use higher `thought_level` (`high` or `xhigh`) on Gemini 4 Neon for complex
+  orchestration, architecture and conflict resolution, and on Gemini Helium for
+  difficult, self-verifiable single-agent debugging, reverse-engineering or
+  implementation slices; keep `low` or `medium` for wide parallel scans and
+  mechanical subtasks. Track actual UTC cutoffs and reserve time for
+  verification, containment and checkpointing; a turn or wait deadline never
+  extends a session, token lifetime or experiment cutoff.
 - Supervise runs spanning turns independently of the model. Record a durable
   run ID, progress receipts, cutoff and cleanup. After recovery, verify
   continuity from the receipts. Never combine interrupted runs to claim an
