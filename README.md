@@ -18,7 +18,7 @@
 </p>
 
 > [!IMPORTANT]
-> **This is not a working ICARUS server. You cannot play on it.** What runs today is a headless foundation: an empty simulation that reports its status, saves its own state and recovers it after a restart.
+> **This is not a working ICARUS server. You cannot play on it.** What runs today is a headless foundation: by default, an empty simulation that reports its status, saves its own state and recovers it after a restart.
 
 The goal is a native server in Rust and Bevy that unmodified ICARUS clients can join, without Proton. Compatibility with the game has not been demonstrated, and official saves cannot be imported. Network sessions exist only as an experiment and are off by default. The [plan](docs/linux-dedicated-server-plan.md#milestone-state) has the current state of the work.
 
@@ -28,11 +28,12 @@ The goal is a native server in Rust and Bevy that unmodified ICARUS clients can 
 
 ## Quick start
 
-You need Linux, Git, a C compiler, Python 3.15 and [rustup](https://rustup.rs/), which fetches the pinned Rust version. The build asks for 3 GiB of available memory and 38 GiB of free disk space. You don't need a GPU, a display or any game files.
+You need Linux, Git, a C compiler, Python 3.15 and [rustup](https://rustup.rs/). The build asks for 3 GiB of available memory and 38 GiB of free disk space. You don't need a GPU, a display or any game files.
 
 ```bash
 git clone https://github.com/edbfi/icarus-bevy
 cd icarus-bevy
+rustup toolchain install
 python3 tools/cargo_guard.py build --release --locked
 python3 tools/cargo_guard.py --hold-target -- \
   target/release/icarus-server run --data-dir work/smoke-world --max-ticks 10
@@ -44,7 +45,7 @@ The [native server runbook](docs/runbooks/native-server.md) covers configuration
 
 ## Official data
 
-This is an unofficial project, not affiliated with RocketWerkz, the developer of ICARUS. It contains no original assets, data tables, binaries or code.
+This is an unofficial project, not affiliated with RocketWerkz, the developer of ICARUS. It contains no original assets, data tables, binaries or code, and no original assets are extracted or reused.
 
 The quick start needs nothing official. Some experiments use row names from the free dedicated server (Steam app 2089300). `icarus-server install-official-data --data-dir DIR` downloads the file that holds them, anonymously from Steam, and only if the public build matches the one pinned in `config/release.toml`. Gameplay values must be written independently: the packaged gameplay tables are not used.
 
@@ -57,7 +58,7 @@ prek install
 prek run --all-files --hook-stage manual
 ```
 
-Work on a feature branch, with signed-off [Conventional Commits](https://www.conventionalcommits.org/). With [just](https://just.systems/), `just` lists shortcuts for building, testing and the project skills.
+Work on a feature branch, with signed-off [Conventional Commits](https://www.conventionalcommits.org/). With [just](https://just.systems/), `just` lists shortcuts for building, testing and the project skills. Save any local edits to the skills before you run `just skills-install`, which can overwrite them.
 
 Never commit original game files or supplied saves. Keep them in the ignored folders `icarus-orig/` and `reference-data/`, and generated analysis in `work/`.
 
@@ -65,4 +66,4 @@ Start with the [documentation map](docs/README.md) and the [project rules](.agen
 
 ## License
 
-[AGPL-3.0-or-later](LICENSE) for the code written for this project. Dependencies, vendored tools and copied skills keep their own licenses and notices, including the [MIT-licensed reverse-engineer-anything skill](.agents/rea/LICENSE).
+[AGPL-3.0-or-later](LICENSE) for the original code written for this project by edbfi. Dependencies, vendored tools and copied skills keep their own licenses and notices, including the [MIT-licensed reverse-engineer-anything skill](.agents/rea/LICENSE).
