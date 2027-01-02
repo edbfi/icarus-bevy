@@ -189,6 +189,8 @@ pub struct PlayerContext {
     /// Runtime requirement restored from the verified startup inputs by
     /// PlayerSnapshot::open. Storage binds the list in the world digest.
     pub(crate) requires_shared_objects: bool,
+    /// IDs from the decoded generation until startup verifies the declaration.
+    pub(crate) door_ids: Arc<[u64]>,
 }
 impl PlayerContext {
     pub(crate) fn authored_world_digest(&self) -> [u8; 32] {
@@ -221,6 +223,7 @@ impl PlayerContext {
             inputs,
             growth_rows: growth_rows.into(),
             requires_shared_objects: false,
+            door_ids: Arc::default(),
         };
         value.validate()?;
         Ok(value)

@@ -11,6 +11,7 @@
 
 # The public 27490109 install and version comparison are M-2559 and M-2560.
 # F-1611 and F-1612 cover the tags, row handles, bounds and identities.
+# The optional door identities are specific to this build (F-1748).
 [release]
 app_id = 2089300
 build_id = 27490109
@@ -127,6 +128,29 @@ inventory_class = [
     { path = "/Script/Icarus", checksum = 0, no_load = false },
 ]
 
+# Candidate stationary wooden door and one press behaviour (F-1748).
+# Only used for shared objects with operator-supplied door row names.
+[door]
+item_table = 137
+interactable_table = 254
+interaction_table = 125
+archetype = [
+    { path = "Default__BP_Door_Wood_C", checksum = 3943037141 },
+    { path = "/Game/BP/Objects/World/Items/Deployables/Doors/BP_Door_Wood", checksum = 0 },
+]
+stat_container = { name = "Stat Container", checksum = 4037894903 }
+actor_state = { name = "ActorState", checksum = 455559420 }
+shelter = { name = "BP_ShelteredComponent", checksum = 2435860737 }
+primitive = { name = "DeployableSK", checksum = 3618395815 }
+interaction_class = [
+    { path = "InteractableComponent", checksum = 46421488 },
+    { path = "/Script/Icarus", checksum = 0 },
+]
+behaviour_class = [
+    { path = "BP_Interactable_OpenClose_Door_C", checksum = 1184765869 },
+    { path = "/Game/BP/Behaviours/Interactable/BP_Interactable_OpenClose_Door", checksum = 0 },
+]
+
 # World managers and retained class identities (F-1612).
 [managers]
 quest_manager = [
@@ -182,6 +206,7 @@ bp_mount_horse = 85
 bp_tame_base = 86
 bp_icarus_player_controller_survival = 183
 
+# Controller leave messages for this build (F-1743).
 [qualifications.controller_leave]
 revision = "selected_controller_v1"
 

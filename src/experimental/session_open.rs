@@ -214,8 +214,8 @@ impl ConnectionExports {
         self.status.retain(|_, status| *status != Some(packet_id));
     }
 
-    /// Stop tracking GUIDs of an actor that is closed for good here: dynamic
-    /// GUIDs are never reused, so nothing names them again.
+    /// Drop export receipts when the actor closes. A later open may reuse
+    /// stable identities and must export those components again.
     pub(crate) fn forget(&mut self, guids: &[u32]) {
         for guid in guids {
             self.status.remove(guid);
@@ -234,6 +234,15 @@ pub struct PlayerControllerGuids {
 }
 
 impl NetGuidCache {
+    /// Cold composition with every assigned GUID using all five packed bytes.
+    pub(crate) fn for_packet_budget() -> Self {
+        Self {
+            static_index: 1 << 27,
+            dynamic_index: 1 << 27,
+            ..Self::default()
+        }
+    }
+
     pub fn new() -> Self {
         Self::default()
     }

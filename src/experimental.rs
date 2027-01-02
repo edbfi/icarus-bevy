@@ -16,6 +16,7 @@ pub mod component;
 pub mod control;
 pub mod control_messages;
 pub mod control_receive;
+pub(crate) mod door;
 pub mod game_state_open;
 pub mod handshake;
 pub mod handshake_lab;

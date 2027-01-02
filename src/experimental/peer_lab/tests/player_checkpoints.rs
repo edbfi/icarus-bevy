@@ -37,12 +37,14 @@ mod restart_rehearsal;
 fn pad_inventory_world(world: &mut bevy::prelude::World, available: usize) {
     use crate::simulation::{DomainId, EntityRecord, Position, capture};
     let state = capture(world).unwrap();
-    assert!(state.entities.is_empty() && state.player_inventory.is_some());
-    // One comma per entry except the first.
-    let room = 64 * 1024 * 1024 - available - serde_json::to_vec(&state).unwrap().len() + 1;
+    assert!(state.player_inventory.is_some());
+    // The first padding entry needs a comma if the world already has entities.
+    let room = 64 * 1024 * 1024 - available - serde_json::to_vec(&state).unwrap().len()
+        + usize::from(state.entities.is_empty());
     let base = 1_000_000_000_000_000_000;
     let position = Position([-1.2345678e-20; 3]);
     let entity = EntityRecord {
+        door: None,
         id: DomainId(base),
         position,
     };

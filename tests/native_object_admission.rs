@@ -31,6 +31,7 @@ fn initial(two_generations: bool) -> tempfile::TempDir {
             .save(&WorldSnapshot {
                 tick: *tick,
                 entities: vec![EntityRecord {
+                    door: None,
                     id: DomainId(1),
                     position: Position([1.0, 2.0, 3.0]),
                 }],

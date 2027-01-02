@@ -40,6 +40,7 @@ be demonstrated rather than assumed.
   `.agents/rea/rea.sh doctor --provider ghidra --json`. For capture inspection,
   [check the Wireshark CLI tools](../../docs/runbooks/rea-tooling.md#checkout-local-wireshark).
 - Ghidra drift. Keep the Ghidra release selection local to the checkout.
+  A worktree without its own selection inherits the main checkout's.
   Doctor's `ghidra-version`
   check reports the installed build and any version limitation. Prefer REA's
   verified build for cited evidence. When doctor or a provider reports

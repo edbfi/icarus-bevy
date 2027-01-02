@@ -1,7 +1,11 @@
 //! Public foundation objects on an authored player store. The snapshot owns
 //! positions. The pinned declaration owns the wire identities and permissions.
 mod bounds;
-pub(crate) use bounds::{ObjectMotion, VerticalSpan, check_bounds};
+mod door;
+pub(crate) use bounds::{
+    ClearanceFaces, ObjectMotion, VerticalSpan, check_bounds, check_live_bounds,
+};
+pub(crate) use door::checked_toggle;
 
 use anyhow::{Context, Result, ensure};
 use bevy::{
@@ -25,6 +29,47 @@ use crate::{
     session_replication::{NetArchetype, SessionReplication, SessionReplicationPlugin},
     simulation::{DomainId, EntityRecord, PlayerEpoch, Position, SharedObjectLayout, capture},
 };
+
+// A door without a box is display-only. A bounded door needs a
+// reachable, acknowledged pawn, including when a saved player returns.
+fn validate_usable_doors(
+    network: &NetworkConfig,
+    lab: Option<&crate::experimental::peer_lab::PeerLab>,
+) -> Result<()> {
+    if network.shared_object_bounds.is_empty()
+        || !network
+            .shared_objects
+            .iter()
+            .any(|object| object.door.is_some())
+    {
+        return Ok(());
+    }
+    ensure!(
+        network.authoritative_movement
+            && lab.is_none_or(|lab| lab.has_authoritative_movement())
+            && network.player_body.is_some()
+            && !network.spawn.points.is_empty(),
+        "a bounded door requires authoritative_movement, player_body and configured spawn points"
+    );
+    // A crossing can be in flight when the door closes. The next rejected
+    // walk needs a way to return the client to the accepted side.
+    ensure!(
+        network.refused_walk_correction,
+        "a bounded door requires network.refused_walk_correction"
+    );
+    // Disabling new saves does not discard pre-existing return positions.
+    ensure!(
+        !network.checkpoint_pawn_before_identity || network.checkpoint_location_correction,
+        "a bounded door with early pawns requires network.checkpoint_location_correction"
+    );
+    ensure!(
+        network.server_frozen_movement_release
+            && network.connected_player_records
+            && lab.is_none_or(|lab| lab.frozen_movement_release_delay().is_some()),
+        "a bounded door requires server_frozen_movement_release and connected_player_records"
+    );
+    Ok(())
+}
 
 pub(crate) fn validate(network: &NetworkConfig) -> Result<()> {
     let objects = &network.shared_objects;
@@ -74,6 +119,7 @@ pub(crate) fn validate(network: &NetworkConfig) -> Result<()> {
         objects.len() <= 32,
         "network.shared_objects exceeds 32 objects"
     );
+    validate_usable_doors(network, None)?;
     let mut previous = 0;
     let mut identities = std::collections::BTreeMap::new();
     for (index, object) in objects.iter().enumerate() {
@@ -89,6 +135,39 @@ pub(crate) fn validate(network: &NetworkConfig) -> Result<()> {
                 .all(|&v| f64::from(v).abs() <= MOVE_WORLD_BOUND_CM),
             "network.shared_objects[{index}].position_cm outside world"
         );
+        if let Some(door) = &object.door {
+            ensure!(
+                matches!(door.yaw_degrees, 0 | 90 | 180 | 270),
+                "network.shared_objects[{index}] door yaw_degrees must be 0, 90, 180 or 270"
+            );
+            if let Some(shape) = bounds.get(index) {
+                let [x, y, _] = shape.half_extents_cm;
+                ensure!(
+                    if matches!(door.yaw_degrees, 0 | 180) {
+                        x < y
+                    } else {
+                        y < x
+                    },
+                    "network.shared_objects[{index}] door yaw must face along the thinner horizontal box axis"
+                );
+            }
+            ensure!(
+                !object.movable
+                    && object.archetype.is_empty()
+                    && object.package.is_empty()
+                    && object.checksum == 0,
+                "network.shared_objects[{index}] door must be fixed and use release identities"
+            );
+            ensure!(
+                [&door.item, &door.interactable, &door.interaction]
+                    .iter()
+                    .all(|row| !row.is_empty()
+                        && row.len() <= native_replication::MAX_STRING_BYTES
+                        && !row.contains(char::is_control)),
+                "network.shared_objects[{index}] invalid door row name"
+            );
+            continue;
+        }
         ensure!(
             object.archetype.len() <= native_replication::MAX_STRING_BYTES
                 && path_part(&object.archetype),
@@ -121,11 +200,47 @@ pub(crate) fn validate(network: &NetworkConfig) -> Result<()> {
             network.player_body,
             None,
         )?;
+        // A fresh player can retain this spawn as a checkpoint. Preserve
+        // the full return drop even when a different opening is used later.
+        if network.checkpoint_pawn_before_identity {
+            for (i, object) in objects.iter().enumerate() {
+                if object.door.is_none() {
+                    continue;
+                }
+                let faces = ClearanceFaces::new(
+                    positions[i],
+                    bounds[i].half_extents_cm,
+                    network.player_body,
+                );
+                for (j, point) in network.spawn.points.iter().enumerate() {
+                    let stored = point.location();
+                    let Some(target) = crate::spawn_placement::saved_location_target(stored) else {
+                        // As at admission, no representable target means no drop.
+                        continue;
+                    };
+                    ensure!(
+                        faces.clears(VerticalSpan::correction(stored, target[2])),
+                        "network.shared_object_bounds[{i}] blocks the correction drop for network.spawn.points[{j}]"
+                    );
+                }
+            }
+        }
     }
     Ok(())
 }
 
 pub(crate) fn world_digest(network: &NetworkConfig) -> Result<[u8; 32]> {
+    // Row names select wire identities and may be corrected between
+    // releases. Preserve the door kind, position and facing. Non-door
+    // declarations keep their original byte representation.
+    let mut objects = std::borrow::Cow::Borrowed(network.shared_objects.as_slice());
+    if objects.iter().any(|object| object.door.is_some()) {
+        for door in objects.to_mut().iter_mut().filter_map(|o| o.door.as_mut()) {
+            door.item.clear();
+            door.interactable.clear();
+            door.interaction.clear();
+        }
+    }
     // Preserve the exact input bytes of every pre-existing player store.
     let bytes = if let Some(body) = network.player_body {
         serde_json::to_vec(&(
@@ -135,20 +250,20 @@ pub(crate) fn world_digest(network: &NetworkConfig) -> Result<[u8; 32]> {
                 "authored_player_body_v1"
             },
             &network.authored_world,
-            &network.shared_objects,
+            &objects,
             &network.shared_object_bounds,
             body,
         ))?
     } else if !network.shared_object_bounds.is_empty() {
         serde_json::to_vec(&(
             &network.authored_world,
-            &network.shared_objects,
+            &objects,
             &network.shared_object_bounds,
         ))?
     } else if network.shared_objects.is_empty() {
         serde_json::to_vec(&network.authored_world)?
     } else {
-        serde_json::to_vec(&(&network.authored_world, &network.shared_objects))?
+        serde_json::to_vec(&(&network.authored_world, &objects))?
     };
     Ok(Sha256::digest(bytes).into())
 }
@@ -179,14 +294,87 @@ pub(crate) fn validate_context(
     Ok(())
 }
 
-pub(super) fn record(object: &SharedObjectConfig) -> EntityRecord {
+pub(crate) fn record(object: &SharedObjectConfig) -> EntityRecord {
     EntityRecord {
+        door: object
+            .door
+            .as_ref()
+            .map(|_| crate::simulation::DoorState::Closed),
         id: DomainId(object.id),
         position: Position(object.position_cm.map(|v| v as f32)),
     }
 }
 
-fn archetype(object: &SharedObjectConfig) -> NetArchetype {
+fn door_row(rows: &[String], name: &str, sentinel: usize, table: &str, id: u64) -> Result<usize> {
+    ensure!(rows.len() <= sentinel, "{table} exceeds the door row width");
+    rows.iter()
+        .position(|row| row == name)
+        .with_context(|| format!("door {id} has no matching row in {table}"))
+}
+
+pub(super) fn prepare_doors(
+    network: &NetworkConfig,
+    profile: Option<&crate::experimental::release::ReleaseProfile>,
+    mut tables: Option<&mut crate::data_pak::DataTables>,
+    session: &mut SessionReplication,
+) -> Result<()> {
+    use crate::experimental::door::{DoorPlan, DoorRows};
+    let [interactable, interaction] = super::installed_catalog::DOOR_TABLES;
+    for object in &network.shared_objects {
+        let Some(names) = &object.door else { continue };
+        let profile = profile.context("shared door requires release section [door]")?;
+        ensure!(
+            profile.door.is_some(),
+            "shared door requires release section [door]"
+        );
+        let tables = tables.as_deref_mut().context("missing door row catalog")?;
+        ensure!(
+            tables.has_table(interactable) && tables.has_table(interaction),
+            "door row tables missing, run the installer again with install-official-data"
+        );
+        let mut row = |table: &str, name: &str, sentinel: usize| -> Result<usize> {
+            door_row(
+                tables.validated_rows(table)?,
+                name,
+                sentinel,
+                table,
+                object.id,
+            )
+        };
+        let rows = DoorRows {
+            item: u16::try_from(row(
+                super::ITEMS_STATIC_TABLE,
+                &names.item,
+                usize::from(u16::MAX),
+            )?)?,
+            interactable: u8::try_from(row(
+                interactable,
+                &names.interactable,
+                usize::from(u8::MAX),
+            )?)?,
+            interaction: u8::try_from(row(interaction, &names.interaction, usize::from(u8::MAX))?)?,
+        };
+        let seed = record(object);
+        let plan = DoorPlan::new(
+            profile,
+            object.id,
+            seed.position.0,
+            &session.level,
+            rows,
+            names.yaw_degrees,
+        )?;
+        session.doors.insert(seed.id, plan);
+    }
+    Ok(())
+}
+
+fn archetype(object: &SharedObjectConfig, session: &SessionReplication) -> NetArchetype {
+    if let Some(plan) = session.doors.get(&DomainId(object.id)) {
+        return NetArchetype {
+            archetype: plan.open.archetype.clone(),
+            replicate_movement: false,
+        };
+    }
     NetArchetype {
         archetype: vec![
             PathSegment::new(&object.archetype, object.checksum, false),
@@ -206,7 +394,14 @@ fn validate_exports(
     let budget = max_single_bunch_size_bits(packet_bytes, PACKET_HANDLER_BITS)?;
     for (index, object) in objects.iter().enumerate() {
         let seed = record(object);
-        let path = archetype(object);
+        if let Some(door) = session.doors.get(&seed.id) {
+            ensure!(
+                door.export_bits(session.first_channel)? <= budget,
+                "network.shared_objects[{index}] door export exceeds packet budget"
+            );
+            continue;
+        }
+        let path = archetype(object, session);
         let bits = native_replication::validate_open(
             seed.id,
             seed.position.0,
@@ -231,6 +426,7 @@ pub(super) fn validate_session(bound: &mut BoundNetwork, network: &NetworkConfig
         .as_mut()
         .context("missing shared object session")?;
     let lab = &bound.lab;
+    validate_usable_doors(network, Some(lab))?;
     let release = bound
         .release
         .as_ref()
@@ -264,9 +460,18 @@ pub(super) fn validate_session(bound: &mut BoundNetwork, network: &NetworkConfig
         session,
         lab.config().packet.packet.limits.max_packet_bytes,
     )?;
-    let paths: Vec<_> = bound.shared_objects.iter().map(archetype).collect();
+    let paths: Vec<_> = bound
+        .shared_objects
+        .iter()
+        .map(|object| archetype(object, session))
+        .collect();
     lab.validate_static_paths(
-        paths.iter().map(|path| path.archetype.as_slice()),
+        paths.iter().map(|path| path.archetype.as_slice()).chain(
+            session
+                .doors
+                .values()
+                .flat_map(|door| door.open.subobjects.iter().map(|sub| sub.class.as_slice())),
+        ),
         bound.saved_managers.iter().map(|(_, plan)| plan),
     )?;
     if !bound.shared_object_bounds.is_empty() {
@@ -313,6 +518,10 @@ pub(crate) fn resolve(
         ensure!(
             !entity.contains::<PlayerEpoch>() && matches[i].is_none(),
             "network.shared_objects[{i}] duplicate or player-owned"
+        );
+        ensure!(
+            entity.contains::<crate::simulation::DoorState>() == objects[i].door.is_some(),
+            "network.shared_objects[{i}] door state differs from declaration"
         );
         validate_position(i, &objects[i], position)?;
         matches[i] = Some((entity.id(), position));
@@ -375,7 +584,7 @@ pub(super) fn prepare(
     let mut objects = Vec::new();
     for (config, (entity, position)) in bound.shared_objects.iter().zip(resolved) {
         let id = DomainId(config.id);
-        let path = archetype(config);
+        let path = archetype(config, session);
         ensure!(
             !world.entity(entity).contains::<MovableObject>()
                 && !world.entity(entity).contains::<NetSchedule>(),
@@ -420,13 +629,22 @@ pub(crate) fn check_player_returns(
     Ok(())
 }
 
-/// The boxes as a return check sees them while an object move is decided.
+/// Which boxes protect a player position or return path.
 #[derive(Clone, Copy)]
-pub(crate) struct MoveView<'a> {
-    pub(crate) request: &'a SharedObjectMove,
-    pub(crate) at_destination: bool,
-    /// Ignore every other box.
-    pub(crate) alone: bool,
+pub(crate) enum MoveView<'a> {
+    /// A player walking through an open doorway must still have a safe
+    /// return if the door has closed by the next login.
+    Saving,
+    Closing {
+        faces: &'a ClearanceFaces,
+        alone: bool,
+    },
+    Motion {
+        request: &'a SharedObjectMove,
+        at_destination: bool,
+        /// Ignore every other box.
+        alone: bool,
+    },
 }
 
 /// Called only for a session requiring bounds. A movable object may have
@@ -471,30 +689,45 @@ fn clears_declared_objects(
     spans: &[VerticalSpan],
     view: Option<MoveView<'_>>,
 ) -> bool {
-    !spans.is_empty()
-        && spans.iter().all(|span| span.in_world())
-        && all_live_boxes(world, layout, |shape, faces| {
-            let moving = view.filter(|view| view.request.object.0 == shape.id);
-            if moving.is_none() && view.is_some_and(|view| view.alone) {
-                return true;
-            }
-            // The move has already cleared check_bounds at its destination.
-            let faces = moving
-                .filter(|view| view.at_destination)
-                .map_or(faces, |view| {
-                    bounds::ClearanceFaces::new(
-                        view.request.destination,
+    if spans.is_empty() || !spans.iter().all(|span| span.in_world()) {
+        return false;
+    }
+    if let Some(MoveView::Closing { faces, alone }) = view {
+        if !spans.iter().all(|&span| faces.clears(span)) {
+            return false;
+        }
+        if alone {
+            return true;
+        }
+    }
+    all_declared_boxes(
+        world,
+        layout,
+        matches!(view, Some(MoveView::Saving)),
+        |shape, mut faces| {
+            if let Some(MoveView::Motion {
+                request,
+                at_destination,
+                alone,
+            }) = view
+            {
+                if request.object.0 == shape.id {
+                    // Only a proven old obstruction may remain blocked.
+                    if !at_destination {
+                        return spans.iter().all(|&span| faces.possibly_clear(span));
+                    }
+                    faces = bounds::ClearanceFaces::new(
+                        request.destination,
                         shape.half_extents_cm,
                         layout.body,
-                    )
-                });
-            // Only a proven old obstruction may remain blocked after a move.
-            if moving.is_some_and(|view| !view.at_destination) {
-                spans.iter().all(|&span| faces.possibly_clear(span))
-            } else {
-                spans.iter().all(|&span| faces.clears(span))
+                    );
+                } else if alone {
+                    return true;
+                }
             }
-        })
+            spans.iter().all(|&span| faces.clears(span))
+        },
+    )
 }
 
 fn clears_declared_paths(
@@ -561,6 +794,15 @@ fn clears_declared_paths(
 fn all_live_boxes(
     world: &World,
     layout: SharedObjectLayout<'_>,
+    clear: impl FnMut(&SharedObjectBounds, bounds::ClearanceFaces) -> bool,
+) -> bool {
+    all_declared_boxes(world, layout, false, clear)
+}
+
+fn all_declared_boxes(
+    world: &World,
+    layout: SharedObjectLayout<'_>,
+    include_open: bool,
     mut clear: impl FnMut(&SharedObjectBounds, bounds::ClearanceFaces) -> bool,
 ) -> bool {
     let SharedObjectLayout {
@@ -587,19 +829,26 @@ fn all_live_boxes(
         let object = &objects[i];
         let shape = &shapes[i];
         let id = DomainId(object.id);
+        let state = live.get::<crate::simulation::DoorState>();
+        let open = state.is_some_and(|s| *s != crate::simulation::DoorState::Closed);
         shape.id == object.id
+            && state.is_some() == object.door.is_some()
             && live.get::<DomainId>() == Some(&id)
             && live.get::<NetActor>().is_some_and(|actor| actor.id == id)
             && live.contains::<MovableObject>() == object.movable
             && !live.contains::<PlayerEpoch>()
             && !filters.disabling_ids().any(|id| live.contains_id(id))
             && validate_position(i, object, position).is_ok()
-            && bounds::validate_box(i, shape, position, body).is_ok_and(|faces| clear(shape, faces))
+            && bounds::validate_box(i, shape, position, body)
+                .is_ok_and(|faces| (open && !include_open) || clear(shape, faces))
     })
 }
 
 impl Bindings {
     pub(super) fn install(self, app: &mut App) {
+        if !self.session.doors.is_empty() {
+            crate::native_player_runtime::install_door_use(app);
+        }
         let mut active = Vec::new();
         for (entity, id, path, movable) in self.objects {
             // These bounded, public objects are shared by all viewers. The
@@ -638,20 +887,17 @@ pub(crate) fn install_for_test(app: &mut App, network: &NetworkConfig) {
     let map = &network.player_persistence.as_ref().unwrap().map_url;
     let level = map_level_chain(map).unwrap();
     let resolved = resolve(app.world_mut(), network).unwrap();
+    let session = SessionReplication::new(level, 17, 8, [0.; 3]).unwrap();
     let objects = network
         .shared_objects
         .iter()
         .zip(resolved)
         .map(|(object, (entity, _))| {
             let id = DomainId(object.id);
-            (entity, id, archetype(object), object.movable)
+            (entity, id, archetype(object, &session), object.movable)
         })
         .collect();
-    Bindings {
-        session: SessionReplication::new(level, 17, 8, [0.; 3]).unwrap(),
-        objects,
-    }
-    .install(app);
+    Bindings { session, objects }.install(app);
 }
 
 #[cfg(test)]
@@ -676,6 +922,68 @@ mod tests {
         "#,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn door_table_allows_the_last_index_before_none() {
+        for sentinel in [usize::from(u8::MAX), usize::from(u16::MAX)] {
+            let mut rows = vec![String::new(); sentinel];
+            rows[sentinel - 1] = "Last".into();
+            assert_eq!(
+                door_row(&rows, "Last", sentinel, "table", 42).unwrap(),
+                sentinel - 1
+            );
+            rows.push("TooMany".into());
+            assert!(door_row(&rows, "Last", sentinel, "table", 42).is_err());
+        }
+    }
+
+    #[test]
+    fn door_facing_and_bounded_use_requirements() {
+        let mut network = network();
+        network.shared_objects[0] = toml::from_str(
+            r#"
+            id = 21
+            position_cm = [0, 40, 100]
+            door = {item="AuthoredRation", interactable="Latch", interaction="Swing"}
+        "#,
+        )
+        .unwrap();
+        assert_eq!(
+            network.shared_objects[0].door.as_ref().unwrap().yaw_degrees,
+            0
+        );
+        for yaw in [45, 360, 0, 90, 180, 270] {
+            network.shared_objects[0].door.as_mut().unwrap().yaw_degrees = yaw;
+            assert_eq!(validate(&network).is_ok(), yaw < 360 && yaw % 90 == 0);
+        }
+        network.shared_object_bounds.push(SharedObjectBounds {
+            id: 21,
+            half_extents_cm: [70, 4, 90],
+        });
+        assert!(validate(&network).is_err());
+        network.authoritative_movement = true;
+        network.refused_walk_correction = true;
+        assert!(validate(&network).is_err());
+        network.player_body = Some(crate::config::PlayerBody {
+            half_width_cm: 15,
+            below_actor_cm: 60,
+            above_actor_cm: 60,
+            step_height_cm: None,
+        });
+        assert!(validate(&network).is_err());
+        network
+            .spawn
+            .points
+            .push(crate::spawn_placement::SpawnPoint {
+                x: 0.,
+                y: -50.,
+                z: 100.,
+                yaw: None,
+            });
+        validate(&network).unwrap();
+        network.shared_objects[0].door.as_mut().unwrap().yaw_degrees = 0;
+        assert!(validate(&network).is_err());
     }
 
     #[test]
@@ -1125,7 +1433,7 @@ mod tests {
             &world,
             layout,
             &[VerticalSpan::point([23., 40., 100.])],
-            Some(MoveView {
+            Some(MoveView::Motion {
                 request: &motion,
                 at_destination: true,
                 alone: false,

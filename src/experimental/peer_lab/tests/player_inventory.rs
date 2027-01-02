@@ -120,6 +120,8 @@ fn post_pawn_peer(config: PacketLabConfig) -> PeerEntry {
         closing_legacy_actors: BTreeMap::new(),
         pending_closes: BTreeMap::new(),
         actor_properties: BTreeMap::new(),
+        door_mappings: BTreeMap::new(),
+        door_input: Default::default(),
         actor_property_packets: BTreeMap::new(),
         game_state: None,
         ping: PingEstimator::new(),
@@ -194,6 +196,7 @@ fn admitted_pawn_activation_failure_detaches_removes_and_never_issues() {
     let mut id = 1;
     loop {
         let entity = crate::simulation::EntityRecord {
+            door: None,
             id: crate::simulation::DomainId(id),
             position: crate::simulation::Position([0.; 3]),
         };

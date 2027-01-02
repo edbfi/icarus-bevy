@@ -934,6 +934,7 @@ fn shared_object_inputs() -> (tempfile::TempDir, ServerConfig) {
     network
         .shared_objects
         .push(icarus_bevy::config::SharedObjectConfig {
+            door: None,
             id: 11,
             position_cm: [20, 50, 80],
             archetype: "Default__Cart".into(),
@@ -1085,6 +1086,7 @@ fn offline_shared_object_bounds_are_pinned_and_checked_at_capture_and_restart() 
 
     let (directory, mut config) = shared_object_inputs();
     config.network.shared_objects.push(SharedObjectConfig {
+        door: None,
         id: 12,
         position_cm: [41, 50, 80],
         archetype: "Default__Bench".into(),
@@ -1229,6 +1231,7 @@ fn offline_cli_seeds_shared_objects_only_on_a_fresh_store() {
         assert_eq!(
             saved.entities,
             [EntityRecord {
+                door: None,
                 id: DomainId(11),
                 position: Position([20., 50., 80.])
             }]
@@ -1449,6 +1452,7 @@ fn offline_cli_restart_preserves_two_players_and_their_bags() {
     };
 
     let inert_entity = EntityRecord {
+        door: None,
         id: DomainId(42),
         position: Position([1., 2., 3.]),
     };
@@ -1832,4 +1836,111 @@ fn begin_timeout_reaches_the_lab_only_through_live_preparation() {
             assert_eq!(session.unwrap().session_mut().lab.begin_timeout(), None);
         }
     }
+}
+
+const DOOR: &str = r#"
+id = 27
+position_cm = [80, 60, 42]
+door = { item = "Workshop", interactable = "Latch", interaction = "Swing" }
+"#;
+
+#[test]
+fn door_requires_release_identities_and_a_refreshed_catalog_before_seeding() {
+    let (directory, mut net) = inputs();
+    net.shared_objects.push(toml::from_str(DOOR).unwrap());
+    let prepare = |net: &NetworkConfig| network::prepare_run(net, network::peer_lab_config(net));
+    let refused = |net: &NetworkConfig, cause: &str| {
+        let error = prepare(net).err().expect("invalid door");
+        assert!(format!("{error:#}").contains(cause), "{error:#}");
+    };
+    refused(&net, "install-official-data");
+    let table = pak_writer::table_json;
+    fs::write(
+        net.data_pak.as_ref().unwrap(),
+        pak_writer::fresh_join_pak_with(&[
+            ("Door/D_ItemsStatic.json", table(&["Workshop"])),
+            ("Door/D_Interactable.json", table(&["Latch"])),
+            ("Door/D_Interactions.json", table(&["Swing"])),
+        ]),
+    )
+    .unwrap();
+    let mut invalid = net.clone();
+    invalid.release_profile = Some(ReleaseProfile::fixture_path("3.0.38"));
+    refused(&invalid, "[door]");
+    for extra in ["movable = true", "checksum = 123", "package = '/Wrong'"] {
+        let mut mixed = net.clone();
+        mixed.shared_objects[0] = toml::from_str(&format!("{DOOR}\n{extra}")).unwrap();
+        assert!(prepare(&mixed).is_err());
+    }
+    for name in ["Workshop", "Latch", "Swing"] {
+        let mut missing = net.clone();
+        missing.shared_objects[0] = toml::from_str(&DOOR.replace(name, "Missing")).unwrap();
+        assert!(prepare(&missing).is_err());
+    }
+    // A long runtime class alone can overflow the unsplit export prefix.
+    let mut huge = net.clone();
+    let path = directory.path().join("oversize.toml");
+    let source = fs::read_to_string(release_toml()).unwrap();
+    fs::write(
+        &path,
+        source.replace("BP_Interactable_OpenClose_Door_C", &"B".repeat(900)),
+    )
+    .unwrap();
+    huge.release_profile = Some(path);
+    refused(&huge, "door export exceeds packet budget");
+
+    let mut installed = net.clone();
+    installed.installed_row_catalog = true;
+    let pak = installed.data_pak.take().unwrap();
+    let profile = ReleaseProfile::load(&release_toml()).unwrap();
+    pak_writer::install_rows_without_pak(directory.path(), &fs::read(pak).unwrap(), &profile.pin)
+        .unwrap();
+    let (_, installed_players) = network::prepare_run_in_data_dir(
+        &installed,
+        network::peer_lab_config(&installed),
+        30,
+        directory.path(),
+    )
+    .unwrap();
+    let seeded =
+        network::fresh_configured_snapshot(installed_players.as_ref(), &installed).unwrap();
+    let (_, prepared) = prepare(&net).unwrap();
+    let fresh = network::fresh_configured_snapshot(prepared.as_ref(), &net).unwrap();
+    assert_eq!(seeded, fresh);
+    let mut json = serde_json::to_value(&fresh).unwrap();
+    assert_eq!(json["entities"][0]["door"], "closed");
+    let config = ServerConfig {
+        network: net,
+        ..Default::default()
+    };
+    let mut app = build_app(&config, &fresh).unwrap();
+    let world = app.world_mut();
+    let id = world
+        .iter_entities()
+        .find(|e| e.contains::<icarus_bevy::simulation::DoorState>())
+        .unwrap()
+        .id();
+    world
+        .entity_mut(id)
+        .remove::<icarus_bevy::simulation::DoorState>();
+    assert!(capture(world).is_err());
+    let mut mismatch = fresh.clone();
+    mismatch.entities[0].door = None;
+    assert!(SnapshotStore::preflight(&mismatch).is_err());
+    mismatch.entities[0].door = Some(icarus_bevy::simulation::DoorState::OpenA);
+    mismatch.entities[0].id.0 += 1;
+    assert!(SnapshotStore::preflight(&mismatch).is_err());
+    json["entities"][0].as_object_mut().unwrap().remove("door");
+    let mut missing = serde_json::from_value(json.clone()).unwrap();
+    assert!(build_app(&config, &missing).is_err());
+    assert!(network::open_player_snapshot(&mut missing, prepared.as_ref()).is_err());
+    for bad in [Value::Null, Value::from(3), Value::from("unknown")] {
+        json["entities"][0]["door"] = bad;
+        assert!(serde_json::from_value::<WorldSnapshot>(json.clone()).is_err());
+    }
+    let legacy = WorldSnapshot {
+        entities: fresh.entities,
+        ..Default::default()
+    };
+    assert!(legacy.validate().is_err());
 }

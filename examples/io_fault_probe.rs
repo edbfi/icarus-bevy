@@ -18,6 +18,7 @@ fn snapshot(tick: u64, entities: u64) -> WorldSnapshot {
         tick,
         entities: (1..=entities)
             .map(|id| EntityRecord {
+                door: None,
                 id: DomainId(id),
                 position: Position([id as f32, 1.25, -2.5]),
             })

@@ -4640,6 +4640,18 @@ pub fn bp_deployable_base_rep_layout(
     commands
 }
 
+/// Stationary door (F-1748). Handle 51 carries the three-bit state.
+pub fn bp_door_rep_layout(tag_encoding: TagEncoding) -> Vec<RepCommand> {
+    let mut commands = bp_deployable_base_rep_layout(
+        MovementLevel::Whole,
+        MovementLevel::Whole,
+        RotationLevel::Bytes,
+        tag_encoding,
+    );
+    commands.push(RepCommand::Byte { enum_bits: Some(3) });
+    commands
+}
+
 /// Cooked Blueprint 52-handle rep layout of `BP_BedBase_C` (and
 /// `BP_Bed_Bedroll_C`, which adds no net properties):
 /// `BP_DeployableBase_C` handles 1..50, handle 51 `AssignedPlayerUIDs`

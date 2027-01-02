@@ -2351,6 +2351,7 @@ pub fn open_player_snapshot(
                 snapshot.schema_version == schema,
                 "player persistence requires schema {schema}"
             );
+            crate::simulation::validate_doors(&snapshot.entities, &prepared.context.door_ids)?;
             Ok(stored.open(&prepared.context, &prepared.release)?)
         }
         (None, None) => {
@@ -2802,6 +2803,12 @@ fn prepare_run_with_catalog(
         growth_rows,
     )?;
     context.requires_shared_objects = !network.shared_objects.is_empty();
+    context.door_ids = network
+        .shared_objects
+        .iter()
+        .filter(|o| o.door.is_some())
+        .map(|o| o.id)
+        .collect();
     crate::native_players::PlayerSnapshot::fresh(context.clone(), &profile.pin)?;
     let inventory_mode = inventory_mode(network);
     if let Some(recipe) = &inventory {
@@ -3038,7 +3045,7 @@ fn prepare_session_inputs(
             world.plan(profile, session_map_url(network, admission))
         })
         .transpose()?;
-    let authored_session =
+    let mut authored_session =
         if network.authored_replication.is_some() || !network.shared_objects.is_empty() {
             let plan = plan
                 .as_ref()
@@ -3052,6 +3059,9 @@ fn prepare_session_inputs(
         } else {
             None
         };
+    if let Some(session) = &mut authored_session {
+        shared_objects::prepare_doors(network, profile.as_ref(), tables.as_mut(), session)?;
+    }
     let startup_pawn = if !network.controller_startup.is_empty() {
         let profile = profile
             .as_ref()

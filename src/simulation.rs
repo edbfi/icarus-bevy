@@ -90,12 +90,31 @@ pub struct Position(pub [f32; 3]);
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlayerEpoch(pub u64);
 
+/// Independent hinge direction. All storage spellings have the same size.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DoorState {
+    Closed,
+    OpenA,
+    OpenB,
+}
+
+fn present_door<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<DoorState>, D::Error> {
+    DoorState::deserialize(d).map(Some)
+}
+
 /// Authored foundation records, NOT the recovered ICARUS save format.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EntityRecord {
     pub id: DomainId,
     pub position: Position,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_door"
+    )]
+    pub door: Option<DoorState>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -227,10 +246,11 @@ impl<'de> Deserialize<'de> for WorldSnapshot {
                 | SNAPSHOT_SCHEMA_PLAYER_INVENTORY
                 | SNAPSHOT_SCHEMA_PLAYER_TRANSFERS
                 | SNAPSHOT_SCHEMA_PLAYER_ASSIGNMENTS
-        ) && fields.native_players.is_some()
+        ) && (fields.native_players.is_some()
+            || fields.entities.iter().any(|e| e.door.is_some()))
         {
             return Err(serde::de::Error::custom(
-                "snapshot schema cannot hold player checkpoints",
+                "snapshot schema cannot hold player checkpoints or doors",
             ));
         }
         Ok(Self {
@@ -252,7 +272,8 @@ impl<'de> Deserialize<'de> for WorldSnapshot {
             native_inventory_authority: fields.native_inventory_authority,
             native_players: fields.native_players,
             player_inventory: fields.player_inventory,
-        })
+        }
+        .with_stored_doors())
     }
 }
 
@@ -282,7 +303,32 @@ impl Default for WorldSnapshot {
 }
 
 impl WorldSnapshot {
+    /// Keep offline edits bound to exactly the door IDs present on disk.
+    /// Startup checks the declaration independently before replacing this
+    /// context with the one prepared from the operator's configuration.
+    pub(crate) fn with_stored_doors(mut self) -> Self {
+        if let Some(players) = &mut self.native_players {
+            let mut ids: Vec<_> = self
+                .entities
+                .iter()
+                .filter_map(|record| record.door.map(|_| record.id.0))
+                .collect();
+            if !ids.is_empty() {
+                ids.sort_unstable();
+                players.context.requires_shared_objects = true;
+                players.context.door_ids = ids.into();
+            }
+        }
+        self
+    }
+
     pub fn validate(&self) -> Result<()> {
+        self.validate_with_unpositioned_doors(&[])
+    }
+
+    // Only live capture can see doors that have their state but no position.
+    // They count for membership, never as serializable records.
+    fn validate_with_unpositioned_doors(&self, unpositioned: &[DomainId]) -> Result<()> {
         if matches!(
             self.schema_version,
             SNAPSHOT_SCHEMA_PLAYERS
@@ -301,10 +347,11 @@ impl WorldSnapshot {
                 (None, SNAPSHOT_SCHEMA_PLAYERS) => (),
                 _ => anyhow::bail!("player inventory schema mismatch"),
             }
-            self.native_players
+            let players = self
+                .native_players
                 .as_ref()
-                .context("the player schema requires player checkpoints")?
-                .validate()?;
+                .context("the player schema requires player checkpoints")?;
+            players.validate()?;
             ensure!(
                 self.preserved_prospect.is_none()
                     && self.native_world.is_none()
@@ -330,8 +377,13 @@ impl WorldSnapshot {
                     "invalid foundation record"
                 );
             }
+            validate_door_membership(&self.entities, unpositioned, &players.context().door_ids)?;
             return Ok(());
         }
+        ensure!(
+            unpositioned.is_empty() && self.entities.iter().all(|record| record.door.is_none()),
+            "door state requires a player snapshot"
+        );
         ensure!(
             self.native_players.is_none() && self.player_inventory.is_none(),
             "snapshot schema cannot hold player checkpoints"
@@ -1105,7 +1157,10 @@ pub fn build_app(config: &ServerConfig, snapshot: &WorldSnapshot) -> Result<App>
         }
     }
     for entity in &snapshot.entities {
-        app.world_mut().spawn((entity.id, entity.position));
+        let mut live = app.world_mut().spawn((entity.id, entity.position));
+        if let Some(state) = entity.door {
+            live.insert(state);
+        }
     }
     if !config.network.shared_objects.is_empty() {
         crate::network::shared_objects::resolve(app.world_mut(), &config.network)?;
@@ -1406,9 +1461,14 @@ pub fn capture(world: &mut World) -> Result<WorldSnapshot> {
     // Missing required data is an incomplete world, not a despawn to persist.
     let mut entities = Vec::new();
     let mut missing_positions = BTreeSet::new();
-    for (id, position) in world.query::<(&DomainId, Option<&Position>)>().iter(world) {
+    let mut unpositioned_doors = Vec::new();
+    for (id, position, door) in world
+        .query::<(&DomainId, Option<&Position>, Option<&DoorState>)>()
+        .iter(world)
+    {
         if let Some(position) = position {
             entities.push(EntityRecord {
+                door: door.copied(),
                 id: *id,
                 position: *position,
             });
@@ -1417,6 +1477,9 @@ pub fn capture(world: &mut World) -> Result<WorldSnapshot> {
                 id.0 != 0 && missing_positions.insert(*id),
                 invalid_incomplete_domain_id(*id)
             );
+            if door.is_some() {
+                unpositioned_doors.push(*id);
+            }
         }
     }
     entities.sort_by_key(|entity| entity.id);
@@ -1452,7 +1515,7 @@ pub fn capture(world: &mut World) -> Result<WorldSnapshot> {
     };
     // Report a retryable refusal only after checking the available state. An
     // incomplete entity can also share an ID with a fully populated entity.
-    snapshot.validate()?;
+    snapshot.validate_with_unpositioned_doors(&unpositioned_doors)?;
     if let Some(first) = missing_positions.first() {
         for missing in &missing_positions {
             ensure!(
@@ -1463,10 +1526,38 @@ pub fn capture(world: &mut World) -> Result<WorldSnapshot> {
                 invalid_incomplete_domain_id(*missing)
             );
         }
+        validate_positioned_objects(world, &snapshot, None, &missing_positions)?;
         return Err(IncompleteDomainEntity { id: first.0 }.into());
     }
     validate_shared_positions(world, &snapshot, None)?;
     Ok(snapshot)
+}
+
+// Snapshots need not be sorted on input. Their IDs were checked for
+// uniqueness, and the declaration has at most 32 objects in ID order.
+pub(crate) fn validate_doors(records: &[EntityRecord], expected: &[u64]) -> Result<()> {
+    validate_door_membership(records, &[], expected)
+}
+
+fn validate_door_membership(
+    records: &[EntityRecord],
+    unpositioned: &[DomainId],
+    expected: &[u64],
+) -> Result<()> {
+    let mut count = 0;
+    let positioned = records
+        .iter()
+        .filter_map(|record| record.door.map(|_| record.id));
+    for id in positioned.chain(unpositioned.iter().copied()) {
+        ensure!(
+            expected.binary_search(&id.0).is_ok(),
+            "undeclared door state on entity {}",
+            id.0
+        );
+        count += 1;
+    }
+    ensure!(count == expected.len(), "missing declared door state");
+    Ok(())
 }
 
 /// Keep the same capture contract during a move, autosave and final save,
@@ -1476,11 +1567,30 @@ pub(crate) fn validate_shared_positions(
     snapshot: &WorldSnapshot,
     motion: Option<crate::network::shared_objects::ObjectMotion<'_>>,
 ) -> Result<()> {
+    validate_positioned_objects(world, snapshot, motion, &BTreeSet::new())
+}
+
+// A missing position must not hide an invalid position on another object.
+fn validate_positioned_objects(
+    world: &World,
+    snapshot: &WorldSnapshot,
+    motion: Option<crate::network::shared_objects::ObjectMotion<'_>>,
+    missing: &BTreeSet<DomainId>,
+) -> Result<()> {
     let mode = world
         .get_resource::<SnapshotMode>()
         .context("missing snapshot mode")?;
     let mut positions = Vec::with_capacity(mode.shared_object_bounds.len());
+    let mut open_doors = Vec::new();
     for (index, object) in mode.shared_objects.iter().enumerate() {
+        if missing.contains(&DomainId(object.id)) {
+            // A fixed object can only return to its declared place, so its
+            // box still has to stay clear.
+            if !object.movable && !mode.shared_object_bounds.is_empty() {
+                positions.push(crate::network::shared_objects::record(object).position);
+            }
+            continue;
+        }
         let at = snapshot
             .entities
             .binary_search_by_key(&object.id, |entity| entity.id.0)
@@ -1492,13 +1602,39 @@ pub(crate) fn validate_shared_positions(
         )?;
         if !mode.shared_object_bounds.is_empty() {
             positions.push(snapshot.entities[at].position);
+            if motion.is_some()
+                && snapshot.entities[at]
+                    .door
+                    .is_some_and(|s| s != DoorState::Closed)
+            {
+                open_doors.push(object.id);
+            }
         }
     }
-    crate::network::shared_objects::check_bounds(
-        &mode.shared_object_bounds,
+    let available;
+    let bounds = if positions.len() == mode.shared_object_bounds.len() {
+        &mode.shared_object_bounds[..]
+    } else {
+        available = mode
+            .shared_object_bounds
+            .iter()
+            .copied()
+            .filter(|bounds| {
+                !missing.contains(&DomainId(bounds.id))
+                    || mode
+                        .shared_objects
+                        .iter()
+                        .any(|object| object.id == bounds.id && !object.movable)
+            })
+            .collect::<Vec<_>>();
+        &available
+    };
+    crate::network::shared_objects::check_live_bounds(
+        bounds,
         &positions,
         &mode.spawn_points,
         mode.player_body,
         motion,
+        &open_doors,
     )
 }

@@ -71,6 +71,7 @@ fn snapshot() -> WorldSnapshot {
         schema_version: SNAPSHOT_SCHEMA_PLAYERS,
         native_players: Some(PlayerSnapshot::empty(context())),
         entities: vec![EntityRecord {
+            door: None,
             id: DomainId(42),
             position: Position([1., 2., 3.]),
         }],
@@ -822,6 +823,7 @@ fn current_release_player_snapshot_recovers_previous_generation_without_fallback
         schema_version: SNAPSHOT_SCHEMA_PLAYERS,
         native_players: Some(players),
         entities: vec![EntityRecord {
+            door: None,
             id: DomainId(42),
             position: Position([1., 2., 3.]),
         }],

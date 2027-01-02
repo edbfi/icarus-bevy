@@ -17,11 +17,22 @@ fn snapshot(tick: u64) -> WorldSnapshot {
     WorldSnapshot {
         tick,
         entities: vec![EntityRecord {
+            door: None,
             id: DomainId(42),
             position: Position([1.0, 2.0, 3.0]),
         }],
         ..Default::default()
     }
+}
+
+#[test]
+fn legacy_entity_bytes_are_unchanged_and_undeclared_doors_are_refused() {
+    let mut state = snapshot(1);
+    let old = br#"{"id":42,"position":[1.0,2.0,3.0]}"#;
+    let record = &mut state.entities[0];
+    assert_eq!(serde_json::to_vec(record).unwrap().as_slice(), old);
+    record.door = Some(icarus_bevy::simulation::DoorState::Closed);
+    assert!(SnapshotStore::preflight(&state).is_err());
 }
 
 #[test]
@@ -211,14 +222,17 @@ fn incomplete_domain_capture_preserves_commit_and_repair_retries_exact_state() {
         tick: 101,
         entities: vec![
             EntityRecord {
+                door: None,
                 id: DomainId(7),
                 position: Position([7.0, 0.0, 0.0]),
             },
             EntityRecord {
+                door: None,
                 id: DomainId(42),
                 position: repaired_position,
             },
             EntityRecord {
+                door: None,
                 id: DomainId(90),
                 position: Position([9.0, 0.0, 0.0]),
             },

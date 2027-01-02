@@ -42,6 +42,10 @@ pub const OFFICIAL_DATA_PAK: &str = "Icarus/Content/Data/data.pak";
 pub const OFFICIAL_ROW_CATALOG: &str = "row-identities.json";
 const OFFICIAL_INSTALL_RECORD: &str = "install.json";
 
+// New installs also survey optional door identities. Keep the required
+// set unchanged so pre-door installs still serve other configurations.
+pub(super) const DOOR_TABLES: [&str; 2] = ["D_Interactable", "D_Interactions"];
+
 // Keep in step with the production DataTables consumers, including optional
 // restore, inventory and authored prospect tables. Surveyed absence is
 // distinct from the artifact leaving a table out. Import resolves installed
@@ -581,8 +585,8 @@ fn stage_install(
         staged_pak != pak_path && fs::symlink_metadata(staged_pak)?.is_file(),
         "staged official pak must be a separate regular file"
     );
-    let bytes =
-        ProtocolRowCatalog::project(staged_pak, input.source(), RUNTIME_ROW_TABLES)?.encode()?;
+    let survey = [RUNTIME_ROW_TABLES, &DOOR_TABLES].concat();
+    let bytes = ProtocolRowCatalog::project(staged_pak, input.source(), &survey)?.encode()?;
     record["catalog"] = serde_json::json!({
         "file": OFFICIAL_ROW_CATALOG,
         "size": bytes.len(),

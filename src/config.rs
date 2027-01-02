@@ -54,18 +54,35 @@ pub const MAX_BEGIN_TIMEOUT_SECONDS: u64 = 3_600;
 pub const MAX_FROZEN_MOVEMENT_RELEASE_DELAY_MS: u64 = 600_000;
 
 /// One independently authored foundation object in a checkpoint world.
-/// Only its domain ID and position persist. The player context pins the
+/// Its domain ID, position and any door state persist. The player context pins the
 /// declaration, including permission to move it through a server action.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct SharedObjectConfig {
     pub id: u64,
     pub position_cm: [i32; 3],
+    #[serde(default)]
     pub archetype: String,
+    #[serde(default)]
     pub package: String,
+    #[serde(default)]
     pub checksum: u32,
     #[serde(default)]
     pub movable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub door: Option<DoorConfig>,
+}
+
+/// Operator-selected row names. A door always starts closed and stationary.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct DoorConfig {
+    pub item: String,
+    pub interactable: String,
+    pub interaction: String,
+    /// Quarter turns about world Z. Bounds stay in world coordinates.
+    #[serde(default)]
+    pub yaw_degrees: u16,
 }
 
 /// An authored, axis-aligned box centred on the shared object's live position.

@@ -142,6 +142,7 @@ fn full_typed_oracle_rejects_independent_field_mutations() -> Result<()> {
     });
     reject!(bad, {
         bad.entities.push(icarus_bevy::simulation::EntityRecord {
+            door: None,
             id: icarus_bevy::simulation::DomainId(1),
             position: icarus_bevy::simulation::Position([0.; 3]),
         });

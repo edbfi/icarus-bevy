@@ -722,6 +722,65 @@ fn refused_autosave_retries_the_original_leave_before_its_deadline() {
 }
 
 #[test]
+fn door_saves_coalesce_across_a_submission_without_delaying_a_close() {
+    let mut app = app();
+    let (_directory, mut writer) = writer();
+    let mut registry = app.world_mut().resource_mut::<PlayerRegistry>();
+    registry.door_saves.changed();
+    assert!(registry.checkpoint_save_needed(Instant::now()));
+    writer.submit(app.world_mut()).unwrap();
+    // A newer change while the first write is in flight must remain due.
+    app.world_mut()
+        .resource_mut::<PlayerRegistry>()
+        .door_saves
+        .changed();
+    finish(&mut writer, &mut app);
+    let mut registry = app.world_mut().resource_mut::<PlayerRegistry>();
+    let now = registry.door_saves.committed_at.unwrap();
+    let due = now + Duration::from_secs(3);
+    assert!(!registry.checkpoint_save_needed(due - Duration::from_nanos(1)));
+    assert!(registry.checkpoint_save_needed(due));
+    registry.request_orderly_close_save();
+    assert!(registry.checkpoint_save_needed(now));
+    writer.submit(app.world_mut()).unwrap();
+    finish(&mut writer, &mut app);
+    let mut registry = app.world_mut().resource_mut::<PlayerRegistry>();
+    let saved = registry.door_saves.committed_at.unwrap();
+    assert!(!registry.checkpoint_save_needed(saved + Duration::from_secs(3)));
+    registry.door_saves.changed();
+    assert!(!registry.checkpoint_save_needed(saved));
+    request(&mut app, 1, 1);
+    assert!(
+        app.world_mut()
+            .resource_mut::<PlayerRegistry>()
+            .checkpoint_save_needed(Instant::now())
+    );
+}
+
+#[test]
+fn ordinary_failure_does_not_delay_a_new_client_close_save() {
+    let mut app = app();
+    let (directory, mut writer) = writer();
+    writer.submit(app.world_mut()).unwrap();
+    let seed = finish(&mut writer, &mut app);
+    let blocked = directory
+        .path()
+        .join(format!("snapshot-{}.json", seed.generation + 1));
+    std::fs::create_dir(&blocked).unwrap();
+    writer.submit_autosave(app.world_mut()).unwrap();
+    let failure = writer
+        .settle_before(app.world_mut(), Instant::now() + Duration::from_secs(5))
+        .unwrap()
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(failure.to_string(), "publish snapshot file");
+    std::fs::remove_dir(blocked).unwrap();
+    let mut registry = app.world_mut().resource_mut::<PlayerRegistry>();
+    registry.request_orderly_close_save();
+    assert!(registry.checkpoint_save_needed(Instant::now()));
+}
+
+#[test]
 fn client_close_save_request_survives_storage_failure_and_newer_edit() {
     let mut app = app();
     let (directory, mut writer) = writer();

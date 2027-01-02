@@ -46,6 +46,8 @@ pub enum Reference {
     /// One of the actor's own components, by index into
     /// [`ComponentActorOpen::components`].
     Component(usize),
+    /// A runtime object already created by an earlier block of this actor.
+    EarlierSubobject(usize),
     /// A keyed actor: its driver-wide GUID, never exported.
     Actor(ActorKey),
     /// A dynamic array of keyed actors, resolved in element order.
@@ -140,7 +142,7 @@ pub struct OpenSubobject {
 }
 
 /// One dynamic actor open with its components and runtime subobjects.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ComponentActorOpen {
     pub key: ActorKey,
     /// `Default__<Class>_C`, then its package.
@@ -174,6 +176,7 @@ fn validate_references(
     references: &BTreeMap<u32, Reference>,
     values: &BTreeMap<u32, RepValue>,
     components: usize,
+    earlier: usize,
     what: &str,
 ) -> Result<()> {
     for (handle, reference) in references {
@@ -182,6 +185,12 @@ fn validate_references(
             "{what} handle {handle} has both a reference and a value"
         );
         match reference {
+            Reference::EarlierSubobject(index) => {
+                ensure!(
+                    *index < earlier,
+                    "{what} handle {handle} requires an earlier subobject"
+                );
+            }
             Reference::Component(index) => {
                 ensure!(
                     *index < components,
@@ -224,6 +233,7 @@ struct Serializer<'a> {
     actor: u32,
     exported: Vec<NetGuidRef>,
     components: Vec<Option<u32>>,
+    subobjects: Vec<u32>,
 }
 
 impl Serializer<'_> {
@@ -329,6 +339,9 @@ impl Serializer<'_> {
                         },
                     })
                 }
+                Reference::EarlierSubobject(index) => {
+                    RepValue::Object(NetGuidRef::plain(self.subobjects[*index]))
+                }
                 Reference::Itself => RepValue::Object(NetGuidRef::plain(self.actor)),
                 Reference::Guid(guid) => RepValue::Object(NetGuidRef::plain(*guid)),
             };
@@ -386,6 +399,17 @@ pub fn compose_component_actor_open(
     channel_index: u32,
     order: super::archive::ByteOrder,
 ) -> Result<(ComposedActorOpen, ComponentActorGuids)> {
+    compose_oriented_open(cache, exports, open, channel_index, order, None)
+}
+
+pub(super) fn compose_oriented_open(
+    cache: &mut NetGuidCache,
+    exports: &mut ConnectionExports,
+    open: &ComponentActorOpen,
+    channel_index: u32,
+    order: super::archive::ByteOrder,
+    rotation: Option<super::actor_channel::CompressedRotator>,
+) -> Result<(ComposedActorOpen, ComponentActorGuids)> {
     // A name keys one component GUID: two components with one name would
     // be one object with two blocks.
     let mut names = BTreeSet::new();
@@ -397,15 +421,27 @@ pub fn compose_component_actor_open(
         );
     }
     let count = open.components.len();
-    validate_references(&open.references, &open.values, count, "actor")?;
+    validate_references(&open.references, &open.values, count, 0, "actor")?;
     let nested = open
         .components
         .iter()
         .filter_map(|component| component.block.as_ref())
-        .chain(open.subobjects.iter().map(|subobject| &subobject.block));
-    for block in nested {
+        .map(|block| (0, block))
+        .chain(
+            open.subobjects
+                .iter()
+                .enumerate()
+                .map(|(i, subobject)| (i, &subobject.block)),
+        );
+    for (earlier, block) in nested {
         if let Block::Composed(properties) = block {
-            validate_references(&properties.references, &properties.values, count, "block")?;
+            validate_references(
+                &properties.references,
+                &properties.values,
+                count,
+                earlier,
+                "block",
+            )?;
         }
     }
     let codec = actor_codec(open.engine_net_version, order);
@@ -423,6 +459,7 @@ pub fn compose_component_actor_open(
         actor,
         exported: Vec::new(),
         components: vec![None; count],
+        subobjects: Vec::with_capacity(open.subobjects.len()),
     };
     let archetype = serializer
         .cache
@@ -452,13 +489,12 @@ pub fn compose_component_actor_open(
             payload: content.payload,
         });
     }
-    let mut subobject_guids = Vec::with_capacity(open.subobjects.len());
     for (index, item) in open.subobjects.iter().enumerate() {
         let class = serializer.static_object(&item.class)?;
         let guid = serializer
             .cache
             .subobject_guid(open.key, u32::try_from(index)?)?;
-        subobject_guids.push(guid);
+        serializer.subobjects.push(guid);
         let content = serializer.block(&item.block, &rep_codec)?;
         blocks.push(ContentBlock {
             has_rep_layout: content.has_rep_layout,
@@ -475,7 +511,7 @@ pub fn compose_component_actor_open(
             archetype: NetGuidRef::plain(archetype.guid),
             level: Some(NetGuidRef::plain(level.guid)),
             location: open.location.map(quantize_spawn_vector).transpose()?,
-            rotation: None,
+            rotation,
             scale: None,
             velocity: None,
         }),
@@ -489,7 +525,7 @@ pub fn compose_component_actor_open(
         ComponentActorGuids {
             actor,
             components: serializer.components,
-            subobjects: subobject_guids,
+            subobjects: serializer.subobjects,
         },
     ))
 }

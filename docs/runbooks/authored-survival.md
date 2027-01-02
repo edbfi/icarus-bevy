@@ -30,13 +30,14 @@ reset/migration. Release changes are provenance.
 
 ## Activation and time
 
-Authenticated activated attachments only; pending/revoked/detached
-players incur nothing. Bounded pre-batch auth drain only detaches ineligible
+Authenticated activated attachments and players who wait to leave;
+pending/revoked/detached players incur nothing. Bounded pre-batch auth drain only detaches ineligible
 epochs; later events wait for next cut.
 
 Tick `t`: `floor((t+1)*r/hz) - floor(t*r/hz)` debit/damage. One atomic batch/revision
 follows Gameplay, before Finish; unchanged currents use none.
-Schemas 15–17 preflight the full generation at `t+1`. Direct APIs retain current
+Schemas 15–17 preflight the full generation at `t+1`. A step that changes only
+players who wait to leave skips this check. Direct APIs retain current
 tick. Overflow/failure refuses mutation. Projections follow Finish;
 polling/pressure/NAKs never replay effects. Saved tick owns day/fractional phase;
 no wall-time catch-up/extra accumulator. Offline ticks advance day, charging no
@@ -89,7 +90,9 @@ What a player's request does (F-1751):
   still show that it is saving until the player cancels or retries.
 - **When the world cannot be saved at that moment,** for example because an
   object is still incomplete, the server tries again every five seconds until
-  the 60 seconds are over (F-1410). The player can cancel at any time. If
+  the 60 seconds are over (F-1410). The player can cancel at any time. After
+  a cancel their hunger counts as an active player's again, and that still
+  stops a server whose world is incomplete. If
   their last position could not be stored either, they are saved at the last
   saved one.
 - **Leaving without saving** takes effect at once and cannot be cancelled. No
@@ -110,13 +113,17 @@ server restarts (N-175). They return with their last durable state. If the
 save worker is lost, the server stops. Once the save for a player's own leave
 has started, an operator request for them is refused.
 
+Connection and epoch checks prevent a leave from reaching someone else after
+a slot is reused. The receipt shows delivery only. No stock client has shown
+that its menu then closes (U-038).
+
 ### Room in the snapshot
 
 A snapshot can hold at most 64 MiB. In worlds with inventories (schemas 15 to
 17) every live change must leave 4 KiB free: joining, location saves,
-checkpoint edits, item actions, transfers and object moves (N-183). Hunger,
-damage and the tick may use that room, so they can no longer stop a full
-server.
+checkpoint edits, item actions, transfers, object moves and doors (N-183).
+Hunger, damage, the tick and the player counter may use that room, so they can
+no longer stop a full server.
 
 In a world that is almost full:
 
@@ -132,12 +139,8 @@ In a world that is almost full:
   joins and changes are still refused until 4 KiB are free.
 
 A world that already used this room before the update can still outgrow the
-limit. Schema 14 has no such check. An oversized save is refused there, the
+limit, or fall below the start threshold later. Schema 14 has no such check. An oversized save is refused there, the
 last good one stays, and the server keeps running.
-
-Connection and epoch checks prevent a leave from reaching someone else after
-a slot is reused. The receipt shows delivery only. No stock client has shown
-that its menu then closes (U-038).
 
 ## Saved locations
 
@@ -297,7 +300,11 @@ A fixed box can block every attempt to return, even after restart.
 For a movable object,
 a Rust host can call `move_shared_object` for another eligible player
 within reach. There is no client command for this. To test temporary
-access on a copy of the store, follow these steps.
+access on a copy of the store, follow these steps. They do not work in a world
+that has a [door](#placing-a-door) with a box, because such a door needs the
+correction that step 2 turns off. Use a verified backup with a clear return
+there, or have a helper on the test copy move the object while the correction
+stays on.
 
 1. Stop the server and back up the store and configuration. Keep the world,
    spawn list, object declarations and bounds unchanged. Use this procedure
@@ -451,7 +458,8 @@ server also checks the straight lines from the player's reported and
 simulation positions for the last accepted move to the object's current
 and proposed centres. Touching any other declared
 box blocks the interaction, even when the object itself would move
-freely. A player can step around the obstruction and try again after
+freely. An open door does not block these lines, but nothing can be moved into
+its place. A player can step around the obstruction and try again after
 the server accepts the new position (F-1602, N-124). The check includes
 corner contact at fractional player positions (F-1653, N-144).
 At floating-point precision, rounding outwards to keep corner
@@ -545,8 +553,8 @@ A different current position or a failed snapshot preflight refuses the
 move. The position check cannot detect an intervening move away and back.
 Issue commands immediately and discard them on session changes. Success
 updates memory. Require a later save receipt for durability. Only the ID
-and position persist for each object. The server exposes no client command
-for this operation.
+and position persist for each object, and the state of a door. The server
+exposes no client command for this operation.
 
 ### Player body clearance
 
@@ -664,6 +672,99 @@ from before the round body needs `above_actor_cm` to be at least
 `half_width_cm`. The server refuses a smaller value before it opens the store.
 Without a body, the previous digest and
 point checks apply. Without a step height, the body stays square.
+
+### Placing a door
+
+A shared object can be a wooden door that players open and close. It is off
+unless you declare one. Scripted players have used it (F-1757). No stock client
+has. It may show no prompt, or the wrong one, until a trial has confirmed the
+three row names.
+
+```toml
+[[network.shared_objects]]
+id = 42
+position_cm = [1060, -2000, 300]
+
+[network.shared_objects.door]
+item = "ITEM_ROW"
+interactable = "INTERACTABLE_ROW"
+interaction = "INTERACTION_ROW"
+yaw_degrees = 0
+
+[[network.shared_object_bounds]]
+id = 42
+half_extents_cm = [4, 70, 90]
+```
+
+The numbers are invented examples. The release profile supplies the class, so
+leave out `archetype`, `package`, `checksum` and `movable`.
+
+**Row names.** They come from the tables `D_ItemsStatic`, `D_Interactable` and
+`D_Interactions`. The installer keeps only the names and their order, in
+`row-identities.json`. An older installation lacks the last two tables. Run
+`install-official-data` again if the server asks for it. Which three rows
+belong together for this door is not known yet (F-1748). The names are not part
+of the store binding, so you can correct them and restart the same world.
+Adding or removing a door, or changing its ID, position, yaw or box, needs a
+fresh store.
+
+**Yaw** is 0, 90, 180 or 270 degrees. The box stays aligned to the world. Its
+thin horizontal side is X for 0 and 180, and Y for 90 and 270.
+
+**Requirements.** A door without a box is only shown. A door with a box needs
+these settings, and the server says at startup what is missing:
+
+- `pawn_move_acks`, `authoritative_movement`, `refused_walk_correction`,
+  `player_body` and configured spawn points
+- `server_frozen_movement_release` and `connected_player_records`
+- `checkpoint_location_correction`, if `checkpoint_pawn_before_identity` is on
+- with `checkpoint_pawn_before_identity`, no spawn point whose 50 cm
+  correction drop crosses the door
+
+**Use.** A player within 200 cm of the box and with a clear line to it can use
+the door. The server goes by the accepted position. The client only says which
+door it means. A use opens a closed door away from the player and closes an
+open one. Each player and each door can be used about three times a second.
+
+- An open door blocks nobody. Its place stays reserved, so other objects cannot
+  move into it.
+- A door does not close on a player, on somebody who is joining, or on the spot
+  where a saved player will return. It does not open under a player who stands
+  on it.
+- A player who logs out in the doorway keeps their last saved position. With
+  `checkpoint_saved_locations` that is about ten seconds old, or older if they
+  stood in the doorway longer. Without it, their earlier position stays, which
+  can be the spawn.
+- Nobody can use a door once their leave has started. After a cancel they can.
+- A refused use gets no answer, as on the original server (F-1747).
+
+**Saving.** The state is saved with the door. The first change is saved at once,
+later ones about every three seconds. A crash can lose the changes since the
+last completed save. After a failed write the doors stay as they are until a
+write succeeds. A use asks for a new attempt, at most every five seconds.
+While an object has no position, no door can be used. An autosave deferred for
+that reason is not a failed write, so doors work again once the position is back.
+
+**What a trial shows.** The `status` and `stopped` records count what clients
+report under `pawn_receive.fields`, without names or positions:
+
+| Counter | Meaning |
+| --- | --- |
+| `door_expected_primitive`, `door_known_component`, `door_other_name`, `door_null_component` | Which part of a door the client named |
+| `door_other_target` | The client looked at something else |
+| `door_used` | A use that opened or closed a door |
+| `door_no_target` | A press without a current door target, for example before any look |
+| `door_too_far`, `door_obstructed` | Out of reach, or no clear line |
+| `door_supporting`, `door_occupied`, `door_blocks_return` | Somebody stands on it, is in the doorway, or would return there |
+| `door_player_state` | The player is dead, leaving or has no accepted position yet |
+| `door_storage`, `door_cooldown`, `door_unavailable` | The last save failed or there is no room, too soon, or the server is not ready |
+
+If the prompt never appears, check the row names first. If it appears but
+nothing happens, look at the door itself, at these counters, and in
+`fields.entries` at index 74 (what the client looks at) and 73 (the press),
+with their `disposition`. If neither index is there, check the counts of
+unframed blocks and dropped rows before you conclude that the client sent
+something else.
 
 ## Player inventory
 
