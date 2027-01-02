@@ -51,7 +51,7 @@ well as the connected window for hosting and joining.
   same apart from kelp and sea grass meshes (F-1553). On that basis both
   spots retain their earlier clear-ground results. Two tall firs overhang
   the first spot. Use the second, which no tested bounding box reaches.
-  Record the limits of F-1546, F-1553 to F-1555 and F-1613 in the case.
+  Record the limits of F-1546, F-1553 to F-1555, F-1613 and F-1761 in the case.
   Bind the map and prospect, the verified coordinate source and frame
   (axis order, directions, units, origin and height reference), and the
   surface and clearance evidence for both spots before selecting one. Retain

@@ -73,7 +73,7 @@ Confirm the map, prospect and pinned client build
 `27496592` (REL-3.1.3). Record the actual menu path, control label or key, and whether it
 copies the location. The Escape-menu copy button documented in REF-038 was
 for build `15834284`. The pinned server package still contains it. The button
-copies the character's actor location as X, Y and Z in centimetres (F-1546, F-1613).
+copies the character's actor location as X, Y and Z in centimetres (F-1546, F-1613, F-1761).
 Whether the pinned client ships the same button is unverified.
 
 For each spot, stand still and privately retain the exact copied text, or the
